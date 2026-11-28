@@ -301,6 +301,7 @@ export async function ensureModerationAndSupportTables(db: any): Promise<void> {
     "ALTER TABLE notifications ADD COLUMN category TEXT DEFAULT 'general'",
     "ALTER TABLE notifications ADD COLUMN meta_json TEXT DEFAULT '{}'",
     "ALTER TABLE notifications ADD COLUMN source_email_subject TEXT DEFAULT ''",
+    "ALTER TABLE support_conversations ADD COLUMN thread_type TEXT DEFAULT 'personal_issue'",
   ];
   for (const sql of alterStatements) {
     try {
@@ -937,7 +938,12 @@ async function resolveTargetSnapshot(
         file_name: doc.file_name || '',
         file_type: doc.file_type || '',
         file_size: Number(doc.file_size || 0),
-        file_url: doc.file_url || '',
+        file_url: doc.file_url || (doc.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(doc.r2_key)}` : ''),
+        thumb_url: doc.file_url
+          ? `${doc.file_url}_thumb.png`
+          : doc.r2_key
+          ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(`${doc.r2_key}_thumb.png`)}`
+          : '',
         r2_key: doc.r2_key || '',
         category: doc.category || '',
         school: doc.school || '',
@@ -1059,7 +1065,7 @@ async function resolveTargetSnapshot(
         size: Number(f.size || 0),
         type: f.type || '',
         r2_key: f.r2_key || '',
-        file_url: f.file_url || (f.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/files/${encodeURIComponent(f.r2_key)}` : ''),
+        file_url: f.file_url || (f.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(f.r2_key)}` : ''),
       })),
     },
   };
@@ -1154,18 +1160,41 @@ async function extractSafeUser(request: Request, url: URL, ctx: ModerationContex
   userName: string;
   userEmail: string;
 } | null> {
+  const authHeader = String(request.headers.get('Authorization') || '').trim();
+  const hasBearer = authHeader.toLowerCase().startsWith('bearer ') && authHeader.length > 10;
+
   let user: any = null;
   try {
     user = await ctx.getAuthUser(request);
   } catch {}
   let uid = String(user?.userId || user?.id || '').trim();
+
+  // Sécurité anti-IDOR stricte : si un jeton Bearer a été fourni mais refusé/révoqué, on rejette immédiatement
+  if (hasBearer && !uid) {
+    return null;
+  }
+
   if (!uid && ctx.extractUserId) {
     try {
       uid = String((await ctx.extractUserId()) || '').trim();
     } catch {}
   }
   if (!uid) {
-    uid = String(bodyUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '').trim();
+    const claimed = String(bodyUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '').trim();
+    if (claimed && claimed !== 'default-user') {
+      // Si ce compte possède des sessions JWT enregistrées dans auth_sessions, exiger un Bearer valide (anti-usurpation)
+      if (ctx.db) {
+        const activeSess = await ctx.db
+          .prepare('SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1')
+          .bind(claimed)
+          .first()
+          .catch(() => null);
+        if (activeSess) {
+          return null;
+        }
+      }
+      uid = claimed;
+    }
   }
   if (!uid || uid === 'default-user') return null;
 
@@ -1208,21 +1237,29 @@ export async function handleModerationAndSupportRoutes(
   if (!db) return null;
 
   // --------------------------------------------------------------------------
-  // 1. SERVIR LES PIÈCES JOINTES IMAGES DU SERVICE CLIENT
+  // 1. SERVIR LES PIÈCES JOINTES IMAGES DU SERVICE CLIENT (SÉCURISÉ STRICT)
   // --------------------------------------------------------------------------
   if (path.startsWith('/api/support/attachments/') && method === 'GET') {
-    const key = decodeURIComponent(path.replace('/api/support/attachments/', ''));
-    if (!key || !key.startsWith('support-attachments/')) {
+    let key = '';
+    try {
+      key = decodeURIComponent(path.replace('/api/support/attachments/', ''));
+    } catch {
+      return errorResponse('Pièce jointe invalide', 400, origin);
+    }
+    if (!key || !key.startsWith('support-attachments/') || key.includes('..') || key.includes('\\')) {
       return errorResponse('Pièce jointe invalide', 400, origin);
     }
     if (!bucket) return errorResponse('Stockage indisponible', 503, origin);
     const obj = await bucket.get(key).catch(() => null);
     if (!obj) return errorResponse('Image introuvable', 404, origin);
+    const rawCt = String(obj.httpMetadata?.contentType || 'image/jpeg').toLowerCase();
+    const safeCt = ['image/jpeg', 'image/png', 'image/webp'].includes(rawCt) ? rawCt : 'image/jpeg';
     const headers = new Headers();
-    const ct = obj.httpMetadata?.contentType || 'image/jpeg';
-    headers.set('Content-Type', ct);
+    headers.set('Content-Type', safeCt);
     headers.set('Content-Disposition', 'inline');
     headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
     headers.set('Cache-Control', 'private, max-age=3600');
     if (origin) headers.set('Access-Control-Allow-Origin', origin);
     return new Response(obj.body, { status: 200, headers });
@@ -1245,12 +1282,14 @@ export async function handleModerationAndSupportRoutes(
         publicLinkBlocked: false,
         unreadNotifications: 0,
         unreadSupport: 0,
+        unreadIssues: 0,
         totalUnread: 0,
+        latestUnreadKey: '',
       }, 200, origin);
     }
     await cleanupExpiredSupportConversations(db, bucket).catch(() => {});
 
-    const [restrictions, unreadNotifRow, unreadSupportRow] = await Promise.all([
+    const [restrictions, unreadNotifRow, unreadChatRow, unreadIssueRow, latestNotifRow, latestConvRow] = await Promise.all([
       getUserModerationRestrictions(db, auth.userId),
       db
         .prepare('SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND is_read = 0')
@@ -1258,14 +1297,34 @@ export async function handleModerationAndSupportRoutes(
         .first()
         .catch(() => ({ cnt: 0 })),
       db
-        .prepare('SELECT COUNT(*) as cnt FROM support_conversations WHERE user_id = ? AND unread_by_user > 0')
+        .prepare("SELECT COALESCE(SUM(unread_by_user), 0) as cnt FROM support_conversations WHERE user_id = ? AND unread_by_user > 0 AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))")
         .bind(auth.userId)
         .first()
         .catch(() => ({ cnt: 0 })),
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM support_conversations WHERE user_id = ? AND unread_by_user > 0 AND COALESCE(thread_type, 'personal_issue') = 'personal_issue' AND category NOT IN ('chat', 'admin_direct')")
+        .bind(auth.userId)
+        .first()
+        .catch(() => ({ cnt: 0 })),
+      db
+        .prepare('SELECT id, created_at FROM notifications WHERE user_id = ? AND is_read = 0 ORDER BY created_at DESC LIMIT 1')
+        .bind(auth.userId)
+        .first()
+        .catch(() => null),
+      db
+        .prepare('SELECT id, last_message_at FROM support_conversations WHERE user_id = ? AND unread_by_user > 0 ORDER BY last_message_at DESC LIMIT 1')
+        .bind(auth.userId)
+        .first()
+        .catch(() => null),
     ]);
 
     const unreadNotifications = Number(unreadNotifRow?.cnt || 0);
-    const unreadSupport = Number(unreadSupportRow?.cnt || 0);
+    const unreadSupport = Number(unreadChatRow?.cnt || 0);
+    const unreadIssues = Number(unreadIssueRow?.cnt || 0);
+    const totalUnread = unreadNotifications + unreadSupport + unreadIssues;
+    const latestUnreadKey = totalUnread > 0
+      ? `${latestNotifRow?.id || ''}:${latestNotifRow?.created_at || ''}|${latestConvRow?.id || ''}:${latestConvRow?.last_message_at || ''}|${totalUnread}`
+      : '';
 
     return jsonResponse(
       {
@@ -1279,7 +1338,9 @@ export async function handleModerationAndSupportRoutes(
         publicLinkBlockReason: restrictions.publicLinkBlockReason,
         unreadNotifications,
         unreadSupport,
-        totalUnread: unreadNotifications + unreadSupport,
+        unreadIssues,
+        totalUnread,
+        latestUnreadKey,
       },
       200,
       origin
@@ -1292,6 +1353,16 @@ export async function handleModerationAndSupportRoutes(
     const body: any = await request.json().catch(() => ({}));
     const auth = await extractSafeUser(request, url, ctx, body.reporterId || body.userId);
     if (!auth) return errorResponse('Vous devez être connecté pour envoyer un signalement.', 401, origin);
+
+    // Protection anti-spam : maximum 10 signalements par heure par utilisateur
+    const rateRow = await db
+      .prepare("SELECT COUNT(*) as cnt FROM content_reports WHERE reporter_id = ? AND created_at >= datetime('now', '-1 hour')")
+      .bind(auth.userId)
+      .first()
+      .catch(() => ({ cnt: 0 }));
+    if (Number(rateRow?.cnt || 0) >= 10) {
+      return errorResponse('Trop de signalements envoyés en peu de temps. Merci de patienter avant de réessayer.', 429, origin);
+    }
 
     const targetType = String(body.targetType || '').trim() as ReportTargetType;
     const targetId = String(body.targetId || '').trim();
@@ -1496,13 +1567,192 @@ export async function handleModerationAndSupportRoutes(
     );
   }
 
-  // GET /api/support/conversations — Conversations support de l'utilisateur
+  // GET /api/support/chat — Fil continu style WhatsApp (Service client direct)
+  if (path === '/api/support/chat' && method === 'GET') {
+    await ensureModerationAndSupportTables(db);
+    const auth = await extractSafeUser(request, url, ctx);
+    if (!auth) return errorResponse('Authentification requise', 401, origin);
+    await cleanupExpiredSupportConversations(db, bucket).catch(() => {});
+
+    const convRes = await db
+      .prepare(
+        `SELECT * FROM support_conversations
+         WHERE user_id = ?
+           AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))
+         ORDER BY created_at ASC LIMIT 20`
+      )
+      .bind(auth.userId)
+      .all()
+      .catch(() => ({ results: [] }));
+
+    const chatConvs: any[] = convRes?.results || [];
+    const mergedMessages: any[] = [];
+    let unreadCount = 0;
+    for (const c of chatConvs) {
+      unreadCount += Number(c.unread_by_user || 0);
+      const mRes = await db
+        .prepare('SELECT * FROM support_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 300')
+        .bind(c.id)
+        .all()
+        .catch(() => ({ results: [] }));
+      for (const m of mRes?.results || []) {
+        mergedMessages.push(m);
+      }
+    }
+    mergedMessages.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+
+    const primaryConv = chatConvs[chatConvs.length - 1] || null;
+    const { supportAutoExpireDays } = await getModerationSettings(db);
+
+    return jsonResponse(
+      {
+        success: true,
+        conversationId: primaryConv?.id || null,
+        status: primaryConv?.status || 'open',
+        unreadCount,
+        messages: mergedMessages,
+        supportAutoExpireDays,
+      },
+      200,
+      origin
+    );
+  }
+
+  // POST /api/support/chat/read — Marquer tout le chat Service client comme lu
+  if (path === '/api/support/chat/read' && method === 'POST') {
+    await ensureModerationAndSupportTables(db);
+    const body: any = await request.json().catch(() => ({}));
+    const auth = await extractSafeUser(request, url, ctx, body.userId);
+    if (!auth) return errorResponse('Authentification requise', 401, origin);
+
+    await db
+      .prepare(
+        `UPDATE support_conversations
+         SET unread_by_user = 0
+         WHERE user_id = ?
+           AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))`
+      )
+      .bind(auth.userId)
+      .run()
+      .catch(() => {});
+
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // POST /api/support/chat/send — Envoyer un message dans le chat WhatsApp Service client (image JPG/PNG/WEBP uniquement)
+  if (path === '/api/support/chat/send' && method === 'POST') {
+    await ensureModerationAndSupportTables(db);
+    const parsed = await parseSupportPayload(request);
+    if (parsed.error) return errorResponse(parsed.error, 400, origin);
+
+    const auth = await extractSafeUser(request, url, ctx, parsed.userId);
+    if (!auth) return errorResponse('Authentification requise pour discuter avec le service client.', 401, origin);
+
+    if (!parsed.body && !parsed.imageBytes) {
+      return errorResponse('Veuillez écrire un message ou joindre une image.', 400, origin);
+    }
+
+    // Protection anti-spam : max 30 messages / 10 minutes
+    const rateRow = await db
+      .prepare("SELECT COUNT(*) as cnt FROM support_messages WHERE sender_id = ? AND sender_role = 'user' AND created_at >= datetime('now', '-10 minutes')")
+      .bind(auth.userId)
+      .first()
+      .catch(() => ({ cnt: 0 }));
+    if (Number(rateRow?.cnt || 0) >= 30) {
+      return errorResponse('Vous envoyez des messages trop rapidement. Patientez quelques instants.', 429, origin);
+    }
+
+    let existingConv = await db
+      .prepare(
+        `SELECT * FROM support_conversations
+         WHERE user_id = ?
+           AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))
+         ORDER BY last_message_at DESC LIMIT 1`
+      )
+      .bind(auth.userId)
+      .first()
+      .catch(() => null);
+
+    let convId = existingConv?.id ? String(existingConv.id) : '';
+    const msgId = `smsg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    let imageR2Key = '';
+    let imageUrl = '';
+    const preview = (parsed.body || '📷 Photo').slice(0, 180);
+
+    if (!convId) {
+      convId = `chat_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      await db
+        .prepare(
+          `INSERT INTO support_conversations (
+            id, user_id, user_name, user_email, subject, category, thread_type, status,
+            last_message_preview, last_message_at, unread_by_admin, unread_by_user, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'Discussion Service client', 'chat', 'chat', 'open', ?, CURRENT_TIMESTAMP, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+        )
+        .bind(convId, auth.userId, auth.userName, auth.userEmail, preview)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `UPDATE support_conversations
+           SET status = 'open',
+               thread_type = 'chat',
+               user_name = ?,
+               user_email = ?,
+               last_message_preview = ?,
+               last_message_at = CURRENT_TIMESTAMP,
+               unread_by_admin = COALESCE(unread_by_admin, 0) + 1,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`
+        )
+        .bind(auth.userName, auth.userEmail, preview, convId)
+        .run();
+    }
+
+    if (parsed.imageBytes && bucket) {
+      imageR2Key = `support-attachments/${auth.userId}/${convId}/${msgId}.${parsed.imageExt || 'jpg'}`;
+      await bucket.put(imageR2Key, parsed.imageBytes, {
+        httpMetadata: { contentType: parsed.imageMime || 'image/jpeg' },
+      });
+      imageUrl = `${WORKER_PUBLIC_BASE_URL}/api/support/attachments/${encodeURIComponent(imageR2Key)}`;
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO support_messages (
+          id, conversation_id, sender_role, sender_id, sender_name, body, image_r2_key, image_url, sent_email, created_at
+        ) VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)`
+      )
+      .bind(msgId, convId, auth.userId, auth.userName, parsed.body.slice(0, 4000), imageR2Key, imageUrl)
+      .run();
+
+    return jsonResponse(
+      {
+        success: true,
+        conversationId: convId,
+        message: {
+          id: msgId,
+          conversation_id: convId,
+          sender_role: 'user',
+          sender_id: auth.userId,
+          sender_name: auth.userName,
+          body: parsed.body.slice(0, 4000),
+          image_url: imageUrl,
+          created_at: new Date().toISOString(),
+        },
+      },
+      201,
+      origin
+    );
+  }
+
+  // GET /api/support/conversations — Conversations support / Problèmes personnels de l'utilisateur
   if (path === '/api/support/conversations' && method === 'GET') {
     await ensureModerationAndSupportTables(db);
     const auth = await extractSafeUser(request, url, ctx);
     if (!auth) return errorResponse('Authentification requise', 401, origin);
 
     await cleanupExpiredSupportConversations(db, bucket).catch(() => {});
+    const reqThreadType = String(url.searchParams.get('threadType') || 'all').trim();
 
     const convRes = await db
       .prepare('SELECT * FROM support_conversations WHERE user_id = ? ORDER BY last_message_at DESC LIMIT 60')
@@ -1510,7 +1760,13 @@ export async function handleModerationAndSupportRoutes(
       .all()
       .catch(() => ({ results: [] }));
 
-    const convs = convRes?.results || [];
+    let convs: any[] = convRes?.results || [];
+    if (reqThreadType === 'personal_issue') {
+      convs = convs.filter((c) => c.thread_type !== 'chat' && c.category !== 'chat' && c.category !== 'admin_direct');
+    } else if (reqThreadType === 'chat') {
+      convs = convs.filter((c) => c.thread_type === 'chat' || c.category === 'chat' || c.category === 'admin_direct');
+    }
+
     const withMessages: any[] = [];
     for (const c of convs) {
       const mRes = await db
@@ -1608,20 +1864,30 @@ export async function handleModerationAndSupportRoutes(
     return { subject, category, body: bodyText, userId, relatedReportId };
   }
 
-  // POST /api/support/conversations — Créer une conversation support (image uniquement autorisée)
+  // POST /api/support/conversations — Créer un signalement de problème personnel (image uniquement autorisée)
   if (path === '/api/support/conversations' && method === 'POST') {
     await ensureModerationAndSupportTables(db);
     const parsed = await parseSupportPayload(request);
     if (parsed.error) return errorResponse(parsed.error, 400, origin);
 
     const auth = await extractSafeUser(request, url, ctx, parsed.userId);
-    if (!auth) return errorResponse('Authentification requise pour contacter le service client.', 401, origin);
+    if (!auth) return errorResponse('Authentification requise pour envoyer votre demande.', 401, origin);
 
     if (!parsed.body && !parsed.imageBytes) {
-      return errorResponse('Veuillez écrire un message ou joindre une capture d’écran.', 400, origin);
+      return errorResponse('Veuillez décrire le problème ou joindre une capture d’écran.', 400, origin);
     }
 
-    const convId = `conv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    // Protection anti-spam : max 6 nouveaux tickets / heure
+    const rateRow = await db
+      .prepare("SELECT COUNT(*) as cnt FROM support_conversations WHERE user_id = ? AND created_at >= datetime('now', '-1 hour')")
+      .bind(auth.userId)
+      .first()
+      .catch(() => ({ cnt: 0 }));
+    if (Number(rateRow?.cnt || 0) >= 6) {
+      return errorResponse('Vous avez envoyé trop de demandes récemment. Merci de patienter avant d’en créer une nouvelle.', 429, origin);
+    }
+
+    const convId = `issue_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const msgId = `smsg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     let imageR2Key = '';
     let imageUrl = '';
@@ -1634,18 +1900,18 @@ export async function handleModerationAndSupportRoutes(
       imageUrl = `${WORKER_PUBLIC_BASE_URL}/api/support/attachments/${encodeURIComponent(imageR2Key)}`;
     }
 
-    const cleanSubject = (parsed.subject || 'Demande au service client').slice(0, 160);
-    const cleanCategory = ['support', 'moderation', 'billing', 'bug', 'shop', 'other'].includes(parsed.category)
+    const cleanSubject = (parsed.subject || 'Signalement de problème personnel').slice(0, 160);
+    const cleanCategory = ['support', 'moderation', 'billing', 'bug', 'shop', 'storage', 'account', 'other'].includes(parsed.category)
       ? parsed.category
-      : 'support';
+      : 'other';
     const preview = (parsed.body || '[Capture image]').slice(0, 180);
 
     await db
       .prepare(
         `INSERT INTO support_conversations (
-          id, user_id, user_name, user_email, subject, category, status, related_report_id,
+          id, user_id, user_name, user_email, subject, category, thread_type, status, related_report_id,
           last_message_preview, last_message_at, unread_by_admin, unread_by_user, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, CURRENT_TIMESTAMP, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+        ) VALUES (?, ?, ?, ?, ?, ?, 'personal_issue', 'open', ?, ?, CURRENT_TIMESTAMP, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       )
       .bind(
         convId,
@@ -1700,6 +1966,16 @@ export async function handleModerationAndSupportRoutes(
 
     if (!parsed.body && !parsed.imageBytes) {
       return errorResponse('Message ou image requis.', 400, origin);
+    }
+
+    // Protection anti-spam : max 30 messages / 10 minutes
+    const rateRow = await db
+      .prepare("SELECT COUNT(*) as cnt FROM support_messages WHERE sender_id = ? AND sender_role = 'user' AND created_at >= datetime('now', '-10 minutes')")
+      .bind(auth.userId)
+      .first()
+      .catch(() => ({ cnt: 0 }));
+    if (Number(rateRow?.cnt || 0) >= 30) {
+      return errorResponse('Vous envoyez des messages trop rapidement. Patientez quelques instants.', 429, origin);
     }
 
     const msgId = `smsg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -2453,7 +2729,15 @@ export async function handleModerationAndSupportRoutes(
             quarantined: Number(statsRow?.quarantined_cnt || 0),
           },
           pagination: { page, limit, total: Number(countRow?.cnt || 0), hasMore: offset + limit < Number(countRow?.cnt || 0) },
-          data: rowsRes?.results || [],
+          data: (rowsRes?.results || []).map((doc: any) => ({
+            ...doc,
+            file_url: doc.file_url || (doc.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(doc.r2_key)}` : ''),
+            thumb_url: doc.file_url
+              ? `${doc.file_url}_thumb.png`
+              : doc.r2_key
+              ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(`${doc.r2_key}_thumb.png`)}`
+              : '',
+          })),
         },
         200,
         origin
@@ -2945,7 +3229,7 @@ export async function handleModerationAndSupportRoutes(
             size: Number(f.size || 0),
             type: f.type || '',
             r2_key: f.r2_key || '',
-            file_url: f.file_url || (f.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/files/${encodeURIComponent(f.r2_key)}` : ''),
+            file_url: f.file_url || (f.r2_key ? `${WORKER_PUBLIC_BASE_URL}/api/storage/file/${encodeURIComponent(f.r2_key)}` : ''),
           })),
         });
       }
@@ -3096,23 +3380,38 @@ export async function handleModerationAndSupportRoutes(
     }
 
     // ------------------------------------------------------------------------
-    // 3.10 MESSAGERIE UTILISATEURS & SUPPORT ADMIN (view-messages)
+    // 3.10 MESSAGERIE UTILISATEURS (CHAT) & PROBLÈMES PERSONNELS (ADMIN)
     // ------------------------------------------------------------------------
     if (path === '/api/admin/support/conversations' && method === 'GET') {
       await cleanupExpiredSupportConversations(db, bucket).catch(() => {});
       const search = String(url.searchParams.get('search') || '').trim().toLowerCase();
       const status = String(url.searchParams.get('status') || 'all').trim();
+      const threadType = String(url.searchParams.get('threadType') || 'all').trim(); // 'chat' | 'personal_issue' | 'all'
+      const categoryFilter = String(url.searchParams.get('category') || 'all').trim();
 
       const convRes = await db
-        .prepare('SELECT * FROM support_conversations ORDER BY unread_by_admin DESC, last_message_at DESC LIMIT 200')
+        .prepare('SELECT * FROM support_conversations ORDER BY unread_by_admin DESC, last_message_at DESC LIMIT 250')
         .all()
         .catch(() => ({ results: [] }));
 
-      let convs: any[] = convRes?.results || [];
+      const allConvs: any[] = convRes?.results || [];
+      const isChatConv = (c: any) =>
+        c.thread_type === 'chat' || c.thread_type === 'admin_direct' || c.category === 'chat' || c.category === 'admin_direct';
+
+      const unreadChatTotal = allConvs.filter((c) => isChatConv(c) && Number(c.unread_by_admin || 0) > 0).length;
+      const unreadIssuesTotal = allConvs.filter((c) => !isChatConv(c) && Number(c.unread_by_admin || 0) > 0).length;
+
+      let convs = allConvs;
+      if (threadType === 'chat') {
+        convs = convs.filter((c) => isChatConv(c));
+      } else if (threadType === 'personal_issue') {
+        convs = convs.filter((c) => !isChatConv(c));
+      }
       if (status !== 'all') convs = convs.filter((c) => c.status === status);
+      if (categoryFilter !== 'all') convs = convs.filter((c) => c.category === categoryFilter);
       if (search) {
         convs = convs.filter((c) =>
-          `${c.user_name} ${c.user_email} ${c.subject} ${c.last_message_preview}`.toLowerCase().includes(search)
+          `${c.user_name} ${c.user_email} ${c.subject} ${c.category} ${c.last_message_preview}`.toLowerCase().includes(search)
         );
       }
 
@@ -3121,7 +3420,9 @@ export async function handleModerationAndSupportRoutes(
         {
           success: true,
           supportAutoExpireDays: settings.supportAutoExpireDays,
-          unreadTotal: convs.reduce((acc, c) => acc + (Number(c.unread_by_admin || 0) > 0 ? 1 : 0), 0),
+          unreadTotal: unreadChatTotal + unreadIssuesTotal,
+          unreadChatTotal,
+          unreadIssuesTotal,
           data: convs,
         },
         200,
@@ -3241,16 +3542,20 @@ export async function handleModerationAndSupportRoutes(
       const id = url.searchParams.get('id');
       const clearResolved = url.searchParams.get('clearResolved') === 'true';
       const clearAll = url.searchParams.get('clearAll') === 'true';
+      const threadType = String(url.searchParams.get('threadType') || 'all').trim();
 
       if (id) {
         await deleteSupportConversationWithR2(db, bucket, id);
         return jsonResponse({ success: true, message: 'Conversation supprimée.' }, 200, origin);
       }
       if (clearResolved || clearAll) {
-        const q = clearAll
-          ? 'SELECT id FROM support_conversations'
-          : "SELECT id FROM support_conversations WHERE status = 'resolved'";
-        const rows = await db.prepare(q).all().catch(() => ({ results: [] }));
+        let where = clearAll ? 'WHERE 1=1' : "WHERE status = 'resolved'";
+        if (threadType === 'chat') {
+          where += " AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))";
+        } else if (threadType === 'personal_issue') {
+          where += " AND COALESCE(thread_type, 'personal_issue') = 'personal_issue' AND category NOT IN ('chat', 'admin_direct')";
+        }
+        const rows = await db.prepare(`SELECT id FROM support_conversations ${where}`).all().catch(() => ({ results: [] }));
         for (const r of rows?.results || []) {
           await deleteSupportConversationWithR2(db, bucket, String(r.id));
         }
@@ -3258,7 +3563,7 @@ export async function handleModerationAndSupportRoutes(
           {
             success: true,
             deletedCount: (rows?.results || []).length,
-            message: clearAll ? 'Toutes les conversations ont été supprimées.' : 'Conversations résolues vidées.',
+            message: clearAll ? 'Tous les éléments ont été supprimés.' : 'Éléments résolus vidés.',
           },
           200,
           origin
@@ -3331,8 +3636,21 @@ export async function handleModerationAndSupportRoutes(
         .catch(() => null);
       if (!user) return errorResponse('Utilisateur introuvable.', 404, origin);
 
-      // Créer une conversation de support / messagerie pour permettre à l'utilisateur de répondre directement
-      const convId = `conv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      // Utiliser le fil Chat WhatsApp continu de l'utilisateur (ou en créer un) pour qu'il réponde directement dans Service client
+      const existingChat = await db
+        .prepare(
+          `SELECT id FROM support_conversations
+           WHERE user_id = ?
+             AND (COALESCE(thread_type, 'chat') IN ('chat', 'admin_direct') OR category IN ('chat', 'admin_direct'))
+           ORDER BY last_message_at DESC LIMIT 1`
+        )
+        .bind(user.id)
+        .first()
+        .catch(() => null);
+
+      const convId = existingChat?.id
+        ? String(existingChat.id)
+        : `chat_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const msgId = `smsg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
       const emailRes = await sendStudyCloudDirectEmail(db, rawEnv, {
@@ -3349,20 +3667,43 @@ export async function handleModerationAndSupportRoutes(
         alsoNotifyInApp: true,
         notificationCategory: 'team',
         itemRef: title,
-        meta: { conversationId: convId },
+        meta: { conversationId: convId, openChat: true },
         fetchFn,
       });
 
-      await db
-        .prepare(
-          `INSERT INTO support_conversations (
-            id, user_id, user_name, user_email, subject, category, status,
-            last_message_preview, last_message_at, last_admin_replied_at, admin_seen_at,
-            unread_by_admin, unread_by_user, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'admin_direct', 'replied', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-        )
-        .bind(convId, user.id, user.name || 'Utilisateur', user.email || '', title, messageBody.slice(0, 180))
-        .run();
+      const formattedBody = title && title !== 'Message de StudyCloud' && title !== "Message de l'équipe StudyCloud"
+        ? `${title}\n${messageBody}`
+        : messageBody;
+
+      if (existingChat?.id) {
+        await db
+          .prepare(
+            `UPDATE support_conversations
+             SET status = 'replied',
+                 thread_type = 'chat',
+                 last_message_preview = ?,
+                 last_message_at = CURRENT_TIMESTAMP,
+                 last_admin_replied_at = CURRENT_TIMESTAMP,
+                 admin_seen_at = CURRENT_TIMESTAMP,
+                 unread_by_admin = 0,
+                 unread_by_user = COALESCE(unread_by_user, 0) + 1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`
+          )
+          .bind(formattedBody.slice(0, 180), convId)
+          .run();
+      } else {
+        await db
+          .prepare(
+            `INSERT INTO support_conversations (
+              id, user_id, user_name, user_email, subject, category, thread_type, status,
+              last_message_preview, last_message_at, last_admin_replied_at, admin_seen_at,
+              unread_by_admin, unread_by_user, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'Discussion Service client', 'chat', 'chat', 'replied', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+          )
+          .bind(convId, user.id, user.name || 'Utilisateur', user.email || '', formattedBody.slice(0, 180))
+          .run();
+      }
 
       await db
         .prepare(
@@ -3370,7 +3711,7 @@ export async function handleModerationAndSupportRoutes(
             id, conversation_id, sender_role, sender_id, sender_name, body, image_r2_key, image_url, sent_email, created_at
           ) VALUES (?, ?, 'admin', 'admin', 'Équipe StudyCloud', ?, '', '', ?, CURRENT_TIMESTAMP)`
         )
-        .bind(msgId, convId, messageBody, emailRes.emailSent ? 1 : 0)
+        .bind(msgId, convId, formattedBody.slice(0, 4000), emailRes.emailSent ? 1 : 0)
         .run();
 
       return jsonResponse(

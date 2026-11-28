@@ -115,6 +115,9 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [notificationsInitialSection, setNotificationsInitialSection] = useState<NotificationSidebarSection>('all');
   const [unreadNotificationsTotal, setUnreadNotificationsTotal] = useState(0);
+  const [showBellNewMsgBubble, setShowBellNewMsgBubble] = useState(false);
+  const lastUnreadKeyRef = useRef<string>('');
+  const bellBubbleRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -124,12 +127,25 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       try {
         const res = await StudyCloudAPI.getMyModerationStatus(uid);
         if (active && res?.success) {
-          setUnreadNotificationsTotal(Number(res.totalUnread || 0));
+          const total = Number(res.totalUnread || 0);
+          const key = String(res.latestUnreadKey || (total > 0 ? `cnt_${total}` : ''));
+          setUnreadNotificationsTotal(total);
+
+          if (total > 0 && key) {
+            const dismissedKey = sessionStorage.getItem('sc_bell_bubble_dismissed_key') || '';
+            if (key !== dismissedKey && key !== lastUnreadKeyRef.current) {
+              lastUnreadKeyRef.current = key;
+              setShowBellNewMsgBubble(true);
+            }
+          } else {
+            lastUnreadKeyRef.current = '';
+            setShowBellNewMsgBubble(false);
+          }
         }
       } catch {}
     };
     fetchUnread();
-    const interval = setInterval(fetchUnread, 30000);
+    const interval = setInterval(fetchUnread, 15000);
     const onFocus = () => fetchUnread();
     const onSync = () => fetchUnread();
     window.addEventListener('focus', onFocus);
@@ -141,6 +157,22 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       window.removeEventListener('studycloud_notifications_updated', onSync);
     };
   }, []);
+
+  // Fermer automatiquement la petite bulle « Nouveau message » dès que l'utilisateur tape l'écran
+  useEffect(() => {
+    if (!showBellNewMsgBubble) return;
+    const dismissOnScreenTap = (ev: PointerEvent) => {
+      if (bellBubbleRef.current && bellBubbleRef.current.contains(ev.target as Node)) {
+        return;
+      }
+      setShowBellNewMsgBubble(false);
+      if (lastUnreadKeyRef.current) {
+        try { sessionStorage.setItem('sc_bell_bubble_dismissed_key', lastUnreadKeyRef.current); } catch {}
+      }
+    };
+    document.addEventListener('pointerdown', dismissOnScreenTap, true);
+    return () => document.removeEventListener('pointerdown', dismissOnScreenTap, true);
+  }, [showBellNewMsgBubble]);
   const [pricingInitialTab, setPricingInitialTab] = useState<'storage' | 'ai' | 'apps'>(() => {
     try {
       const saved = localStorage.getItem('studycloud_pricing_initial_tab');
@@ -1708,10 +1740,14 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           </div>
 
           {/* Bouton Notifications — Derrière Matière sur PC et en dernière position sur Téléphone */}
-          <div className="flex flex-col items-center justify-center min-w-[56px] sm:min-w-[68px]">
+          <div className="relative flex flex-col items-center justify-center min-w-[56px] sm:min-w-[68px]">
             <button
               type="button"
               onClick={() => {
+                setShowBellNewMsgBubble(false);
+                if (lastUnreadKeyRef.current) {
+                  try { sessionStorage.setItem('sc_bell_bubble_dismissed_key', lastUnreadKeyRef.current); } catch {}
+                }
                 setNotificationsInitialSection('all');
                 setIsNotificationsOpen(true);
               }}
@@ -1719,7 +1755,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                   ? 'bg-slate-900/70 hover:bg-slate-800/85 text-rose-400 border-white/15 backdrop-blur-xl shadow-md hover:border-rose-400/50'
                   : 'bg-white/85 hover:bg-white text-rose-600 border-stone-200/90 shadow-sm'
                 }`}
-              title="Notifications, emails, signalements & service client"
+              title="Notifications, emails & service client"
               aria-label="Notifications"
             >
               <Bell className="w-4 h-4 text-rose-400 drop-shadow-[0_0_6px_rgba(251,113,133,0.5)] group-hover:scale-110 transition-transform" />
@@ -1735,6 +1771,44 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
               }`}>
               Notifications
             </span>
+
+            {/* Petite bulle compacte « Nouveau message » à côté / juste sous la cloche */}
+            {showBellNewMsgBubble && unreadNotificationsTotal > 0 && !isNotificationsOpen && (
+              <div
+                ref={bellBubbleRef}
+                className="absolute top-full right-0 mt-2 z-[95] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 dark:bg-white text-white dark:text-slate-900 shadow-xl border border-rose-500/50 whitespace-nowrap animate-fadeIn"
+              >
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBellNewMsgBubble(false);
+                    if (lastUnreadKeyRef.current) {
+                      try { sessionStorage.setItem('sc_bell_bubble_dismissed_key', lastUnreadKeyRef.current); } catch {}
+                    }
+                    setNotificationsInitialSection('all');
+                    setIsNotificationsOpen(true);
+                  }}
+                  className="text-[11px] font-extrabold leading-none cursor-pointer hover:underline"
+                >
+                  {unreadNotificationsTotal > 1 ? `${unreadNotificationsTotal} nouveaux messages` : 'Un nouveau message'}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowBellNewMsgBubble(false);
+                    if (lastUnreadKeyRef.current) {
+                      try { sessionStorage.setItem('sc_bell_bubble_dismissed_key', lastUnreadKeyRef.current); } catch {}
+                    }
+                  }}
+                  className="ml-0.5 p-0.5 rounded-md hover:bg-white/15 dark:hover:bg-slate-200 cursor-pointer"
+                  aria-label="Fermer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
 
         </div>

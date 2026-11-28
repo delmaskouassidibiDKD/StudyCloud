@@ -2661,14 +2661,57 @@ export const StudyCloudAPI = {
       publicLinkBlockReason: string;
       unreadNotifications: number;
       unreadSupport: number;
+      unreadIssues?: number;
       totalUnread: number;
+      latestUnreadKey?: string;
     }>(`/api/moderation/my-status?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, { method: 'GET' }, token);
   },
 
-  async getSupportConversations(userId: string) {
+  async getSupportChat(userId: string) {
     const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{
+      success: boolean;
+      conversationId: string | null;
+      status: string;
+      unreadCount: number;
+      messages: any[];
+      supportAutoExpireDays: number;
+    }>(`/api/support/chat?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, { method: 'GET' }, token);
+  },
+
+  async sendSupportChatMessage(payload: {
+    userId: string;
+    body: string;
+    imageBase64?: string;
+    imageName?: string;
+  }) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const resp = await fetch(`${base}/api/support/chat/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    return await resp.json().catch(() => ({ success: false, error: 'Réponse serveur invalide' }));
+  },
+
+  async markSupportChatRead(userId: string) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{ success: boolean }>(
+      '/api/support/chat/read',
+      { method: 'POST', body: JSON.stringify({ userId }) },
+      token
+    );
+  },
+
+  async getSupportConversations(userId: string, threadType?: 'personal_issue' | 'chat' | 'all') {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const tt = threadType ? `&threadType=${encodeURIComponent(threadType)}` : '';
     return requestAuth<{ success: boolean; data: any[]; supportAutoExpireDays: number }>(
-      `/api/support/conversations?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
+      `/api/support/conversations?userId=${encodeURIComponent(userId)}${tt}&_t=${Date.now()}`,
       { method: 'GET' },
       token
     );

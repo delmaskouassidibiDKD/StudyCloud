@@ -8035,8 +8035,8 @@ a:hover{transform:translateY(-2px)}
         const headerSize = Number(request.headers.get('x-original-size-bytes') || request.headers.get('content-length') || 0);
         const effectiveSize = headerSize > 0 ? headerSize : rawSize;
 
-        // Vérification stricte du quota utilisateur en base D1
-        if (reqUserId && env.DB) {
+        // Vérification stricte du quota utilisateur en base D1 (les ressources publiques published/files/ sont exonérées)
+        if (reqUserId && env.DB && !key.startsWith('published/files/')) {
           if (effectiveSize > 0) {
             const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, effectiveSize);
             if (!quotaCheck.allowed) {
@@ -8063,9 +8063,36 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/storage/file/') && method === 'GET') {
         const key = decodeURIComponent(path.replace('/api/storage/file/', ''));
-        if (!key || key.includes('..')) return errorResponse('Clé invalide', 400, origin);
-        const found = await getObjectFromAnyBucket(rawEnv, 'documents', key);
-        const object = found?.object || (env.BUCKET ? await env.BUCKET.get(key) : null);
+        if (!key || key.includes('..') || key.includes('\\')) return errorResponse('Clé invalide', 400, origin);
+        let found = await getObjectFromAnyBucket(rawEnv, 'documents', key);
+        let object = found?.object || (env.BUCKET ? await env.BUCKET.get(key) : null);
+
+        // Secours intelligent pour les anciennes ressources publiées si la clé published/files/ a été déplacée mais existe encore dans les fichiers sources de l'auteur
+        if (!object && key.startsWith('published/files/') && !key.endsWith('_thumb.png') && env.DB) {
+          try {
+            const pubDoc: any = await env.DB.prepare(
+              'SELECT user_id, file_name, file_size FROM published_documents WHERE r2_key = ? LIMIT 1'
+            ).bind(key).first().catch(() => null);
+            if (pubDoc?.user_id && pubDoc?.file_name) {
+              const altRow: any = await env.DB.prepare(
+                `SELECT r2_key FROM files WHERE user_id = ? AND name = ? AND r2_key IS NOT NULL AND r2_key != ''
+                 UNION ALL
+                 SELECT r2_key FROM document_files WHERE user_id = ? AND name = ? AND r2_key IS NOT NULL AND r2_key != ''
+                 UNION ALL
+                 SELECT r2_key FROM classeur_files WHERE user_id = ? AND name = ? AND r2_key IS NOT NULL AND r2_key != ''
+                 LIMIT 1`
+              ).bind(pubDoc.user_id, pubDoc.file_name, pubDoc.user_id, pubDoc.file_name, pubDoc.user_id, pubDoc.file_name).first().catch(() => null);
+              if (altRow?.r2_key) {
+                const altFound = await getObjectFromAnyBucket(rawEnv, 'documents', String(altRow.r2_key));
+                if (altFound?.object) {
+                  found = altFound;
+                  object = altFound.object;
+                }
+              }
+            }
+          } catch {}
+        }
+
         if (!object) return errorResponse('Fichier introuvable dans R2', 404, origin);
 
         const headers = new Headers();
@@ -8078,15 +8105,42 @@ a:hover{transform:translateY(-2px)}
         headers.set('Access-Control-Allow-Headers', '*');
         headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
 
-        // Protection anti-XSS stocké (M-3) : isoler tout fichier HTML/SVG/JS/XML par CSP sandbox
         const ext = (key.split('.').pop() || '').toLowerCase();
-        const ct = (headers.get('Content-Type') || '').toLowerCase();
+        let ct = (headers.get('Content-Type') || '').toLowerCase();
+        if (!ct || ct.includes('octet-stream')) {
+          const mimeMap: Record<string, string> = {
+            pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+            mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', txt: 'text/plain; charset=utf-8'
+          };
+          if (mimeMap[ext]) {
+            headers.set('Content-Type', mimeMap[ext]);
+            ct = mimeMap[ext];
+          }
+        }
+
+        // Protection anti-XSS stocké (M-3) : isoler tout fichier HTML/SVG/JS/XML par CSP sandbox
         if (['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('svg') || ct.includes('javascript') || ct.includes('xml')) {
           headers.set('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox");
           if (['html', 'htm', 'js', 'mjs'].includes(ext) || ct.includes('html') || ct.includes('javascript')) {
             const safeName = key.split('/').pop() || 'file';
             headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(safeName)}"`);
           }
+        }
+
+        // Décompression transparente GZIP si un PDF/document avait été stocké compressé
+        if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'].includes(ext)) {
+          const rawBuf = await object.arrayBuffer();
+          const u8 = new Uint8Array(rawBuf);
+          if (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
+            try {
+              const ds = new DecompressionStream('gzip');
+              const decompressedBuf = await new Response(new Blob([rawBuf]).stream().pipeThrough(ds)).arrayBuffer();
+              headers.set('Content-Length', String(decompressedBuf.byteLength));
+              return new Response(decompressedBuf, { status: 200, headers });
+            } catch {}
+          }
+          headers.set('Content-Length', String(rawBuf.byteLength));
+          return new Response(rawBuf, { status: 200, headers });
         }
 
         return new Response(object.body, { headers });

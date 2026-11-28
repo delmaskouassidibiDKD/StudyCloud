@@ -124,3 +124,68 @@ test('isUserShopBlocked et isSharedFolderPublicBlocked détectent les blocages d
   assert.equal(linkCheck.blocked, true);
   assert.ok(linkCheck.reason.includes("violation des règles d'utilisation"));
 });
+
+test('Sécurité Anti-IDOR et pièces jointes : rejette jeton Bearer invalide, usurpation avec auth_sessions et path traversal', async () => {
+  resetModerationSchemaCacheForTests();
+  const mockDb = {
+    prepare(sql: string) {
+      return {
+        bind(...args: any[]) {
+          return {
+            run: async () => ({ success: true }),
+            all: async () => ({ results: [] }),
+            first: async () => {
+              if (sql.includes('FROM auth_sessions') && args[0] === 'victim-user') {
+                return { id: 'sess_active_1' };
+              }
+              return null;
+            },
+          };
+        },
+        run: async () => ({ success: true }),
+        first: async () => null,
+        all: async () => ({ results: [] }),
+      };
+    },
+  };
+  const ctxBase = {
+    db: mockDb,
+    rawEnv: { ADMIN_API_SECRET: 'sec' },
+    origin: 'https://studycloud.dkd-technologies.com',
+    getAuthUser: async () => null,
+    jsonResponse: (d: any, s = 200) => new Response(JSON.stringify(d), { status: s }),
+    errorResponse: (m: string, s = 400) => new Response(JSON.stringify({ error: m }), { status: s }),
+  };
+
+  // 1. Rejeter usurpation d'un compte ayant une session active sans JWT valide
+  const spoofReq = new Request('https://api-worker.dkd-technologies.com/api/support/chat?userId=victim-user', {
+    method: 'GET',
+    headers: { 'x-user-id': 'victim-user' },
+  });
+  const spoofRes = await handleModerationAndSupportRoutes(spoofReq, new URL(spoofReq.url), '/api/support/chat', 'GET', ctxBase);
+  assert.ok(spoofRes);
+  assert.equal(spoofRes!.status, 401);
+
+  // 2. Rejeter un Bearer révoqué même si x-user-id est envoyé
+  const badBearerReq = new Request('https://api-worker.dkd-technologies.com/api/support/chat?userId=any-user', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer fake.invalid.token', 'x-user-id': 'any-user' },
+  });
+  const badBearerRes = await handleModerationAndSupportRoutes(badBearerReq, new URL(badBearerReq.url), '/api/support/chat', 'GET', ctxBase);
+  assert.ok(badBearerRes);
+  assert.equal(badBearerRes!.status, 401);
+
+  // 3. Rejeter path traversal sur les pièces jointes support
+  const travReq = new Request('https://api-worker.dkd-technologies.com/api/support/attachments/support-attachments%2F..%2Fsecret.png', {
+    method: 'GET',
+  });
+  const travRes = await handleModerationAndSupportRoutes(
+    travReq,
+    new URL(travReq.url),
+    '/api/support/attachments/support-attachments%2F..%2Fsecret.png',
+    'GET',
+    ctxBase
+  );
+  assert.ok(travRes);
+  assert.equal(travRes!.status, 400);
+});

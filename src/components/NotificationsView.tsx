@@ -18,16 +18,22 @@ import {
   X,
   Menu,
   ShieldAlert,
-  CheckCircle2,
   AlertTriangle,
   Plus,
   Loader2,
-  Lock,
+  LifeBuoy,
+  Check,
 } from 'lucide-react';
 import { StudyCloudAPI } from '../services/api';
 import { useBackHandler } from '../services/backNavigation';
 
-export type NotificationSidebarSection = 'all' | 'email' | 'moderation' | 'team' | 'support';
+export type NotificationSidebarSection =
+  | 'all'
+  | 'email'
+  | 'moderation'
+  | 'team'
+  | 'support'
+  | 'problem_report';
 
 interface NotificationsViewProps {
   onBack: () => void;
@@ -37,10 +43,15 @@ interface NotificationsViewProps {
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-function formatRelativeDate(iso?: string): string {
-  if (!iso) return '';
+function parseIsoDate(iso?: string): Date | null {
+  if (!iso) return null;
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : iso.replace(' ', 'T') + 'Z');
-  if (Number.isNaN(d.getTime())) return iso;
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatRelativeDate(iso?: string): string {
+  const d = parseIsoDate(iso);
+  if (!d) return iso || '';
   const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
   if (diffSec < 60) return "À l'instant";
   const diffMin = Math.floor(diffSec / 60);
@@ -50,6 +61,24 @@ function formatRelativeDate(iso?: string): string {
   const diffD = Math.floor(diffH / 24);
   if (diffD < 7) return `Il y a ${diffD} j`;
   return d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function formatChatTime(iso?: string): string {
+  const d = parseIsoDate(iso);
+  if (!d) return '';
+  return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatChatDayLabel(iso?: string): string {
+  const d = parseIsoDate(iso);
+  if (!d) return '';
+  const now = new Date();
+  const dKey = d.toDateString();
+  if (dKey === now.toDateString()) return "Aujourd'hui";
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (dKey === yest.toDateString()) return 'Hier';
+  return d.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'long', year: 'numeric' });
 }
 
 function getCategoryMeta(cat?: string) {
@@ -82,6 +111,18 @@ function getReportStatusBadge(status?: string) {
   return { label: 'En attente', cls: 'bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-300 border-sky-300 dark:border-sky-500/40' };
 }
 
+function getIssueCategoryLabel(cat?: string): string {
+  switch (cat) {
+    case 'account': return 'Problème de compte';
+    case 'billing': return 'Paiement & Abonnement';
+    case 'storage': return 'Stockage Cloud';
+    case 'shop': return 'Ma Boutique / Marketplace';
+    case 'moderation': return 'Contestation / Modération';
+    case 'bug': return 'Problème technique / Bug';
+    default: return 'Problème personnel';
+  }
+}
+
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onBack,
   initialSection = 'all',
@@ -91,7 +132,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [activeSection, setActiveSection] = useState<NotificationSidebarSection>(() => {
     try {
       const requested = localStorage.getItem('studycloud_notifications_section') as NotificationSidebarSection | null;
-      if (requested && ['all', 'email', 'moderation', 'team', 'support'].includes(requested)) {
+      if (requested && ['all', 'email', 'moderation', 'team', 'support', 'problem_report'].includes(requested)) {
         localStorage.removeItem('studycloud_notifications_section');
         return requested;
       }
@@ -109,36 +150,43 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [notifications, setNotifications] = useState<any[]>([]);
   const [byCategory, setByCategory] = useState<Record<string, { total: number; unread: number }>>({});
   const [unreadNotifications, setUnreadNotifications] = useState(0);
-  const [unreadSupport, setUnreadSupport] = useState(0);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [unreadIssues, setUnreadIssues] = useState(0);
   const [isLoadingNotifs, setIsLoadingNotifs] = useState(true);
 
-  // Signalements (onglet Modération)
+  // Signalements de contenus (onglet Signalements)
   const [sentReports, setSentReports] = useState<any[]>([]);
   const [moderationDecisions, setModerationDecisions] = useState<any[]>([]);
 
-  // Conversations Support (onglet Service client)
-  const [conversations, setConversations] = useState<any[]>([]);
-  const [supportAutoExpireDays, setSupportAutoExpireDays] = useState<number>(0);
-  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
-  const [showNewTicketForm, setShowNewTicketForm] = useState(false);
+  // 1) CHAT WHATSAPP DIRECT (Service client)
+  const [chatMessages, setChatMessages] = useState<any[]>([]);
+  const [chatText, setChatText] = useState('');
+  const [chatImageFile, setChatImageFile] = useState<{ base64: string; name: string } | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [isSendingChat, setIsSendingChat] = useState(false);
+  const chatFileRef = useRef<HTMLInputElement>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Nouveau ticket support
+  // 2) SIGNALER UN PROBLÈME PERSONNEL (tickets structurés)
+  const [personalIssues, setPersonalIssues] = useState<any[]>([]);
+  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+  const [showNewIssueForm, setShowNewIssueForm] = useState(false);
   const [newSubject, setNewSubject] = useState('');
-  const [newCategory, setNewCategory] = useState('support');
+  const [newCategory, setNewCategory] = useState('bug');
   const [newBody, setNewBody] = useState('');
   const [newImageFile, setNewImageFile] = useState<{ base64: string; name: string } | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
-  const [isSendingTicket, setIsSendingTicket] = useState(false);
-  const newTicketFileRef = useRef<HTMLInputElement>(null);
+  const [isSendingIssue, setIsSendingIssue] = useState(false);
+  const newIssueFileRef = useRef<HTMLInputElement>(null);
 
-  // Réponse dans une conversation
+  // Réponse dans un problème personnel
   const [replyText, setReplyText] = useState('');
   const [replyImageFile, setReplyImageFile] = useState<{ base64: string; name: string } | null>(null);
   const [replyImageError, setReplyImageError] = useState<string | null>(null);
   const [isSendingReply, setIsSendingReply] = useState(false);
   const replyFileRef = useRef<HTMLInputElement>(null);
 
-  // Lightbox image
+  // Lightbox zoom image
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
   useBackHandler(Boolean(lightboxImageUrl), () => setLightboxImageUrl(null), 'notif-lightbox');
@@ -153,44 +201,75 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     window.dispatchEvent(new Event('studycloud_notifications_updated'));
   };
 
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (silent = false) => {
     if (!userId || userId === 'default-user') {
       setIsLoadingNotifs(false);
       return;
     }
-    setIsLoadingNotifs(true);
+    if (!silent) setIsLoadingNotifs(true);
     try {
-      const [notifRes, reportsRes, convRes] = await Promise.all([
+      const [notifRes, reportsRes, chatRes, issuesRes] = await Promise.all([
         StudyCloudAPI.getNotifications(userId, 'recent').catch(() => ({ success: false, data: [], unreadCount: 0 })),
         StudyCloudAPI.getMyReports(userId).catch(() => ({ success: false, sentReports: [], moderationDecisions: [] })),
-        StudyCloudAPI.getSupportConversations(userId).catch(() => ({ success: false, data: [], supportAutoExpireDays: 0 })),
+        StudyCloudAPI.getSupportChat(userId).catch(() => ({ success: false, messages: [], unreadCount: 0 })),
+        StudyCloudAPI.getSupportConversations(userId, 'personal_issue').catch(() => ({ success: false, data: [] })),
       ]);
 
       if (notifRes?.success) {
         setNotifications(Array.isArray(notifRes.data) ? notifRes.data : []);
         setUnreadNotifications(Number(notifRes.unreadCount || 0));
-        setUnreadSupport(Number((notifRes as any).unreadSupport || 0));
         setByCategory((notifRes as any).byCategory || {});
       }
       if (reportsRes?.success) {
         setSentReports(Array.isArray(reportsRes.sentReports) ? reportsRes.sentReports : []);
         setModerationDecisions(Array.isArray(reportsRes.moderationDecisions) ? reportsRes.moderationDecisions : []);
       }
-      if (convRes?.success) {
-        const list = Array.isArray(convRes.data) ? convRes.data : [];
-        setConversations(list);
-        setSupportAutoExpireDays(Number(convRes.supportAutoExpireDays || 0));
-        const unreadConv = list.filter((c: any) => Number(c.unread_by_user || 0) > 0).length;
-        setUnreadSupport(unreadConv);
+      if (chatRes?.success) {
+        setChatMessages(Array.isArray(chatRes.messages) ? chatRes.messages : []);
+        setUnreadChat(Number(chatRes.unreadCount || 0));
+      }
+      if (issuesRes?.success) {
+        const list = Array.isArray(issuesRes.data) ? issuesRes.data : [];
+        setPersonalIssues(list);
+        setUnreadIssues(list.filter((c: any) => Number(c.unread_by_user || 0) > 0).length);
       }
     } finally {
-      setIsLoadingNotifs(false);
+      if (!silent) setIsLoadingNotifs(false);
     }
   }, [userId]);
 
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
+
+  // Temps réel WhatsApp dans l'onglet Service client : marque lu & actualise toutes les 8s
+  useEffect(() => {
+    if (activeSection !== 'support' || !userId || userId === 'default-user') return;
+    if (unreadChat > 0) {
+      setUnreadChat(0);
+      StudyCloudAPI.markSupportChatRead(userId).then(broadcastUnreadSync).catch(() => {});
+    }
+    const timer = setInterval(async () => {
+      try {
+        const res = await StudyCloudAPI.getSupportChat(userId);
+        if (res?.success) {
+          setChatMessages(Array.isArray(res.messages) ? res.messages : []);
+          if (Number(res.unreadCount || 0) > 0) {
+            await StudyCloudAPI.markSupportChatRead(userId).catch(() => {});
+            setUnreadChat(0);
+            broadcastUnreadSync();
+          }
+        }
+      } catch {}
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [activeSection, userId, unreadChat]);
+
+  useEffect(() => {
+    if (activeSection === 'support') {
+      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+    }
+  }, [activeSection, chatMessages.length]);
 
   // Validation stricte côté client : UNIQUEMENT JPG / PNG / WEBP <= 5 Mo
   const handleSelectStrictImage = (
@@ -203,7 +282,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     const mime = (file.type || '').toLowerCase();
     const validExt = /\.(jpe?g|png|webp)$/i.test(lowerName);
     if (!ALLOWED_IMAGE_MIMES.has(mime) || !validExt || mime.includes('svg')) {
-      onError('Format bloqué : seules les images JPG, PNG ou WEBP sont autorisées. Aucun autre fichier n’est accepté.');
+      onError('Format bloqué : seules les images JPG, PNG ou WEBP sont autorisées.');
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
@@ -220,6 +299,42 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       onValid({ base64: b64, name: file.name });
     };
     reader.readAsDataURL(file);
+  };
+
+  // Envoi d'un message dans le Chat WhatsApp Service client
+  const handleSendChat = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isSendingChat) return;
+    if (!chatText.trim() && !chatImageFile) return;
+
+    setIsSendingChat(true);
+    setChatError(null);
+    const bodyToSend = chatText.trim();
+    const imgToSend = chatImageFile;
+    try {
+      const res: any = await StudyCloudAPI.sendSupportChatMessage({
+        userId,
+        body: bodyToSend,
+        imageBase64: imgToSend?.base64,
+        imageName: imgToSend?.name,
+      });
+      if (res?.success) {
+        setChatText('');
+        setChatImageFile(null);
+        if (res.message) {
+          setChatMessages((prev) => [...prev, res.message]);
+        } else {
+          await loadAllData(true);
+        }
+        setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      } else {
+        setChatError(res?.error || "Impossible d'envoyer le message.");
+      }
+    } catch (err: any) {
+      setChatError(err?.message || 'Erreur réseau lors de l’envoi.');
+    } finally {
+      setIsSendingChat(false);
+    }
   };
 
   const handleMarkSingleRead = async (notif: any) => {
@@ -267,29 +382,29 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     showToast('Notifications effacées.');
   };
 
-  const handleOpenConversation = async (conv: any) => {
-    setSelectedConvId(conv.id);
-    setShowNewTicketForm(false);
-    if (Number(conv.unread_by_user || 0) > 0) {
-      setConversations((prev) => prev.map((c) => (c.id === conv.id ? { ...c, unread_by_user: 0 } : c)));
-      setUnreadSupport((prev) => Math.max(0, prev - 1));
-      await StudyCloudAPI.markSupportConversationRead(conv.id, userId).catch(() => {});
+  const handleOpenIssue = async (issue: any) => {
+    setSelectedIssueId(issue.id);
+    setShowNewIssueForm(false);
+    if (Number(issue.unread_by_user || 0) > 0) {
+      setPersonalIssues((prev) => prev.map((c) => (c.id === issue.id ? { ...c, unread_by_user: 0 } : c)));
+      setUnreadIssues((prev) => Math.max(0, prev - 1));
+      await StudyCloudAPI.markSupportConversationRead(issue.id, userId).catch(() => {});
       broadcastUnreadSync();
     }
   };
 
-  const handleCreateTicket = async (e: React.FormEvent) => {
+  const handleCreatePersonalIssue = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBody.trim() && !newImageFile) {
-      setImageError('Veuillez écrire votre message ou joindre une capture image.');
+      setImageError('Veuillez décrire votre problème ou joindre une capture image.');
       return;
     }
-    setIsSendingTicket(true);
+    setIsSendingIssue(true);
     setImageError(null);
     try {
       const res: any = await StudyCloudAPI.createSupportConversation({
         userId,
-        subject: newSubject.trim() || 'Demande au service client',
+        subject: newSubject.trim() || getIssueCategoryLabel(newCategory),
         category: newCategory,
         body: newBody.trim(),
         imageBase64: newImageFile?.base64,
@@ -299,28 +414,28 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         setNewSubject('');
         setNewBody('');
         setNewImageFile(null);
-        setShowNewTicketForm(false);
+        setShowNewIssueForm(false);
         await loadAllData();
-        if (res.conversationId) setSelectedConvId(res.conversationId);
-        showToast('Message envoyé au service client StudyCloud.');
+        if (res.conversationId) setSelectedIssueId(res.conversationId);
+        showToast('Votre signalement de problème a bien été envoyé à notre équipe.');
       } else {
-        setImageError(res?.error || "Échec de l'envoi du message.");
+        setImageError(res?.error || "Échec de l'envoi.");
       }
     } catch (err: any) {
       setImageError(err?.message || 'Erreur réseau lors de l’envoi.');
     } finally {
-      setIsSendingTicket(false);
+      setIsSendingIssue(false);
     }
   };
 
-  const handleSendReply = async (e: React.FormEvent) => {
+  const handleSendIssueReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedConvId) return;
+    if (!selectedIssueId) return;
     if (!replyText.trim() && !replyImageFile) return;
     setIsSendingReply(true);
     setReplyImageError(null);
     try {
-      const res: any = await StudyCloudAPI.replySupportConversation(selectedConvId, {
+      const res: any = await StudyCloudAPI.replySupportConversation(selectedIssueId, {
         userId,
         body: replyText.trim(),
         imageBase64: replyImageFile?.base64,
@@ -329,10 +444,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       if (res?.success) {
         setReplyText('');
         setReplyImageFile(null);
-        await loadAllData();
-        showToast('Réponse envoyée.');
+        await loadAllData(true);
+        showToast('Message ajouté à votre dossier.');
       } else {
-        setReplyImageError(res?.error || "Impossible d'envoyer la réponse.");
+        setReplyImageError(res?.error || "Impossible d'envoyer votre message.");
       }
     } catch (err: any) {
       setReplyImageError(err?.message || 'Erreur réseau.');
@@ -341,12 +456,12 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
   };
 
-  const openContestInSupport = (subjectTitle: string, detailText?: string) => {
-    setActiveSection('support');
-    setShowNewTicketForm(true);
-    setSelectedConvId(null);
+  const openContestInPersonalIssue = (subjectTitle: string, detailText?: string) => {
+    setActiveSection('problem_report');
+    setShowNewIssueForm(true);
+    setSelectedIssueId(null);
     setNewCategory('moderation');
-    setNewSubject(`Contestation / Question : ${subjectTitle}`);
+    setNewSubject(`Contestation / Précision : ${subjectTitle}`);
     setNewBody(detailText || '');
   };
 
@@ -365,7 +480,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     return true;
   });
 
-  const activeConversation = conversations.find((c) => c.id === selectedConvId) || null;
+  const activeIssue = personalIssues.find((c) => c.id === selectedIssueId) || null;
 
   const sidebarItems: Array<{
     id: NotificationSidebarSection;
@@ -410,10 +525,18 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     {
       id: 'support',
       label: 'Service client',
-      subtitle: 'Écrire & discuter',
+      subtitle: 'Discussion directe',
       Icon: Headphones,
-      badge: unreadSupport,
+      badge: unreadChat,
       colorClass: 'text-emerald-500',
+    },
+    {
+      id: 'problem_report',
+      label: 'Signaler un problème',
+      subtitle: 'Problème personnel',
+      Icon: LifeBuoy,
+      badge: unreadIssues,
+      colorClass: 'text-indigo-500',
     },
   ];
 
@@ -426,7 +549,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-xs font-black text-stone-900 dark:text-white truncate">Centre Notifications</h2>
-            <p className="text-[10px] text-stone-500 dark:text-slate-400 truncate">Emails, signalements & support</p>
+            <p className="text-[10px] text-stone-500 dark:text-slate-400 truncate">Messages, emails &amp; assistance</p>
           </div>
         </div>
         <button
@@ -473,29 +596,15 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             </button>
           );
         })}
-
-        <div className="pt-3 mt-3 border-t border-stone-200/80 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSection('support');
-              setShowNewTicketForm(true);
-              setSelectedConvId(null);
-              setMobileSidebarOpen(false);
-            }}
-            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 text-white text-xs font-black shadow-md flex items-center justify-center gap-1.5 transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Contacter le service client</span>
-          </button>
-        </div>
       </div>
     </div>
   );
 
+  const isListSection = activeSection !== 'support' && activeSection !== 'problem_report';
+
   return (
     <div className="fixed inset-0 md:left-64 z-40 bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white flex flex-col overflow-hidden animate-fadeIn">
-      {/* En-tête supérieur compact (style Mes fichiers) */}
+      {/* En-tête supérieur compact */}
       <header className="h-13 shrink-0 bg-white/95 dark:bg-[#070a13]/95 backdrop-blur-md border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -532,7 +641,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isLoadingNotifs ? 'animate-spin text-orange-500' : ''}`} />
           </button>
 
-          {activeSection !== 'support' && unreadNotifications > 0 && (
+          {isListSection && unreadNotifications > 0 && (
             <button
               type="button"
               onClick={handleMarkAllRead}
@@ -544,7 +653,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             </button>
           )}
 
-          {activeSection !== 'support' && filteredNotifications.length > 0 && (
+          {isListSection && filteredNotifications.length > 0 && (
             <button
               type="button"
               onClick={handleClearCategory}
@@ -574,565 +683,735 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         )}
 
         {/* Panneau principal droite */}
-        <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[#FAF8F5] dark:bg-[#0b0f19] p-3 sm:p-5 pb-24">
-          {toastMsg && (
-            <div className="mb-3 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-md flex items-center justify-between">
-              <span>{toastMsg}</span>
-              <button type="button" onClick={() => setToastMsg(null)} className="ml-2 cursor-pointer">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* VUE SERVICE CLIENT (SUPPORT) */}
-          {activeSection === 'support' ? (
-            <div className="max-w-5xl mx-auto space-y-4">
-              <div className="p-4 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
-                    <Headphones className="w-4 h-4 text-emerald-500" />
-                    Service client &amp; Messagerie directe
-                  </h2>
-                  <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
-                    Écrivez directement au tableau de bord StudyCloud (captures images JPG/PNG/WEBP uniquement).
-                  </p>
-                  <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold mt-1 flex items-center gap-1">
-                    <Lock className="w-3 h-3 shrink-0" />
-                    <span>
-                      Les échanges Support sont conservés par le service client
-                      {supportAutoExpireDays > 0
-                        ? ` (disparition automatique ${supportAutoExpireDays} jour(s) après réponse de l’équipe).`
-                        : ' et ne peuvent être effacés que par l’administration.'}
-                    </span>
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowNewTicketForm(true);
-                    setSelectedConvId(null);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 text-white text-xs font-black shadow-md flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Nouveau message</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                {/* Liste des conversations */}
-                <div className="lg:col-span-4 space-y-2">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-stone-500 dark:text-slate-400 px-1">
-                    Mes discussions ({conversations.length})
+        {activeSection === 'support' ? (
+          /* ================================================================
+             VUE 1 : SERVICE CLIENT — CHAT DIRECT STYLE WHATSAPP
+             ================================================================ */
+          <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[#EFEAE2] dark:bg-[#0b141a]">
+            {/* En-tête interlocuteur style WhatsApp */}
+            <div className="px-4 py-2.5 bg-white dark:bg-[#1f2c34] border-b border-stone-200 dark:border-slate-700/80 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative shrink-0">
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm font-black text-sm">
+                    <Headphones className="w-5 h-5" />
                   </div>
-                  {conversations.length === 0 ? (
-                    <div className="p-6 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700 text-center space-y-2">
-                      <Headphones className="w-8 h-8 text-stone-400 mx-auto" />
-                      <p className="text-xs font-bold text-stone-700 dark:text-slate-300">Aucune discussion ouverte</p>
-                      <p className="text-[11px] text-stone-500 dark:text-slate-400">
-                        Cliquez sur « Nouveau message » pour contacter notre équipe.
-                      </p>
+                  <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white dark:border-[#1f2c34]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-black text-stone-900 dark:text-white truncate">
+                    Service client StudyCloud
+                  </div>
+                  <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                    En ligne · Discussion directe
+                  </div>
+                </div>
+              </div>
+              <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-100 dark:bg-slate-800 text-[10.5px] font-bold text-stone-500 dark:text-slate-300">
+                <ImageIcon className="w-3 h-3 text-emerald-500" />
+                Images JPG/PNG/WEBP uniquement
+              </span>
+            </div>
+
+            {/* Flux des bulles de conversation */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5">
+              {chatMessages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center py-10 px-4">
+                  <div className="max-w-md px-5 py-4 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 border border-stone-200/80 dark:border-slate-700/80 shadow-sm space-y-2">
+                    <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                      <Headphones className="w-6 h-6" />
                     </div>
-                  ) : (
-                    conversations.map((conv) => {
-                      const active = selectedConvId === conv.id && !showNewTicketForm;
-                      const hasUnread = Number(conv.unread_by_user || 0) > 0;
-                      return (
-                        <button
-                          key={conv.id}
-                          type="button"
-                          onClick={() => handleOpenConversation(conv)}
-                          className={`w-full p-3.5 rounded-2xl border text-left transition cursor-pointer ${
-                            active
-                              ? 'bg-orange-50 dark:bg-orange-500/15 border-orange-400 dark:border-orange-500/60 shadow-sm'
-                              : 'bg-white dark:bg-[#111a2e] border-stone-200 dark:border-slate-700/80 hover:border-stone-400 dark:hover:border-slate-500'
+                    <h3 className="text-sm font-black text-stone-900 dark:text-white">
+                      Bienvenue sur le Service client StudyCloud
+                    </h3>
+                    <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed">
+                      Écrivez votre message ci-dessous pour discuter directement avec notre équipe. Vous pouvez aussi joindre une capture d’écran (JPG, PNG ou WEBP).
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                chatMessages.map((m, idx) => {
+                  const isTeam = m.sender_role === 'admin';
+                  const dayLabel = formatChatDayLabel(m.created_at);
+                  const prevDayLabel = idx > 0 ? formatChatDayLabel(chatMessages[idx - 1]?.created_at) : '';
+                  const showDayDivider = dayLabel && dayLabel !== prevDayLabel;
+
+                  return (
+                    <React.Fragment key={m.id || idx}>
+                      {showDayDivider && (
+                        <div className="flex justify-center my-2">
+                          <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-[#182229] text-stone-600 dark:text-slate-300 text-[10.5px] font-bold shadow-2xs border border-stone-200/70 dark:border-slate-700/60">
+                            {dayLabel}
+                          </span>
+                        </div>
+                      )}
+                      <div className={`flex ${isTeam ? 'justify-start' : 'justify-end'}`}>
+                        <div
+                          className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-xs text-[13px] leading-relaxed ${
+                            isTeam
+                              ? 'bg-white dark:bg-[#202c33] text-stone-900 dark:text-slate-100 rounded-tl-xs border border-stone-200/70 dark:border-slate-700/70'
+                              : 'bg-[#D9FDD3] dark:bg-[#005C4B] text-stone-900 dark:text-white rounded-tr-xs'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="text-xs font-black text-stone-900 dark:text-white truncate">{conv.subject}</span>
-                            {hasUnread && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">
-                                Réponse
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-stone-500 dark:text-slate-400 line-clamp-1">
-                            {conv.last_message_preview || 'Conversation'}
-                          </p>
-                          <div className="flex items-center justify-between mt-2 text-[10px]">
-                            <span className={`px-2 py-0.5 rounded-full font-bold ${
-                              conv.status === 'resolved'
-                                ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                                : conv.status === 'replied'
-                                ? 'bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300'
-                                : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
-                            }`}>
-                              {conv.status === 'resolved' ? 'Résolu' : conv.status === 'replied' ? 'Répondu' : 'En attente'}
-                            </span>
-                            <span className="text-stone-400 dark:text-slate-500">{formatRelativeDate(conv.last_message_at)}</span>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* Panneau droit : Nouveau message OU Fil de conversation */}
-                <div className="lg:col-span-8">
-                  {showNewTicketForm || !activeConversation ? (
-                    <form
-                      onSubmit={handleCreateTicket}
-                      className="p-5 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs space-y-4"
-                    >
-                      <div className="flex items-center justify-between border-b border-stone-200 dark:border-slate-800 pb-3">
-                        <h3 className="text-sm font-black text-stone-900 dark:text-white">
-                          Envoyer un message au service client
-                        </h3>
-                        {conversations.length > 0 && showNewTicketForm && (
-                          <button
-                            type="button"
-                            onClick={() => setShowNewTicketForm(false)}
-                            className="text-xs font-bold text-stone-500 hover:text-stone-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
-                          >
-                            Annuler
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
-                            Catégorie
-                          </label>
-                          <select
-                            value={newCategory}
-                            onChange={(e) => setNewCategory(e.target.value)}
-                            className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-stone-900 dark:text-white outline-none"
-                          >
-                            <option value="support">Aide générale</option>
-                            <option value="billing">Paiement &amp; Abonnement</option>
-                            <option value="shop">Ma Boutique / Marketplace</option>
-                            <option value="moderation">Signalement / Contestation</option>
-                            <option value="bug">Problème technique</option>
-                            <option value="other">Autre demande</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
-                            Objet
-                          </label>
-                          <input
-                            type="text"
-                            value={newSubject}
-                            onChange={(e) => setNewSubject(e.target.value)}
-                            placeholder="Ex : Question sur mon abonnement..."
-                            maxLength={140}
-                            className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 px-3 py-2 text-xs text-stone-900 dark:text-white outline-none focus:border-orange-500"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
-                          Votre message
-                        </label>
-                        <textarea
-                          rows={5}
-                          value={newBody}
-                          onChange={(e) => setNewBody(e.target.value)}
-                          placeholder="Expliquez clairement votre demande afin que notre équipe puisse vous aider rapidement..."
-                          className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 p-3 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-orange-500 resize-none"
-                        />
-                      </div>
-
-                      {/* Pièce jointe IMAGE UNIQUEMENT */}
-                      <div className="space-y-2">
-                        <input
-                          ref={newTicketFileRef}
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            setImageError(null);
-                            handleSelectStrictImage(
-                              f,
-                              (img) => setNewImageFile(img),
-                              (err) => setImageError(err)
-                            );
-                            e.target.value = '';
-                          }}
-                        />
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => newTicketFileRef.current?.click()}
-                            className="px-3 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-800 dark:text-slate-200 border border-stone-300 dark:border-slate-600 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <ImageIcon className="w-4 h-4 text-sky-500" />
-                            <span>Joindre une image (JPG/PNG/WEBP uniquement)</span>
-                          </button>
-                          {newImageFile && (
-                            <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-700 text-xs">
-                              <img src={newImageFile.base64} alt="Aperçu" className="w-7 h-7 rounded object-cover" />
-                              <span className="truncate max-w-[160px] font-semibold text-sky-800 dark:text-sky-200">{newImageFile.name}</span>
-                              <button type="button" onClick={() => setNewImageFile(null)} className="text-rose-500 cursor-pointer">
-                                <X className="w-3.5 h-3.5" />
-                              </button>
+                          {isTeam && (
+                            <div className="text-[10.5px] font-black text-emerald-700 dark:text-emerald-400 mb-0.5">
+                              Équipe StudyCloud
                             </div>
                           )}
-                        </div>
-                        {imageError && (
-                          <p className="text-xs font-bold text-red-600 dark:text-red-400 flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            <span>{imageError}</span>
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex justify-end">
-                        <button
-                          type="submit"
-                          disabled={isSendingTicket || (!newBody.trim() && !newImageFile)}
-                          className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-md flex items-center gap-2 cursor-pointer"
-                        >
-                          {isSendingTicket ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                          <span>{isSendingTicket ? 'Envoi...' : 'Envoyer au service client'}</span>
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    /* Fil de discussion actif */
-                    <div className="rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs flex flex-col overflow-hidden min-h-[420px]">
-                      <div className="px-4 py-3 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-stone-50/70 dark:bg-slate-900/60">
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-black text-stone-900 dark:text-white truncate">{activeConversation.subject}</h3>
-                          <p className="text-[10.5px] text-stone-500 dark:text-slate-400">
-                            Ouverte {formatRelativeDate(activeConversation.created_at)} · Statut :{' '}
-                            <strong>{activeConversation.status === 'resolved' ? 'Résolu' : activeConversation.status === 'replied' ? 'Répondu par le support' : 'En attente de réponse'}</strong>
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[50vh]">
-                        {(activeConversation.messages || []).map((m: any) => {
-                          const isAdmin = m.sender_role === 'admin';
-                          return (
-                            <div key={m.id} className={`flex ${isAdmin ? 'justify-start' : 'justify-end'}`}>
-                              <div
-                                className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm shadow-2xs ${
-                                  isAdmin
-                                    ? 'bg-stone-100 dark:bg-slate-800 text-stone-900 dark:text-slate-100 border border-stone-200 dark:border-slate-700 rounded-tl-sm'
-                                    : 'bg-gradient-to-br from-orange-600 to-rose-600 text-white rounded-tr-sm'
-                                }`}
-                              >
-                                <div className={`text-[10px] font-black mb-1 flex items-center justify-between gap-3 ${isAdmin ? 'text-orange-600 dark:text-orange-400' : 'text-orange-100'}`}>
-                                  <span>{isAdmin ? 'Équipe StudyCloud' : 'Vous'}</span>
-                                  <span className="font-normal opacity-75">{formatRelativeDate(m.created_at)}</span>
-                                </div>
-                                {m.body && <p className="whitespace-pre-wrap leading-relaxed">{m.body}</p>}
-                                {m.image_url && (
-                                  <img
-                                    src={m.image_url}
-                                    alt="Capture jointe"
-                                    onClick={() => setLightboxImageUrl(m.image_url)}
-                                    className="mt-2 max-h-56 rounded-xl border border-black/15 cursor-pointer hover:opacity-90 transition object-contain bg-black/10"
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Zone de réponse utilisateur */}
-                      <form onSubmit={handleSendReply} className="p-3 border-t border-stone-200 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-900/60 space-y-2">
-                        {replyImageFile && (
-                          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-700 text-xs w-fit">
-                            <img src={replyImageFile.base64} alt="Aperçu" className="w-8 h-8 rounded object-cover" />
-                            <span className="font-semibold text-sky-800 dark:text-sky-200 truncate max-w-[180px]">{replyImageFile.name}</span>
-                            <button type="button" onClick={() => setReplyImageFile(null)} className="text-rose-500 cursor-pointer">
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                          {m.image_url && (
+                            <img
+                              src={m.image_url}
+                              alt="Photo jointe"
+                              onClick={() => setLightboxImageUrl(m.image_url)}
+                              className="mb-1.5 max-h-64 w-full rounded-xl cursor-pointer hover:opacity-95 transition object-contain bg-black/10"
+                            />
+                          )}
+                          {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isTeam ? 'text-stone-400 dark:text-slate-400' : 'text-stone-600/80 dark:text-emerald-200/80'}`}>
+                            <span>{formatChatTime(m.created_at)}</span>
+                            {!isTeam && <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-300" />}
                           </div>
-                        )}
-                        {replyImageError && (
-                          <p className="text-[11px] font-bold text-red-600 dark:text-red-400">{replyImageError}</p>
-                        )}
-                        <div className="flex items-end gap-2">
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Barre de saisie inférieure style WhatsApp */}
+            <form
+              onSubmit={handleSendChat}
+              className="px-3 sm:px-5 py-2.5 bg-[#F0F2F5] dark:bg-[#1f2c34] border-t border-stone-200 dark:border-slate-700/80 shrink-0 space-y-2 pb-safe"
+            >
+              {chatImageFile && (
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-stone-300 dark:border-slate-600 w-fit text-xs shadow-xs">
+                  <img src={chatImageFile.base64} alt="Aperçu" className="w-9 h-9 rounded-lg object-cover" />
+                  <span className="truncate max-w-[200px] font-bold text-stone-800 dark:text-slate-200">{chatImageFile.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setChatImageFile(null)}
+                    className="p-1 rounded-full hover:bg-rose-100 dark:hover:bg-rose-950 text-rose-500 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+              {chatError && (
+                <div className="text-xs font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1.5 px-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{chatError}</span>
+                </div>
+              )}
+              <div className="flex items-end gap-2">
+                <input
+                  ref={chatFileRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    setChatError(null);
+                    handleSelectStrictImage(
+                      f,
+                      (img) => setChatImageFile(img),
+                      (err) => setChatError(err)
+                    );
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => chatFileRef.current?.click()}
+                  className="w-10 h-10 rounded-full bg-white dark:bg-[#2a3942] hover:bg-stone-100 dark:hover:bg-slate-700 text-stone-600 dark:text-slate-200 border border-stone-300 dark:border-slate-600 flex items-center justify-center shrink-0 cursor-pointer transition"
+                  title="Envoyer une image (JPG, PNG, WEBP uniquement)"
+                >
+                  <ImageIcon className="w-5 h-5" />
+                </button>
+                <textarea
+                  rows={1}
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSendChat();
+                    }
+                  }}
+                  placeholder="Écrivez un message..."
+                  className="flex-1 max-h-28 rounded-2xl bg-white dark:bg-[#2a3942] border border-stone-300 dark:border-slate-600 px-4 py-2.5 text-sm text-stone-900 dark:text-white placeholder-stone-400 dark:placeholder-slate-400 outline-none focus:border-emerald-500 resize-none leading-snug"
+                />
+                <button
+                  type="submit"
+                  disabled={isSendingChat || (!chatText.trim() && !chatImageFile)}
+                  className="w-10 h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white flex items-center justify-center shrink-0 shadow-md cursor-pointer transition active:scale-95"
+                  title="Envoyer"
+                >
+                  {isSendingChat ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                </button>
+              </div>
+            </form>
+          </main>
+        ) : (
+          <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[#FAF8F5] dark:bg-[#0b0f19] p-3 sm:p-5 pb-24">
+            {toastMsg && (
+              <div className="mb-3 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-md flex items-center justify-between">
+                <span>{toastMsg}</span>
+                <button type="button" onClick={() => setToastMsg(null)} className="ml-2 cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* ==============================================================
+               VUE 2 : SIGNALER UN PROBLÈME PERSONNEL
+               ============================================================== */}
+            {activeSection === 'problem_report' ? (
+              <div className="max-w-5xl mx-auto space-y-4">
+                <div className="p-4 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
+                      <LifeBuoy className="w-4 h-4 text-indigo-500" />
+                      Signaler un problème personnel
+                    </h2>
+                    <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+                      Signalez un souci lié à votre compte, vos paiements, votre stockage ou un bug technique, avec capture d’écran si besoin.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNewIssueForm(true);
+                      setSelectedIssueId(null);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white text-xs font-black shadow-md flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Nouveau signalement</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  {/* Liste des problèmes personnels envoyés */}
+                  <div className="lg:col-span-4 space-y-2">
+                    <div className="text-[11px] font-black uppercase tracking-wider text-stone-500 dark:text-slate-400 px-1">
+                      Mes dossiers ({personalIssues.length})
+                    </div>
+                    {personalIssues.length === 0 ? (
+                      <div className="p-6 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700 text-center space-y-2">
+                        <LifeBuoy className="w-8 h-8 text-stone-400 mx-auto" />
+                        <p className="text-xs font-bold text-stone-700 dark:text-slate-300">Aucun problème signalé</p>
+                        <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                          Utilisez le formulaire ci-contre pour décrire votre souci à notre équipe.
+                        </p>
+                      </div>
+                    ) : (
+                      personalIssues.map((issue) => {
+                        const active = selectedIssueId === issue.id && !showNewIssueForm;
+                        const hasUnread = Number(issue.unread_by_user || 0) > 0;
+                        return (
+                          <button
+                            key={issue.id}
+                            type="button"
+                            onClick={() => handleOpenIssue(issue)}
+                            className={`w-full p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+                              active
+                                ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-400 dark:border-indigo-500/60 shadow-sm'
+                                : 'bg-white dark:bg-[#111a2e] border-stone-200 dark:border-slate-700/80 hover:border-stone-400 dark:hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="text-xs font-black text-stone-900 dark:text-white truncate">{issue.subject}</span>
+                              {hasUnread && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">
+                                  Réponse
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-500 dark:text-slate-400 line-clamp-1">
+                              {issue.last_message_preview || getIssueCategoryLabel(issue.category)}
+                            </p>
+                            <div className="flex items-center justify-between mt-2 text-[10px]">
+                              <span className={`px-2 py-0.5 rounded-full font-bold ${
+                                issue.status === 'resolved'
+                                  ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                  : issue.status === 'replied'
+                                  ? 'bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                                  : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                              }`}>
+                                {issue.status === 'resolved' ? 'Résolu' : issue.status === 'replied' ? 'Répondu' : 'En attente'}
+                              </span>
+                              <span className="text-stone-400 dark:text-slate-500">{formatRelativeDate(issue.last_message_at)}</span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Panneau droit : Formulaire OU Détail d'un dossier */}
+                  <div className="lg:col-span-8">
+                    {showNewIssueForm || !activeIssue ? (
+                      <form
+                        onSubmit={handleCreatePersonalIssue}
+                        className="p-5 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs space-y-4"
+                      >
+                        <div className="flex items-center justify-between border-b border-stone-200 dark:border-slate-800 pb-3">
+                          <h3 className="text-sm font-black text-stone-900 dark:text-white">
+                            Signaler un problème personnel
+                          </h3>
+                          {personalIssues.length > 0 && showNewIssueForm && (
+                            <button
+                              type="button"
+                              onClick={() => setShowNewIssueForm(false)}
+                              className="text-xs font-bold text-stone-500 hover:text-stone-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
+                              Type de problème
+                            </label>
+                            <select
+                              value={newCategory}
+                              onChange={(e) => setNewCategory(e.target.value)}
+                              className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-stone-900 dark:text-white outline-none"
+                            >
+                              <option value="bug">Problème technique / Bug</option>
+                              <option value="account">Problème de compte</option>
+                              <option value="billing">Paiement &amp; Abonnement</option>
+                              <option value="storage">Stockage Cloud</option>
+                              <option value="shop">Ma Boutique / Marketplace</option>
+                              <option value="moderation">Contestation / Modération</option>
+                              <option value="other">Autre problème personnel</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
+                              Objet
+                            </label>
+                            <input
+                              type="text"
+                              value={newSubject}
+                              onChange={(e) => setNewSubject(e.target.value)}
+                              placeholder="Ex : Mon fichier ne s’ouvre pas..."
+                              maxLength={140}
+                              className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 px-3 py-2 text-xs text-stone-900 dark:text-white outline-none focus:border-indigo-500"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-extrabold text-stone-700 dark:text-slate-300 mb-1">
+                            Description détaillée
+                          </label>
+                          <textarea
+                            rows={5}
+                            value={newBody}
+                            onChange={(e) => setNewBody(e.target.value)}
+                            placeholder="Expliquez clairement le problème rencontré afin que notre équipe puisse le résoudre rapidement..."
+                            className="w-full rounded-xl border border-stone-300 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 p-3 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-indigo-500 resize-none"
+                          />
+                        </div>
+
+                        {/* Capture image uniquement */}
+                        <div className="space-y-2">
                           <input
-                            ref={replyFileRef}
+                            ref={newIssueFileRef}
                             type="file"
                             accept="image/jpeg,image/png,image/webp"
                             className="hidden"
                             onChange={(e) => {
                               const f = e.target.files?.[0];
-                              setReplyImageError(null);
+                              setImageError(null);
                               handleSelectStrictImage(
                                 f,
-                                (img) => setReplyImageFile(img),
-                                (err) => setReplyImageError(err)
+                                (img) => setNewImageFile(img),
+                                (err) => setImageError(err)
                               );
                               e.target.value = '';
                             }}
                           />
-                          <button
-                            type="button"
-                            onClick={() => replyFileRef.current?.click()}
-                            className="p-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 border border-stone-300 dark:border-slate-600 text-sky-600 dark:text-sky-400 cursor-pointer shrink-0"
-                            title="Joindre une image (JPG, PNG, WEBP uniquement)"
-                          >
-                            <ImageIcon className="w-4 h-4" />
-                          </button>
-                          <textarea
-                            rows={2}
-                            value={replyText}
-                            onChange={(e) => setReplyText(e.target.value)}
-                            placeholder="Écrire votre réponse au service client..."
-                            className="flex-1 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-orange-500 resize-none"
-                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => newIssueFileRef.current?.click()}
+                              className="px-3 py-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-800 dark:text-slate-200 border border-stone-300 dark:border-slate-600 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ImageIcon className="w-4 h-4 text-sky-500" />
+                              <span>Joindre une capture image (JPG/PNG/WEBP)</span>
+                            </button>
+                            {newImageFile && (
+                              <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-700 text-xs">
+                                <img src={newImageFile.base64} alt="Aperçu" className="w-7 h-7 rounded object-cover" />
+                                <span className="truncate max-w-[160px] font-semibold text-sky-800 dark:text-sky-200">{newImageFile.name}</span>
+                                <button type="button" onClick={() => setNewImageFile(null)} className="text-rose-500 cursor-pointer">
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {imageError && (
+                            <p className="text-xs font-bold text-red-600 dark:text-red-400 flex items-center gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>{imageError}</span>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex justify-end">
                           <button
                             type="submit"
-                            disabled={isSendingReply || (!replyText.trim() && !replyImageFile)}
-                            className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shrink-0"
+                            disabled={isSendingIssue || (!newBody.trim() && !newImageFile)}
+                            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-md flex items-center gap-2 cursor-pointer"
                           >
-                            {isSendingReply ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                            <span className="hidden sm:inline">Répondre</span>
+                            {isSendingIssue ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                            <span>{isSendingIssue ? 'Envoi...' : 'Envoyer le signalement'}</span>
                           </button>
                         </div>
                       </form>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* VUES NOTIFICATIONS, COPIES D'EMAILS, SIGNALEMENTS & MESSAGES ÉQUIPE */
-            <div className="max-w-4xl mx-auto space-y-4">
-              {/* Barre de recherche + filtre non lus */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Rechercher dans vos messages, emails ou signalements..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-[#111a2e] border border-stone-300 dark:border-slate-700 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-orange-500"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOnlyUnread((v) => !v)}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer shrink-0 ${
-                    onlyUnread
-                      ? 'bg-orange-600 text-white border-orange-600'
-                      : 'bg-white dark:bg-[#111a2e] text-stone-700 dark:text-slate-300 border-stone-300 dark:border-slate-700'
-                  }`}
-                >
-                  Non lus uniquement
-                </button>
-              </div>
-
-              {/* Bloc Suivi de mes signalements envoyés (dans l'onglet Signalements) */}
-              {activeSection === 'moderation' && (sentReports.length > 0 || moderationDecisions.length > 0) && (
-                <div className="space-y-3">
-                  {moderationDecisions.length > 0 && (
-                    <div className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 space-y-2.5">
-                      <h3 className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
-                        <ShieldAlert className="w-4 h-4" />
-                        Décisions concernant vos contenus ({moderationDecisions.length})
-                      </h3>
-                      {moderationDecisions.map((d) => (
-                        <div key={d.id} className="p-3 rounded-xl bg-white dark:bg-[#111a2e] border border-rose-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    ) : (
+                      /* Détail d'un dossier de problème personnel */
+                      <div className="rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 shadow-xs flex flex-col overflow-hidden min-h-[420px]">
+                        <div className="px-4 py-3 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-stone-50/70 dark:bg-slate-900/60">
                           <div className="min-w-0">
-                            <p className="text-xs font-black text-stone-900 dark:text-white truncate">{d.target_title}</p>
-                            <p className="text-[11px] text-stone-600 dark:text-slate-300 mt-0.5">
-                              {d.admin_note || d.reason_label || 'Vérification de modération'}
+                            <h3 className="text-sm font-black text-stone-900 dark:text-white truncate">{activeIssue.subject}</h3>
+                            <p className="text-[10.5px] text-stone-500 dark:text-slate-400">
+                              {getIssueCategoryLabel(activeIssue.category)} · Ouvert {formatRelativeDate(activeIssue.created_at)} · Statut :{' '}
+                              <strong>{activeIssue.status === 'resolved' ? 'Résolu' : activeIssue.status === 'replied' ? 'Répondu' : 'En attente'}</strong>
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openContestInSupport(d.target_title, `Bonjour, je souhaite obtenir des précisions concernant la décision sur « ${d.target_title} ».`)}
-                            className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
-                          >
-                            Répondre / Contester
-                          </button>
                         </div>
-                      ))}
-                    </div>
-                  )}
 
-                  {sentReports.length > 0 && (
-                    <div className="p-4 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 space-y-2.5">
-                      <h3 className="text-xs font-black uppercase tracking-wider text-stone-600 dark:text-slate-300 flex items-center gap-1.5">
-                        <Flag className="w-3.5 h-3.5 text-rose-500" />
-                        Mes signalements envoyés ({sentReports.length})
-                      </h3>
-                      <div className="divide-y divide-stone-100 dark:divide-slate-800">
-                        {sentReports.map((rep) => {
-                          const badge = getReportStatusBadge(rep.status);
-                          return (
-                            <div key={rep.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-xs font-extrabold text-stone-900 dark:text-white truncate">{rep.target_title}</span>
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${badge.cls}`}>{badge.label}</span>
+                        <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[50vh]">
+                          {(activeIssue.messages || []).map((m: any) => {
+                            const isTeam = m.sender_role === 'admin';
+                            return (
+                              <div key={m.id} className={`flex ${isTeam ? 'justify-start' : 'justify-end'}`}>
+                                <div
+                                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm shadow-2xs ${
+                                    isTeam
+                                      ? 'bg-stone-100 dark:bg-slate-800 text-stone-900 dark:text-slate-100 border border-stone-200 dark:border-slate-700 rounded-tl-sm'
+                                      : 'bg-indigo-600 text-white rounded-tr-sm'
+                                  }`}
+                                >
+                                  <div className={`text-[10px] font-black mb-1 flex items-center justify-between gap-3 ${isTeam ? 'text-indigo-600 dark:text-indigo-400' : 'text-indigo-100'}`}>
+                                    <span>{isTeam ? 'Équipe StudyCloud' : 'Vous'}</span>
+                                    <span className="font-normal opacity-75">{formatRelativeDate(m.created_at)}</span>
+                                  </div>
+                                  {m.body && <p className="whitespace-pre-wrap leading-relaxed">{m.body}</p>}
+                                  {m.image_url && (
+                                    <img
+                                      src={m.image_url}
+                                      alt="Capture jointe"
+                                      onClick={() => setLightboxImageUrl(m.image_url)}
+                                      className="mt-2 max-h-56 rounded-xl border border-black/15 cursor-pointer hover:opacity-90 transition object-contain bg-black/10"
+                                    />
+                                  )}
                                 </div>
-                                <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5">
-                                  Motif : {rep.reason_label} {rep.admin_note ? `· Note équipe : ${rep.admin_note}` : ''}
-                                </p>
                               </div>
-                              <span className="text-[10px] text-stone-400 dark:text-slate-500 shrink-0">{formatRelativeDate(rep.created_at)}</span>
+                            );
+                          })}
+                        </div>
+
+                        <form onSubmit={handleSendIssueReply} className="p-3 border-t border-stone-200 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-900/60 space-y-2">
+                          {replyImageFile && (
+                            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-700 text-xs w-fit">
+                              <img src={replyImageFile.base64} alt="Aperçu" className="w-8 h-8 rounded object-cover" />
+                              <span className="font-semibold text-sky-800 dark:text-sky-200 truncate max-w-[180px]">{replyImageFile.name}</span>
+                              <button type="button" onClick={() => setReplyImageFile(null)} className="text-rose-500 cursor-pointer">
+                                <X className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Liste principale des notifications / copies d'emails */}
-              {isLoadingNotifs && notifications.length === 0 ? (
-                <div className="py-16 text-center">
-                  <Loader2 className="w-7 h-7 animate-spin text-orange-500 mx-auto mb-2" />
-                  <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement de vos notifications...</p>
-                </div>
-              ) : filteredNotifications.length === 0 ? (
-                <div className="p-10 rounded-3xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-800 text-center space-y-2.5">
-                  <div className="w-14 h-14 mx-auto rounded-2xl bg-orange-50 dark:bg-orange-500/15 flex items-center justify-center text-orange-500">
-                    <Bell className="w-7 h-7" />
-                  </div>
-                  <h3 className="text-sm font-black text-stone-900 dark:text-white">Aucun message dans cette section</h3>
-                  <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
-                    {activeSection === 'email'
-                      ? 'Chaque email officiel envoyé par StudyCloud apparaîtra automatiquement ici en copie lisible.'
-                      : 'Vous êtes parfaitement à jour !'}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {filteredNotifications.map((notif) => {
-                    const isUnread = Number(notif.is_read) === 0;
-                    const isExpanded = Boolean(expandedIds[notif.id]);
-                    const desc = String(notif.description || '');
-                    const isLong = desc.length > 160;
-                    const catMeta = getCategoryMeta(notif.category || notif.type);
-                    let metaObj: any = {};
-                    try {
-                      metaObj = notif.meta_json ? JSON.parse(notif.meta_json) : {};
-                    } catch {}
-
-                    return (
-                      <div
-                        key={notif.id}
-                        onClick={() => handleMarkSingleRead(notif)}
-                        className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-                          isUnread
-                            ? 'bg-white dark:bg-[#131d35] border-orange-400/80 dark:border-orange-500/50 border-l-4 border-l-orange-500 shadow-sm'
-                            : 'bg-white dark:bg-[#111a2e] border-stone-200 dark:border-slate-800 hover:border-stone-300 dark:hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2 mb-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${catMeta.bg}`}>
-                              {catMeta.label}
-                            </span>
-                            {metaObj?.viaEmail && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                                <Mail className="w-2.5 h-2.5" /> Reçu par email
-                              </span>
-                            )}
-                            {isUnread && (
-                              <span className="px-2 py-0.5 rounded-full bg-orange-600 text-white text-[9.5px] font-black">
-                                Nouveau
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[10.5px] text-stone-400 dark:text-slate-500 flex items-center gap-1">
-                              <Clock className="w-3 h-3" />
-                              {formatRelativeDate(notif.created_at)}
-                            </span>
+                          )}
+                          {replyImageError && (
+                            <p className="text-[11px] font-bold text-red-600 dark:text-red-400">{replyImageError}</p>
+                          )}
+                          <div className="flex items-end gap-2">
+                            <input
+                              ref={replyFileRef}
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                setReplyImageError(null);
+                                handleSelectStrictImage(
+                                  f,
+                                  (img) => setReplyImageFile(img),
+                                  (err) => setReplyImageError(err)
+                                );
+                                e.target.value = '';
+                              }}
+                            />
                             <button
                               type="button"
-                              onClick={(e) => handleDeleteNotification(notif.id, e)}
-                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
-                              title="Supprimer cette notification"
+                              onClick={() => replyFileRef.current?.click()}
+                              className="p-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-stone-100 dark:hover:bg-slate-700 border border-stone-300 dark:border-slate-600 text-sky-600 dark:text-sky-400 cursor-pointer shrink-0"
+                              title="Joindre une image (JPG, PNG, WEBP)"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <ImageIcon className="w-4 h-4" />
+                            </button>
+                            <textarea
+                              rows={2}
+                              value={replyText}
+                              onChange={(e) => setReplyText(e.target.value)}
+                              placeholder="Ajouter une précision à votre dossier..."
+                              className="flex-1 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-indigo-500 resize-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isSendingReply || (!replyText.trim() && !replyImageFile)}
+                              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              {isSendingReply ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                              <span className="hidden sm:inline">Envoyer</span>
                             </button>
                           </div>
-                        </div>
+                        </form>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* ============================================================
+                 VUES 3 : BOÎTE DE RÉCEPTION, COPIES D'EMAILS, SIGNALEMENTS & ÉQUIPE
+                 ============================================================ */
+              <div className="max-w-4xl mx-auto space-y-4">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Rechercher dans vos messages, emails ou signalements..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-white dark:bg-[#111a2e] border border-stone-300 dark:border-slate-700 text-xs sm:text-sm text-stone-900 dark:text-white outline-none focus:border-orange-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyUnread((v) => !v)}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer shrink-0 ${
+                      onlyUnread
+                        ? 'bg-orange-600 text-white border-orange-600'
+                        : 'bg-white dark:bg-[#111a2e] text-stone-700 dark:text-slate-300 border-stone-300 dark:border-slate-700'
+                    }`}
+                  >
+                    Non lus uniquement
+                  </button>
+                </div>
 
-                        <h3 className="text-sm font-black text-stone-900 dark:text-white leading-snug mb-1.5">
-                          {notif.title}
+                {/* Bloc Suivi de mes signalements envoyés (dans l'onglet Signalements) */}
+                {activeSection === 'moderation' && (sentReports.length > 0 || moderationDecisions.length > 0) && (
+                  <div className="space-y-3">
+                    {moderationDecisions.length > 0 && (
+                      <div className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 space-y-2.5">
+                        <h3 className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                          <ShieldAlert className="w-4 h-4" />
+                          Décisions concernant vos contenus ({moderationDecisions.length})
                         </h3>
-
-                        <p className={`text-xs sm:text-[13px] text-stone-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed ${!isExpanded && isLong ? 'line-clamp-3' : ''}`}>
-                          {desc}
-                        </p>
-
-                        <div className="flex items-center justify-between gap-2 mt-3 pt-2 border-t border-stone-100 dark:border-slate-800/80 flex-wrap">
-                          <div className="flex items-center gap-2">
-                            {notif.item_ref && (
-                              <span className="text-[11px] font-bold text-stone-500 dark:text-slate-400 truncate max-w-[220px]">
-                                📎 {notif.item_ref}
-                              </span>
-                            )}
+                        {moderationDecisions.map((d) => (
+                          <div key={d.id} className="p-3 rounded-xl bg-white dark:bg-[#111a2e] border border-rose-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-stone-900 dark:text-white truncate">{d.target_title}</p>
+                              <p className="text-[11px] text-stone-600 dark:text-slate-300 mt-0.5">
+                                {d.admin_note || d.reason_label || 'Vérification de modération'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openContestInPersonalIssue(d.target_title, `Bonjour, je souhaite obtenir des précisions concernant la décision sur « ${d.target_title} ».`)}
+                              className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                            >
+                              Répondre / Contester
+                            </button>
                           </div>
-                          <div className="flex items-center gap-2">
-                            {metaObj?.conversationId && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setActiveSection('support');
-                                  setSelectedConvId(String(metaObj.conversationId));
-                                  setShowNewTicketForm(false);
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
-                              >
-                                Ouvrir la discussion
-                              </button>
-                            )}
-                            {(notif.category === 'moderation' || notif.category === 'team') && !metaObj?.conversationId && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openContestInSupport(notif.title);
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-800 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
-                              >
-                                Répondre au support
-                              </button>
-                            )}
-                            {isLong && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setExpandedIds((prev) => ({ ...prev, [notif.id]: !prev[notif.id] }));
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                <span>{isExpanded ? 'Voir moins' : 'Lire tout'}</span>
-                                {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                              </button>
-                            )}
-                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {sentReports.length > 0 && (
+                      <div className="p-4 rounded-2xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-700/80 space-y-2.5">
+                        <h3 className="text-xs font-black uppercase tracking-wider text-stone-600 dark:text-slate-300 flex items-center gap-1.5">
+                          <Flag className="w-3.5 h-3.5 text-rose-500" />
+                          Mes signalements envoyés ({sentReports.length})
+                        </h3>
+                        <div className="divide-y divide-stone-100 dark:divide-slate-800">
+                          {sentReports.map((rep) => {
+                            const badge = getReportStatusBadge(rep.status);
+                            return (
+                              <div key={rep.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-extrabold text-stone-900 dark:text-white truncate">{rep.target_title}</span>
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${badge.cls}`}>{badge.label}</span>
+                                  </div>
+                                  <p className="text-[11px] text-stone-500 dark:text-slate-400 mt-0.5">
+                                    Motif : {rep.reason_label} {rep.admin_note ? `· Note équipe : ${rep.admin_note}` : ''}
+                                  </p>
+                                </div>
+                                <span className="text-[10px] text-stone-400 dark:text-slate-500 shrink-0">{formatRelativeDate(rep.created_at)}</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </main>
+                    )}
+                  </div>
+                )}
+
+                {/* Liste des notifications */}
+                {isLoadingNotifs && notifications.length === 0 ? (
+                  <div className="py-16 text-center">
+                    <Loader2 className="w-7 h-7 animate-spin text-orange-500 mx-auto mb-2" />
+                    <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement de vos notifications...</p>
+                  </div>
+                ) : filteredNotifications.length === 0 ? (
+                  <div className="p-10 rounded-3xl bg-white dark:bg-[#111a2e] border border-stone-200 dark:border-slate-800 text-center space-y-2.5">
+                    <div className="w-14 h-14 mx-auto rounded-2xl bg-orange-50 dark:bg-orange-500/15 flex items-center justify-center text-orange-500">
+                      <Bell className="w-7 h-7" />
+                    </div>
+                    <h3 className="text-sm font-black text-stone-900 dark:text-white">Aucun message dans cette section</h3>
+                    <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
+                      {activeSection === 'email'
+                        ? 'Chaque email officiel envoyé par StudyCloud apparaîtra automatiquement ici en copie lisible.'
+                        : 'Vous êtes parfaitement à jour !'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredNotifications.map((notif) => {
+                      const isUnread = Number(notif.is_read) === 0;
+                      const isExpanded = Boolean(expandedIds[notif.id]);
+                      const desc = String(notif.description || '');
+                      const isLong = desc.length > 160;
+                      const catMeta = getCategoryMeta(notif.category || notif.type);
+                      let metaObj: any = {};
+                      try {
+                        metaObj = notif.meta_json ? JSON.parse(notif.meta_json) : {};
+                      } catch {}
+
+                      return (
+                        <div
+                          key={notif.id}
+                          onClick={() => handleMarkSingleRead(notif)}
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+                            isUnread
+                              ? 'bg-white dark:bg-[#131d35] border-orange-400/80 dark:border-orange-500/50 border-l-4 border-l-orange-500 shadow-sm'
+                              : 'bg-white dark:bg-[#111a2e] border-stone-200 dark:border-slate-800 hover:border-stone-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 mb-1.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${catMeta.bg}`}>
+                                {catMeta.label}
+                              </span>
+                              {metaObj?.viaEmail && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                  <Mail className="w-2.5 h-2.5" /> Reçu par email
+                                </span>
+                              )}
+                              {isUnread && (
+                                <span className="px-2 py-0.5 rounded-full bg-orange-600 text-white text-[9.5px] font-black">
+                                  Nouveau
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[10.5px] text-stone-400 dark:text-slate-500 flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {formatRelativeDate(notif.created_at)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteNotification(notif.id, e)}
+                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
+                                title="Supprimer cette notification"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <h3 className="text-sm font-black text-stone-900 dark:text-white leading-snug mb-1.5">
+                            {notif.title}
+                          </h3>
+
+                          <p className={`text-xs sm:text-[13px] text-stone-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed ${!isExpanded && isLong ? 'line-clamp-3' : ''}`}>
+                            {desc}
+                          </p>
+
+                          <div className="flex items-center justify-between gap-2 mt-3 pt-2 border-t border-stone-100 dark:border-slate-800/80 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              {notif.item_ref && (
+                                <span className="text-[11px] font-bold text-stone-500 dark:text-slate-400 truncate max-w-[220px]">
+                                  📎 {notif.item_ref}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {metaObj?.conversationId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const convId = String(metaObj.conversationId);
+                                    if (metaObj?.openChat || convId.startsWith('chat_')) {
+                                      setActiveSection('support');
+                                    } else {
+                                      setActiveSection('problem_report');
+                                      setSelectedIssueId(convId);
+                                      setShowNewIssueForm(false);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                >
+                                  Ouvrir la discussion
+                                </button>
+                              )}
+                              {(notif.category === 'moderation' || notif.category === 'team') && !metaObj?.conversationId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveSection('support');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-800 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                                >
+                                  Écrire au service client
+                                </button>
+                              )}
+                              {isLong && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedIds((prev) => ({ ...prev, [notif.id]: !prev[notif.id] }));
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <span>{isExpanded ? 'Voir moins' : 'Lire tout'}</span>
+                                  {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
+        )}
       </div>
 
       {/* Lightbox zoom image */}

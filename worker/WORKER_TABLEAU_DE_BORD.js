@@ -10,6 +10,8 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
+const DASHBOARD_BUILD_VERSION = '2026-11-28-v65';
+
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
   const k = 1024;
@@ -3608,6 +3610,14 @@ function renderDashboardHtml(data) {
 </head>
 <body class="bg-[#070b14] text-slate-100 h-[100dvh] max-h-[100dvh] overflow-hidden antialiased flex flex-col selection:bg-orange-500 selection:text-white">
 
+  <!-- BANDEAU AUTOMATIQUE DE MISE À JOUR DU TABLEAU DE BORD -->
+  <div id="dashboard-update-banner" class="hidden fixed top-2.5 left-1/2 -translate-x-1/2 z-[100001] max-w-[94vw] px-3.5 py-2 rounded-2xl bg-gradient-to-r from-orange-600 via-amber-600 to-rose-600 text-white shadow-2xl border border-white/25 flex items-center gap-2.5 text-xs">
+    <span class="text-sm shrink-0">✨</span>
+    <span class="font-extrabold truncate">Nouvelle mise à jour du Tableau de bord disponible</span>
+    <button type="button" onclick="applyDashboardUpdateNow()" class="px-3 py-1 rounded-xl bg-white text-orange-700 hover:bg-orange-50 font-black text-[11px] shadow-sm cursor-pointer shrink-0">Mettre à jour</button>
+    <button type="button" onclick="dismissDashboardUpdateBanner()" class="p-1 rounded-lg hover:bg-white/20 text-white font-bold cursor-pointer shrink-0" title="Fermer">✕</button>
+  </div>
+
   <!-- ==================================================================== -->
   <!-- BARRE SUPÉRIEURE DE NAVIGATION (STICKY ET TOUJOURS ACCESSIBLE) -->
   <!-- ==================================================================== -->
@@ -3862,6 +3872,18 @@ function renderDashboardHtml(data) {
           <span class="truncate">Messages des utilisateurs</span>
         </span>
         <span id="sidebar-messages-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">0</span>
+      </button>
+
+      <button 
+        onclick="switchView('personal-issues')" 
+        id="nav-btn-personal-issues"
+        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+      >
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="text-base">🛠️</span>
+          <span class="truncate">Problèmes personnels</span>
+        </span>
+        <span id="sidebar-issues-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-indigo-500 text-white text-[9.5px] font-black shrink-0">0</span>
       </button>
 
       <button 
@@ -4418,6 +4440,62 @@ function renderDashboardHtml(data) {
             <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">💬</div>
             <h3 class="text-sm font-bold text-slate-300">Sélectionnez une conversation</h3>
             <p class="text-xs text-slate-500 mt-1 max-w-sm">Consultez les messages, ouvrez les images jointes, répondez dans l'application + par email, ou supprimez la discussion.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
+    <!-- VUE 4B : PROBLÈMES PERSONNELS SIGNALÉS                             -->
+    <!-- ================================================================== -->
+    <div id="view-personal-issues" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden gap-3">
+      <div class="neo-card p-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0 border-l-4 border-l-indigo-500">
+        <div>
+          <h2 class="text-sm font-black text-white flex items-center gap-2">
+            <span>🛠️</span> <span>Signalements de Problèmes Personnels</span>
+          </h2>
+          <p class="text-[11px] text-slate-400">Problèmes de compte, paiement, stockage, boutique ou bugs signalés par les utilisateurs avec captures d'écran.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="clearAdminPersonalIssues(false)" class="px-2.5 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-xs font-bold cursor-pointer">🗑️ Vider résolus</button>
+          <button type="button" onclick="clearAdminPersonalIssues(true)" class="px-2.5 py-1.5 rounded-xl bg-red-600/25 hover:bg-red-600/40 border border-red-500/45 text-red-200 text-xs font-bold cursor-pointer">🔥 Tout vider</button>
+          <button type="button" onclick="loadAdminPersonalIssues()" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 cursor-pointer">🔄</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
+        <div class="md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
+          <div class="p-2.5 border-b border-slate-800 space-y-2 shrink-0">
+            <input type="text" id="issues-search-input" data-no-autofill="1" autocomplete="off" oninput="loadAdminPersonalIssues()" placeholder="Rechercher nom, email, objet..." class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-indigo-500" />
+            <div class="grid grid-cols-2 gap-1.5">
+              <select id="issues-status-filter" onchange="loadAdminPersonalIssues()" class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+                <option value="all">Tous statuts</option>
+                <option value="open">En attente</option>
+                <option value="replied">Répondus</option>
+                <option value="resolved">Résolus</option>
+              </select>
+              <select id="issues-category-filter" onchange="loadAdminPersonalIssues()" class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+                <option value="all">Toutes catégories</option>
+                <option value="bug">Bug technique</option>
+                <option value="account">Compte</option>
+                <option value="billing">Paiement</option>
+                <option value="storage">Stockage</option>
+                <option value="shop">Boutique</option>
+                <option value="moderation">Modération</option>
+                <option value="other">Autre</option>
+              </select>
+            </div>
+          </div>
+          <div id="personal-issues-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/70 text-xs overscroll-contain">
+            <div class="p-6 text-center text-slate-500">Chargement des dossiers...</div>
+          </div>
+        </div>
+
+        <div id="personal-issue-detail" class="md:col-span-8 neo-card h-full flex flex-col min-h-0 overflow-hidden">
+          <div class="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
+            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">🛠️</div>
+            <h3 class="text-sm font-bold text-slate-300">Sélectionnez un problème signalé</h3>
+            <p class="text-xs text-slate-500 mt-1 max-w-sm">Consultez les détails, zoomez sur les captures jointes, répondez à l'utilisateur ou marquez le dossier résolu.</p>
           </div>
         </div>
       </div>
@@ -9489,7 +9567,9 @@ function renderDashboardHtml(data) {
     let activeHistoryUserId = null;
     let activeHistoryTab = 'requests';
 
-    function formatBytes(bytes, decimals = 2) {
+    const CURRENT_DASHBOARD_VERSION = '${DASHBOARD_BUILD_VERSION}';
+
+function formatBytes(bytes, decimals = 2) {
       if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
       const k = 1024;
       const sizes = ['Octets', 'Ko', 'Mo', 'Go', 'To'];
@@ -9588,8 +9668,8 @@ function renderDashboardHtml(data) {
         const elG = document.getElementById(gid);
         if (elG) elG.classList.remove('mobile-show-detail');
       });
-      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
-      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'distribution', 'messages', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
+      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
+      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (!el) return;
@@ -9617,7 +9697,8 @@ function renderDashboardHtml(data) {
           'demandes-ia': 'Demandes de Crédits IA',
           'robot-rouge': 'Robot Rouge (Studio IA Cloudflare OS)',
           distribution: 'Distribution de Stockage',
-          messages: 'Messages des utilisateurs & Support',
+          messages: 'Messages des utilisateurs (Chat Direct)',
+          'personal-issues': 'Problèmes personnels signalés',
           signalements: 'Signalements & Modération',
           'obs-resources': 'Observation Ressources',
           'obs-shops': 'Observation Boutiques & Produits',
@@ -9667,6 +9748,8 @@ function renderDashboardHtml(data) {
         renderDistributionRightDetails(selectedDistributionUserId || (allUsers[0] ? allUsers[0].user.id : null));
       } else if (viewName === 'messages') {
         if (typeof loadAdminSupportConversations === 'function') loadAdminSupportConversations();
+      } else if (viewName === 'personal-issues') {
+        if (typeof loadAdminPersonalIssues === 'function') loadAdminPersonalIssues();
       } else if (viewName === 'signalements') {
         if (typeof loadAdminModerationReports === 'function') loadAdminModerationReports();
       } else if (viewName === 'obs-resources') {
@@ -22271,9 +22354,13 @@ function renderDashboardHtml(data) {
 
     function modResolveFileUrl(r2Key, rawUrl) {
       var u = String(rawUrl || '').trim();
+      var lowerU = u.toLowerCase();
+      if (lowerU.indexOf('javascript:') === 0 || lowerU.indexOf('vbscript:') === 0 || lowerU.indexOf('data:text/html') === 0) {
+        return '';
+      }
       if (u && (u.indexOf('http://') === 0 || u.indexOf('https://') === 0)) return u;
       if (u && u.indexOf('/api/') === 0) return MOD_API_WORKER_BASE + u;
-      if (r2Key) return MOD_API_WORKER_BASE + '/api/files/' + encodeURIComponent(String(r2Key));
+      if (r2Key) return MOD_API_WORKER_BASE + '/api/storage/file/' + encodeURIComponent(String(r2Key));
       return u;
     }
 
@@ -22320,12 +22407,23 @@ function renderDashboardHtml(data) {
 
         var msgBadge = document.getElementById('sidebar-messages-unread-badge');
         if (msgBadge && msgData && msgData.success) {
-          var unread = Number(msgData.unreadTotal || 0);
-          if (unread > 0) {
-            msgBadge.textContent = unread > 99 ? '99+' : String(unread);
+          var unreadChat = Number(msgData.unreadChatTotal !== undefined ? msgData.unreadChatTotal : (msgData.unreadTotal || 0));
+          if (unreadChat > 0) {
+            msgBadge.textContent = unreadChat > 99 ? '99+' : String(unreadChat);
             msgBadge.classList.remove('hidden');
           } else {
             msgBadge.classList.add('hidden');
+          }
+        }
+
+        var issueBadge = document.getElementById('sidebar-issues-unread-badge');
+        if (issueBadge && msgData && msgData.success) {
+          var unreadIssues = Number(msgData.unreadIssuesTotal || 0);
+          if (unreadIssues > 0) {
+            issueBadge.textContent = unreadIssues > 99 ? '99+' : String(unreadIssues);
+            issueBadge.classList.remove('hidden');
+          } else {
+            issueBadge.classList.add('hidden');
           }
         }
 
@@ -22346,7 +22444,12 @@ function renderDashboardHtml(data) {
     // -------------------------------------------------------------------------
     // MODALE PARTAGÉE 1 : APERÇU / LECTURE DE CONTENU (FICHIER, PRODUIT, LIEN)
     // -------------------------------------------------------------------------
+    var modActiveBlobPreviewUrl = null;
     function closeModPreviewModal() {
+      if (modActiveBlobPreviewUrl) {
+        try { URL.revokeObjectURL(modActiveBlobPreviewUrl); } catch (e) {}
+        modActiveBlobPreviewUrl = null;
+      }
       var m = document.getElementById('mod-preview-modal');
       if (m) m.classList.add('hidden');
       var body = document.getElementById('mod-preview-body');
@@ -22354,7 +22457,55 @@ function renderDashboardHtml(data) {
     }
     window.closeModPreviewModal = closeModPreviewModal;
 
-    function buildInlineFilePreviewHtml(fileName, fileUrl, mimeType) {
+    async function loadSmartPdfPreview(containerId, fileUrl, thumbUrl, fileName) {
+      var box = document.getElementById(containerId);
+      if (!box) return;
+      var safeUrl = escapeHtml(fileUrl || '');
+      var safeThumb = escapeHtml(thumbUrl || (fileUrl ? fileUrl + '_thumb.png' : ''));
+      try {
+        var resp = await fetch(fileUrl);
+        var ct = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && ct.indexOf('application/json') === -1) {
+          var blob = await resp.blob();
+          if (modActiveBlobPreviewUrl) {
+            try { URL.revokeObjectURL(modActiveBlobPreviewUrl); } catch (e) {}
+          }
+          modActiveBlobPreviewUrl = URL.createObjectURL(blob);
+          box.innerHTML = '<iframe src="' + modActiveBlobPreviewUrl + '" class="w-full h-[60vh] bg-white rounded-t-xl"></iframe>'
+            + '<div class="p-2.5 flex items-center justify-between gap-2 bg-slate-900 border-t border-slate-800">'
+            + '<span class="text-[11px] text-emerald-400 font-bold">✅ Document PDF chargé depuis R2</span>'
+            + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">📄 Ouvrir / Télécharger</a>'
+            + '</div>';
+          return;
+        }
+      } catch (e) {}
+
+      // Fallback intelligent : afficher l aperçu haute résolution (_thumb.png) si le PDF source n existe plus dans R2
+      var fallbackImgUrl = thumbUrl || (fileUrl ? fileUrl + '_thumb.png' : '');
+      if (fallbackImgUrl) {
+        try {
+          var tResp = await fetch(fallbackImgUrl);
+          if (tResp.ok) {
+            box.innerHTML = '<div class="p-3 bg-amber-500/15 border-b border-amber-500/35 text-amber-200 text-xs flex items-center justify-between gap-2">'
+              + '<span>⚠️ <strong>Aperçu haute résolution (1re page)</strong> — Le fichier PDF source n est plus disponible dans le stockage R2.</span>'
+              + '</div>'
+              + '<div class="p-4 bg-black/60 flex justify-center">'
+              + '<img src="' + safeThumb + '" alt="' + escapeHtml(fileName || 'Aperçu') + '" class="max-h-[58vh] max-w-full rounded-lg border border-slate-700 object-contain bg-white" />'
+              + '</div>';
+            return;
+          }
+        } catch (e2) {}
+      }
+
+      box.innerHTML = '<div class="p-8 text-center space-y-2">'
+        + '<div class="text-3xl">📄</div>'
+        + '<div class="font-bold text-amber-300">Fichier introuvable dans le stockage R2</div>'
+        + '<p class="text-slate-400 text-xs max-w-md mx-auto">Ce document n a plus son fichier binaire sur le serveur R2 (probablement supprimé ou non transféré lors d une ancienne publication). Vous pouvez supprimer cette fiche depuis Observation Ressources.</p>'
+        + '</div>';
+    }
+    window.loadSmartPdfPreview = loadSmartPdfPreview;
+
+    function buildInlineFilePreviewHtml(fileName, fileUrl, mimeType, thumbUrl) {
       var name = String(fileName || 'Fichier');
       var lower = name.toLowerCase();
       var mime = String(mimeType || '').toLowerCase();
@@ -22370,9 +22521,10 @@ function renderDashboardHtml(data) {
           + '</div>';
       }
       if (mime.indexOf('pdf') !== -1 || lower.endsWith('.pdf')) {
-        return '<div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden space-y-2">'
-          + '<iframe src="' + safeUrl + '" class="w-full h-[58vh] bg-white"></iframe>'
-          + '<div class="p-2 flex justify-end"><a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">📄 Ouvrir le PDF dans un nouvel onglet</a></div>'
+        var boxId = 'mod-pdf-box-' + Date.now() + '-' + Math.floor(Math.random() * 9999);
+        setTimeout(function() { loadSmartPdfPreview(boxId, fileUrl, thumbUrl || '', name); }, 30);
+        return '<div id="' + boxId + '" class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">'
+          + '<div class="p-10 text-center text-slate-400 text-xs">⏳ Chargement de l aperçu du document PDF...</div>'
           + '</div>';
       }
       if (mime.indexOf('video/') === 0 || lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov')) {
@@ -22430,7 +22582,7 @@ function renderDashboardHtml(data) {
         if (d.description) {
           html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
         }
-        html += buildInlineFilePreviewHtml(d.file_name || d.title, fileUrl, d.file_type);
+        html += buildInlineFilePreviewHtml(d.file_name || d.title, fileUrl, d.file_type, d.thumb_url || (fileUrl ? fileUrl + '_thumb.png' : ''));
       } else if (type === 'product') {
         titleEl.textContent = '🛍️ Aperçu Produit : ' + (d.title || 'Produit');
         var imgs = Array.isArray(d.images) ? d.images : [];
@@ -22840,7 +22992,7 @@ function renderDashboardHtml(data) {
     window.submitDirectMsgModal = submitDirectMsgModal;
 
     // -------------------------------------------------------------------------
-    // VUE 4 : MESSAGES DES UTILISATEURS & SERVICE CLIENT (#view-messages)
+    // VUE 4 : MESSAGES DES UTILISATEURS — CHAT DIRECT STYLE WHATSAPP (#view-messages)
     // -------------------------------------------------------------------------
     async function loadAdminSupportConversations() {
       var listEl = document.getElementById('support-conversations-list');
@@ -22849,7 +23001,7 @@ function renderDashboardHtml(data) {
       var st = String((document.getElementById('support-status-filter') || {}).value || 'all');
 
       try {
-        var res = await modApiFetch('/api/admin/support/conversations?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st));
+        var res = await modApiFetch('/api/admin/support/conversations?threadType=chat&search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st));
         adminSupportConvsCache = res.data || [];
 
         var expInput = document.getElementById('support-expire-days-input');
@@ -22859,7 +23011,7 @@ function renderDashboardHtml(data) {
 
         var msgBadge = document.getElementById('sidebar-messages-unread-badge');
         if (msgBadge) {
-          var unread = Number(res.unreadTotal || 0);
+          var unread = Number(res.unreadChatTotal !== undefined ? res.unreadChatTotal : (res.unreadTotal || 0));
           if (unread > 0) {
             msgBadge.textContent = unread > 99 ? '99+' : String(unread);
             msgBadge.classList.remove('hidden');
@@ -22867,9 +23019,19 @@ function renderDashboardHtml(data) {
             msgBadge.classList.add('hidden');
           }
         }
+        var issueBadge = document.getElementById('sidebar-issues-unread-badge');
+        if (issueBadge && res.unreadIssuesTotal !== undefined) {
+          var uIss = Number(res.unreadIssuesTotal || 0);
+          if (uIss > 0) {
+            issueBadge.textContent = uIss > 99 ? '99+' : String(uIss);
+            issueBadge.classList.remove('hidden');
+          } else {
+            issueBadge.classList.add('hidden');
+          }
+        }
 
         if (adminSupportConvsCache.length === 0) {
-          listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Aucune conversation support pour ce filtre.</div>';
+          listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Aucune discussion directe pour ce filtre.</div>';
           return;
         }
 
@@ -22877,22 +23039,22 @@ function renderDashboardHtml(data) {
         for (var i = 0; i < adminSupportConvsCache.length; i++) {
           var c = adminSupportConvsCache[i];
           var isSelected = String(c.id) === String(adminSupportSelectedConvId);
-          var hasUnread = Number(c.unread_by_admin || 0) > 0;
-          html += '<div onclick="openAdminSupportConv(\\'' + escapeHtml(c.id) + '\\')" class="p-3 cursor-pointer transition hover:bg-slate-800/70 ' + (isSelected ? 'bg-sky-900/35 border-l-4 border-l-sky-500' : (hasUnread ? 'bg-slate-800/40' : '')) + '">'
+          var unreadCnt = Number(c.unread_by_admin || 0);
+          var hasUnread = unreadCnt > 0;
+          html += '<div onclick="openAdminSupportConv(\\'' + escapeHtml(c.id) + '\\')" class="p-3 cursor-pointer transition hover:bg-slate-800/70 ' + (isSelected ? 'bg-emerald-900/30 border-l-4 border-l-emerald-500' : (hasUnread ? 'bg-slate-800/45' : '')) + '">'
             + '<div class="flex items-start justify-between gap-2">'
             + '<div class="min-w-0 flex-1">'
             + '<div class="flex items-center gap-1.5">'
-            + (hasUnread ? '<span class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>' : '')
-            + '<span class="font-black text-white truncate">' + escapeHtml(c.user_name || 'Utilisateur') + '</span>'
-            + '</div>'
+            + '<span class="w-7 h-7 rounded-full bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 font-black text-[11px] flex items-center justify-center shrink-0">' + escapeHtml(String(c.user_name || 'U').slice(0, 1).toUpperCase()) + '</span>'
+            + '<div class="min-w-0 flex-1">'
+            + '<div class="font-black text-white truncate">' + escapeHtml(c.user_name || 'Utilisateur') + '</div>'
             + '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(c.user_email || '') + '</div>'
-            + '</div>'
+            + '</div></div></div>'
             + '<div class="shrink-0 flex flex-col items-end gap-1">'
-            + modStatusBadge(c.status)
+            + (hasUnread ? '<span class="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[9.5px] font-black">' + unreadCnt + '</span>' : modStatusBadge(c.status))
             + '<span class="text-[9.5px] text-slate-500">' + modFmtDate(c.last_message_at || c.created_at) + '</span>'
             + '</div></div>'
-            + '<div class="mt-1.5 font-bold text-sky-300 truncate">' + escapeHtml(c.subject || 'Demande support') + '</div>'
-            + '<div class="text-[11px] text-slate-400 truncate mt-0.5">' + escapeHtml(c.last_message_preview || '') + '</div>'
+            + '<div class="text-[11px] text-slate-300 truncate mt-1.5 pl-8">' + escapeHtml(c.last_message_preview || 'Nouvelle discussion') + '</div>'
             + '</div>';
         }
         listEl.innerHTML = html;
@@ -22902,11 +23064,20 @@ function renderDashboardHtml(data) {
     }
     window.loadAdminSupportConversations = loadAdminSupportConversations;
 
-    async function openAdminSupportConv(convId) {
+    async function openAdminSupportConv(convId, silentRefresh) {
       adminSupportSelectedConvId = convId;
       var detailEl = document.getElementById('support-conversation-detail');
       if (!detailEl) return;
-      detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-400 text-xs">Chargement de la conversation...</div>';
+      var existingInputVal = '';
+      var existingEmailChecked = false;
+      if (silentRefresh) {
+        var curInp = document.getElementById('support-reply-input');
+        var curChk = document.getElementById('support-reply-email');
+        if (curInp) existingInputVal = curInp.value;
+        if (curChk) existingEmailChecked = Boolean(curChk.checked);
+      } else {
+        detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-400 text-xs">Chargement de la discussion...</div>';
+      }
       try {
         var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(convId));
         var conv = res.conversation || {};
@@ -22918,30 +23089,32 @@ function renderDashboardHtml(data) {
           badgesHtml += ' <span class="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-black">🚫 Boutique bloquée</span>';
         }
 
-        var html = '<div class="p-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 shrink-0">'
+        var html = '<div class="p-3 border-b border-slate-800 bg-[#111b21] flex flex-wrap items-center justify-between gap-2 shrink-0">'
+          + '<div class="flex items-center gap-2.5 min-w-0">'
+          + '<div class="w-9 h-9 rounded-full bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 font-black text-sm flex items-center justify-center shrink-0">' + escapeHtml(String(conv.user_name || 'U').slice(0, 1).toUpperCase()) + '</div>'
           + '<div class="min-w-0">'
-          + '<div class="flex items-center gap-2 flex-wrap"><h3 class="text-sm font-black text-white truncate">' + escapeHtml(conv.subject || 'Conversation') + '</h3>' + badgesHtml + '</div>'
-          + '<div class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml((conv.user_name || 'Utilisateur') + (conv.user_email ? ' · ' + conv.user_email : '')) + '</div>'
-          + '</div>'
+          + '<div class="flex items-center gap-2 flex-wrap"><h3 class="text-sm font-black text-white truncate">' + escapeHtml(conv.user_name || 'Utilisateur') + '</h3>' + badgesHtml + '</div>'
+          + '<div class="text-[11px] text-slate-400 truncate">' + escapeHtml(conv.user_email || 'Chat Service client') + '</div>'
+          + '</div></div>'
           + '<div class="flex items-center gap-1.5 flex-wrap text-xs">'
           + (conv.status !== 'resolved'
-              ? '<button type="button" onclick="setAdminSupportConvStatus(\\'' + escapeHtml(convId) + '\\', \\'resolved\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Marquer résolu</button>'
+              ? '<button type="button" onclick="setAdminSupportConvStatus(\\'' + escapeHtml(convId) + '\\', \\'resolved\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Résolu</button>'
               : '<button type="button" onclick="setAdminSupportConvStatus(\\'' + escapeHtml(convId) + '\\', \\'open\\')" class="px-2.5 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">↩️ Réouvrir</button>')
           + '<button type="button" onclick="deleteAdminSupportConv(\\'' + escapeHtml(convId) + '\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
           + '</div></div>';
 
-        html += '<div id="support-messages-scroll" class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-slate-950/30">';
+        html += '<div id="support-messages-scroll" class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 bg-[#0b141a]">';
         if (msgs.length === 0) {
-          html += '<div class="text-center text-slate-500 py-8 text-xs">Aucun message dans ce fil.</div>';
+          html += '<div class="text-center text-slate-500 py-8 text-xs">Aucun message dans cette discussion.</div>';
         } else {
           for (var i = 0; i < msgs.length; i++) {
             var m = msgs[i];
             var isAdmin = m.sender_role === 'admin';
             html += '<div class="flex ' + (isAdmin ? 'justify-end' : 'justify-start') + '">'
-              + '<div class="max-w-[85%] rounded-2xl p-3 border ' + (isAdmin ? 'bg-sky-900/40 border-sky-500/40 text-sky-50' : 'bg-slate-800/90 border-slate-700 text-slate-100') + '">'
+              + '<div class="max-w-[82%] rounded-2xl px-3.5 py-2.5 shadow-sm ' + (isAdmin ? 'bg-[#005c4b] text-white rounded-tr-xs' : 'bg-[#202c33] text-slate-100 rounded-tl-xs border border-slate-700/70') + '">'
               + '<div class="flex items-center justify-between gap-3 mb-1 text-[10px]">'
-              + '<span class="font-black ' + (isAdmin ? 'text-sky-300' : 'text-orange-300') + '">' + escapeHtml(m.sender_name || (isAdmin ? 'Équipe StudyCloud' : 'Utilisateur')) + '</span>'
-              + '<span class="text-slate-400">' + modFmtDate(m.created_at) + (Number(m.sent_email || 0) === 1 ? ' · ✉️ Email' : '') + '</span>'
+              + '<span class="font-black ' + (isAdmin ? 'text-emerald-200' : 'text-orange-300') + '">' + escapeHtml(m.sender_name || (isAdmin ? 'Équipe StudyCloud' : 'Utilisateur')) + '</span>'
+              + '<span class="opacity-75">' + modFmtDate(m.created_at) + (Number(m.sent_email || 0) === 1 ? ' · ✉️' : '') + '</span>'
               + '</div>';
             if (m.body) {
               html += '<div class="text-xs whitespace-pre-wrap leading-relaxed">' + escapeHtml(m.body) + '</div>';
@@ -22949,7 +23122,7 @@ function renderDashboardHtml(data) {
             if (m.image_url) {
               var iUrl = modResolveFileUrl(m.image_r2_key, m.image_url);
               html += '<div class="mt-2">'
-                + '<img src="' + escapeHtml(iUrl) + '" onclick="openModSingleFilePreview(\\'Capture jointe\\', \\'' + escapeHtml(iUrl) + '\\', \\'image/jpeg\\')" class="max-h-56 rounded-xl border border-slate-600 cursor-zoom-in object-contain bg-black/50" />'
+                + '<img src="' + escapeHtml(iUrl) + '" onclick="openModSingleFilePreview(\\'Photo jointe\\', \\'' + escapeHtml(iUrl) + '\\', \\'image/jpeg\\')" class="max-h-56 rounded-xl border border-black/30 cursor-zoom-in object-contain bg-black/40" />'
                 + '</div>';
             }
             html += '</div></div>';
@@ -22957,22 +23130,29 @@ function renderDashboardHtml(data) {
         }
         html += '</div>';
 
-        html += '<div class="p-3 border-t border-slate-800 bg-slate-950/70 space-y-2 shrink-0">'
-          + '<textarea id="support-reply-input" rows="3" placeholder="Écrivez votre réponse à l utilisateur..." class="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-sky-500 resize-none"></textarea>'
-          + '<div class="flex flex-wrap items-center justify-between gap-2">'
-          + '<label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">'
-          + '<input type="checkbox" id="support-reply-email" checked class="w-4 h-4 accent-sky-500" />'
-          + '<span class="font-bold">Envoyer aussi par email (copie dans Notifications)</span>'
+        html += '<div class="p-3 border-t border-slate-800 bg-[#1f2c34] space-y-2 shrink-0">'
+          + '<div class="flex items-end gap-2">'
+          + '<textarea id="support-reply-input" rows="2" onkeydown="if(event.key===\\'Enter\\' && !event.shiftKey){event.preventDefault();sendAdminSupportReply(\\'' + escapeHtml(convId) + '\\');}" placeholder="Écrivez votre réponse (Entrée pour envoyer)..." class="flex-1 p-2.5 rounded-xl bg-[#2a3942] border border-slate-700 text-xs text-white outline-none focus:border-emerald-500 resize-none"></textarea>'
+          + '<button type="button" id="support-reply-btn" onclick="sendAdminSupportReply(\\'' + escapeHtml(convId) + '\\')" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer shrink-0">➤ Envoyer</button>'
+          + '</div>'
+          + '<label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">'
+          + '<input type="checkbox" id="support-reply-email" ' + (silentRefresh ? (existingEmailChecked ? 'checked ' : '') : '') + 'class="w-3.5 h-3.5 accent-emerald-500" />'
+          + '<span class="font-bold">Envoyer aussi une copie par email</span>'
           + '</label>'
-          + '<button type="button" id="support-reply-btn" onclick="sendAdminSupportReply(\\'' + escapeHtml(convId) + '\\')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black cursor-pointer">📤 Envoyer la réponse</button>'
-          + '</div></div>';
+          + '</div>';
 
         detailEl.innerHTML = html;
+        if (silentRefresh && existingInputVal) {
+          var restoredInp = document.getElementById('support-reply-input');
+          if (restoredInp) restoredInp.value = existingInputVal;
+        }
         var scrollBox = document.getElementById('support-messages-scroll');
         if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
-        loadAdminSupportConversations();
+        if (!silentRefresh) loadAdminSupportConversations();
       } catch (err) {
-        detailEl.innerHTML = '<div class="p-8 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+        if (!silentRefresh) {
+          detailEl.innerHTML = '<div class="p-8 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+        }
       }
     }
     window.openAdminSupportConv = openAdminSupportConv;
@@ -22986,20 +23166,20 @@ function renderDashboardHtml(data) {
         showToast('⚠️ Veuillez saisir une réponse.');
         return;
       }
-      if (btn) { btn.disabled = true; btn.textContent = 'Envoi...'; }
+      if (btn) { btn.disabled = true; btn.textContent = '...'; }
       try {
         var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(convId) + '/reply', {
           method: 'POST',
           body: JSON.stringify({
             body: text,
-            sendEmail: emailChk ? Boolean(emailChk.checked) : true
+            sendEmail: emailChk ? Boolean(emailChk.checked) : false
           })
         });
         showToast('✅ Réponse envoyée' + (res.emailSent ? ' (+ email transmis)' : '') + '.');
         openAdminSupportConv(convId);
       } catch (err) {
         showToast('❌ ' + (err.message || 'Erreur lors de l envoi'));
-        if (btn) { btn.disabled = false; btn.textContent = '📤 Envoyer la réponse'; }
+        if (btn) { btn.disabled = false; btn.textContent = '➤ Envoyer'; }
       }
     }
     window.sendAdminSupportReply = sendAdminSupportReply;
@@ -23020,17 +23200,17 @@ function renderDashboardHtml(data) {
 
     function deleteAdminSupportConv(convId) {
       openAdminConfirmModal({
-        title: '🗑️ Supprimer cette conversation support ?',
-        message: 'La conversation et toutes ses captures d écran seront supprimées définitivement de la base et du stockage.',
+        title: '🗑️ Supprimer cette discussion ?',
+        message: 'La discussion et toutes ses photos jointes seront supprimées définitivement de la base et du stockage.',
         confirmText: 'Supprimer',
         onConfirm: async function() {
           try {
             await modApiFetch('/api/admin/support/conversations?id=' + encodeURIComponent(convId), { method: 'DELETE' });
-            showToast('✅ Conversation supprimée.');
+            showToast('✅ Discussion supprimée.');
             if (adminSupportSelectedConvId === convId) {
               adminSupportSelectedConvId = null;
               var detailEl = document.getElementById('support-conversation-detail');
-              if (detailEl) detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-500 text-xs">Conversation supprimée.</div>';
+              if (detailEl) detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-500 text-xs">Discussion supprimée.</div>';
             }
             loadAdminSupportConversations();
           } catch (err) {
@@ -23043,16 +23223,16 @@ function renderDashboardHtml(data) {
 
     function clearAdminSupportConversations(clearAll) {
       openAdminConfirmModal({
-        title: clearAll ? '🔥 Vider TOUTES les conversations ?' : '🗑️ Vider les conversations résolues ?',
+        title: clearAll ? '🔥 Vider TOUTES les discussions ?' : '🗑️ Vider les discussions résolues ?',
         message: clearAll
-          ? 'Toutes les discussions du service client et leurs images seront définitivement effacées.'
-          : 'Toutes les discussions marquées comme résolues seront définitivement effacées.',
+          ? 'Toutes les discussions directes du service client et leurs images seront définitivement effacées.'
+          : 'Toutes les discussions directes marquées comme résolues seront définitivement effacées.',
         confirmText: 'Vider maintenant',
         onConfirm: async function() {
           try {
-            var q = clearAll ? 'clearAll=true' : 'clearResolved=true';
+            var q = (clearAll ? 'clearAll=true' : 'clearResolved=true') + '&threadType=chat';
             var res = await modApiFetch('/api/admin/support/conversations?' + q, { method: 'DELETE' });
-            showToast('✅ ' + (res.message || 'Conversations vidées.'));
+            showToast('✅ ' + (res.message || 'Discussions vidées.'));
             adminSupportSelectedConvId = null;
             loadAdminSupportConversations();
           } catch (err) {
@@ -23062,6 +23242,216 @@ function renderDashboardHtml(data) {
       });
     }
     window.clearAdminSupportConversations = clearAdminSupportConversations;
+
+    // -------------------------------------------------------------------------
+    // VUE 4B : PROBLÈMES PERSONNELS SIGNALÉS (#view-personal-issues)
+    // -------------------------------------------------------------------------
+    var adminIssuesCache = [];
+    var adminSelectedIssueId = null;
+
+    function modIssueCatLabel(cat) {
+      if (cat === 'bug') return '🐛 Bug technique';
+      if (cat === 'account') return '👤 Compte';
+      if (cat === 'billing') return '💳 Paiement';
+      if (cat === 'storage') return '☁️ Stockage';
+      if (cat === 'shop') return '🏪 Boutique';
+      if (cat === 'moderation') return '🛡️ Modération';
+      return '🛠️ Problème personnel';
+    }
+
+    async function loadAdminPersonalIssues() {
+      var listEl = document.getElementById('personal-issues-list');
+      if (!listEl) return;
+      var q = String((document.getElementById('issues-search-input') || {}).value || '').trim();
+      var st = String((document.getElementById('issues-status-filter') || {}).value || 'all');
+      var cat = String((document.getElementById('issues-category-filter') || {}).value || 'all');
+
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations?threadType=personal_issue&search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&category=' + encodeURIComponent(cat));
+        adminIssuesCache = res.data || [];
+
+        var issueBadge = document.getElementById('sidebar-issues-unread-badge');
+        if (issueBadge) {
+          var uIss = Number(res.unreadIssuesTotal || 0);
+          if (uIss > 0) {
+            issueBadge.textContent = uIss > 99 ? '99+' : String(uIss);
+            issueBadge.classList.remove('hidden');
+          } else {
+            issueBadge.classList.add('hidden');
+          }
+        }
+
+        if (adminIssuesCache.length === 0) {
+          listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Aucun problème personnel signalé pour ce filtre.</div>';
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < adminIssuesCache.length; i++) {
+          var c = adminIssuesCache[i];
+          var isSelected = String(c.id) === String(adminSelectedIssueId);
+          var hasUnread = Number(c.unread_by_admin || 0) > 0;
+          html += '<div onclick="openAdminPersonalIssue(\\'' + escapeHtml(c.id) + '\\')" class="p-3 cursor-pointer transition hover:bg-slate-800/70 ' + (isSelected ? 'bg-indigo-900/35 border-l-4 border-l-indigo-500' : (hasUnread ? 'bg-slate-800/45' : '')) + '">'
+            + '<div class="flex items-start justify-between gap-2">'
+            + '<div class="min-w-0 flex-1">'
+            + '<div class="flex items-center gap-1.5">'
+            + (hasUnread ? '<span class="w-2 h-2 rounded-full bg-indigo-400 shrink-0"></span>' : '')
+            + '<span class="font-black text-white truncate">' + escapeHtml(c.user_name || 'Utilisateur') + '</span>'
+            + '</div>'
+            + '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(c.user_email || '') + '</div>'
+            + '</div>'
+            + '<div class="shrink-0 flex flex-col items-end gap-1">'
+            + modStatusBadge(c.status)
+            + '<span class="text-[9.5px] text-slate-500">' + modFmtDate(c.last_message_at || c.created_at) + '</span>'
+            + '</div></div>'
+            + '<div class="mt-1.5 flex items-center gap-1.5 flex-wrap">'
+            + '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 text-[9.5px] font-bold">' + escapeHtml(modIssueCatLabel(c.category)) + '</span>'
+            + '<span class="font-bold text-slate-200 truncate">' + escapeHtml(c.subject || 'Problème personnel') + '</span>'
+            + '</div>'
+            + '<div class="text-[11px] text-slate-400 truncate mt-0.5">' + escapeHtml(c.last_message_preview || '') + '</div>'
+            + '</div>';
+        }
+        listEl.innerHTML = html;
+      } catch (err) {
+        listEl.innerHTML = '<div class="p-6 text-center text-rose-400">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadAdminPersonalIssues = loadAdminPersonalIssues;
+
+    async function openAdminPersonalIssue(issueId) {
+      adminSelectedIssueId = issueId;
+      var detailEl = document.getElementById('personal-issue-detail');
+      if (!detailEl) return;
+      detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-400 text-xs">Chargement du dossier...</div>';
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(issueId));
+        var conv = res.conversation || {};
+        var msgs = res.messages || [];
+
+        var html = '<div class="p-3 border-b border-slate-800 bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 shrink-0">'
+          + '<div class="min-w-0">'
+          + '<div class="flex items-center gap-2 flex-wrap">'
+          + '<span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 text-[10px] font-black">' + escapeHtml(modIssueCatLabel(conv.category)) + '</span>'
+          + '<h3 class="text-sm font-black text-white truncate">' + escapeHtml(conv.subject || 'Problème personnel') + '</h3>'
+          + modStatusBadge(conv.status)
+          + '</div>'
+          + '<div class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml((conv.user_name || 'Utilisateur') + (conv.user_email ? ' · ' + conv.user_email : '')) + ' · Ouvert le ' + modFmtDate(conv.created_at) + '</div>'
+          + '</div>'
+          + '<div class="flex items-center gap-1.5 flex-wrap text-xs">'
+          + (conv.status !== 'resolved'
+              ? '<button type="button" onclick="setAdminIssueStatus(\\'' + escapeHtml(issueId) + '\\', \\'resolved\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Marquer résolu</button>'
+              : '<button type="button" onclick="setAdminIssueStatus(\\'' + escapeHtml(issueId) + '\\', \\'open\\')" class="px-2.5 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">↩️ Réouvrir</button>')
+          + '<button type="button" onclick="deleteAdminIssue(\\'' + escapeHtml(issueId) + '\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+          + '</div></div>';
+
+        html += '<div id="issue-messages-scroll" class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-slate-950/30">';
+        for (var i = 0; i < msgs.length; i++) {
+          var m = msgs[i];
+          var isAdmin = m.sender_role === 'admin';
+          html += '<div class="flex ' + (isAdmin ? 'justify-end' : 'justify-start') + '">'
+            + '<div class="max-w-[85%] rounded-2xl p-3 border ' + (isAdmin ? 'bg-indigo-900/45 border-indigo-500/40 text-indigo-50' : 'bg-slate-800/90 border-slate-700 text-slate-100') + '">'
+            + '<div class="flex items-center justify-between gap-3 mb-1 text-[10px]">'
+            + '<span class="font-black ' + (isAdmin ? 'text-indigo-300' : 'text-orange-300') + '">' + escapeHtml(m.sender_name || (isAdmin ? 'Équipe StudyCloud' : 'Utilisateur')) + '</span>'
+            + '<span class="text-slate-400">' + modFmtDate(m.created_at) + (Number(m.sent_email || 0) === 1 ? ' · ✉️ Email' : '') + '</span>'
+            + '</div>';
+          if (m.body) html += '<div class="text-xs whitespace-pre-wrap leading-relaxed">' + escapeHtml(m.body) + '</div>';
+          if (m.image_url) {
+            var imgU = modResolveFileUrl(m.image_r2_key, m.image_url);
+            html += '<div class="mt-2"><img src="' + escapeHtml(imgU) + '" onclick="openModSingleFilePreview(\\'Capture problème\\', \\'' + escapeHtml(imgU) + '\\', \\'image/jpeg\\')" class="max-h-60 rounded-xl border border-slate-600 cursor-zoom-in object-contain bg-black/50" /></div>';
+          }
+          html += '</div></div>';
+        }
+        html += '</div>';
+
+        html += '<div class="p-3 border-t border-slate-800 bg-slate-950/70 space-y-2 shrink-0">'
+          + '<textarea id="issue-reply-input" rows="3" placeholder="Répondez à l utilisateur pour résoudre son problème..." class="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-indigo-500 resize-none"></textarea>'
+          + '<div class="flex flex-wrap items-center justify-between gap-2">'
+          + '<label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">'
+          + '<input type="checkbox" id="issue-reply-email" checked class="w-4 h-4 accent-indigo-500" />'
+          + '<span class="font-bold">Envoyer aussi par email</span>'
+          + '</label>'
+          + '<button type="button" id="issue-reply-btn" onclick="sendAdminIssueReply(\\'' + escapeHtml(issueId) + '\\')" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black cursor-pointer">📤 Envoyer la réponse</button>'
+          + '</div></div>';
+
+        detailEl.innerHTML = html;
+        var sc = document.getElementById('issue-messages-scroll');
+        if (sc) sc.scrollTop = sc.scrollHeight;
+        loadAdminPersonalIssues();
+      } catch (err) {
+        detailEl.innerHTML = '<div class="p-8 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.openAdminPersonalIssue = openAdminPersonalIssue;
+
+    async function sendAdminIssueReply(issueId) {
+      var inp = document.getElementById('issue-reply-input');
+      var emailChk = document.getElementById('issue-reply-email');
+      var btn = document.getElementById('issue-reply-btn');
+      var text = inp ? String(inp.value || '').trim() : '';
+      if (!text) { showToast('⚠️ Veuillez saisir une réponse.'); return; }
+      if (btn) { btn.disabled = true; btn.textContent = 'Envoi...'; }
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(issueId) + '/reply', {
+          method: 'POST',
+          body: JSON.stringify({ body: text, sendEmail: emailChk ? Boolean(emailChk.checked) : true })
+        });
+        showToast('✅ Réponse envoyée' + (res.emailSent ? ' (+ email)' : '') + '.');
+        openAdminPersonalIssue(issueId);
+      } catch (err) {
+        showToast('❌ ' + err.message);
+        if (btn) { btn.disabled = false; btn.textContent = '📤 Envoyer la réponse'; }
+      }
+    }
+    window.sendAdminIssueReply = sendAdminIssueReply;
+
+    async function setAdminIssueStatus(issueId, status) {
+      try {
+        await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(issueId) + '/status', {
+          method: 'POST',
+          body: JSON.stringify({ status: status })
+        });
+        showToast('✅ Statut du dossier mis à jour.');
+        openAdminPersonalIssue(issueId);
+      } catch (err) { showToast('❌ ' + err.message); }
+    }
+    window.setAdminIssueStatus = setAdminIssueStatus;
+
+    function deleteAdminIssue(issueId) {
+      openAdminConfirmModal({
+        title: '🗑️ Supprimer ce signalement de problème ?',
+        message: 'Ce dossier et toutes ses captures jointes seront supprimés définitivement.',
+        confirmText: 'Supprimer',
+        onConfirm: async function() {
+          await modApiFetch('/api/admin/support/conversations?id=' + encodeURIComponent(issueId), { method: 'DELETE' });
+          showToast('✅ Dossier supprimé.');
+          if (adminSelectedIssueId === issueId) {
+            adminSelectedIssueId = null;
+            var d = document.getElementById('personal-issue-detail');
+            if (d) d.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-500 text-xs">Dossier supprimé.</div>';
+          }
+          loadAdminPersonalIssues();
+        }
+      });
+    }
+    window.deleteAdminIssue = deleteAdminIssue;
+
+    function clearAdminPersonalIssues(clearAll) {
+      openAdminConfirmModal({
+        title: clearAll ? '🔥 Vider TOUS les problèmes personnels ?' : '🗑️ Vider les problèmes résolus ?',
+        message: clearAll
+          ? 'Tous les dossiers de problèmes personnels seront supprimés définitivement.'
+          : 'Tous les dossiers marqués résolus seront supprimés définitivement.',
+        confirmText: 'Vider maintenant',
+        onConfirm: async function() {
+          var q = (clearAll ? 'clearAll=true' : 'clearResolved=true') + '&threadType=personal_issue';
+          var res = await modApiFetch('/api/admin/support/conversations?' + q, { method: 'DELETE' });
+          showToast('✅ ' + (res.message || 'Dossiers vidés.'));
+          adminSelectedIssueId = null;
+          loadAdminPersonalIssues();
+        }
+      });
+    }
+    window.clearAdminPersonalIssues = clearAdminPersonalIssues;
 
     async function saveSupportExpireDaysAdmin() {
       var inp = document.getElementById('support-expire-days-input');
@@ -23897,9 +24287,79 @@ function renderDashboardHtml(data) {
     }
     window.obsLinkAction = obsLinkAction;
 
-    // Initialiser les badges de modération/support au chargement + toutes les 45s
+    // Initialiser les badges de modération/support au chargement + toutes les 30s
     setTimeout(refreshModerationSidebarBadges, 1200);
-    setInterval(refreshModerationSidebarBadges, 45000);
+    setInterval(refreshModerationSidebarBadges, 30000);
+
+    // Rafraîchissement temps réel du chat WhatsApp quand l onglet Messages est ouvert
+    setInterval(function() {
+      if (typeof currentView !== 'undefined' && currentView === 'messages') {
+        loadAdminSupportConversations();
+        if (adminSupportSelectedConvId) {
+          openAdminSupportConv(adminSupportSelectedConvId, true);
+        }
+      }
+    }, 10000);
+
+    // =========================================================================
+    // DÉTECTION AUTOMATIQUE DE MISE À JOUR DU TABLEAU DE BORD (BANDEAU HAUT)
+    // =========================================================================
+    var dismissedDashboardUpdateVer = '';
+    var pendingDashboardUpdateVer = '';
+
+    async function checkDashboardAppUpdate() {
+      try {
+        var r = await fetch('/api/dashboard-version?_t=' + Date.now(), { cache: 'no-store' });
+        if (!r.ok) return;
+        var j = await r.json().catch(function() { return null; });
+        var serverVer = j && j.version ? String(j.version) : '';
+        if (serverVer && typeof CURRENT_DASHBOARD_VERSION !== 'undefined' && serverVer !== CURRENT_DASHBOARD_VERSION) {
+          pendingDashboardUpdateVer = serverVer;
+          if (dismissedDashboardUpdateVer !== serverVer) {
+            var banner = document.getElementById('dashboard-update-banner');
+            if (banner) banner.classList.remove('hidden');
+          }
+        }
+      } catch (e) {}
+    }
+    window.checkDashboardAppUpdate = checkDashboardAppUpdate;
+
+    function dismissDashboardUpdateBanner() {
+      dismissedDashboardUpdateVer = pendingDashboardUpdateVer || 'dismissed';
+      var banner = document.getElementById('dashboard-update-banner');
+      if (banner) banner.classList.add('hidden');
+    }
+    window.dismissDashboardUpdateBanner = dismissDashboardUpdateBanner;
+
+    async function applyDashboardUpdateNow() {
+      try {
+        if ('caches' in window) {
+          var keys = await caches.keys();
+          await Promise.all(keys.map(function(k) { return caches.delete(k); }));
+        }
+        if ('serviceWorker' in navigator) {
+          var regs = await navigator.serviceWorker.getRegistrations();
+          for (var i = 0; i < regs.length; i++) {
+            try {
+              if (regs[i].waiting) regs[i].waiting.postMessage({ type: 'SKIP_WAITING' });
+              await regs[i].update();
+            } catch (e2) {}
+          }
+        }
+      } catch (e) {}
+      var target = window.location.pathname + '?_v=' + Date.now() + (window.location.hash || '');
+      window.location.replace(target);
+    }
+    window.applyDashboardUpdateNow = applyDashboardUpdateNow;
+
+    setTimeout(checkDashboardAppUpdate, 4000);
+    setInterval(checkDashboardAppUpdate, 45000);
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState === 'visible') checkDashboardAppUpdate();
+    });
+    window.addEventListener('focus', function() {
+      checkDashboardAppUpdate();
+    });
 
     // =========================================================================
     // GARDE ANTI-AUTOFILL : EMPÊCHE TOUTE SAISIE AUTOMATIQUE DANS LES RECHERCHES
@@ -25059,9 +25519,9 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
       });
     }
     const id = (body.id || ('subcat_' + name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_') + '_' + Math.random().toString(36).slice(2, 5))).trim();
-    await safeRun(db, `
+    const insertRes = await safeRun(db, `
       INSERT INTO dkd_store_subcategories (id, category_id, name, icon, sort_order, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       ON CONFLICT(id) DO UPDATE SET
         category_id = excluded.category_id,
         name = excluded.name,
@@ -25069,6 +25529,12 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
         sort_order = excluded.sort_order,
         updated_at = CURRENT_TIMESTAMP
     `, [id, categoryId, name, icon, sortOrder]);
+    if (!insertRes) {
+      return new Response(JSON.stringify({ success: false, error: 'Impossible d’enregistrer la sous-catégorie en base D1.' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
 
     const state = await getFullDkdState();
     const subcategory = state.subcategories.find(sc => sc.id === id);
@@ -25400,13 +25866,31 @@ export default {
       });
     }
 
+    if (request.method === 'GET' && path === '/api/dashboard-version') {
+      return new Response(JSON.stringify({ success: true, version: DASHBOARD_BUILD_VERSION }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          ...corsHeaders(origin)
+        }
+      });
+    }
+
     if (request.method === 'GET' && path === '/sw.js') {
-      const swCode = `const CACHE_NAME = 'studycloud-admin-pwa-v1';
+      const swCode = `const CACHE_NAME = 'studycloud-admin-pwa-${DASHBOARD_BUILD_VERSION}';
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  );
+});
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;

@@ -55,7 +55,17 @@ function swVersionPlugin() {
           `const BUILD_APP_ASSETS = ${injectedAssetsJson};`
         );
         content += `\n// BUILD_DEPLOY_VERSION_${currentBuildId}\n`;
-        fs.writeFileSync(swDistPath, content);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          try {
+            try { if (fs.existsSync(swDistPath)) fs.unlinkSync(swDistPath); } catch {}
+            fs.writeFileSync(swDistPath, content);
+            break;
+          } catch (swErr) {
+            if (attempt === 4) throw swErr;
+            const until = Date.now() + 250;
+            while (Date.now() < until) {}
+          }
+        }
         console.log(
           `[PWA] dist/sw.js versionné : v${currentBuildId} (${precacheBundleAssets.size} assets cœur pré-cachés pour le hors-ligne)`
         );
