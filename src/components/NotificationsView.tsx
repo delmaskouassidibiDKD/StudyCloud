@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Bell,
@@ -166,6 +167,72 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const [isSendingChat, setIsSendingChat] = useState(false);
   const chatFileRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Gestion exacte du clavier virtuel mobile (même moteur que l'Assistant Delmas)
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleScrollLock = () => {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
+      if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    };
+
+    const updateKeyboardMetrics = () => {
+      if (window.visualViewport) {
+        const layoutH = window.innerHeight;
+        const visualH = window.visualViewport.height;
+        const offsetTop = window.visualViewport.offsetTop || 0;
+        const diff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+        if (diff > 75) {
+          setKeyboardOffset(diff);
+          setIsKeyboardOpen(true);
+        } else {
+          setKeyboardOffset(0);
+          setIsKeyboardOpen(false);
+        }
+      }
+      handleScrollLock();
+    };
+
+    const onVirtualKeyboardGeometry = (e: any) => {
+      const h = e?.target?.boundingRect?.height || 0;
+      if (h > 75) {
+        setKeyboardOffset(Math.round(h));
+        setIsKeyboardOpen(true);
+      } else {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
+      }
+    };
+
+    if ('virtualKeyboard' in navigator) {
+      try {
+        (navigator as any).virtualKeyboard.overlaysContent = true;
+        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVirtualKeyboardGeometry);
+      } catch {}
+    }
+
+    window.addEventListener('scroll', handleScrollLock, { passive: true });
+    window.visualViewport?.addEventListener('resize', updateKeyboardMetrics);
+    window.visualViewport?.addEventListener('scroll', updateKeyboardMetrics);
+
+    return () => {
+      window.removeEventListener('scroll', handleScrollLock);
+      window.visualViewport?.removeEventListener('resize', updateKeyboardMetrics);
+      window.visualViewport?.removeEventListener('scroll', updateKeyboardMetrics);
+      if ('virtualKeyboard' in navigator) {
+        try {
+          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVirtualKeyboardGeometry);
+        } catch {}
+      }
+    };
+  }, []);
 
   // 2) SIGNALER UN PROBLÈME PERSONNEL (tickets structurés)
   const [personalIssues, setPersonalIssues] = useState<any[]>([]);
@@ -321,6 +388,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       if (res?.success) {
         setChatText('');
         setChatImageFile(null);
+        if (chatTextareaRef.current) {
+          chatTextareaRef.current.style.height = 'auto';
+        }
         if (res.message) {
           setChatMessages((prev) => [...prev, res.message]);
         } else {
@@ -602,8 +672,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
   const isListSection = activeSection !== 'support' && activeSection !== 'problem_report';
 
-  return (
-    <div className="fixed inset-0 md:left-64 z-40 bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white flex flex-col overflow-hidden animate-fadeIn">
+  const modalContent = (
+    <div className="fixed inset-0 md:left-64 z-[180000] h-[100dvh] bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white flex flex-col overflow-hidden animate-fadeIn">
       {/* En-tête supérieur compact */}
       <header className="h-13 shrink-0 bg-white/95 dark:bg-[#070a13]/95 backdrop-blur-md border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
         <div className="flex items-center gap-2 min-w-0">
@@ -685,51 +755,52 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         {/* Panneau principal droite */}
         {activeSection === 'support' ? (
           /* ================================================================
-             VUE 1 : SERVICE CLIENT — CHAT DIRECT STYLE WHATSAPP
+             VUE 1 : SERVICE CLIENT — CHAT DIRECT STYLE WHATSAPP (FOND NUIT LUNE)
              ================================================================ */
-          <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[#EFEAE2] dark:bg-[#0b141a]">
-            {/* En-tête interlocuteur style WhatsApp */}
-            <div className="px-4 py-2.5 bg-white dark:bg-[#1f2c34] border-b border-stone-200 dark:border-slate-700/80 flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+          <main
+            className="flex-1 min-w-0 h-full flex flex-col overflow-hidden relative bg-[#091318]"
+            style={{
+              backgroundImage: "url('/icons/support-chat-bg.jpg')",
+              backgroundSize: 'cover',
+              backgroundPosition: 'center center',
+              backgroundRepeat: 'no-repeat',
+            }}
+          >
+            {/* Voile subtil pour garantir la lisibilité parfaite des bulles */}
+            <div className="pointer-events-none absolute inset-0 bg-[#071116]/35" />
+
+            {/* En-tête interlocuteur avec logo StudyCloud (aucun statut en ligne / hors ligne) */}
+            <div className="relative z-20 px-4 py-2.5 bg-[#111b21]/95 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-3 shrink-0 shadow-sm">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="relative shrink-0">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm font-black text-sm">
-                    <Headphones className="w-5 h-5" />
-                  </div>
-                  <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white dark:border-[#1f2c34]" />
+                <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-900 border border-orange-500/40 shadow-sm shrink-0 flex items-center justify-center">
+                  <img
+                    src="/icon-192x192.png"
+                    alt="StudyCloud"
+                    className="w-full h-full object-cover"
+                    draggable={false}
+                  />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-black text-stone-900 dark:text-white truncate">
+                  <div className="text-sm font-black text-white truncate">
                     Service client StudyCloud
                   </div>
-                  <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
-                    En ligne · Discussion directe
+                  <div className="text-[11px] font-medium text-slate-400 truncate">
+                    Assistance officielle
                   </div>
                 </div>
               </div>
-              <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-100 dark:bg-slate-800 text-[10.5px] font-bold text-stone-500 dark:text-slate-300">
-                <ImageIcon className="w-3 h-3 text-emerald-500" />
-                Images JPG/PNG/WEBP uniquement
-              </span>
             </div>
 
-            {/* Flux des bulles de conversation */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5">
-              {chatMessages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center py-10 px-4">
-                  <div className="max-w-md px-5 py-4 rounded-2xl bg-white/95 dark:bg-[#1f2c34]/95 border border-stone-200/80 dark:border-slate-700/80 shadow-sm space-y-2">
-                    <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                      <Headphones className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-sm font-black text-stone-900 dark:text-white">
-                      Bienvenue sur le Service client StudyCloud
-                    </h3>
-                    <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed">
-                      Écrivez votre message ci-dessous pour discuter directement avec notre équipe. Vous pouvez aussi joindre une capture d’écran (JPG, PNG ou WEBP).
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                chatMessages.map((m, idx) => {
+            {/* Flux des bulles de conversation (style WhatsApp thème nuit) */}
+            <div
+              ref={chatScrollRef}
+              className="relative z-10 flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 md:px-10 py-4 space-y-2.5 overscroll-contain"
+              style={{
+                paddingBottom: keyboardOffset > 0 ? `${keyboardOffset + 16}px` : '16px',
+              }}
+            >
+              <div className="max-w-3xl mx-auto w-full space-y-2.5">
+                {chatMessages.map((m, idx) => {
                   const isTeam = m.sender_role === 'admin';
                   const dayLabel = formatChatDayLabel(m.created_at);
                   const prevDayLabel = idx > 0 ? formatChatDayLabel(chatMessages[idx - 1]?.created_at) : '';
@@ -739,22 +810,22 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     <React.Fragment key={m.id || idx}>
                       {showDayDivider && (
                         <div className="flex justify-center my-2">
-                          <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-[#182229] text-stone-600 dark:text-slate-300 text-[10.5px] font-bold shadow-2xs border border-stone-200/70 dark:border-slate-700/60">
+                          <span className="px-3.5 py-1 rounded-xl bg-[#182229]/90 text-slate-300 text-[11px] font-semibold shadow-sm border border-white/5">
                             {dayLabel}
                           </span>
                         </div>
                       )}
                       <div className={`flex ${isTeam ? 'justify-start' : 'justify-end'}`}>
                         <div
-                          className={`relative max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-xs text-[13px] leading-relaxed ${
+                          className={`relative max-w-[85%] sm:max-w-[72%] rounded-2xl px-3.5 py-2.5 shadow-md text-[13.5px] leading-relaxed ${
                             isTeam
-                              ? 'bg-white dark:bg-[#202c33] text-stone-900 dark:text-slate-100 rounded-tl-xs border border-stone-200/70 dark:border-slate-700/70'
-                              : 'bg-[#D9FDD3] dark:bg-[#005C4B] text-stone-900 dark:text-white rounded-tr-xs'
+                              ? 'bg-[#1f2c33]/95 text-white rounded-tl-xs border border-white/8'
+                              : 'bg-[#005c4b]/95 text-white rounded-tr-xs'
                           }`}
                         >
                           {isTeam && (
-                            <div className="text-[10.5px] font-black text-emerald-700 dark:text-emerald-400 mb-0.5">
-                              Équipe StudyCloud
+                            <div className="text-[10.5px] font-extrabold text-orange-300 mb-0.5">
+                              StudyCloud
                             </div>
                           )}
                           {m.image_url && (
@@ -762,93 +833,120 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                               src={m.image_url}
                               alt="Photo jointe"
                               onClick={() => setLightboxImageUrl(m.image_url)}
-                              className="mb-1.5 max-h-64 w-full rounded-xl cursor-pointer hover:opacity-95 transition object-contain bg-black/10"
+                              className="mb-1.5 max-h-64 w-full rounded-xl cursor-pointer hover:opacity-95 transition object-contain bg-black/25"
                             />
                           )}
                           {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
-                          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isTeam ? 'text-stone-400 dark:text-slate-400' : 'text-stone-600/80 dark:text-emerald-200/80'}`}>
+                          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${isTeam ? 'text-slate-400' : 'text-emerald-200/80'}`}>
                             <span>{formatChatTime(m.created_at)}</span>
-                            {!isTeam && <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-300" />}
+                            {!isTeam && <CheckCheck className="w-3.5 h-3.5 text-sky-400" />}
                           </div>
                         </div>
                       </div>
                     </React.Fragment>
                   );
-                })
-              )}
-              <div ref={chatEndRef} />
+                })}
+                <div ref={chatEndRef} />
+              </div>
             </div>
 
-            {/* Barre de saisie inférieure style WhatsApp */}
+            {/* Barre de saisie inférieure — centrée & épaisse sur PC, monte avec le clavier sur téléphone (comme Delmas) */}
             <form
               onSubmit={handleSendChat}
-              className="px-3 sm:px-5 py-2.5 bg-[#F0F2F5] dark:bg-[#1f2c34] border-t border-stone-200 dark:border-slate-700/80 shrink-0 space-y-2 pb-safe"
+              className={`relative z-30 shrink-0 px-3 sm:px-6 transition-all duration-150 ${
+                isKeyboardOpen ? 'pt-1.5 pb-2' : 'pt-2 pb-4 sm:pb-5'
+              }`}
+              style={{
+                transform: keyboardOffset > 0 ? `translateY(-${keyboardOffset}px)` : undefined,
+                transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1), padding-bottom 0.15s ease-out',
+              }}
             >
-              {chatImageFile && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-stone-300 dark:border-slate-600 w-fit text-xs shadow-xs">
-                  <img src={chatImageFile.base64} alt="Aperçu" className="w-9 h-9 rounded-lg object-cover" />
-                  <span className="truncate max-w-[200px] font-bold text-stone-800 dark:text-slate-200">{chatImageFile.name}</span>
+              <div className="max-w-2xl mx-auto w-full space-y-2">
+                {chatImageFile && (
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#1f2c33]/95 border border-white/15 w-fit text-xs shadow-lg">
+                    <img src={chatImageFile.base64} alt="Aperçu" className="w-9 h-9 rounded-lg object-cover" />
+                    <span className="truncate max-w-[200px] font-bold text-white">{chatImageFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setChatImageFile(null)}
+                      className="p-1 rounded-full hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {chatError && (
+                  <div className="text-xs font-bold text-rose-300 bg-rose-950/80 border border-rose-500/40 rounded-xl px-3 py-1.5 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{chatError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-end gap-2.5 bg-[#1f2c33]/95 backdrop-blur-xl border border-white/15 rounded-3xl px-3 py-2.5 shadow-2xl min-h-[54px]">
+                  <input
+                    ref={chatFileRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      setChatError(null);
+                      handleSelectStrictImage(
+                        f,
+                        (img) => setChatImageFile(img),
+                        (err) => setChatError(err)
+                      );
+                      e.target.value = '';
+                    }}
+                  />
                   <button
                     type="button"
-                    onClick={() => setChatImageFile(null)}
-                    className="p-1 rounded-full hover:bg-rose-100 dark:hover:bg-rose-950 text-rose-500 cursor-pointer"
+                    onClick={() => chatFileRef.current?.click()}
+                    className="w-10 h-10 rounded-full bg-[#2a3942] hover:bg-[#354752] text-slate-200 flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95"
+                    title="Joindre une image (JPG, PNG, WEBP)"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <ImageIcon className="w-5 h-5" />
+                  </button>
+                  <textarea
+                    ref={chatTextareaRef}
+                    rows={1}
+                    value={chatText}
+                    onChange={(e) => {
+                      setChatText(e.target.value);
+                      e.target.style.height = 'auto';
+                      e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                    }}
+                    onFocus={() => {
+                      setIsKeyboardOpen(true);
+                      window.scrollTo(0, 0);
+                      setTimeout(() => {
+                        window.scrollTo(0, 0);
+                        if (chatScrollRef.current) {
+                          chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+                        }
+                      }, 100);
+                    }}
+                    onBlur={() => {
+                      window.scrollTo(0, 0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendChat();
+                      }
+                    }}
+                    placeholder="Écrire un message..."
+                    className="flex-1 bg-transparent resize-none max-h-28 py-2 px-1 text-sm sm:text-[15px] text-white placeholder-slate-400 outline-none leading-snug"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSendingChat || (!chatText.trim() && !chatImageFile)}
+                    className="w-10 h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white flex items-center justify-center shrink-0 shadow-md cursor-pointer transition active:scale-95"
+                    title="Envoyer"
+                  >
+                    {isSendingChat ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                   </button>
                 </div>
-              )}
-              {chatError && (
-                <div className="text-xs font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1.5 px-1">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{chatError}</span>
-                </div>
-              )}
-              <div className="flex items-end gap-2">
-                <input
-                  ref={chatFileRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    setChatError(null);
-                    handleSelectStrictImage(
-                      f,
-                      (img) => setChatImageFile(img),
-                      (err) => setChatError(err)
-                    );
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => chatFileRef.current?.click()}
-                  className="w-10 h-10 rounded-full bg-white dark:bg-[#2a3942] hover:bg-stone-100 dark:hover:bg-slate-700 text-stone-600 dark:text-slate-200 border border-stone-300 dark:border-slate-600 flex items-center justify-center shrink-0 cursor-pointer transition"
-                  title="Envoyer une image (JPG, PNG, WEBP uniquement)"
-                >
-                  <ImageIcon className="w-5 h-5" />
-                </button>
-                <textarea
-                  rows={1}
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendChat();
-                    }
-                  }}
-                  placeholder="Écrivez un message..."
-                  className="flex-1 max-h-28 rounded-2xl bg-white dark:bg-[#2a3942] border border-stone-300 dark:border-slate-600 px-4 py-2.5 text-sm text-stone-900 dark:text-white placeholder-stone-400 dark:placeholder-slate-400 outline-none focus:border-emerald-500 resize-none leading-snug"
-                />
-                <button
-                  type="submit"
-                  disabled={isSendingChat || (!chatText.trim() && !chatImageFile)}
-                  className="w-10 h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white flex items-center justify-center shrink-0 shadow-md cursor-pointer transition active:scale-95"
-                  title="Envoyer"
-                >
-                  {isSendingChat ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                </button>
               </div>
             </form>
           </main>
@@ -1437,4 +1535,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       )}
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

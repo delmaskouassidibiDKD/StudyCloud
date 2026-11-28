@@ -34,6 +34,7 @@ import {
   MySubscriptions3DIcon,
   Subscriptions3DIcon,
   NoteFlow3DIcon,
+  Notifications3DIcon,
 } from './HomeApp3DIcons';
 import { NavigationTab } from '../types';
 import { triggerDebouncedCloudBackup, getCurrentUserId } from '../services/userSync';
@@ -1290,6 +1291,28 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           setTab('my-subscriptions');
         };
         iconContent = <MySubscriptions3DIcon />;
+        break;
+
+      case 'notifications-app':
+        label = 'Notifications';
+        defaultAction = () => {
+          setShowBellNewMsgBubble(false);
+          if (lastUnreadKeyRef.current) {
+            try { sessionStorage.setItem('sc_bell_bubble_dismissed_key', lastUnreadKeyRef.current); } catch {}
+          }
+          setNotificationsInitialSection('all');
+          setIsNotificationsOpen(true);
+        };
+        iconContent = (
+          <div className="relative w-full h-full flex items-center justify-center">
+            <Notifications3DIcon />
+            {unreadNotificationsTotal > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center border-2 border-slate-900 shadow-lg">
+                {unreadNotificationsTotal > 99 ? '99+' : unreadNotificationsTotal}
+              </span>
+            )}
+          </div>
+        );
         break;
 
       default:
@@ -2765,7 +2788,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
               >
                 {/* Sur mobile : 4 blocs par ligne | Sur desktop : 10 colonnes */}
                 <div className="grid grid-cols-4 md:grid md:grid-cols-10 md:w-full items-start justify-items-center w-full max-w-sm sm:max-w-md md:max-w-none mx-auto pt-1 gap-y-3.5 sm:gap-y-5 md:gap-x-2.5 lg:gap-x-4 md:gap-y-4 gap-x-1.5 sm:gap-x-3">
-                  {['files', 'favorites', 'schedule', 'notes', 'grades', 'level', 'calendar', 'clock', 'calculator', 'storage', 'ai-subscriptions', 'subscriptions', 'my-subscriptions'].map((id, index) => renderBlock(id, index))}
+                  {['files', 'favorites', 'schedule', 'notes', 'grades', 'level', 'calendar', 'clock', 'calculator', 'storage', 'ai-subscriptions', 'subscriptions', 'my-subscriptions', 'notifications-app'].map((id, index) => renderBlock(id, index))}
                 </div>
               </div>
             </div>

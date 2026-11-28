@@ -36,6 +36,22 @@ export const MySubscriptions3DIcon: React.FC<{ className?: string }> = ({ classN
 );
 
 /**
+ * Logo 3D "Notifications" — style assorti aux icônes 3D de la page 2.
+ */
+export const Notifications3DIcon: React.FC<{ className?: string }> = ({ className = 'w-[86%] h-[86%]' }) => (
+  <div className={`${className} rounded-[22%] overflow-hidden bg-gradient-to-br from-rose-600 to-orange-500 border border-white/25 dark:border-white/20 shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]`}>
+    <img
+      src="/icons/app-notifications-3d.jpg"
+      alt="Notifications"
+      decoding="sync"
+      loading="eager"
+      className="w-full h-full object-cover scale-[1.16]"
+      draggable={false}
+    />
+  </div>
+);
+
+/**
  * Logo 3D "Abonnements" — SVG vectoriel en dur (zéro chargement réseau).
  */
 export const Subscriptions3DIcon: React.FC<{ className?: string }> = ({ className = 'w-[86%] h-[86%]' }) => (

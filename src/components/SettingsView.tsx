@@ -3,7 +3,6 @@ import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bel
 import { useAuth } from '../context/AuthContext';
 import { PromotionView } from './PromotionView';
 import { SettingsPricingView } from './SettingsPricingView';
-import { NotificationsView } from './NotificationsView';
 import { UserSettingsView } from './UserSettingsView';
 import { ServiceProposalView } from './ServiceProposalView';
 import { getLegalPortalUrl, StudyCloudAPI } from '../services/api';
@@ -14,10 +13,18 @@ import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
 export const SettingsView: React.FC = () => {
   const { user, logout } = useAuth();
-  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'notifications' | 'user-settings' | 'service'>(() => {
+  const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'service'>(() => {
     try {
       const saved = localStorage.getItem('studycloud_settings_subview') || localStorage.getItem('studycloud_open_subview');
-      if (saved && ['promotion', 'pricing', 'notifications', 'user-settings', 'service'].includes(saved)) {
+      if (saved === 'notifications') {
+        localStorage.removeItem('studycloud_settings_subview');
+        localStorage.removeItem('studycloud_open_subview');
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('studycloud_open_notifications', { detail: { section: 'all' } }));
+        }, 0);
+        return 'none';
+      }
+      if (saved && ['promotion', 'pricing', 'user-settings', 'service'].includes(saved)) {
         return saved as any;
       }
     } catch {}
@@ -35,13 +42,9 @@ export const SettingsView: React.FC = () => {
     } catch {}
   }, [activeSubView]);
   const [showContactMenu, setShowContactMenu] = useState(false);
-  const [showReportModal, setShowReportModal] = useState(false);
-  const [reportText, setReportText] = useState('');
-  const [reportSubmitted, setReportSubmitted] = useState(false);
 
   // Gestion du bouton matériel / virtuel retour d'Android
   useBackHandler(activeSubView !== 'none', () => setActiveSubView('none'), 'settings-subview');
-  useBackHandler(showReportModal, () => setShowReportModal(false), 'settings-report-modal');
   useBackHandler(showContactMenu, () => setShowContactMenu(false), 'settings-contact-menu');
 
   if (activeSubView === 'promotion') {
@@ -50,10 +53,6 @@ export const SettingsView: React.FC = () => {
 
   if (activeSubView === 'pricing') {
     return <SettingsPricingView onBack={() => setActiveSubView('none')} onSelectPlan={(plan) => alert(`Plan ${plan} sélectionné`)} />;
-  }
-
-  if (activeSubView === 'notifications') {
-    return <NotificationsView onBack={() => setActiveSubView('none')} />;
   }
 
   if (activeSubView === 'user-settings') {
@@ -71,21 +70,11 @@ export const SettingsView: React.FC = () => {
 
   const handleOpenReport = () => {
     setShowContactMenu(false);
-    setReportText('');
-    setReportSubmitted(false);
-    setShowReportModal(true);
-  };
-
-  const handleSubmitReport = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reportText.trim()) return;
-    setReportSubmitted(true);
-    setTimeout(() => {
-      setShowReportModal(false);
-      setReportSubmitted(false);
-      setReportText('');
-      alert("Votre signalement a bien été envoyé à notre équipe technique. Merci !");
-    }, 1500);
+    window.dispatchEvent(
+      new CustomEvent('studycloud_open_notifications', {
+        detail: { section: 'problem_report' },
+      })
+    );
   };
 
   const handleLogout = () => {
@@ -239,9 +228,13 @@ export const SettingsView: React.FC = () => {
               <span className="truncate">Abonnement</span>
             </button>
 
-            {/* 4. Notifications */}
+            {/* 4. Notifications — ouvre directement le Centre Notifications unifié */}
             <button 
-              onClick={() => setActiveSubView('notifications')}
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent('studycloud_open_notifications', { detail: { section: 'all' } })
+                );
+              }}
               className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
             >
               <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-orange-500/10 flex items-center justify-center shrink-0">
@@ -368,51 +361,6 @@ export const SettingsView: React.FC = () => {
                 <span>Signaler un problème</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Report Problem Modal */}
-      {showReportModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-[#FDFBF7] border-3 border-stone-800 rounded-3xl p-6 md:p-8 w-full max-w-sm md:max-w-lg shadow-[8px_8px_0px_0px_#1c1917] space-y-4 md:space-y-6 relative text-left">
-            <div className="flex items-center justify-between pb-3 md:pb-5 border-b-2 border-stone-300">
-              <h3 className="font-extrabold text-base md:text-xl text-stone-900">Signaler un problème</h3>
-              <button
-                onClick={() => setShowReportModal(false)}
-                className="p-1.5 md:p-2 hover:bg-stone-200 rounded-lg text-stone-700 border-2 border-stone-800 bg-[#F5F1E9] shadow-[2px_2px_0px_0px_#1c1917]"
-              >
-                <X className="w-4 h-4 md:w-5 md:h-5" />
-              </button>
-            </div>
-            {reportSubmitted ? (
-              <div className="py-8 flex flex-col items-center justify-center space-y-3 text-center">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 border-2 border-stone-800 flex items-center justify-center text-emerald-700">
-                  <Check className="w-6 h-6" />
-                </div>
-                <p className="font-extrabold text-stone-900 text-sm">Signalement envoyé avec succès !</p>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmitReport} className="space-y-3 md:space-y-5">
-                <label className="block text-xs md:text-sm font-bold text-stone-700">
-                  Décrivez le problème rencontré :
-                </label>
-                <textarea
-                  rows={5}
-                  value={reportText}
-                  onChange={(e) => setReportText(e.target.value)}
-                  placeholder="Expliquez ce qui ne va pas..."
-                  required
-                  className="w-full bg-white border-2 border-stone-800 rounded-xl md:rounded-2xl p-3 md:p-4 text-xs md:text-sm text-stone-900 outline-none shadow-[2px_2px_0px_0px_#1c1917] resize-none"
-                />
-                <button
-                  type="submit"
-                  className="w-full bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm md:text-base py-3 md:py-4 rounded-xl md:rounded-2xl border-2 border-stone-800 shadow-[3px_3px_0px_0px_#1c1917] transition-all active:translate-x-0.5 active:translate-y-0.5"
-                >
-                  Envoyer le signalement
-                </button>
-              </form>
-            )}
           </div>
         </div>
       )}
