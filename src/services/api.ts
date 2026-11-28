@@ -2577,13 +2577,20 @@ export const StudyCloudAPI = {
   },
 
   // --------------------------------------------------------------------------
-  // Notifications (Connecté D1 & Push)
+  // Notifications (Connecté D1, Miroir Emails & Support)
   // --------------------------------------------------------------------------
-  async getNotifications(userId: string, sort?: 'recent' | 'oldest') {
-    const sortParam = sort ? `&sort=${encodeURIComponent(sort)}` : '';
-    return request<{ success: boolean; data: any[]; unreadCount: number }>(
-      `/api/notifications?userId=${encodeURIComponent(userId)}${sortParam}`
-    );
+  async getNotifications(userId: string, sort?: 'recent' | 'oldest', category?: string) {
+    const params = new URLSearchParams({ userId, _t: String(Date.now()) });
+    if (sort) params.set('sort', sort);
+    if (category && category !== 'all') params.set('category', category);
+    return request<{
+      success: boolean;
+      data: any[];
+      unreadCount: number;
+      unreadSupport?: number;
+      totalUnread?: number;
+      byCategory?: Record<string, { total: number; unread: number }>;
+    }>(`/api/notifications?${params.toString()}`);
   },
 
   async markNotificationAsRead(userId: string, notificationId?: string, all = false) {
@@ -2593,18 +2600,126 @@ export const StudyCloudAPI = {
     });
   },
 
-  async deleteNotification(userId: string, notificationId?: string, all = false) {
+  async deleteNotification(userId: string, notificationId?: string, all = false, category?: string) {
     let url = `/api/notifications?userId=${encodeURIComponent(userId)}`;
     if (all) url += '&all=true';
     else if (notificationId) url += `&id=${encodeURIComponent(notificationId)}`;
+    if (category && category !== 'all') url += `&category=${encodeURIComponent(category)}`;
     return request<{ success: boolean }>(url, { method: 'DELETE' });
   },
 
-  async createNotification(notification: { userId: string; title: string; description: string; itemRef?: string; type?: string }) {
+  async createNotification(notification: { userId: string; title: string; description: string; itemRef?: string; type?: string; category?: string }) {
     return request<{ success: boolean }>('/api/notifications', {
       method: 'POST',
       body: JSON.stringify(notification),
     });
+  },
+
+  // --------------------------------------------------------------------------
+  // Modération, Signalements, Statut Blocages & Service Client (Étape 3)
+  // --------------------------------------------------------------------------
+  async submitContentReport(payload: {
+    targetType: 'product' | 'shop' | 'resource' | 'public_link';
+    targetId: string;
+    reasonCode: string;
+    reasonLabel: string;
+    details?: string;
+    reporterId?: string;
+  }) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const resp = await fetch(`${base}/api/reports`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    return await resp.json().catch(() => ({ success: false, error: 'Réponse serveur invalide' }));
+  },
+
+  async getMyReports(userId: string) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{ success: boolean; sentReports: any[]; moderationDecisions: any[] }>(
+      `/api/reports/my?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
+      { method: 'GET' },
+      token
+    );
+  },
+
+  async getMyModerationStatus(userId: string) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{
+      success: boolean;
+      shopBlocked: boolean;
+      shopBlockReason: string;
+      shopBlockedAt?: string | null;
+      resourcePublishBlocked: boolean;
+      resourceBlockReason: string;
+      publicLinkBlocked: boolean;
+      publicLinkBlockReason: string;
+      unreadNotifications: number;
+      unreadSupport: number;
+      totalUnread: number;
+    }>(`/api/moderation/my-status?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, { method: 'GET' }, token);
+  },
+
+  async getSupportConversations(userId: string) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{ success: boolean; data: any[]; supportAutoExpireDays: number }>(
+      `/api/support/conversations?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
+      { method: 'GET' },
+      token
+    );
+  },
+
+  async createSupportConversation(payload: {
+    userId: string;
+    subject: string;
+    category: string;
+    body: string;
+    imageBase64?: string;
+    imageName?: string;
+    relatedReportId?: string;
+  }) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const resp = await fetch(`${base}/api/support/conversations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    return await resp.json().catch(() => ({ success: false, error: 'Réponse serveur invalide' }));
+  },
+
+  async replySupportConversation(
+    conversationId: string,
+    payload: { userId: string; body: string; imageBase64?: string; imageName?: string }
+  ) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    const base = getWorkerApiUrl().replace(/\/+$/, '');
+    const resp = await fetch(`${base}/api/support/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    return await resp.json().catch(() => ({ success: false, error: 'Réponse serveur invalide' }));
+  },
+
+  async markSupportConversationRead(conversationId: string, userId: string) {
+    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || '';
+    return requestAuth<{ success: boolean }>(
+      `/api/support/conversations/${encodeURIComponent(conversationId)}/read`,
+      { method: 'POST', body: JSON.stringify({ userId }) },
+      token
+    );
   },
 
   // --------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import { SettingsPricingView } from './SettingsPricingView';
 import { NotificationsView } from './NotificationsView';
 import { UserSettingsView } from './UserSettingsView';
 import { ServiceProposalView } from './ServiceProposalView';
-import { getLegalPortalUrl } from '../services/api';
+import { getLegalPortalUrl, StudyCloudAPI } from '../services/api';
 import studentLogo from '../assets/student-logo.jpg';
 import proLogo from '../assets/pro-logo.jpg';
 import { useBackHandler } from '../services/backNavigation';
@@ -252,7 +252,23 @@ export const SettingsView: React.FC = () => {
 
             {/* 5. Proposer un service */}
             <button 
-              onClick={() => setActiveSubView('service')}
+              onClick={async () => {
+                const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
+                if (uid && uid !== 'default-user') {
+                  try {
+                    const st = await StudyCloudAPI.getMyModerationStatus(uid);
+                    if (st?.shopBlocked) {
+                      window.dispatchEvent(
+                        new CustomEvent('studycloud_shop_blocked', {
+                          detail: { reason: st.shopBlockReason || '' },
+                        })
+                      );
+                      return;
+                    }
+                  } catch {}
+                }
+                setActiveSubView('service');
+              }}
               className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-purple-50 dark:hover:bg-purple-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
             >
               <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-purple-500/10 flex items-center justify-center shrink-0">

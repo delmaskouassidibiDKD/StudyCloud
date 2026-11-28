@@ -852,6 +852,46 @@ export async function sendAndLogBillingEmail(params: {
     }).catch(() => {});
   }
 
+  // Miroir automatique dans le Centre de Notifications de l'application (cloche en-tête)
+  if (finalStatus === 'sent' && subscription.user_id) {
+    try {
+      const mirrorId = `notif_mail_${logId}`;
+      const mirrorDesc = String(customMessage || `${subject} — Copie de l'email envoyé à ${toEmail}.`).slice(0, 1800);
+      await db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, title, description, item_ref, type, category, meta_json, source_email_subject, is_read, created_at)
+           VALUES (?, ?, ?, ?, ?, 'email_mirror', 'email', ?, ?, 0, CURRENT_TIMESTAMP)`
+        )
+        .bind(
+          mirrorId,
+          String(subscription.user_id),
+          String(subject).slice(0, 220),
+          mirrorDesc,
+          String(subscription.plan_name || subscription.app_name || 'StudyCloud').slice(0, 200),
+          JSON.stringify({ emailType, toEmail, logId, viaEmail: true }),
+          String(subject).slice(0, 220)
+        )
+        .run();
+    } catch {
+      // Fallback si les nouvelles colonnes category/meta_json ne sont pas encore migrées
+      try {
+        await db
+          .prepare(
+            `INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
+             VALUES (?, ?, ?, ?, ?, 'email_mirror', 0, CURRENT_TIMESTAMP)`
+          )
+          .bind(
+            `notif_mail_${logId}`,
+            String(subscription.user_id),
+            String(subject).slice(0, 220),
+            String(customMessage || `${subject} — Copie de l'email envoyé à ${toEmail}.`).slice(0, 1800),
+            String(subscription.plan_name || subscription.app_name || 'StudyCloud').slice(0, 200)
+          )
+          .run();
+      } catch {}
+    }
+  }
+
   return {
     success: finalStatus === 'sent',
     logId,

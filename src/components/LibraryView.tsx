@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { BookOpen, Search, FileText, Download, Folder, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown } from 'lucide-react';
+import { BookOpen, Search, FileText, Download, Folder, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, Store } from 'lucide-react';
+import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
 import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
@@ -378,6 +379,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [showSchoolsModal, setShowSchoolsModal] = useState(false);
   const [showFiliereModal, setShowFiliereModal] = useState(false);
   const [showMatiereModal, setShowMatiereModal] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
+  const [showProductActionMenu, setShowProductActionMenu] = useState(false);
+  const [openPublicLinkMenuId, setOpenPublicLinkMenuId] = useState<string | null>(null);
   const [showMenuModal, setShowMenuModal] = useState(false);
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [activeCategoryTooltipId, setActiveCategoryTooltipId] = useState<string | null>(null);
@@ -2084,12 +2088,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => toggleCardFlip(doc.id)}
-                            className="px-1.5 py-0.5 bg-black hover:bg-stone-900 text-white text-[8.5px] font-bold rounded border border-black flex items-center gap-1 transition-colors cursor-pointer shadow-md"
-                            title="Retourner vers l'aperçu"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReportTarget({
+                                targetType: 'resource',
+                                targetId: doc.id,
+                                targetTitle: doc.title || doc.file_name || 'Ressource',
+                                targetSubtitle: [doc.author_name, doc.school, doc.category].filter(Boolean).join(' • '),
+                              });
+                            }}
+                            className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[8.5px] font-black rounded border border-white/40 flex items-center gap-1 transition-colors cursor-pointer shadow-md"
+                            title="Signaler cette ressource"
                           >
-                            <RotateCcw className="w-2.5 h-2.5" />
-                            <span>Aperçu</span>
+                            <Flag className="w-2.5 h-2.5" />
+                            <span>Signaler</span>
                           </button>
                         </div>
 
@@ -2607,10 +2619,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-start gap-1 sm:gap-2 shrink-0">
-                              <span className="text-[9.5px] sm:text-[11px] font-mono text-stone-600 dark:text-slate-400 font-bold mt-0.5">
+                            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
+                              <span className="text-[9.5px] sm:text-[11px] font-mono text-stone-600 dark:text-slate-400 font-bold">
                                 {totalSizeStr}
                               </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenPublicLinkMenuId((prev) => (prev === folder.id ? null : folder.id));
+                                }}
+                                className="p-1 rounded-lg bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200 border border-stone-300 dark:border-slate-600 transition cursor-pointer"
+                                title="Options de ce lien public"
+                              >
+                                <Menu className="w-3.5 h-3.5" />
+                              </button>
+                              {openPublicLinkMenuId === folder.id && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="absolute right-0 top-full mt-1.5 w-48 bg-white dark:bg-[#111a2e] border-2 border-stone-800 dark:border-slate-600 rounded-xl shadow-2xl py-1 z-50 animate-fadeIn"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenPublicLinkMenuId(null);
+                                      setReportTarget({
+                                        targetType: 'public_link',
+                                        targetId: folder.id,
+                                        targetTitle: folder.title || 'Lien partagé public',
+                                        targetSubtitle: `${folder.files.length} fichier(s) inclus${folder.country ? ` • ${folder.country}` : ''}`,
+                                      });
+                                    }}
+                                    className="w-full px-3 py-2 text-left text-xs font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 transition cursor-pointer"
+                                  >
+                                    <Flag className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Signaler ce lien public</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -2692,19 +2738,83 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {selectedDetailProduct && (
         <div id="product-detail-modal" className="fixed inset-0 md:left-64 z-[100000] bg-[#FAF8F5] flex flex-col animate-fadeIn overflow-y-auto text-left">
           {/* Top Sticky Header */}
-          <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-md px-4 py-3 flex items-center justify-between border-b border-stone-200/80 shadow-2xs">
+          <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#0d1323]/95 backdrop-blur-md px-4 py-3 flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 shadow-2xs">
             <button
               type="button"
               onClick={() => {
+                setShowProductActionMenu(false);
                 setSelectedDetailProduct(null);
                 setActiveDetailImageIndex(0);
                 setIsDescriptionExpanded(false);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-900 font-bold text-xs rounded-xl transition-all cursor-pointer border border-stone-200"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-900 dark:text-white font-bold text-xs rounded-xl transition-all cursor-pointer border border-stone-200 dark:border-slate-700"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Retour</span>
             </button>
+
+            {/* Bouton 3 traits en haut à droite : Signaler ce produit / Signaler cette boutique */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowProductActionMenu((prev) => !prev);
+                }}
+                className="p-2 rounded-xl bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-600 transition cursor-pointer flex items-center justify-center"
+                title="Options et signalement"
+                aria-label="Options produit"
+              >
+                <Menu className="w-4 h-4 stroke-[2.4]" />
+              </button>
+
+              {showProductActionMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 top-full mt-2 w-60 bg-white dark:bg-[#111a2e] border-2 border-stone-800 dark:border-slate-600 rounded-2xl shadow-2xl py-1.5 z-50 animate-fadeIn"
+                >
+                  <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-stone-400 dark:text-slate-400 border-b border-stone-100 dark:border-slate-800 mb-1">
+                    Modération &amp; Signalement
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProductActionMenu(false);
+                      setReportTarget({
+                        targetType: 'product',
+                        targetId: selectedDetailProduct.id,
+                        targetTitle: selectedDetailProduct.title || 'Produit Marketplace',
+                        targetSubtitle: `${selectedDetailProduct.price || ''}${selectedDetailProduct.sellerName || selectedDetailProduct.seller_name ? ` • ${selectedDetailProduct.sellerName || selectedDetailProduct.seller_name}` : ''}`,
+                      });
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 transition cursor-pointer"
+                  >
+                    <Flag className="w-4 h-4 shrink-0" />
+                    <span>Signaler ce produit</span>
+                  </button>
+                  {(selectedDetailProduct.sellerId || selectedDetailProduct.seller_id) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProductActionMenu(false);
+                        const sId = String(selectedDetailProduct.sellerId || selectedDetailProduct.seller_id);
+                        const sName = selectedDetailProduct.sellerName || selectedDetailProduct.seller_name || 'Boutique vendeur';
+                        setReportTarget({
+                          targetType: 'shop',
+                          targetId: sId,
+                          targetTitle: `Boutique : ${sName}`,
+                          targetSubtitle: `Signalement de la boutique vendeuse`,
+                        });
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-extrabold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <Store className="w-4 h-4 shrink-0" />
+                      <span>Signaler cette boutique</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Body Content */}
@@ -3131,6 +3241,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         title={pendingDestinationFolder?.title}
         filesCount={pendingDestinationFolder?.files.length || 1}
         onConfirm={handleConfirmDestination}
+      />
+
+      {/* Grande fenêtre carrée professionnelle de signalement (Produit / Boutique / Ressource / Lien public) */}
+      <ReportContentModal
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSuccess={(msg) => triggerToast(msg)}
       />
     </div>
   );

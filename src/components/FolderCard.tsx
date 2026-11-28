@@ -20,6 +20,7 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [commentInput, setCommentInput] = useState(folder.description || '');
   const [commentError, setCommentError] = useState(false);
+  const [publishBlockError, setPublishBlockError] = useState<string | null>(null);
   const [publishingState, setPublishingState] = useState<'idle' | 'loading' | 'success'>('idle');
 
   // Gestion du bouton matériel / virtuel retour d'Android
@@ -50,7 +51,7 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
     'Dossier partagé par un étudiant'
   ];
 
-  const handlePublish = () => {
+  const handlePublish = async () => {
     const trimmed = commentInput.trim();
     const isGeneric = genericPrefixes.some(prefix => trimmed.startsWith(prefix));
 
@@ -58,24 +59,43 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
       setCommentError(true);
       return;
     }
+    setPublishBlockError(null);
     setPublishingState('loading');
-    setTimeout(() => {
+    try {
+      const res: any = await StudyCloudAPI.toggleSharePublic(folder.id, true, trimmed);
+      if (res && (res.publicBlocked || res.success === false)) {
+        setPublishingState('idle');
+        setPublishBlockError(
+          res.error ||
+            "Ce lien n'est pas autorisé à être rendu public suite à une violation des règles d'utilisation de StudyCloud."
+        );
+        return;
+      }
       setPublishingState('success');
       setTimeout(() => {
         const updated: SharedFolder = {
           ...folder,
-          description: commentInput.trim(),
+          description: trimmed,
           isPasswordProtected: false,
           isPublic: true,
         };
         if (onUpdateFolder) {
           onUpdateFolder(updated);
         }
-        StudyCloudAPI.toggleSharePublic(folder.id, true).catch(() => {});
         setPublishingState('idle');
         setShowPublishModal(false);
-      }, 1000);
-    }, 1500);
+      }, 900);
+    } catch (err: any) {
+      setPublishingState('idle');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('public') || msg.toLowerCase().includes('violation') || msg.toLowerCase().includes('autoris')) {
+        setPublishBlockError(msg);
+      } else {
+        setPublishBlockError(
+          msg || "Impossible de rendre ce lien public pour le moment. Vérifiez votre connexion ou les règles d'utilisation."
+        );
+      }
+    }
   };
 
   const isPublic = folder.isPublic !== undefined ? Boolean(folder.isPublic) : false;
@@ -182,6 +202,12 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
                         ? "Veuillez compléter ou modifier la description générique avant de publier."
                         : "Le commentaire est obligatoire pour publier."}
                     </p>
+                  )}
+                  {publishBlockError && (
+                    <div className="mt-1.5 p-2 rounded-lg bg-red-50 border border-red-400 text-red-700 text-[9px] sm:text-[10.5px] font-bold leading-snug flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+                      <span>{publishBlockError}</span>
+                    </div>
                   )}
                 </div>
               </div>

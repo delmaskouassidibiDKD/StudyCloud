@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Folder, FolderPlus, Sparkles, Layers, ArrowLeft, ArrowRight, X, Search, Globe, Sun, Moon, BookOpen, ChevronLeft, ChevronRight, Menu, Check, RefreshCw } from 'lucide-react';
+import { Folder, FolderPlus, Sparkles, Layers, ArrowLeft, ArrowRight, X, Search, Globe, Sun, Moon, BookOpen, ChevronLeft, ChevronRight, Menu, Check, RefreshCw, Bell } from 'lucide-react';
+import { NotificationsView, NotificationSidebarSection } from './NotificationsView';
 import { useAuth } from '../context/AuthContext';
 import { getUserDashboardSites, UserDashboardSite } from '../services/api';
 import { MenuDrawer } from './MenuDrawer';
@@ -111,6 +112,35 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   }, [isDarkMode]);
 
   const [activeNotification, setActiveNotification] = useState<string | null>(null);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [notificationsInitialSection, setNotificationsInitialSection] = useState<NotificationSidebarSection>('all');
+  const [unreadNotificationsTotal, setUnreadNotificationsTotal] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const fetchUnread = async () => {
+      const uid = localStorage.getItem('unifolder_user_id') || '';
+      if (!uid || uid === 'default-user') return;
+      try {
+        const res = await StudyCloudAPI.getMyModerationStatus(uid);
+        if (active && res?.success) {
+          setUnreadNotificationsTotal(Number(res.totalUnread || 0));
+        }
+      } catch {}
+    };
+    fetchUnread();
+    const interval = setInterval(fetchUnread, 30000);
+    const onFocus = () => fetchUnread();
+    const onSync = () => fetchUnread();
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('studycloud_notifications_updated', onSync);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('studycloud_notifications_updated', onSync);
+    };
+  }, []);
   const [pricingInitialTab, setPricingInitialTab] = useState<'storage' | 'ai' | 'apps'>(() => {
     try {
       const saved = localStorage.getItem('studycloud_pricing_initial_tab');
@@ -1677,8 +1707,48 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             )}
           </div>
 
+          {/* Bouton Notifications — Derrière Matière sur PC et en dernière position sur Téléphone */}
+          <div className="flex flex-col items-center justify-center min-w-[56px] sm:min-w-[68px]">
+            <button
+              type="button"
+              onClick={() => {
+                setNotificationsInitialSection('all');
+                setIsNotificationsOpen(true);
+              }}
+              className={`relative p-2 sm:p-2.5 rounded-2xl border transition-all cursor-pointer active:scale-95 flex items-center justify-center group ${isDarkHeader
+                  ? 'bg-slate-900/70 hover:bg-slate-800/85 text-rose-400 border-white/15 backdrop-blur-xl shadow-md hover:border-rose-400/50'
+                  : 'bg-white/85 hover:bg-white text-rose-600 border-stone-200/90 shadow-sm'
+                }`}
+              title="Notifications, emails, signalements & service client"
+              aria-label="Notifications"
+            >
+              <Bell className="w-4 h-4 text-rose-400 drop-shadow-[0_0_6px_rgba(251,113,133,0.5)] group-hover:scale-110 transition-transform" />
+              {unreadNotificationsTotal > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[9.5px] font-black flex items-center justify-center border-2 border-slate-900 shadow-md animate-pulse">
+                  {unreadNotificationsTotal > 99 ? '99+' : unreadNotificationsTotal}
+                </span>
+              )}
+            </button>
+            <span className={`text-[10px] sm:text-[10.5px] font-bold tracking-tight text-center leading-none mt-1.5 whitespace-nowrap ${isDarkHeader
+                ? 'text-white drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)]'
+                : 'text-stone-800'
+              }`}>
+              Notifications
+            </span>
+          </div>
+
         </div>
       </div>
+
+      {isNotificationsOpen && (
+        <NotificationsView
+          onBack={() => {
+            setIsNotificationsOpen(false);
+            window.dispatchEvent(new Event('studycloud_notifications_updated'));
+          }}
+          initialSection={notificationsInitialSection}
+        />
+      )}
       
       {/* Delmas IA Overlay Modal - Isolé hors du header avec createPortal vers document.body (ne subit aucune déformation ni creux) */}
       {isAssistantOpen && typeof document !== 'undefined' && createPortal(

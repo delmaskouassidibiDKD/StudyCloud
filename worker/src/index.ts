@@ -18,6 +18,15 @@ import {
   evaluateUserBillingGuard,
   verifyAdminApiAuth,
 } from './paystackBilling';
+import {
+  handleModerationAndSupportRoutes,
+  ensureModerationAndSupportTables,
+  isUserShopBlocked,
+  getUserModerationRestrictions,
+  isSharedFolderPublicBlocked,
+  cleanupExpiredSupportConversations,
+  PUBLIC_LINK_BLOCKED_MESSAGE,
+} from './moderationAndSupport';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -5862,6 +5871,30 @@ a:hover{transform:translateY(-2px)}
           errorResponse,
         });
         if (paystackRes) return paystackRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE MODÉRATION, SIGNALEMENTS, OBSERVATION & SERVICE CLIENT (ÉTAPE 3)
+      // ----------------------------------------------------------------------
+      if (
+        path === '/api/reports' ||
+        path.startsWith('/api/reports/') ||
+        path.startsWith('/api/moderation/') ||
+        path.startsWith('/api/support/') ||
+        path.startsWith('/api/admin/moderation/') ||
+        path.startsWith('/api/admin/support/')
+      ) {
+        const modRes = await handleModerationAndSupportRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          getAuthUser,
+          extractUserId: extractRequestUserId,
+          jsonResponse,
+          errorResponse,
+        });
+        if (modRes) return modRes;
       }
 
       // ----------------------------------------------------------------------
@@ -14084,8 +14117,9 @@ a:hover{transform:translateY(-2px)}
             params.push(userId);
           } else {
             // Aucun userId spécifique (ex: bibliothèque publique communautaire) :
-            // Seuls les liens explicitement rendus publics (is_public = 1) sont accessibles !
-            query += ' AND is_public = 1';
+            // Seuls les liens explicitement rendus publics (is_public = 1), non bloqués et actifs sont accessibles !
+            await ensureModerationAndSupportTables(env.DB);
+            query += " AND is_public = 1 AND COALESCE(public_blocked, 0) = 0 AND COALESCE(moderation_status, 'active') = 'active'";
           }
 
           query += ' ORDER BY created_at DESC';
@@ -14305,6 +14339,21 @@ a:hover{transform:translateY(-2px)}
         const isPublic = body.isPublic ? 1 : 0;
         const allowDownload = body.allowDownload !== undefined ? (body.allowDownload ? 1 : 0) : 1;
         const description = body.description !== undefined ? body.description : null;
+
+        if (isPublic === 1) {
+          const blockCheck = await isSharedFolderPublicBlocked(env.DB, shareId);
+          if (blockCheck.blocked) {
+            return jsonResponse(
+              {
+                success: false,
+                publicBlocked: true,
+                error: blockCheck.reason || PUBLIC_LINK_BLOCKED_MESSAGE,
+              },
+              403,
+              origin
+            );
+          }
+        }
 
         if (description !== null) {
           await env.DB.prepare(`
@@ -15004,7 +15053,11 @@ a:hover{transform:translateY(-2px)}
         const userId = url.searchParams.get('userId');
         if (method === 'GET') {
           if (!userId) return errorResponse('userId requis', 400, origin);
-          const profile: any = await env.DB.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(userId).first();
+          await ensureModerationAndSupportTables(env.DB);
+          const [profile, shopBlock] = await Promise.all([
+            env.DB.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(userId).first<any>(),
+            isUserShopBlocked(env.DB, userId),
+          ]);
           let subscriberCount = 0;
           try {
             const subRes = await env.DB.prepare('SELECT COUNT(*) as count FROM seller_follows WHERE seller_id = ?').bind(userId).first<any>();
@@ -15013,11 +15066,33 @@ a:hover{transform:translateY(-2px)}
 
           return jsonResponse({
             success: true,
-            data: profile ? { ...profile, subscriber_count: subscriberCount } : null
+            shopBlocked: shopBlock.blocked,
+            blockReason: shopBlock.reason,
+            blockedAt: shopBlock.blockedAt,
+            data: profile
+              ? {
+                  ...profile,
+                  subscriber_count: subscriberCount,
+                  is_blocked: shopBlock.blocked ? 1 : 0,
+                  block_reason: shopBlock.reason,
+                  blocked_at: shopBlock.blockedAt,
+                }
+              : null
           }, 200, origin);
         }
         if (method === 'PUT' || method === 'POST') {
           const body: any = await request.json();
+          if (body.userId) {
+            const shopBlock = await isUserShopBlocked(env.DB, String(body.userId));
+            if (shopBlock.blocked) {
+              return jsonResponse({
+                success: false,
+                shopBlocked: true,
+                blockReason: shopBlock.reason,
+                error: shopBlock.reason,
+              }, 403, origin);
+            }
+          }
           await env.DB.prepare(`
             INSERT INTO shop_profiles (user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -15061,6 +15136,15 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (userId) {
+          const shopBlock = await isUserShopBlocked(env.DB, String(userId));
+          if (shopBlock.blocked) {
+            return jsonResponse({
+              success: false,
+              shopBlocked: true,
+              blockReason: shopBlock.reason,
+              error: 'Impossible de supprimer ou recréer une boutique actuellement bloquée par la modération. Contactez le service client.',
+            }, 403, origin);
+          }
           // 1. Supprimer les interactions liées aux produits du vendeur
           await env.DB.prepare(`
             DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
@@ -15251,22 +15335,28 @@ a:hover{transform:translateY(-2px)}
           const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : null;
           const limit = limitParam ? Math.max(1, Math.min(100, parseInt(limitParam, 10))) : 24;
 
-          let query = 'SELECT * FROM products WHERE 1=1';
+          await ensureModerationAndSupportTables(env.DB);
+          let query = `SELECT products.* FROM products
+            LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
+            LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
+            WHERE COALESCE(products.moderation_status, 'active') = 'active'
+              AND COALESCE(shop_profiles.is_blocked, 0) = 0
+              AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params: any[] = [];
           if (category && category !== 'Tous') {
-            query += ' AND category = ?';
+            query += ' AND products.category = ?';
             params.push(category);
           }
           if (sellerId) {
-            query += ' AND seller_id = ?';
+            query += ' AND products.seller_id = ?';
             params.push(sellerId);
           }
           if (search) {
-            query += ' AND (title LIKE ? OR description LIKE ? OR category LIKE ? OR seller_name LIKE ? OR seller_school LIKE ? OR seller_filiere LIKE ?)';
+            query += ' AND (products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ? OR products.seller_name LIKE ? OR products.seller_school LIKE ? OR products.seller_filiere LIKE ?)';
             const s = `%${search}%`;
             params.push(s, s, s, s, s, s);
           }
-          query += ' ORDER BY created_at DESC';
+          query += ' ORDER BY products.created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();
           let productsList: any[] = results || [];
 
@@ -15431,6 +15521,16 @@ a:hover{transform:translateY(-2px)}
 
           if (!sellerId || !title || !price) {
             return errorResponse('sellerId, title et price sont obligatoires', 400, origin);
+          }
+
+          const shopBlock = await isUserShopBlocked(env.DB, String(sellerId));
+          if (shopBlock.blocked) {
+            return jsonResponse({
+              success: false,
+              shopBlocked: true,
+              blockReason: shopBlock.reason,
+              error: shopBlock.reason,
+            }, 403, origin);
           }
 
           let finalSellerName = sellerName;
@@ -15708,9 +15808,15 @@ a:hover{transform:translateY(-2px)}
 
       if (path.match(/^\/api\/products\/[^/]+\/order$/) && method === 'GET') {
         await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
         const id = path.split('/')[3];
         const product: any = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
         if (!product) return errorResponse('Produit introuvable', 404, origin);
+        const pStatus = String(product.moderation_status || 'active');
+        const sellerBlock = product.seller_id ? await isUserShopBlocked(env.DB, String(product.seller_id)) : { blocked: false };
+        if (pStatus !== 'active' || sellerBlock.blocked) {
+          return errorResponse('Ce produit est temporairement indisponible.', 403, origin);
+        }
 
         const [sellerUser, sellerShop]: any = await Promise.all([
           env.DB.prepare('SELECT id, name, phone, country FROM users WHERE id = ?').bind(product.seller_id).first(),
@@ -15770,6 +15876,15 @@ a:hover{transform:translateY(-2px)}
 
         if (!product) {
           return Response.redirect(`${appOrigin}/?view=products#librairie`, 302);
+        }
+
+        await ensureModerationAndSupportTables(env.DB);
+        const sellerBlock = product.seller_id ? await isUserShopBlocked(env.DB, String(product.seller_id)) : { blocked: false };
+        if (String(product.moderation_status || 'active') !== 'active' || sellerBlock.blocked) {
+          return new Response(
+            `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Produit indisponible — StudyCloud</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f19;color:#f1f5f9;font-family:system-ui,sans-serif;padding:20px;"><div style="max-width:440px;text-align:center;background:#111a2e;border:1px solid #334155;border-radius:20px;padding:32px;"><div style="font-size:40px;margin-bottom:12px;">⏸️</div><h1 style="margin:0 0 10px;font-size:20px;">Produit temporairement indisponible</h1><p style="margin:0 0 20px;color:#94a3b8;font-size:14px;line-height:1.5;">Cette annonce n'est actuellement pas disponible sur le Marketplace StudyCloud.</p><a href="${appOrigin}/?view=products#librairie" style="display:inline-block;padding:12px 22px;border-radius:12px;background:#ea580c;color:#fff;font-weight:800;text-decoration:none;">Retour au Marketplace</a></div></body></html>`,
+            { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+          );
         }
 
         // Incrémenter les vues
@@ -16145,6 +16260,8 @@ a:hover{transform:translateY(-2px)}
           } else {
             query += ' AND is_public = 1';
           }
+          await ensureModerationAndSupportTables(env.DB);
+          query += " AND COALESCE(moderation_status, 'active') = 'active'";
 
           if (search) {
             query += ' AND (title LIKE ? OR description LIKE ? OR matiere_name LIKE ? OR author_name LIKE ? OR tags_json LIKE ? OR country LIKE ? OR file_name LIKE ? OR category LIKE ?)';
@@ -16326,6 +16443,15 @@ a:hover{transform:translateY(-2px)}
 
           if (!userId || !title || !fileName) {
             return errorResponse('userId, title et fileName sont obligatoires', 400, origin);
+          }
+
+          const modRestrictions = await getUserModerationRestrictions(env.DB, String(userId));
+          if (modRestrictions.resourcePublishBlocked) {
+            return jsonResponse({
+              success: false,
+              resourcePublishBlocked: true,
+              error: modRestrictions.resourceBlockReason || "Votre accès à la publication de ressources publiques est suspendu suite à une violation des règles d'utilisation.",
+            }, 403, origin);
           }
 
           // Détection et interdiction des vidéos, audios/sons, et dossiers/archives
@@ -16825,7 +16951,7 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
-      // 13. NOTIFICATIONS (Connecté D1 avec purge automatique 3 semaines / 21 jours)
+      // 13. NOTIFICATIONS (Connecté D1 avec catégories, miroir emails & purge 30 jours)
       // ----------------------------------------------------------------------
       if (path === '/api/notifications') {
         const userId = url.searchParams.get('userId');
@@ -16834,44 +16960,65 @@ a:hover{transform:translateY(-2px)}
           if (!userId) return errorResponse('userId requis', 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
-            // Purge automatique des notifications de plus de 21 jours (3 semaines)
+            await ensureModerationAndSupportTables(env.DB);
             try {
-              await env.DB.prepare("DELETE FROM notifications WHERE created_at < datetime('now', '-21 days')").run();
+              await env.DB.prepare("DELETE FROM notifications WHERE created_at < datetime('now', '-30 days')").run();
             } catch (e) {}
 
             const sortParam = url.searchParams.get('sort');
+            const categoryParam = url.searchParams.get('category');
             const sortOrder = sortParam === 'oldest' ? 'ASC' : 'DESC';
 
-            const { results } = await env.DB.prepare(`
-              SELECT * FROM notifications 
-              WHERE user_id = ? 
-              ORDER BY created_at ${sortOrder}
-            `).bind(userId).all();
+            let querySql = 'SELECT * FROM notifications WHERE user_id = ?';
+            const qParams: any[] = [userId];
+            if (categoryParam && categoryParam !== 'all') {
+              querySql += " AND COALESCE(category, 'general') = ?";
+              qParams.push(categoryParam);
+            }
+            querySql += ` ORDER BY created_at ${sortOrder} LIMIT 250`;
 
-            const unreadRow: any = await env.DB.prepare(`
-              SELECT COUNT(*) as count FROM notifications 
-              WHERE user_id = ? AND is_read = 0
-            `).bind(userId).first();
+            const { results } = await env.DB.prepare(querySql).bind(...qParams).all();
+
+            const [unreadRow, catCountsRes, unreadSupportRow]: any = await Promise.all([
+              env.DB.prepare('SELECT COUNT(*) as count FROM notifications WHERE user_id = ? AND is_read = 0').bind(userId).first().catch(() => ({ count: 0 })),
+              env.DB.prepare("SELECT COALESCE(category, 'general') as cat, COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread FROM notifications WHERE user_id = ? GROUP BY COALESCE(category, 'general')").bind(userId).all().catch(() => ({ results: [] })),
+              env.DB.prepare('SELECT COUNT(*) as count FROM support_conversations WHERE user_id = ? AND unread_by_user > 0').bind(userId).first().catch(() => ({ count: 0 })),
+            ]);
+
+            const byCategory: Record<string, { total: number; unread: number }> = {};
+            for (const row of catCountsRes?.results || []) {
+              byCategory[String(row.cat || 'general')] = {
+                total: Number(row.total || 0),
+                unread: Number(row.unread || 0),
+              };
+            }
+
+            const unreadNotifications = Number(unreadRow?.count || 0);
+            const unreadSupport = Number(unreadSupportRow?.count || 0);
 
             return jsonResponse({
               success: true,
               data: results || [],
-              unreadCount: Number(unreadRow?.count || 0)
+              unreadCount: unreadNotifications,
+              unreadSupport,
+              totalUnread: unreadNotifications + unreadSupport,
+              byCategory,
             }, 200, origin);
           }
-          return jsonResponse({ success: true, data: [], unreadCount: 0 }, 200, origin);
+          return jsonResponse({ success: true, data: [], unreadCount: 0, unreadSupport: 0, totalUnread: 0, byCategory: {} }, 200, origin);
         }
 
         if (method === 'POST') {
           const body: any = await request.json();
-          const { id, userId: targetUserId, title, description, itemRef, type } = body;
+          const { id, userId: targetUserId, title, description, itemRef, type, category, meta } = body;
           if (!targetUserId || !title) return errorResponse('userId et title requis', 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
+            await ensureModerationAndSupportTables(env.DB);
             await env.DB.prepare(`
-              INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
-            `).bind(id || crypto.randomUUID(), targetUserId, title, description || '', itemRef || null, type || 'general').run();
+              INSERT INTO notifications (id, user_id, title, description, item_ref, type, category, meta_json, is_read, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
+            `).bind(id || crypto.randomUUID(), targetUserId, title, description || '', itemRef || null, type || 'general', category || 'general', JSON.stringify(meta || {})).run();
           }
           return jsonResponse({ success: true }, 201, origin);
         }
@@ -16879,10 +17026,14 @@ a:hover{transform:translateY(-2px)}
         if (method === 'DELETE') {
           const notifId = url.searchParams.get('id');
           const all = url.searchParams.get('all') === 'true';
+          const category = url.searchParams.get('category');
           if (!userId) return errorResponse('userId requis', 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
-            if (all) {
+            await ensureModerationAndSupportTables(env.DB);
+            if (all && category && category !== 'all') {
+              await env.DB.prepare("DELETE FROM notifications WHERE user_id = ? AND COALESCE(category, 'general') = ?").bind(userId, category).run();
+            } else if (all) {
               await env.DB.prepare("DELETE FROM notifications WHERE user_id = ?").bind(userId).run();
             } else if (notifId) {
               await env.DB.prepare("DELETE FROM notifications WHERE id = ? AND user_id = ?").bind(notifId, userId).run();
@@ -19150,9 +19301,15 @@ a:hover{transform:translateY(-2px)}
 
         await env.DB.prepare(`
           DELETE FROM notifications 
-          WHERE created_at < datetime('now', '-21 days')
+          WHERE created_at < datetime('now', '-30 days')
         `).run();
-        console.log('[StudyCloud Cron] Purge des notifications de plus de 3 semaines (21 jours) effectuée avec succès.');
+        console.log('[StudyCloud Cron] Purge des notifications de plus de 30 jours effectuée avec succès.');
+
+        // Nettoyage automatique des conversations Support vues et répondues selon le délai configuré
+        const expiredSupportCount = await cleanupExpiredSupportConversations(env.DB, env.BUCKET);
+        if (expiredSupportCount > 0) {
+          console.log(`[StudyCloud Support Cron] ${expiredSupportCount} conversation(s) support expirée(s) nettoyée(s).`);
+        }
 
         // ÉTAPE 7 : Moteur Cron Abonnements (pré-alertes, prélèvements auto Visa, relances impayés, blocage)
         const billingSummary = await executeBillingCronJob(env.DB, env);

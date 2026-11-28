@@ -123,6 +123,38 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     if (shopCategory) localStorage.setItem('unifolder_shop_category', shopCategory);
   }, [shopName, shopPhone, shopWhatsapp, shopAvatarUrl, shopCategory]);
 
+  // Contrôle serveur temps réel : si la boutique est bloquée, expulsion immédiate vers l'accueil + modale professionnelle
+  useEffect(() => {
+    let active = true;
+    const checkShopBlocked = async () => {
+      const uid = localStorage.getItem('unifolder_user_id') || '';
+      if (!uid || uid === 'default-user') return;
+      try {
+        const res = await StudyCloudAPI.getMyModerationStatus(uid);
+        if (active && res?.shopBlocked) {
+          try { localStorage.removeItem('studycloud_settings_subview'); } catch {}
+          onBack();
+          window.dispatchEvent(
+            new CustomEvent('studycloud_shop_blocked', {
+              detail: { reason: res.shopBlockReason || '' },
+            })
+          );
+        }
+      } catch {}
+    };
+    checkShopBlocked();
+    const timer = setInterval(checkShopBlocked, 20000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') checkShopBlocked();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [onBack]);
+
   const handleOpenFieldEdit = (field: 'name' | 'phone' | 'whatsapp' | 'avatar' | 'category') => {
     setEditingField(field);
     if (field === 'name') setTempFieldValue(shopName);
@@ -303,7 +335,16 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     };
 
     try {
-      await StudyCloudAPI.updateShopProfile(profile);
+      const updateRes: any = await StudyCloudAPI.updateShopProfile(profile);
+      if (updateRes?.shopBlocked) {
+        onBack();
+        window.dispatchEvent(
+          new CustomEvent('studycloud_shop_blocked', {
+            detail: { reason: updateRes.blockReason || updateRes.error || '' },
+          })
+        );
+        return;
+      }
       setShopName(profile.shopName);
       setShopPhone(profile.shopPhone);
       setShopWhatsapp(profile.shopWhatsapp);
@@ -319,8 +360,16 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
 
       setHasCreatedShop(true);
       triggerToast("Félicitations ! Votre boutique a été créée avec succès.");
-    } catch (err) {
+    } catch (err: any) {
       console.warn("Erreur création boutique:", err);
+      const errMsg = String(err?.message || '');
+      if (errMsg.toLowerCase().includes('bloqu') || errMsg.toLowerCase().includes('condition')) {
+        onBack();
+        window.dispatchEvent(
+          new CustomEvent('studycloud_shop_blocked', { detail: { reason: errMsg } })
+        );
+        return;
+      }
       // Fallback local
       setShopName(profile.shopName);
       setShopPhone(profile.shopPhone);

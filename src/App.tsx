@@ -41,6 +41,8 @@ import { AppAccessGate } from './components/AppAccessGate';
 import { PaystackReturnHandler } from './components/PaystackReturnHandler';
 import { MySubscriptionsView } from './components/MySubscriptionsView';
 import { BillingAlertBanner } from './components/BillingAlertBanner';
+import { ShopBlockedModal } from './components/ShopBlockedModal';
+import { NotificationsView, NotificationSidebarSection } from './components/NotificationsView';
 import { WallpaperSelectorDrawer } from './components/WallpaperSelectorDrawer';
 import { UploadQueueWidget } from './components/UploadQueueWidget';
 import { checkAndPerformWallpaperAutoRotation } from './utils/wallpaperHelper';
@@ -313,6 +315,36 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  const [shopBlockedModal, setShopBlockedModal] = useState<{ open: boolean; reason: string }>({
+    open: false,
+    reason: '',
+  });
+  const [globalNotificationsModal, setGlobalNotificationsModal] = useState<{
+    open: boolean;
+    section: NotificationSidebarSection;
+  }>({ open: false, section: 'all' });
+
+  useEffect(() => {
+    const onShopBlocked = (e: Event) => {
+      const reason = String((e as CustomEvent)?.detail?.reason || '');
+      try {
+        localStorage.removeItem('studycloud_settings_subview');
+      } catch {}
+      setCurrentTab('folders');
+      setShopBlockedModal({ open: true, reason });
+    };
+    const onOpenNotif = (e: Event) => {
+      const sec = ((e as CustomEvent)?.detail?.section || 'all') as NotificationSidebarSection;
+      setGlobalNotificationsModal({ open: true, section: sec });
+    };
+    window.addEventListener('studycloud_shop_blocked', onShopBlocked);
+    window.addEventListener('studycloud_open_notifications', onOpenNotif);
+    return () => {
+      window.removeEventListener('studycloud_shop_blocked', onShopBlocked);
+      window.removeEventListener('studycloud_open_notifications', onOpenNotif);
     };
   }, []);
 
@@ -2893,6 +2925,27 @@ export default function App() {
 
       {/* Panneau latéral gauche de choix des fonds d'écran du tableau de bord */}
       <WallpaperSelectorDrawer />
+
+      {/* Modale globale de boutique bloquée (expulsion temps réel + lien vers le service client) */}
+      <ShopBlockedModal
+        open={shopBlockedModal.open}
+        reason={shopBlockedModal.reason}
+        onClose={() => setShopBlockedModal({ open: false, reason: '' })}
+        onContactSupport={() => {
+          setGlobalNotificationsModal({ open: true, section: 'support' });
+        }}
+      />
+
+      {/* Centre de Notifications global déclenchable depuis n'importe quel onglet */}
+      {globalNotificationsModal.open && (
+        <NotificationsView
+          initialSection={globalNotificationsModal.section}
+          onBack={() => {
+            setGlobalNotificationsModal({ open: false, section: 'all' });
+            window.dispatchEvent(new Event('studycloud_notifications_updated'));
+          }}
+        />
+      )}
       {/* Verrouillage / Blocage strict de l'orientation paysage sur téléphone */}
       <div className="hidden [@media(orientation:landscape)_and_(max-height:560px)_and_(pointer:coarse)]:flex fixed inset-0 z-[9999999] bg-[#070a13] text-white flex-col items-center justify-center p-6 text-center select-none backdrop-blur-xl">
         <div className="w-16 h-16 rounded-2xl bg-orange-500/20 border-2 border-orange-500 flex items-center justify-center mb-4 animate-bounce shadow-[0_0_20px_rgba(249,115,22,0.4)]">

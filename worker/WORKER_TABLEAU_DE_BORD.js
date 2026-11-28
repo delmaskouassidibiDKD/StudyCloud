@@ -3851,23 +3851,65 @@ function renderDashboardHtml(data) {
         </div>
       </button>
 
-      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Modération &amp; Outils</div>
+      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Modération &amp; Observation</div>
       <button 
         onclick="switchView('messages')" 
         id="nav-btn-messages"
-        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
       >
-        <span class="text-base">💬</span>
-        <span>Messages des utilisateurs</span>
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="text-base">💬</span>
+          <span class="truncate">Messages des utilisateurs</span>
+        </span>
+        <span id="sidebar-messages-unread-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-black shrink-0">0</span>
       </button>
 
       <button 
         onclick="switchView('signalements')" 
         id="nav-btn-signalements"
+        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+      >
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="text-base">🚩</span>
+          <span class="truncate">Signalements &amp; Retours</span>
+        </span>
+        <span id="sidebar-reports-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black shrink-0">0</span>
+      </button>
+
+      <button 
+        onclick="switchView('obs-resources')" 
+        id="nav-btn-obs-resources"
         class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
       >
-        <span class="text-base">🚩</span>
-        <span>Signalements &amp; Retours</span>
+        <span class="text-base">📁</span>
+        <div class="flex-1 overflow-hidden">
+          <div class="text-xs font-bold text-white truncate">Observation Ressources</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Lire, masquer ou supprimer</div>
+        </div>
+      </button>
+
+      <button 
+        onclick="switchView('obs-shops')" 
+        id="nav-btn-obs-shops"
+        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+      >
+        <span class="text-base">🏪</span>
+        <div class="flex-1 overflow-hidden">
+          <div class="text-xs font-bold text-white truncate">Observation Boutiques</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Produits, boutiques &amp; blocage</div>
+        </div>
+      </button>
+
+      <button 
+        onclick="switchView('obs-links')" 
+        id="nav-btn-obs-links"
+        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer"
+      >
+        <span class="text-base">🔗</span>
+        <div class="flex-1 overflow-hidden">
+          <div class="text-xs font-bold text-white truncate">Observation Liens publics</div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Fichiers partagés &amp; blocage public</div>
+        </div>
       </button>
 
       <button 
@@ -4326,55 +4368,333 @@ function renderDashboardHtml(data) {
     </div>
 
     <!-- ================================================================== -->
-    <!-- VUE 4 : MESSAGES DES UTILISATEURS (DIVISÉE EN 2) -->
+    <!-- VUE 4 : MESSAGES DES UTILISATEURS, SUPPORT & ANNONCES              -->
     <!-- ================================================================== -->
-    <div id="view-messages" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 h-full min-h-0 overflow-hidden">
-        <!-- COLONNE GAUCHE (4/12) : LISTE DES UTILISATEURS SCROLLABLE -->
-        <div class="md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
-          <div class="p-2.5 border-b border-slate-800 text-xs font-bold text-slate-400 shrink-0">
-            Utilisateurs inscrits
+    <div id="view-messages" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden gap-3">
+      <!-- Barre d'outils supérieure -->
+      <div class="neo-card p-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0 border-l-4 border-l-sky-500">
+        <div>
+          <h2 class="text-sm font-black text-white flex items-center gap-2">
+            <span>💬</span> <span>Messagerie Utilisateurs, Service Client &amp; Annonces</span>
+          </h2>
+          <p class="text-[11px] text-slate-400">Répondez aux demandes support (avec images), écrivez à un utilisateur précis ou diffusez une annonce globale.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-[11px]">
+            <span class="text-slate-400 font-bold">Auto-suppression (vues &amp; répondues) :</span>
+            <input type="number" min="0" max="365" id="support-expire-days-input" value="0" class="w-14 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-white text-center font-bold outline-none" title="0 = ne jamais supprimer automatiquement" />
+            <span class="text-slate-400">j</span>
+            <button type="button" onclick="saveSupportExpireDaysAdmin()" class="px-2 py-0.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer">OK</button>
           </div>
-          <!-- ÉLÉMENTS SCROLLABLES GAUCHE (UNIQUEMENT LA LISTE QUI DÉFILE) -->
-          <div id="messages-users-left-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/60 text-xs overscroll-contain"></div>
+          <button type="button" onclick="openDirectMsgModal('single')" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold cursor-pointer">✉️ Message utilisateur</button>
+          <button type="button" onclick="openDirectMsgModal('all')" class="px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer">📢 Annonce à tous</button>
+          <button type="button" onclick="clearAdminSupportConversations(false)" class="px-2.5 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 text-xs font-bold cursor-pointer">🗑️ Vider résolues</button>
+          <button type="button" onclick="loadAdminSupportConversations()" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 cursor-pointer">🔄</button>
+        </div>
+      </div>
+
+      <div id="messages-split-grid" class="grid grid-cols-1 md:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
+        <!-- COLONNE GAUCHE : CONVERSATIONS -->
+        <div class="md:col-span-4 neo-card h-full flex flex-col min-h-0 overflow-hidden">
+          <div class="p-2.5 border-b border-slate-800 space-y-2 shrink-0">
+            <input type="text" id="support-search-input" data-no-autofill="1" autocomplete="off" oninput="loadAdminSupportConversations()" placeholder="Rechercher nom, email, sujet..." class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-sky-500" />
+            <div class="flex items-center gap-1.5">
+              <select id="support-status-filter" onchange="loadAdminSupportConversations()" class="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+                <option value="all">Tous les statuts</option>
+                <option value="open">En attente (Ouverts)</option>
+                <option value="replied">Répondus</option>
+                <option value="resolved">Résolus</option>
+              </select>
+            </div>
+          </div>
+          <div id="support-conversations-list" class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/70 text-xs overscroll-contain">
+            <div class="p-6 text-center text-slate-500">Chargement des conversations...</div>
+          </div>
         </div>
 
-        <!-- COLONNE DROITE (8/12) : MESSAGES SCROLLABLE -->
-        <div class="md:col-span-8 neo-card p-8 h-full min-h-0 overflow-y-auto overscroll-contain flex flex-col items-center justify-center text-center text-slate-500">
-          <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">💬</div>
-          <h3 class="text-sm font-bold text-slate-300">Messagerie et Demandes de Support</h3>
-          <p class="text-xs text-slate-500 mt-1 max-w-sm">Cet espace affichera en direct les retours, demandes d'aide et messages envoyés par les étudiants depuis leur application.</p>
+        <!-- COLONNE DROITE : FIL DE DISCUSSION -->
+        <div id="support-conversation-detail" class="md:col-span-8 neo-card h-full flex flex-col min-h-0 overflow-hidden">
+          <div class="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
+            <div class="w-16 h-16 rounded-2xl bg-slate-800/60 text-3xl flex items-center justify-center mb-3">💬</div>
+            <h3 class="text-sm font-bold text-slate-300">Sélectionnez une conversation</h3>
+            <p class="text-xs text-slate-500 mt-1 max-w-sm">Consultez les messages, ouvrez les images jointes, répondez dans l'application + par email, ou supprimez la discussion.</p>
+          </div>
         </div>
       </div>
     </div>
 
     <!-- ================================================================== -->
-    <!-- VUE 5 : SIGNALEMENTS & RETOURS -->
+    <!-- VUE 5 : SIGNALEMENTS & MODÉRATION                                  -->
     <!-- ================================================================== -->
     <div id="view-signalements" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-4 space-y-4">
-        <div class="neo-card p-6 flex flex-col items-center justify-center text-center text-slate-500 min-h-[300px]">
-          <div class="w-20 h-20 rounded-2xl bg-red-500/10 text-4xl flex items-center justify-center mb-4">🚩</div>
-          <h3 class="text-base font-bold text-slate-200 mb-1">Signalements & Retours</h3>
-          <p class="text-xs text-slate-500 max-w-sm mt-1">Ici s'afficheront les signalements de contenu, les retours négatifs et les rapports d'abus envoyés par les étudiants. Fonctionnalité en cours de développement.</p>
-          <div class="mt-4 px-4 py-2 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">🚧 En développement</div>
+      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
+        <!-- En-tête + Seuils de quarantaine indépendants par type -->
+        <div class="neo-card p-4 border-l-4 border-l-rose-500 space-y-3">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-black text-white flex items-center gap-2">
+                <span>🚩</span> <span>Centre de Signalements &amp; Modération</span>
+              </h2>
+              <p class="text-[11px] text-slate-400 mt-0.5">
+                Inspectez les éléments signalés (produits, boutiques, fichiers ressources, liens publics), lisez leur contenu, supprimez avec motif ou répondez aux utilisateurs.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="openReportedUsersModal()" class="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-300 text-xs font-extrabold cursor-pointer">👥 Utilisateurs signalés</button>
+              <button type="button" onclick="clearAdminReports(false)" class="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-300 text-xs font-bold cursor-pointer">🗑️ Vider traités</button>
+              <button type="button" onclick="clearAdminReports(true)" class="px-3 py-2 rounded-xl bg-red-600/25 hover:bg-red-600/40 border border-red-500/45 text-red-200 text-xs font-bold cursor-pointer">🔥 Tout vider</button>
+              <button type="button" onclick="loadAdminModerationReports()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
+            </div>
+          </div>
+
+          <!-- 3 Seuils indépendants de quarantaine automatique -->
+          <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div class="text-[11px]">
+              <div class="font-extrabold text-white">🛡️ Seuils de quarantaine automatique (0 = désactivé / manuel uniquement)</div>
+              <div class="text-slate-400">Nombre de signalements d'utilisateurs différents avant masquage automatique par type :</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5 text-xs">
+              <label class="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                <span class="text-slate-300 font-bold">🛍️ Produits :</span>
+                <input type="number" min="0" max="500" id="q-thresh-product" value="0" class="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-600 text-white text-center font-black outline-none" />
+              </label>
+              <label class="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                <span class="text-slate-300 font-bold">📁 Ressources :</span>
+                <input type="number" min="0" max="500" id="q-thresh-resource" value="0" class="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-600 text-white text-center font-black outline-none" />
+              </label>
+              <label class="flex items-center gap-1.5 bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-700">
+                <span class="text-slate-300 font-bold">🔗 Liens publics :</span>
+                <input type="number" min="0" max="500" id="q-thresh-link" value="0" class="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-600 text-white text-center font-black outline-none" />
+              </label>
+              <button type="button" onclick="saveQuarantineThresholdsAdmin()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer">💾 Enregistrer seuils</button>
+            </div>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div class="neo-card p-4 border-l-4 border-l-red-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Total Signalements</div>
-            <div class="text-2xl font-black text-red-400">0</div>
-            <div class="text-[10px] text-slate-500 mt-1">Aucun signalement reçu</div>
+        <!-- 4 KPIs -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="neo-card p-3.5 border-l-4 border-l-rose-500">
+            <div class="text-[10px] uppercase font-bold text-slate-400">Total Signalements</div>
+            <div id="kpi-rep-total" class="text-2xl font-black text-rose-400 mt-0.5">0</div>
           </div>
-          <div class="neo-card p-4 border-l-4 border-l-amber-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400 mb-1">En Attente</div>
-            <div class="text-2xl font-black text-amber-400">0</div>
-            <div class="text-[10px] text-slate-500 mt-1">Aucun en attente de traitement</div>
+          <div class="neo-card p-3.5 border-l-4 border-l-amber-500">
+            <div class="text-[10px] uppercase font-bold text-slate-400">En Attente</div>
+            <div id="kpi-rep-pending" class="text-2xl font-black text-amber-400 mt-0.5">0</div>
           </div>
-          <div class="neo-card p-4 border-l-4 border-l-emerald-500">
-            <div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Résolus</div>
-            <div class="text-2xl font-black text-emerald-400">0</div>
-            <div class="text-[10px] text-slate-500 mt-1">Aucun résolu</div>
+          <div class="neo-card p-3.5 border-l-4 border-l-purple-500">
+            <div class="text-[10px] uppercase font-bold text-slate-400">En Quarantaine</div>
+            <div id="kpi-rep-quarantined" class="text-2xl font-black text-purple-400 mt-0.5">0</div>
+          </div>
+          <div class="neo-card p-3.5 border-l-4 border-l-emerald-500">
+            <div class="text-[10px] uppercase font-bold text-slate-400">Traités / Classés</div>
+            <div id="kpi-rep-resolved" class="text-2xl font-black text-emerald-400 mt-0.5">0</div>
+          </div>
+        </div>
+
+        <!-- Filtres & Recherche -->
+        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
+          <input type="text" id="reports-search-input" data-no-autofill="1" autocomplete="off" oninput="loadAdminModerationReports()" placeholder="Rechercher par titre, auteur, email, signaleur, motif..." class="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-rose-500" />
+          <select id="reports-type-filter" onchange="loadAdminModerationReports()" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+            <option value="all">Tous les types</option>
+            <option value="product">Produits en vente</option>
+            <option value="shop">Boutiques</option>
+            <option value="resource">Fichiers Ressources</option>
+            <option value="public_link">Liens publics</option>
+          </select>
+          <select id="reports-status-filter" onchange="loadAdminModerationReports()" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+            <option value="all">Tous les statuts</option>
+            <option value="pending">En attente</option>
+            <option value="quarantined">En quarantaine</option>
+            <option value="resolved">Résolus / Supprimés</option>
+            <option value="dismissed">Classés conformes</option>
+          </select>
+        </div>
+
+        <!-- Liste des signalements regroupés -->
+        <div id="admin-reports-list" class="space-y-3">
+          <div class="neo-card p-8 text-center text-slate-500 text-xs">Chargement des signalements...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
+    <!-- VUE 5B : OBSERVATION RESSOURCES PUBLIÉES                           -->
+    <!-- ================================================================== -->
+    <div id="view-obs-resources" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
+      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
+        <div class="neo-card p-4 border-l-4 border-l-sky-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-black text-white flex items-center gap-2"><span>📁</span> <span>Observation Ressources (Bibliothèque)</span></h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Consultez tous les fichiers publiés dans Ressources, lisez leur contenu, contactez l'auteur, masquez ou supprimez définitivement.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold">Total : <strong id="obs-res-total">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">Actifs : <strong id="obs-res-active">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">Masqués : <strong id="obs-res-hidden">0</strong></span>
+            <button type="button" onclick="loadObsResources(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
+          </div>
+        </div>
+
+        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
+          <input type="text" id="obs-res-search" data-no-autofill="1" autocomplete="off" oninput="loadObsResources(1)" placeholder="Rechercher par nom d'utilisateur, email, nom du fichier, titre, école..." class="flex-1 min-w-[230px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-sky-500" />
+          <select id="obs-res-status" onchange="loadObsResources(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+            <option value="all">Tous les statuts</option>
+            <option value="active">Actifs (visibles)</option>
+            <option value="hidden">Masqués</option>
+            <option value="quarantined">En quarantaine</option>
+          </select>
+        </div>
+
+        <div id="obs-res-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+        <div id="obs-res-pagination" class="flex items-center justify-center gap-2"></div>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
+    <!-- VUE 5C : OBSERVATION BOUTIQUES & PRODUITS (MARKETPLACE)            -->
+    <!-- ================================================================== -->
+    <div id="view-obs-shops" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
+      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
+        <div class="neo-card p-4 border-l-4 border-l-orange-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-black text-white flex items-center gap-2"><span>🏪</span> <span>Observation Boutiques &amp; Produits Marketplace</span></h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Observez tous les produits en vente, entrez dans chaque boutique, supprimez un produit avec motif ou bloquez une boutique en temps réel.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold">Produits : <strong id="obs-shop-prods-total">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/35 text-sky-300 font-bold">Boutiques : <strong id="obs-shop-shops-total">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">Bloquées : <strong id="obs-shop-blocked-total">0</strong></span>
+            <button type="button" onclick="loadObsShops(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
+          </div>
+        </div>
+
+        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
+          <div class="flex items-center gap-1.5">
+            <button type="button" id="obs-shops-tab-products" onclick="switchObsShopsMode('products')" class="px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer">🛍️ Tous les produits</button>
+            <button type="button" id="obs-shops-tab-shops" onclick="switchObsShopsMode('shops')" class="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer">🏪 Liste des boutiques</button>
+          </div>
+          <input type="text" id="obs-shops-search" data-no-autofill="1" autocomplete="off" oninput="loadObsShops(1)" placeholder="Rechercher produit, boutique, nom vendeur, email..." class="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-orange-500" />
+          <select id="obs-shops-status" onchange="loadObsShops(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+            <option value="all">Tous les statuts</option>
+            <option value="active">Actifs</option>
+            <option value="hidden">Masqués</option>
+            <option value="quarantined">En quarantaine</option>
+            <option value="blocked">Boutiques bloquées</option>
+          </select>
+        </div>
+
+        <div id="obs-shop-selected-header" class="hidden"></div>
+        <div id="obs-shops-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+        <div id="obs-shops-pagination" class="flex items-center justify-center gap-2"></div>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
+    <!-- VUE 5D : OBSERVATION LIENS PUBLICS                                 -->
+    <!-- ================================================================== -->
+    <div id="view-obs-links" class="hidden w-full h-full flex flex-col min-h-0 overflow-hidden">
+      <div class="flex-1 overflow-y-auto p-2 sm:p-3 space-y-4 pb-20">
+        <div class="neo-card p-4 border-l-4 border-l-purple-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-black text-white flex items-center gap-2"><span>🔗</span> <span>Observation Liens publics</span></h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Inspectez tous les liens partagés rendus publics, ouvrez leurs fichiers, repassez en privé, bloquez le passage public ou supprimez.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">Publics : <strong id="obs-links-public">0</strong></span>
+            <span class="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">Bloqués : <strong id="obs-links-blocked">0</strong></span>
+            <button type="button" onclick="loadObsLinks(1)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 cursor-pointer">🔄 Actualiser</button>
+          </div>
+        </div>
+
+        <div class="neo-card p-3 flex flex-wrap items-center gap-2.5">
+          <input type="text" id="obs-links-search" data-no-autofill="1" autocomplete="off" oninput="loadObsLinks(1)" placeholder="Rechercher par titre, code, nom auteur, email..." class="flex-1 min-w-[230px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-purple-500" />
+          <select id="obs-links-status" onchange="loadObsLinks(1)" class="px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none">
+            <option value="all">Tous (publics + bloqués)</option>
+            <option value="public">Publics actifs</option>
+            <option value="blocked">Bloqués contre le mode public</option>
+            <option value="quarantined">En quarantaine</option>
+          </select>
+        </div>
+
+        <div id="obs-links-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        <div id="obs-links-pagination" class="flex items-center justify-center gap-2"></div>
+      </div>
+    </div>
+
+    <!-- MODALES PARTAGÉES MODÉRATION & SUPPORT -->
+    <div id="mod-preview-modal" class="hidden fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeModPreviewModal()">
+      <div class="w-full max-w-4xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+          <h3 id="mod-preview-title" class="text-sm font-black text-white truncate">Aperçu du contenu</h3>
+          <button type="button" onclick="closeModPreviewModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">✕ Fermer</button>
+        </div>
+        <div id="mod-preview-body" class="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-slate-200"></div>
+      </div>
+    </div>
+
+    <div id="mod-reported-users-modal" class="hidden fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeReportedUsersModal()">
+      <div class="w-full max-w-4xl max-h-[88vh] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+          <h3 class="text-sm font-black text-amber-300">👥 Utilisateurs dont les contenus ont déjà été signalés</h3>
+          <button type="button" onclick="closeReportedUsersModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">✕ Fermer</button>
+        </div>
+        <div class="p-3 border-b border-slate-800">
+          <input type="text" id="reported-users-search" data-no-autofill="1" autocomplete="off" oninput="loadReportedUsersList()" placeholder="Filtrer par nom ou email..." class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none" />
+        </div>
+        <div id="reported-users-list" class="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs"></div>
+      </div>
+    </div>
+
+    <div id="mod-direct-msg-modal" class="hidden fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeDirectMsgModal()">
+      <div class="w-full max-w-xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
+        <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+          <h3 id="direct-msg-modal-title" class="text-sm font-black text-white">✉️ Envoyer un message</h3>
+          <button type="button" onclick="closeDirectMsgModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">✕</button>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <input type="hidden" id="direct-msg-audience" value="single" />
+          <div id="direct-msg-user-picker-wrap" class="space-y-1.5">
+            <label class="block font-bold text-slate-300">Choisir un utilisateur</label>
+            <input type="text" id="direct-msg-user-search" data-no-autofill="1" autocomplete="off" oninput="searchDirectMsgUsers()" placeholder="Rechercher par nom, email ou téléphone..." class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white outline-none" />
+            <select id="direct-msg-user-select" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white outline-none"></select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-300 mb-1">Titre / Objet</label>
+            <input type="text" id="direct-msg-subject" data-no-autofill="1" autocomplete="off" placeholder="Ex : Information importante StudyCloud" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white outline-none" />
+          </div>
+          <div>
+            <label class="block font-bold text-slate-300 mb-1">Message</label>
+            <textarea id="direct-msg-body" rows="5" placeholder="Rédigez votre message..." class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-white outline-none resize-none"></textarea>
+          </div>
+          <label class="flex items-center gap-2 cursor-pointer select-none p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+            <input type="checkbox" id="direct-msg-send-email" checked class="w-4 h-4 accent-orange-500" />
+            <span class="font-bold text-slate-200">Envoyer également par email (en plus de la cloche Notifications)</span>
+          </label>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeDirectMsgModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer">Annuler</button>
+            <button type="button" id="direct-msg-submit-btn" onclick="submitDirectMsgModal()" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-black cursor-pointer">Envoyer</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="mod-reason-modal" class="hidden fixed inset-0 z-[10000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" onclick="if(event.target===this) closeModReasonModal()">
+      <div class="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
+        <div class="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+          <h3 id="mod-reason-title" class="text-sm font-black text-white">Confirmer l'action</h3>
+          <button type="button" onclick="closeModReasonModal()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer">✕</button>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <p id="mod-reason-subtitle" class="text-slate-400"></p>
+          <div id="mod-reason-presets" class="flex flex-wrap gap-1.5"></div>
+          <textarea id="mod-reason-input" rows="4" placeholder="Saisissez le motif ou le message à transmettre..." class="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-white outline-none resize-none"></textarea>
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input type="checkbox" id="mod-reason-send-email" checked class="w-4 h-4 accent-orange-500" />
+            <span class="font-bold text-slate-300">Notifier aussi par email (copie automatique dans l'application)</span>
+          </label>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModReasonModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer">Annuler</button>
+            <button type="button" id="mod-reason-confirm-btn" onclick="confirmModReasonModal()" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black cursor-pointer">Confirmer</button>
           </div>
         </div>
       </div>
@@ -9268,8 +9588,8 @@ function renderDashboardHtml(data) {
         const elG = document.getElementById(gid);
         if (elG) elG.classList.remove('mobile-show-detail');
       });
-      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'signalements', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
-      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'distribution', 'messages', 'signalements', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
+      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
+      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'distribution', 'messages', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (!el) return;
@@ -9297,8 +9617,11 @@ function renderDashboardHtml(data) {
           'demandes-ia': 'Demandes de Crédits IA',
           'robot-rouge': 'Robot Rouge (Studio IA Cloudflare OS)',
           distribution: 'Distribution de Stockage',
-          messages: 'Messages',
-          signalements: 'Signalements & Retours',
+          messages: 'Messages des utilisateurs & Support',
+          signalements: 'Signalements & Modération',
+          'obs-resources': 'Observation Ressources',
+          'obs-shops': 'Observation Boutiques & Produits',
+          'obs-links': 'Observation Liens publics',
           'active-subs': 'Abonnements en cours, Relances & Blocages',
           abonnements: 'Transactions & Paiements Paystack',
           'apps-monetization': 'Applications Monétisées & Cartes de Prix',
@@ -9343,7 +9666,15 @@ function renderDashboardHtml(data) {
         renderDistributionUsersList();
         renderDistributionRightDetails(selectedDistributionUserId || (allUsers[0] ? allUsers[0].user.id : null));
       } else if (viewName === 'messages') {
-        renderSimpleMessagesUsersList();
+        if (typeof loadAdminSupportConversations === 'function') loadAdminSupportConversations();
+      } else if (viewName === 'signalements') {
+        if (typeof loadAdminModerationReports === 'function') loadAdminModerationReports();
+      } else if (viewName === 'obs-resources') {
+        if (typeof loadObsResources === 'function') loadObsResources(1);
+      } else if (viewName === 'obs-shops') {
+        if (typeof loadObsShops === 'function') loadObsShops(1);
+      } else if (viewName === 'obs-links') {
+        if (typeof loadObsLinks === 'function') loadObsLinks(1);
       } else if (viewName === 'profil-pro') {
         try {
           loadCompanyProfileClient();
@@ -21884,6 +22215,1693 @@ function renderDashboardHtml(data) {
     window.triggerDashboardPwaInstall = triggerDashboardPwaInstall;
 
     // =========================================================================
+    // ÉTAPE 3 : MODÉRATION, SIGNALEMENTS, SERVICE CLIENT & 3 VUES OBSERVATION
+    // =========================================================================
+    var MOD_API_WORKER_BASE = 'https://api-worker.dkd-technologies.com';
+    var adminSupportConvsCache = [];
+    var adminSupportSelectedConvId = null;
+    var adminReportsGroupsCache = [];
+    var obsResItemsCache = [];
+    var obsResCurrentPage = 1;
+    var obsShopsMode = 'products';
+    var obsSelectedShopUserId = '';
+    var obsShopsItemsCache = [];
+    var obsShopsCurrentPage = 1;
+    var obsLinksItemsCache = [];
+    var obsLinksCurrentPage = 1;
+    var modReasonOnConfirm = null;
+    var modReasonPresetsList = [];
+    var modDebounceMap = {};
+
+    function modDebounce(key, fn, delayMs) {
+      if (modDebounceMap[key]) clearTimeout(modDebounceMap[key]);
+      modDebounceMap[key] = setTimeout(fn, delayMs || 240);
+    }
+
+    function modSafeArg(v) { return escapeHtml(String(v || '').split(String.fromCharCode(39)).join('’').split(String.fromCharCode(34)).join('')); }
+
+    function modFmtDate(iso) {
+      if (!iso) return '—';
+      try {
+        var s = String(iso).indexOf('T') === -1 && String(iso).indexOf(' ') !== -1
+          ? String(iso).replace(' ', 'T') + 'Z'
+          : String(iso);
+        var d = new Date(s);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.toLocaleString('fr-FR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+      } catch (e) {
+        return String(iso);
+      }
+    }
+
+    function modFmtSize(bytes) {
+      var n = Number(bytes || 0);
+      if (!n || n <= 0) return '0 o';
+      if (n < 1024) return n + ' o';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' Ko';
+      if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' Mo';
+      return (n / (1024 * 1024 * 1024)).toFixed(2) + ' Go';
+    }
+
+    function modResolveFileUrl(r2Key, rawUrl) {
+      var u = String(rawUrl || '').trim();
+      if (u && (u.indexOf('http://') === 0 || u.indexOf('https://') === 0)) return u;
+      if (u && u.indexOf('/api/') === 0) return MOD_API_WORKER_BASE + u;
+      if (r2Key) return MOD_API_WORKER_BASE + '/api/files/' + encodeURIComponent(String(r2Key));
+      return u;
+    }
+
+    function modTypeBadge(type) {
+      if (type === 'product') return '<span class="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-300 border border-orange-500/35 text-[10px] font-black">🛍️ Produit</span>';
+      if (type === 'shop') return '<span class="px-2 py-0.5 rounded-md bg-pink-500/20 text-pink-300 border border-pink-500/35 text-[10px] font-black">🏪 Boutique</span>';
+      if (type === 'resource') return '<span class="px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-300 border border-sky-500/35 text-[10px] font-black">📁 Ressource</span>';
+      if (type === 'public_link') return '<span class="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 border border-purple-500/35 text-[10px] font-black">🔗 Lien public</span>';
+      return '<span class="px-2 py-0.5 rounded-md bg-slate-700 text-slate-200 text-[10px] font-bold">' + escapeHtml(type || 'Contenu') + '</span>';
+    }
+
+    function modStatusBadge(status) {
+      if (status === 'pending' || status === 'open') return '<span class="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">⏳ En attente</span>';
+      if (status === 'quarantined') return '<span class="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[10px] font-black">🛡️ Quarantaine</span>';
+      if (status === 'hidden') return '<span class="px-2 py-0.5 rounded-md bg-amber-600/20 text-amber-200 border border-amber-500/40 text-[10px] font-black">⏸️ Masqué</span>';
+      if (status === 'replied') return '<span class="px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-black">💬 Répondu</span>';
+      if (status === 'resolved') return '<span class="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black">✅ Traité</span>';
+      if (status === 'dismissed') return '<span class="px-2 py-0.5 rounded-md bg-slate-700/70 text-slate-300 border border-slate-600 text-[10px] font-black">✓ Classé</span>';
+      return '<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-black">● Actif</span>';
+    }
+
+    async function modApiFetch(url, options) {
+      var opts = options || {};
+      var headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      var res = await fetch(url, Object.assign({}, opts, { headers: headers }));
+      var json = await res.json().catch(function() { return {}; });
+      if (!res.ok) {
+        throw new Error(json.error || json.message || ('Erreur serveur HTTP ' + res.status));
+      }
+      return json;
+    }
+
+    // -------------------------------------------------------------------------
+    // BADGES TEMPS RÉEL DANS LA SIDEBAR
+    // -------------------------------------------------------------------------
+    async function refreshModerationSidebarBadges() {
+      try {
+        var results = await Promise.all([
+          fetch('/api/admin/support/conversations?status=all').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; }),
+          fetch('/api/admin/moderation/reports?status=all').then(function(r) { return r.ok ? r.json() : null; }).catch(function() { return null; })
+        ]);
+        var msgData = results[0];
+        var repData = results[1];
+
+        var msgBadge = document.getElementById('sidebar-messages-unread-badge');
+        if (msgBadge && msgData && msgData.success) {
+          var unread = Number(msgData.unreadTotal || 0);
+          if (unread > 0) {
+            msgBadge.textContent = unread > 99 ? '99+' : String(unread);
+            msgBadge.classList.remove('hidden');
+          } else {
+            msgBadge.classList.add('hidden');
+          }
+        }
+
+        var repBadge = document.getElementById('sidebar-reports-pending-badge');
+        if (repBadge && repData && repData.success && repData.kpis) {
+          var activeReps = Number(repData.kpis.pending || 0) + Number(repData.kpis.quarantined || 0);
+          if (activeReps > 0) {
+            repBadge.textContent = activeReps > 99 ? '99+' : String(activeReps);
+            repBadge.classList.remove('hidden');
+          } else {
+            repBadge.classList.add('hidden');
+          }
+        }
+      } catch (e) {}
+    }
+    window.refreshModerationSidebarBadges = refreshModerationSidebarBadges;
+
+    // -------------------------------------------------------------------------
+    // MODALE PARTAGÉE 1 : APERÇU / LECTURE DE CONTENU (FICHIER, PRODUIT, LIEN)
+    // -------------------------------------------------------------------------
+    function closeModPreviewModal() {
+      var m = document.getElementById('mod-preview-modal');
+      if (m) m.classList.add('hidden');
+      var body = document.getElementById('mod-preview-body');
+      if (body) body.innerHTML = '';
+    }
+    window.closeModPreviewModal = closeModPreviewModal;
+
+    function buildInlineFilePreviewHtml(fileName, fileUrl, mimeType) {
+      var name = String(fileName || 'Fichier');
+      var lower = name.toLowerCase();
+      var mime = String(mimeType || '').toLowerCase();
+      var safeUrl = escapeHtml(fileUrl);
+
+      if (!fileUrl) {
+        return '<div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 text-center">Aucun fichier rattaché ou fichier déjà supprimé du stockage.</div>';
+      }
+      if (mime.indexOf('image/') === 0 || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp') || lower.endsWith('.gif')) {
+        return '<div class="rounded-xl bg-black/60 border border-slate-800 p-3 flex flex-col items-center gap-2">'
+          + '<img src="' + safeUrl + '" alt="' + escapeHtml(name) + '" class="max-h-[60vh] max-w-full rounded-lg object-contain" />'
+          + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">🔗 Ouvrir l image en plein écran</a>'
+          + '</div>';
+      }
+      if (mime.indexOf('pdf') !== -1 || lower.endsWith('.pdf')) {
+        return '<div class="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden space-y-2">'
+          + '<iframe src="' + safeUrl + '" class="w-full h-[58vh] bg-white"></iframe>'
+          + '<div class="p-2 flex justify-end"><a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">📄 Ouvrir le PDF dans un nouvel onglet</a></div>'
+          + '</div>';
+      }
+      if (mime.indexOf('video/') === 0 || lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.mov')) {
+        return '<div class="rounded-xl bg-black border border-slate-800 p-3 flex flex-col items-center gap-2">'
+          + '<video controls class="max-h-[58vh] max-w-full rounded-lg" src="' + safeUrl + '"></video>'
+          + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">⬇️ Télécharger la vidéo</a>'
+          + '</div>';
+      }
+      if (mime.indexOf('audio/') === 0 || lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.ogg') || lower.endsWith('.m4a')) {
+        return '<div class="rounded-xl bg-slate-950 border border-slate-800 p-4 flex flex-col items-center gap-3">'
+          + '<audio controls class="w-full" src="' + safeUrl + '"></audio>'
+          + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">⬇️ Télécharger l audio</a>'
+          + '</div>';
+      }
+      return '<div class="rounded-xl bg-slate-950 border border-slate-800 p-5 text-center space-y-3">'
+        + '<div class="text-3xl">📎</div>'
+        + '<div class="font-bold text-white">' + escapeHtml(name) + '</div>'
+        + '<p class="text-slate-400">Ce format de fichier ne peut pas être prévisualisé directement dans le navigateur. Vous pouvez l ouvrir ou le télécharger ci-dessous.</p>'
+        + '<a href="' + safeUrl + '" target="_blank" rel="noopener" class="inline-block px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold">⬇️ Ouvrir / Télécharger le fichier</a>'
+        + '</div>';
+    }
+
+    function openModSingleFilePreview(fileName, fileUrl, mimeType) {
+      var modal = document.getElementById('mod-preview-modal');
+      var titleEl = document.getElementById('mod-preview-title');
+      var bodyEl = document.getElementById('mod-preview-body');
+      if (!modal || !titleEl || !bodyEl) return;
+      titleEl.textContent = '👁️ Aperçu : ' + (fileName || 'Fichier');
+      bodyEl.innerHTML = buildInlineFilePreviewHtml(fileName, fileUrl, mimeType);
+      modal.classList.remove('hidden');
+    }
+    window.openModSingleFilePreview = openModSingleFilePreview;
+
+    function openModPreviewModal(type, data, meta) {
+      var modal = document.getElementById('mod-preview-modal');
+      var titleEl = document.getElementById('mod-preview-title');
+      var bodyEl = document.getElementById('mod-preview-body');
+      if (!modal || !titleEl || !bodyEl) return;
+
+      var d = data || {};
+      var m = meta || {};
+      var html = '';
+
+      if (type === 'resource') {
+        titleEl.textContent = '📁 Lecture Ressource : ' + (d.title || d.file_name || 'Document');
+        var fileUrl = modResolveFileUrl(d.r2_key, d.file_url);
+        html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
+          + '<div><span class="text-slate-400">Titre :</span> <strong class="text-white">' + escapeHtml(d.title || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Fichier :</span> <strong class="text-sky-300">' + escapeHtml(d.file_name || '—') + '</strong> (' + modFmtSize(d.file_size) + ')</div>'
+          + '<div><span class="text-slate-400">Auteur :</span> <strong class="text-white">' + escapeHtml(m.ownerName || d.user_real_name || d.author_name || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Email :</span> <strong class="text-amber-300">' + escapeHtml(m.ownerEmail || d.user_email || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Catégorie / Matière :</span> ' + escapeHtml((d.category || '—') + (d.matiere_name ? ' · ' + d.matiere_name : '')) + '</div>'
+          + '<div><span class="text-slate-400">Établissement / Filière :</span> ' + escapeHtml((d.school || '—') + (d.filiere ? ' · ' + d.filiere : '')) + '</div>'
+          + '</div>';
+        if (d.description) {
+          html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
+        }
+        html += buildInlineFilePreviewHtml(d.file_name || d.title, fileUrl, d.file_type);
+      } else if (type === 'product') {
+        titleEl.textContent = '🛍️ Aperçu Produit : ' + (d.title || 'Produit');
+        var imgs = Array.isArray(d.images) ? d.images : [];
+        if (imgs.length === 0 && d.image_urls_json) {
+          try { imgs = JSON.parse(d.image_urls_json) || []; } catch (e) { imgs = []; }
+        }
+        html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
+          + '<div><span class="text-slate-400">Produit :</span> <strong class="text-white">' + escapeHtml(d.title || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Prix :</span> <strong class="text-orange-400 font-black">' + escapeHtml(String(d.price || '—') + ' ' + String(d.currency || 'FCFA')) + '</strong></div>'
+          + '<div><span class="text-slate-400">Boutique / Vendeur :</span> <strong class="text-white">' + escapeHtml(d.shop_name || d.seller_name || m.ownerName || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Email vendeur :</span> <strong class="text-amber-300">' + escapeHtml(d.user_email || m.ownerEmail || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Catégorie :</span> ' + escapeHtml(d.category || '—') + '</div>'
+          + '<div><span class="text-slate-400">Contact :</span> ' + escapeHtml((d.seller_whatsapp || d.seller_phone || '—')) + '</div>'
+          + '</div>';
+        if (d.description) {
+          html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
+        }
+        if (imgs.length > 0) {
+          html += '<div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">';
+          for (var i = 0; i < imgs.length; i++) {
+            var imgSrc = modResolveFileUrl('', imgs[i]);
+            html += '<a href="' + escapeHtml(imgSrc) + '" target="_blank" rel="noopener" class="block rounded-xl overflow-hidden border border-slate-700 bg-black/60 hover:border-orange-500 transition">'
+              + '<img src="' + escapeHtml(imgSrc) + '" class="w-full h-48 object-contain" />'
+              + '</a>';
+          }
+          html += '</div>';
+        } else if (d.id) {
+          var fallbackImg = MOD_API_WORKER_BASE + '/api/products/' + encodeURIComponent(d.id) + '/image';
+          html += '<div class="rounded-xl bg-black/60 border border-slate-800 p-3 flex justify-center"><img src="' + escapeHtml(fallbackImg) + '" class="max-h-72 object-contain rounded-lg" onerror="this.style.display=\\'none\\'" /></div>';
+        }
+      } else if (type === 'shop') {
+        titleEl.textContent = '🏪 Aperçu Boutique : ' + (d.shop_name || m.ownerName || 'Boutique');
+        html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
+          + '<div><span class="text-slate-400">Boutique :</span> <strong class="text-white">' + escapeHtml(d.shop_name || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Propriétaire :</span> <strong class="text-white">' + escapeHtml(m.ownerName || d.user_name || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Email :</span> <strong class="text-amber-300">' + escapeHtml(m.ownerEmail || d.user_email || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Téléphone / WhatsApp :</span> ' + escapeHtml((d.shop_phone || '') + (d.shop_whatsapp ? ' / ' + d.shop_whatsapp : '')) + '</div>'
+          + '<div><span class="text-slate-400">Statut :</span> ' + (d.is_blocked ? '<span class="text-rose-400 font-black">🚫 BLOQUÉE</span>' : '<span class="text-emerald-400 font-black">✅ Active</span>') + '</div>'
+          + '<div><span class="text-slate-400">Produits publiés :</span> <strong>' + Number(d.products_count || 0) + '</strong></div>'
+          + '</div>';
+        var samples = Array.isArray(d.sample_products) ? d.sample_products : [];
+        if (samples.length > 0) {
+          html += '<div class="font-bold text-slate-300 pt-1">Produits récents de cette boutique :</div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2">';
+          for (var j = 0; j < samples.length; j++) {
+            var sp = samples[j];
+            html += '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2.5">'
+              + (sp.image ? '<img src="' + escapeHtml(modResolveFileUrl('', sp.image)) + '" class="w-12 h-12 rounded-lg object-cover bg-black shrink-0" />' : '<div class="w-12 h-12 rounded-lg bg-slate-800 flex items-center justify-center shrink-0">🛍️</div>')
+              + '<div class="min-w-0 flex-1"><div class="font-bold text-white truncate">' + escapeHtml(sp.title || 'Produit') + '</div><div class="text-orange-400 font-black">' + escapeHtml(String(sp.price || '—')) + ' FCFA</div></div>'
+              + '</div>';
+          }
+          html += '</div>';
+        }
+      } else if (type === 'public_link') {
+        titleEl.textContent = '🔗 Lien Public : ' + (d.title || 'Dossier partagé');
+        var files = Array.isArray(d.files) ? d.files : [];
+        html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">'
+          + '<div><span class="text-slate-400">Titre :</span> <strong class="text-white">' + escapeHtml(d.title || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Code / Lien :</span> <strong class="text-purple-300">' + escapeHtml(d.share_code || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Auteur :</span> <strong class="text-white">' + escapeHtml(m.ownerName || d.user_real_name || d.author_name || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Email :</span> <strong class="text-amber-300">' + escapeHtml(m.ownerEmail || d.user_email || '—') + '</strong></div>'
+          + '<div><span class="text-slate-400">Visibilité :</span> ' + (d.public_blocked ? '<span class="text-rose-400 font-black">🚫 Bloqué contre le mode public</span>' : (d.is_public ? '<span class="text-emerald-400 font-black">🌍 Public</span>' : '<span class="text-slate-400 font-bold">🔒 Privé</span>')) + '</div>'
+          + '<div><span class="text-slate-400">Téléchargements :</span> <strong>' + Number(d.downloads_count || 0) + '</strong></div>'
+          + '</div>';
+        if (d.description) {
+          html += '<div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800"><div class="text-[10px] uppercase font-bold text-slate-400 mb-1">Description</div><div class="whitespace-pre-wrap text-slate-200">' + escapeHtml(d.description) + '</div></div>';
+        }
+        html += '<div class="font-bold text-slate-300">Fichiers inclus (' + files.length + ') — cliquez sur « Lire » pour inspecter :</div>';
+        if (files.length === 0) {
+          html += '<div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-slate-500 text-center">Aucun fichier listé dans ce lien.</div>';
+        } else {
+          html += '<div id="mod-link-inline-viewer" class="hidden"></div><div class="space-y-1.5">';
+          for (var k = 0; k < files.length; k++) {
+            var lf = files[k];
+            var lUrl = modResolveFileUrl(lf.r2_key, lf.file_url);
+            html += '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">'
+              + '<div class="min-w-0 flex-1"><div class="font-bold text-white truncate">📄 ' + escapeHtml(lf.name || 'Fichier') + '</div><div class="text-[10px] text-slate-400">' + modFmtSize(lf.size) + (lf.type ? ' · ' + escapeHtml(lf.type) : '') + '</div></div>'
+              + '<div class="flex items-center gap-1.5 shrink-0">'
+              + '<button type="button" data-fname="' + escapeHtml(lf.name || '') + '" data-furl="' + escapeHtml(lUrl) + '" data-ftype="' + escapeHtml(lf.type || '') + '" onclick="previewLinkChildFile(this)" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer">👁️ Lire</button>'
+              + '<a href="' + escapeHtml(lUrl) + '" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">↗</a>'
+              + '</div></div>';
+          }
+          html += '</div>';
+        }
+      }
+
+      bodyEl.innerHTML = html;
+      modal.classList.remove('hidden');
+    }
+    window.openModPreviewModal = openModPreviewModal;
+
+    function previewLinkChildFile(btn) {
+      var viewer = document.getElementById('mod-link-inline-viewer');
+      if (!viewer || !btn) return;
+      var fname = btn.getAttribute('data-fname') || 'Fichier';
+      var furl = btn.getAttribute('data-furl') || '';
+      var ftype = btn.getAttribute('data-ftype') || '';
+      viewer.innerHTML = '<div class="mb-2 flex items-center justify-between"><span class="font-bold text-sky-300">Lecture : ' + escapeHtml(fname) + '</span><button type="button" onclick="document.getElementById(\\'mod-link-inline-viewer\\').classList.add(\\'hidden\\')" class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-bold cursor-pointer">Fermer l aperçu</button></div>'
+        + buildInlineFilePreviewHtml(fname, furl, ftype);
+      viewer.classList.remove('hidden');
+      viewer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    window.previewLinkChildFile = previewLinkChildFile;
+
+    // -------------------------------------------------------------------------
+    // MODALE PARTAGÉE 2 : MOTIF / MESSAGE DE MODÉRATION
+    // -------------------------------------------------------------------------
+    function openModReasonModal(cfg) {
+      var modal = document.getElementById('mod-reason-modal');
+      var titleEl = document.getElementById('mod-reason-title');
+      var subEl = document.getElementById('mod-reason-subtitle');
+      var presetsEl = document.getElementById('mod-reason-presets');
+      var inputEl = document.getElementById('mod-reason-input');
+      var emailEl = document.getElementById('mod-reason-send-email');
+      var btnEl = document.getElementById('mod-reason-confirm-btn');
+      if (!modal || !titleEl || !inputEl || !btnEl) return;
+
+      modReasonOnConfirm = cfg.onConfirm || null;
+      modReasonPresetsList = Array.isArray(cfg.presets) ? cfg.presets : [];
+
+      titleEl.textContent = cfg.title || 'Confirmer la décision';
+      if (subEl) subEl.textContent = cfg.subtitle || '';
+      inputEl.value = cfg.defaultValue || '';
+      inputEl.placeholder = cfg.placeholder || 'Saisissez le motif ou le message...';
+      if (emailEl) emailEl.checked = cfg.defaultSendEmail !== false;
+
+      btnEl.textContent = cfg.confirmText || 'Confirmer';
+      btnEl.disabled = false;
+      btnEl.className = 'px-4 py-2 rounded-xl text-white font-black cursor-pointer ' + (cfg.confirmClass || 'bg-rose-600 hover:bg-rose-500');
+
+      if (presetsEl) {
+        var ph = '';
+        for (var i = 0; i < modReasonPresetsList.length; i++) {
+          ph += '<button type="button" onclick="applyModReasonPreset(' + i + ')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 font-semibold cursor-pointer">' + escapeHtml(modReasonPresetsList[i]) + '</button>';
+        }
+        presetsEl.innerHTML = ph;
+      }
+
+      modal.classList.remove('hidden');
+      setTimeout(function() { inputEl.focus(); }, 60);
+    }
+    window.openModReasonModal = openModReasonModal;
+
+    function applyModReasonPreset(idx) {
+      var inputEl = document.getElementById('mod-reason-input');
+      if (inputEl && modReasonPresetsList[idx]) {
+        inputEl.value = modReasonPresetsList[idx];
+      }
+    }
+    window.applyModReasonPreset = applyModReasonPreset;
+
+    function closeModReasonModal() {
+      var modal = document.getElementById('mod-reason-modal');
+      if (modal) modal.classList.add('hidden');
+      modReasonOnConfirm = null;
+    }
+    window.closeModReasonModal = closeModReasonModal;
+
+    async function confirmModReasonModal() {
+      if (typeof modReasonOnConfirm !== 'function') {
+        closeModReasonModal();
+        return;
+      }
+      var inputEl = document.getElementById('mod-reason-input');
+      var emailEl = document.getElementById('mod-reason-send-email');
+      var btnEl = document.getElementById('mod-reason-confirm-btn');
+      var reasonVal = inputEl ? String(inputEl.value || '').trim() : '';
+      var sendEmail = emailEl ? Boolean(emailEl.checked) : true;
+      var cb = modReasonOnConfirm;
+
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Envoi...';
+      }
+      try {
+        await cb(reasonVal, sendEmail);
+        closeModReasonModal();
+      } catch (err) {
+        showToast('❌ ' + (err.message || 'Erreur lors de la validation'));
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = 'Confirmer';
+        }
+      }
+    }
+    window.confirmModReasonModal = confirmModReasonModal;
+
+    // -------------------------------------------------------------------------
+    // MODALE PARTAGÉE 3 : UTILISATEURS SIGNALÉS (COMPTEUR + RESTRICTIONS)
+    // -------------------------------------------------------------------------
+    function openReportedUsersModal() {
+      var m = document.getElementById('mod-reported-users-modal');
+      if (!m) return;
+      var inp = document.getElementById('reported-users-search');
+      if (inp) inp.value = '';
+      m.classList.remove('hidden');
+      loadReportedUsersList();
+    }
+    window.openReportedUsersModal = openReportedUsersModal;
+
+    function closeReportedUsersModal() {
+      var m = document.getElementById('mod-reported-users-modal');
+      if (m) m.classList.add('hidden');
+    }
+    window.closeReportedUsersModal = closeReportedUsersModal;
+
+    async function loadReportedUsersList() {
+      var listEl = document.getElementById('reported-users-list');
+      if (!listEl) return;
+      var q = String((document.getElementById('reported-users-search') || {}).value || '').trim();
+      listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Chargement des utilisateurs signalés...</div>';
+      try {
+        var res = await modApiFetch('/api/admin/moderation/reported-users?search=' + encodeURIComponent(q));
+        var rows = res.data || [];
+        if (rows.length === 0) {
+          listEl.innerHTML = '<div class="p-8 text-center text-slate-400">Aucun utilisateur signalé trouvé.</div>';
+          return;
+        }
+        var html = '';
+        for (var i = 0; i < rows.length; i++) {
+          var u = rows[i];
+          var uid = escapeHtml(u.user_id || '');
+          var uname = escapeHtml(u.name || 'Utilisateur');
+          html += '<div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">'
+            + '<div class="flex flex-wrap items-start justify-between gap-2">'
+            + '<div>'
+            + '<div class="font-black text-white text-sm">' + uname + ' <span class="text-slate-400 font-normal text-xs">' + escapeHtml(u.email || '') + '</span></div>'
+            + '<div class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml((u.phone || 'Sans tél.') + (u.school ? ' · ' + u.school : '')) + ' · Dernier signalement : ' + modFmtDate(u.last_reported_at) + '</div>'
+            + '</div>'
+            + '<div class="flex flex-wrap items-center gap-1.5">'
+            + '<span class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 font-black">🚩 ' + Number(u.total_reports || 0) + ' signalement(s)</span>'
+            + '<span class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold">⏳ ' + Number(u.active_reports || 0) + ' actif(s)</span>'
+            + '<span class="px-2.5 py-1 rounded-lg bg-red-600/20 text-red-300 border border-red-500/35 font-bold">🗑️ ' + Number(u.deleted_items || 0) + ' retiré(s)</span>'
+            + '</div></div>'
+            + '<div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">'
+            + '<button type="button" data-uid="' + uid + '" data-uname="' + uname + '" onclick="openDirectMsgForAttrUser(this)" class="px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">✉️ Écrire</button>'
+            + '<button type="button" data-uid="' + uid + '" data-uname="' + uname + '" onclick="toggleUserModRestrictionFromBtn(this, \\'shop\\', ' + (u.shop_blocked ? 'false' : 'true') + ')" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ' + (u.shop_blocked ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200' : 'bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200') + '">' + (u.shop_blocked ? '🔓 Débloquer Boutique' : '🚫 Bloquer Boutique') + '</button>'
+            + '<button type="button" data-uid="' + uid + '" data-uname="' + uname + '" onclick="toggleUserModRestrictionFromBtn(this, \\'resource\\', ' + (u.resource_publish_blocked ? 'false' : 'true') + ')" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ' + (u.resource_publish_blocked ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200' : 'bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200') + '">' + (u.resource_publish_blocked ? '🔓 Autoriser Ressources' : '🔒 Bloquer Ressources') + '</button>'
+            + '<button type="button" data-uid="' + uid + '" data-uname="' + uname + '" onclick="toggleUserModRestrictionFromBtn(this, \\'public_link\\', ' + (u.public_link_blocked ? 'false' : 'true') + ')" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ' + (u.public_link_blocked ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200' : 'bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-purple-200') + '">' + (u.public_link_blocked ? '🔓 Autoriser Liens publics' : '🔒 Bloquer Liens publics') + '</button>'
+            + '</div></div>';
+        }
+        listEl.innerHTML = html;
+      } catch (err) {
+        listEl.innerHTML = '<div class="p-6 text-center text-rose-400">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadReportedUsersList = loadReportedUsersList;
+
+    function openDirectMsgForAttrUser(btn) {
+      var uid = btn.getAttribute('data-uid') || '';
+      var uname = btn.getAttribute('data-uname') || 'Utilisateur';
+      closeReportedUsersModal();
+      openDirectMsgModal('single', uid, uname);
+    }
+    window.openDirectMsgForAttrUser = openDirectMsgForAttrUser;
+
+    function toggleUserModRestrictionFromBtn(btn, restrictionType, nextBlocked) {
+      var uid = btn.getAttribute('data-uid') || '';
+      var uname = btn.getAttribute('data-uname') || 'Utilisateur';
+      var labels = { shop: 'Boutique Marketplace', resource: 'Publication Ressources', public_link: 'Liens publics' };
+      openModReasonModal({
+        title: (nextBlocked ? '🚫 Bloquer ' : '🔓 Débloquer ') + (labels[restrictionType] || restrictionType),
+        subtitle: 'Utilisateur : ' + uname,
+        confirmText: nextBlocked ? 'Appliquer le blocage' : 'Lever la restriction',
+        confirmClass: nextBlocked ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500',
+        presets: nextBlocked
+          ? [
+              'Manquement répété aux conditions d utilisation de StudyCloud.',
+              'Contenu interdit ou trompeur signalé par plusieurs utilisateurs.',
+              'Activité suspecte nécessitant une vérification.'
+            ]
+          : ['Votre accès a été rétabli après vérification par notre équipe.'],
+        onConfirm: async function(reason, sendEmail) {
+          await modApiFetch('/api/admin/moderation/users/restriction', {
+            method: 'POST',
+            body: JSON.stringify({
+              userId: uid,
+              restrictionType: restrictionType,
+              blocked: nextBlocked,
+              reason: reason,
+              sendEmail: sendEmail
+            })
+          });
+          showToast('✅ Restriction mise à jour pour ' + uname);
+          loadReportedUsersList();
+          if (typeof loadAdminModerationReports === 'function') loadAdminModerationReports();
+        }
+      });
+    }
+    window.toggleUserModRestrictionFromBtn = toggleUserModRestrictionFromBtn;
+
+    // -------------------------------------------------------------------------
+    // MODALE PARTAGÉE 4 : MESSAGE DIRECT (1 UTILISATEUR) OU ANNONCE (TOUS)
+    // -------------------------------------------------------------------------
+    async function openDirectMsgModal(audience, preselectedUserId, preselectedLabel) {
+      var modal = document.getElementById('mod-direct-msg-modal');
+      var titleEl = document.getElementById('direct-msg-modal-title');
+      var audEl = document.getElementById('direct-msg-audience');
+      var wrapEl = document.getElementById('direct-msg-user-picker-wrap');
+      var searchEl = document.getElementById('direct-msg-user-search');
+      var selectEl = document.getElementById('direct-msg-user-select');
+      var subjEl = document.getElementById('direct-msg-subject');
+      var bodyEl = document.getElementById('direct-msg-body');
+      var emailEl = document.getElementById('direct-msg-send-email');
+      if (!modal || !audEl) return;
+
+      var mode = audience === 'all' ? 'all' : 'single';
+      audEl.value = mode;
+      if (titleEl) {
+        titleEl.textContent = mode === 'all'
+          ? '📢 Diffuser une annonce à tous les utilisateurs'
+          : '✉️ Envoyer un message à un utilisateur';
+      }
+      if (wrapEl) {
+        if (mode === 'all') wrapEl.classList.add('hidden');
+        else wrapEl.classList.remove('hidden');
+      }
+      if (searchEl) searchEl.value = '';
+      if (subjEl) subjEl.value = '';
+      if (bodyEl) bodyEl.value = '';
+      if (emailEl) emailEl.checked = true;
+
+      modal.classList.remove('hidden');
+
+      if (mode === 'single') {
+        await searchDirectMsgUsers(preselectedUserId, preselectedLabel);
+      }
+    }
+    window.openDirectMsgModal = openDirectMsgModal;
+
+    function closeDirectMsgModal() {
+      var m = document.getElementById('mod-direct-msg-modal');
+      if (m) m.classList.add('hidden');
+    }
+    window.closeDirectMsgModal = closeDirectMsgModal;
+
+    async function searchDirectMsgUsers(preselectedUserId, preselectedLabel) {
+      var selectEl = document.getElementById('direct-msg-user-select');
+      var searchEl = document.getElementById('direct-msg-user-search');
+      if (!selectEl) return;
+      var q = searchEl ? String(searchEl.value || '').trim() : '';
+      try {
+        var res = await modApiFetch('/api/admin/support/users-lookup?q=' + encodeURIComponent(q));
+        var users = res.data || [];
+        var opts = '';
+        var foundPre = false;
+        for (var i = 0; i < users.length; i++) {
+          var u = users[i];
+          var sel = preselectedUserId && String(u.id) === String(preselectedUserId);
+          if (sel) foundPre = true;
+          opts += '<option value="' + escapeHtml(u.id) + '"' + (sel ? ' selected' : '') + '>'
+            + escapeHtml((u.name || 'Utilisateur') + ' — ' + (u.email || u.phone || u.id))
+            + '</option>';
+        }
+        if (preselectedUserId && !foundPre) {
+          opts = '<option value="' + escapeHtml(preselectedUserId) + '" selected>' + escapeHtml(preselectedLabel || preselectedUserId) + '</option>' + opts;
+        }
+        if (!opts) {
+          opts = '<option value="">Aucun utilisateur trouvé</option>';
+        }
+        selectEl.innerHTML = opts;
+      } catch (err) {
+        selectEl.innerHTML = '<option value="">Erreur de chargement</option>';
+      }
+    }
+    window.searchDirectMsgUsers = function() {
+      modDebounce('directMsgUsers', function() { searchDirectMsgUsers(); }, 250);
+    };
+
+    async function submitDirectMsgModal() {
+      var aud = (document.getElementById('direct-msg-audience') || {}).value || 'single';
+      var userId = (document.getElementById('direct-msg-user-select') || {}).value || '';
+      var subject = String((document.getElementById('direct-msg-subject') || {}).value || '').trim();
+      var body = String((document.getElementById('direct-msg-body') || {}).value || '').trim();
+      var sendEmail = Boolean((document.getElementById('direct-msg-send-email') || {}).checked);
+      var btn = document.getElementById('direct-msg-submit-btn');
+
+      if (aud === 'single' && !userId) {
+        showToast('⚠️ Veuillez sélectionner un utilisateur.');
+        return;
+      }
+      if (!body) {
+        showToast('⚠️ Veuillez saisir votre message.');
+        return;
+      }
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Envoi...'; }
+      try {
+        var res = await modApiFetch('/api/admin/support/direct-message', {
+          method: 'POST',
+          body: JSON.stringify({
+            audience: aud,
+            userId: userId,
+            title: subject || (aud === 'all' ? 'Annonce officielle StudyCloud' : 'Message de l équipe StudyCloud'),
+            body: body,
+            sendEmail: sendEmail
+          })
+        });
+        showToast('✅ ' + (res.message || 'Message envoyé avec succès.'));
+        closeDirectMsgModal();
+        loadAdminSupportConversations();
+      } catch (err) {
+        showToast('❌ ' + (err.message || 'Échec de l envoi'));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Envoyer'; }
+      }
+    }
+    window.submitDirectMsgModal = submitDirectMsgModal;
+
+    // -------------------------------------------------------------------------
+    // VUE 4 : MESSAGES DES UTILISATEURS & SERVICE CLIENT (#view-messages)
+    // -------------------------------------------------------------------------
+    async function loadAdminSupportConversations() {
+      var listEl = document.getElementById('support-conversations-list');
+      if (!listEl) return;
+      var q = String((document.getElementById('support-search-input') || {}).value || '').trim();
+      var st = String((document.getElementById('support-status-filter') || {}).value || 'all');
+
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st));
+        adminSupportConvsCache = res.data || [];
+
+        var expInput = document.getElementById('support-expire-days-input');
+        if (expInput && document.activeElement !== expInput && res.supportAutoExpireDays !== undefined) {
+          expInput.value = String(res.supportAutoExpireDays || 0);
+        }
+
+        var msgBadge = document.getElementById('sidebar-messages-unread-badge');
+        if (msgBadge) {
+          var unread = Number(res.unreadTotal || 0);
+          if (unread > 0) {
+            msgBadge.textContent = unread > 99 ? '99+' : String(unread);
+            msgBadge.classList.remove('hidden');
+          } else {
+            msgBadge.classList.add('hidden');
+          }
+        }
+
+        if (adminSupportConvsCache.length === 0) {
+          listEl.innerHTML = '<div class="p-6 text-center text-slate-500">Aucune conversation support pour ce filtre.</div>';
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < adminSupportConvsCache.length; i++) {
+          var c = adminSupportConvsCache[i];
+          var isSelected = String(c.id) === String(adminSupportSelectedConvId);
+          var hasUnread = Number(c.unread_by_admin || 0) > 0;
+          html += '<div onclick="openAdminSupportConv(\\'' + escapeHtml(c.id) + '\\')" class="p-3 cursor-pointer transition hover:bg-slate-800/70 ' + (isSelected ? 'bg-sky-900/35 border-l-4 border-l-sky-500' : (hasUnread ? 'bg-slate-800/40' : '')) + '">'
+            + '<div class="flex items-start justify-between gap-2">'
+            + '<div class="min-w-0 flex-1">'
+            + '<div class="flex items-center gap-1.5">'
+            + (hasUnread ? '<span class="w-2 h-2 rounded-full bg-rose-500 shrink-0"></span>' : '')
+            + '<span class="font-black text-white truncate">' + escapeHtml(c.user_name || 'Utilisateur') + '</span>'
+            + '</div>'
+            + '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(c.user_email || '') + '</div>'
+            + '</div>'
+            + '<div class="shrink-0 flex flex-col items-end gap-1">'
+            + modStatusBadge(c.status)
+            + '<span class="text-[9.5px] text-slate-500">' + modFmtDate(c.last_message_at || c.created_at) + '</span>'
+            + '</div></div>'
+            + '<div class="mt-1.5 font-bold text-sky-300 truncate">' + escapeHtml(c.subject || 'Demande support') + '</div>'
+            + '<div class="text-[11px] text-slate-400 truncate mt-0.5">' + escapeHtml(c.last_message_preview || '') + '</div>'
+            + '</div>';
+        }
+        listEl.innerHTML = html;
+      } catch (err) {
+        listEl.innerHTML = '<div class="p-6 text-center text-rose-400">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadAdminSupportConversations = loadAdminSupportConversations;
+
+    async function openAdminSupportConv(convId) {
+      adminSupportSelectedConvId = convId;
+      var detailEl = document.getElementById('support-conversation-detail');
+      if (!detailEl) return;
+      detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-400 text-xs">Chargement de la conversation...</div>';
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(convId));
+        var conv = res.conversation || {};
+        var msgs = res.messages || [];
+        var restr = res.userRestrictions || {};
+
+        var badgesHtml = modStatusBadge(conv.status);
+        if (restr.shopBlocked) {
+          badgesHtml += ' <span class="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-black">🚫 Boutique bloquée</span>';
+        }
+
+        var html = '<div class="p-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 shrink-0">'
+          + '<div class="min-w-0">'
+          + '<div class="flex items-center gap-2 flex-wrap"><h3 class="text-sm font-black text-white truncate">' + escapeHtml(conv.subject || 'Conversation') + '</h3>' + badgesHtml + '</div>'
+          + '<div class="text-[11px] text-slate-400 mt-0.5">' + escapeHtml((conv.user_name || 'Utilisateur') + (conv.user_email ? ' · ' + conv.user_email : '')) + '</div>'
+          + '</div>'
+          + '<div class="flex items-center gap-1.5 flex-wrap text-xs">'
+          + (conv.status !== 'resolved'
+              ? '<button type="button" onclick="setAdminSupportConvStatus(\\'' + escapeHtml(convId) + '\\', \\'resolved\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Marquer résolu</button>'
+              : '<button type="button" onclick="setAdminSupportConvStatus(\\'' + escapeHtml(convId) + '\\', \\'open\\')" class="px-2.5 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">↩️ Réouvrir</button>')
+          + '<button type="button" onclick="deleteAdminSupportConv(\\'' + escapeHtml(convId) + '\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+          + '</div></div>';
+
+        html += '<div id="support-messages-scroll" class="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 bg-slate-950/30">';
+        if (msgs.length === 0) {
+          html += '<div class="text-center text-slate-500 py-8 text-xs">Aucun message dans ce fil.</div>';
+        } else {
+          for (var i = 0; i < msgs.length; i++) {
+            var m = msgs[i];
+            var isAdmin = m.sender_role === 'admin';
+            html += '<div class="flex ' + (isAdmin ? 'justify-end' : 'justify-start') + '">'
+              + '<div class="max-w-[85%] rounded-2xl p-3 border ' + (isAdmin ? 'bg-sky-900/40 border-sky-500/40 text-sky-50' : 'bg-slate-800/90 border-slate-700 text-slate-100') + '">'
+              + '<div class="flex items-center justify-between gap-3 mb-1 text-[10px]">'
+              + '<span class="font-black ' + (isAdmin ? 'text-sky-300' : 'text-orange-300') + '">' + escapeHtml(m.sender_name || (isAdmin ? 'Équipe StudyCloud' : 'Utilisateur')) + '</span>'
+              + '<span class="text-slate-400">' + modFmtDate(m.created_at) + (Number(m.sent_email || 0) === 1 ? ' · ✉️ Email' : '') + '</span>'
+              + '</div>';
+            if (m.body) {
+              html += '<div class="text-xs whitespace-pre-wrap leading-relaxed">' + escapeHtml(m.body) + '</div>';
+            }
+            if (m.image_url) {
+              var iUrl = modResolveFileUrl(m.image_r2_key, m.image_url);
+              html += '<div class="mt-2">'
+                + '<img src="' + escapeHtml(iUrl) + '" onclick="openModSingleFilePreview(\\'Capture jointe\\', \\'' + escapeHtml(iUrl) + '\\', \\'image/jpeg\\')" class="max-h-56 rounded-xl border border-slate-600 cursor-zoom-in object-contain bg-black/50" />'
+                + '</div>';
+            }
+            html += '</div></div>';
+          }
+        }
+        html += '</div>';
+
+        html += '<div class="p-3 border-t border-slate-800 bg-slate-950/70 space-y-2 shrink-0">'
+          + '<textarea id="support-reply-input" rows="3" placeholder="Écrivez votre réponse à l utilisateur..." class="w-full p-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-sky-500 resize-none"></textarea>'
+          + '<div class="flex flex-wrap items-center justify-between gap-2">'
+          + '<label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">'
+          + '<input type="checkbox" id="support-reply-email" checked class="w-4 h-4 accent-sky-500" />'
+          + '<span class="font-bold">Envoyer aussi par email (copie dans Notifications)</span>'
+          + '</label>'
+          + '<button type="button" id="support-reply-btn" onclick="sendAdminSupportReply(\\'' + escapeHtml(convId) + '\\')" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black cursor-pointer">📤 Envoyer la réponse</button>'
+          + '</div></div>';
+
+        detailEl.innerHTML = html;
+        var scrollBox = document.getElementById('support-messages-scroll');
+        if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+        loadAdminSupportConversations();
+      } catch (err) {
+        detailEl.innerHTML = '<div class="p-8 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.openAdminSupportConv = openAdminSupportConv;
+
+    async function sendAdminSupportReply(convId) {
+      var inp = document.getElementById('support-reply-input');
+      var emailChk = document.getElementById('support-reply-email');
+      var btn = document.getElementById('support-reply-btn');
+      var text = inp ? String(inp.value || '').trim() : '';
+      if (!text) {
+        showToast('⚠️ Veuillez saisir une réponse.');
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = 'Envoi...'; }
+      try {
+        var res = await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(convId) + '/reply', {
+          method: 'POST',
+          body: JSON.stringify({
+            body: text,
+            sendEmail: emailChk ? Boolean(emailChk.checked) : true
+          })
+        });
+        showToast('✅ Réponse envoyée' + (res.emailSent ? ' (+ email transmis)' : '') + '.');
+        openAdminSupportConv(convId);
+      } catch (err) {
+        showToast('❌ ' + (err.message || 'Erreur lors de l envoi'));
+        if (btn) { btn.disabled = false; btn.textContent = '📤 Envoyer la réponse'; }
+      }
+    }
+    window.sendAdminSupportReply = sendAdminSupportReply;
+
+    async function setAdminSupportConvStatus(convId, status) {
+      try {
+        await modApiFetch('/api/admin/support/conversations/' + encodeURIComponent(convId) + '/status', {
+          method: 'POST',
+          body: JSON.stringify({ status: status })
+        });
+        showToast('✅ Statut mis à jour.');
+        openAdminSupportConv(convId);
+      } catch (err) {
+        showToast('❌ ' + err.message);
+      }
+    }
+    window.setAdminSupportConvStatus = setAdminSupportConvStatus;
+
+    function deleteAdminSupportConv(convId) {
+      openAdminConfirmModal({
+        title: '🗑️ Supprimer cette conversation support ?',
+        message: 'La conversation et toutes ses captures d écran seront supprimées définitivement de la base et du stockage.',
+        confirmText: 'Supprimer',
+        onConfirm: async function() {
+          try {
+            await modApiFetch('/api/admin/support/conversations?id=' + encodeURIComponent(convId), { method: 'DELETE' });
+            showToast('✅ Conversation supprimée.');
+            if (adminSupportSelectedConvId === convId) {
+              adminSupportSelectedConvId = null;
+              var detailEl = document.getElementById('support-conversation-detail');
+              if (detailEl) detailEl.innerHTML = '<div class="flex-1 flex items-center justify-center text-slate-500 text-xs">Conversation supprimée.</div>';
+            }
+            loadAdminSupportConversations();
+          } catch (err) {
+            showToast('❌ ' + err.message);
+          }
+        }
+      });
+    }
+    window.deleteAdminSupportConv = deleteAdminSupportConv;
+
+    function clearAdminSupportConversations(clearAll) {
+      openAdminConfirmModal({
+        title: clearAll ? '🔥 Vider TOUTES les conversations ?' : '🗑️ Vider les conversations résolues ?',
+        message: clearAll
+          ? 'Toutes les discussions du service client et leurs images seront définitivement effacées.'
+          : 'Toutes les discussions marquées comme résolues seront définitivement effacées.',
+        confirmText: 'Vider maintenant',
+        onConfirm: async function() {
+          try {
+            var q = clearAll ? 'clearAll=true' : 'clearResolved=true';
+            var res = await modApiFetch('/api/admin/support/conversations?' + q, { method: 'DELETE' });
+            showToast('✅ ' + (res.message || 'Conversations vidées.'));
+            adminSupportSelectedConvId = null;
+            loadAdminSupportConversations();
+          } catch (err) {
+            showToast('❌ ' + err.message);
+          }
+        }
+      });
+    }
+    window.clearAdminSupportConversations = clearAdminSupportConversations;
+
+    async function saveSupportExpireDaysAdmin() {
+      var inp = document.getElementById('support-expire-days-input');
+      var days = Math.max(0, Math.min(365, parseInt((inp && inp.value) || '0', 10) || 0));
+      try {
+        await modApiFetch('/api/admin/moderation/settings', {
+          method: 'PUT',
+          body: JSON.stringify({ supportAutoExpireDays: days })
+        });
+        showToast(days > 0
+          ? '✅ Les conversations vues et répondues disparaîtront après ' + days + ' jour(s).'
+          : '✅ Auto-suppression désactivée (conservation illimitée).');
+      } catch (err) {
+        showToast('❌ ' + err.message);
+      }
+    }
+    window.saveSupportExpireDaysAdmin = saveSupportExpireDaysAdmin;
+
+    // -------------------------------------------------------------------------
+    // VUE 5 : SIGNALEMENTS & MODÉRATION (#view-signalements)
+    // -------------------------------------------------------------------------
+    async function loadAdminModerationReports() {
+      var listEl = document.getElementById('admin-reports-list');
+      if (!listEl) return;
+      var q = String((document.getElementById('reports-search-input') || {}).value || '').trim();
+      var type = String((document.getElementById('reports-type-filter') || {}).value || 'all');
+      var st = String((document.getElementById('reports-status-filter') || {}).value || 'all');
+
+      try {
+        var res = await modApiFetch('/api/admin/moderation/reports?search=' + encodeURIComponent(q) + '&targetType=' + encodeURIComponent(type) + '&status=' + encodeURIComponent(st));
+        var kpis = res.kpis || {};
+        var settings = res.settings || {};
+        adminReportsGroupsCache = res.groups || [];
+
+        var elTot = document.getElementById('kpi-rep-total');
+        var elPen = document.getElementById('kpi-rep-pending');
+        var elQua = document.getElementById('kpi-rep-quarantined');
+        var elRes = document.getElementById('kpi-rep-resolved');
+        if (elTot) elTot.textContent = String(kpis.total || 0);
+        if (elPen) elPen.textContent = String(kpis.pending || 0);
+        if (elQua) elQua.textContent = String(kpis.quarantined || 0);
+        if (elRes) elRes.textContent = String(Number(kpis.resolved || 0) + Number(kpis.dismissed || 0));
+
+        var repBadge = document.getElementById('sidebar-reports-pending-badge');
+        if (repBadge) {
+          var activeReps = Number(kpis.pending || 0) + Number(kpis.quarantined || 0);
+          if (activeReps > 0) {
+            repBadge.textContent = activeReps > 99 ? '99+' : String(activeReps);
+            repBadge.classList.remove('hidden');
+          } else {
+            repBadge.classList.add('hidden');
+          }
+        }
+
+        var qt = settings.quarantineThresholds || {};
+        var inpP = document.getElementById('q-thresh-product');
+        var inpR = document.getElementById('q-thresh-resource');
+        var inpL = document.getElementById('q-thresh-link');
+        if (inpP && document.activeElement !== inpP) inpP.value = String(qt.product || 0);
+        if (inpR && document.activeElement !== inpR) inpR.value = String(qt.resource || 0);
+        if (inpL && document.activeElement !== inpL) inpL.value = String(qt.public_link || 0);
+
+        if (adminReportsGroupsCache.length === 0) {
+          listEl.innerHTML = '<div class="neo-card p-10 text-center text-slate-400 text-xs">✅ Aucun signalement pour ces critères.</div>';
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < adminReportsGroupsCache.length; i++) {
+          var g = adminReportsGroupsCache[i];
+          var liveOrSnap = g.live_data || g.snapshot || {};
+          var isLinkBlocked = Boolean(liveOrSnap.public_blocked);
+          var isShopBlocked = Boolean(g.owner_shop_blocked || liveOrSnap.shop_blocked || liveOrSnap.is_blocked);
+
+          html += '<div class="neo-card p-4 space-y-3 border-l-4 ' + (g.status === 'quarantined' ? 'border-l-purple-500' : (g.status === 'pending' ? 'border-l-rose-500' : 'border-l-emerald-500')) + '">'
+            + '<div class="flex flex-wrap items-start justify-between gap-3">'
+            + '<div class="space-y-1 min-w-0 flex-1">'
+            + '<div class="flex flex-wrap items-center gap-1.5">'
+            + modTypeBadge(g.target_type)
+            + modStatusBadge(g.status)
+            + '<span class="px-2 py-0.5 rounded-md bg-rose-600/25 text-rose-200 border border-rose-500/40 text-[10px] font-black">🔥 ' + Number(g.report_count || 0) + ' signalement(s) (' + Number(g.distinct_reporters_count || 0) + ' pers.)</span>'
+            + (!g.target_exists ? '<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 text-[10px] font-bold">🗑️ Contenu déjà supprimé</span>' : '')
+            + (g.owner_removed_count > 0 ? '<span class="px-2 py-0.5 rounded-md bg-amber-600/20 text-amber-300 text-[10px] font-bold">⚠️ Auteur : ' + Number(g.owner_removed_count) + ' retrait(s)</span>' : '')
+            + (isShopBlocked && (g.target_type === 'product' || g.target_type === 'shop') ? '<span class="px-2 py-0.5 rounded-md bg-red-600/30 text-red-200 text-[10px] font-black">🚫 Boutique bloquée</span>' : '')
+            + (isLinkBlocked && g.target_type === 'public_link' ? '<span class="px-2 py-0.5 rounded-md bg-red-600/30 text-red-200 text-[10px] font-black">🔒 Mode public bloqué</span>' : '')
+            + '</div>'
+            + '<h3 class="text-sm font-black text-white">' + escapeHtml(g.target_title || 'Élément sans titre') + '</h3>'
+            + '<div class="text-[11px] text-slate-400">Publié par : <strong class="text-slate-200">' + escapeHtml(g.target_owner_name || 'Inconnu') + '</strong>' + (g.target_owner_email ? ' (' + escapeHtml(g.target_owner_email) + ')' : '') + ' · Dernier signalement : ' + modFmtDate(g.latest_created_at) + '</div>'
+            + '</div>'
+            + '<div class="flex flex-wrap items-center gap-1.5 text-[11px]">'
+            + '<button type="button" onclick="inspectReportGroup(' + i + ')" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Inspecter / Lire</button>'
+            + (g.target_exists && g.target_type !== 'shop'
+                ? '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'delete_content\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-extrabold cursor-pointer">🗑️ Supprimer l élément</button>'
+                : '')
+            + (g.target_exists && g.target_type !== 'shop'
+                ? '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'hide_content\\')" class="px-2.5 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">⏸️ Masquer</button>'
+                : '')
+            + (g.target_type === 'public_link' && g.target_exists
+                ? '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'make_link_private\\')" class="px-2.5 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-500/40 text-purple-200 font-bold cursor-pointer">🔒 Repasser privé</button>'
+                  + (isLinkBlocked
+                      ? '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'unblock_link_public\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer lien</button>'
+                      : '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'block_link_public\\')" class="px-2.5 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/45 border border-red-500/50 text-red-200 font-extrabold cursor-pointer">🚫 Bloquer mode public</button>')
+                : '')
+            + ((g.target_type === 'product' || g.target_type === 'shop') && g.target_owner_id
+                ? (isShopBlocked
+                    ? '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'unblock_shop\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer boutique</button>'
+                    : '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'block_shop\\')" class="px-2.5 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/45 border border-red-500/50 text-red-200 font-extrabold cursor-pointer">🚫 Bloquer boutique</button>')
+                : '')
+            + '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'dismiss\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Conforme / Classer</button>'
+            + '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'message_owner\\')" class="px-2.5 py-1.5 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Écrire auteur</button>'
+            + '<button type="button" onclick="triggerReportGroupAction(' + i + ', \\'message_reporter\\')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 font-bold cursor-pointer">💬 Répondre signaleur(s)</button>'
+            + '<button type="button" onclick="deleteAdminReportGroup(' + i + ')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-300 hover:text-white font-bold cursor-pointer" title="Effacer cette fiche de signalements">🧹 Effacer</button>'
+            + '</div></div>';
+
+          // Détails de chaque signalement reçu
+          var reps = g.reports || [];
+          html += '<div class="space-y-1.5 pt-2 border-t border-slate-800/80">';
+          for (var j = 0; j < reps.length; j++) {
+            var r = reps[j];
+            html += '<div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-start justify-between gap-2 text-xs">'
+              + '<div class="min-w-0 flex-1 space-y-0.5">'
+              + '<div class="flex flex-wrap items-center gap-1.5">'
+              + '<span class="font-bold text-slate-200">' + escapeHtml(r.reporter_name || 'Utilisateur') + '</span>'
+              + (r.reporter_email ? '<span class="text-[10px] text-slate-500">(' + escapeHtml(r.reporter_email) + ')</span>' : '')
+              + '<span class="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-bold">' + escapeHtml(r.reason_label || r.reason_code || 'Motif') + '</span>'
+              + '<span class="text-[10px] text-slate-500">' + modFmtDate(r.created_at) + '</span>'
+              + '</div>'
+              + (r.details ? '<div class="text-slate-300 whitespace-pre-wrap">' + escapeHtml(r.details) + '</div>' : '')
+              + '</div>'
+              + '<button type="button" onclick="deleteSingleAdminReport(\\'' + escapeHtml(r.id) + '\\')" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-600 text-slate-400 hover:text-white text-[10px] font-bold shrink-0 cursor-pointer" title="Supprimer ce signalement">✕</button>'
+              + '</div>';
+          }
+          html += '</div></div>';
+        }
+        listEl.innerHTML = html;
+      } catch (err) {
+        listEl.innerHTML = '<div class="neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadAdminModerationReports = loadAdminModerationReports;
+
+    function inspectReportGroup(idx) {
+      var g = adminReportsGroupsCache[idx];
+      if (!g) return;
+      openModPreviewModal(g.target_type, g.live_data || g.snapshot || {}, {
+        ownerName: g.target_owner_name,
+        ownerEmail: g.target_owner_email
+      });
+    }
+    window.inspectReportGroup = inspectReportGroup;
+
+    async function saveQuarantineThresholdsAdmin() {
+      var p = Math.max(0, parseInt((document.getElementById('q-thresh-product') || {}).value || '0', 10) || 0);
+      var r = Math.max(0, parseInt((document.getElementById('q-thresh-resource') || {}).value || '0', 10) || 0);
+      var l = Math.max(0, parseInt((document.getElementById('q-thresh-link') || {}).value || '0', 10) || 0);
+      try {
+        await modApiFetch('/api/admin/moderation/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            quarantineThresholds: { product: p, resource: r, public_link: l }
+          })
+        });
+        showToast('✅ Seuils enregistrés (Produits: ' + p + ', Ressources: ' + r + ', Liens: ' + l + ').');
+      } catch (err) {
+        showToast('❌ ' + err.message);
+      }
+    }
+    window.saveQuarantineThresholdsAdmin = saveQuarantineThresholdsAdmin;
+
+    function triggerReportGroupAction(idx, action) {
+      var g = adminReportsGroupsCache[idx];
+      if (!g) return;
+
+      var cfgMap = {
+        delete_content: {
+          title: '🗑️ Supprimer définitivement cet élément ?',
+          confirmText: 'Supprimer et notifier',
+          confirmClass: 'bg-rose-600 hover:bg-rose-500',
+          presets: [
+            'Non-respect des conditions d utilisation de StudyCloud.',
+            'Contenu trompeur, illégal ou interdit sur la plateforme.',
+            'Violation des droits d auteur ou plagiat signalé.',
+            'Annonce frauduleuse ou arnaque signalée.'
+          ]
+        },
+        hide_content: {
+          title: '⏸️ Masquer temporairement cet élément',
+          confirmText: 'Masquer',
+          confirmClass: 'bg-amber-600 hover:bg-amber-500',
+          presets: ['Contenu temporairement masqué pour vérification par notre équipe.']
+        },
+        dismiss: {
+          title: '✅ Approuver le contenu et classer les signalements',
+          confirmText: 'Approuver & classer',
+          confirmClass: 'bg-emerald-600 hover:bg-emerald-500',
+          presets: ['Contenu vérifié et jugé conforme aux règles StudyCloud.']
+        },
+        make_link_private: {
+          title: '🔒 Repasser ce lien en privé',
+          confirmText: 'Repasser en privé',
+          confirmClass: 'bg-purple-600 hover:bg-purple-500',
+          presets: ['Ce lien a été retiré de la Bibliothèque publique et repassé en privé.']
+        },
+        block_link_public: {
+          title: '🚫 Bloquer ce lien contre le mode public',
+          confirmText: 'Repasser privé & bloquer',
+          confirmClass: 'bg-red-600 hover:bg-red-500',
+          presets: ['Ce lien n est pas autorisé à être rendu public suite à une violation des règles d utilisation de StudyCloud.']
+        },
+        unblock_link_public: {
+          title: '🔓 Débloquer ce lien',
+          confirmText: 'Autoriser le mode public',
+          confirmClass: 'bg-emerald-600 hover:bg-emerald-500',
+          presets: ['Le blocage de ce lien a été levé par l administration.']
+        },
+        block_shop: {
+          title: '🚫 Bloquer cette boutique et mettre ses ventes en pause',
+          confirmText: 'Bloquer la boutique',
+          confirmClass: 'bg-red-600 hover:bg-red-500',
+          presets: [
+            'Votre boutique a été bloquée suite à un manquement à nos conditions d utilisation.',
+            'Signalements multiples pour fraude ou non-conformité des produits.'
+          ]
+        },
+        unblock_shop: {
+          title: '🔓 Débloquer cette boutique',
+          confirmText: 'Débloquer la boutique',
+          confirmClass: 'bg-emerald-600 hover:bg-emerald-500',
+          presets: ['Votre boutique a été vérifiée et débloquée. Vos ventes peuvent reprendre.']
+        },
+        message_owner: {
+          title: '📩 Envoyer un message à l auteur',
+          confirmText: 'Envoyer à l auteur',
+          confirmClass: 'bg-blue-600 hover:bg-blue-500',
+          presets: [
+            'Bonjour, votre contenu a fait l objet d un signalement. Merci de le vérifier et de le mettre en conformité.',
+            'Avertissement officiel : merci de respecter les règles de publication StudyCloud.'
+          ]
+        },
+        message_reporter: {
+          title: '💬 Répondre aux utilisateurs ayant signalé',
+          confirmText: 'Envoyer la réponse',
+          confirmClass: 'bg-indigo-600 hover:bg-indigo-500',
+          presets: [
+            'Merci pour votre vigilance. Notre équipe a bien examiné votre signalement et pris les mesures appropriées.'
+          ]
+        }
+      };
+
+      var c = cfgMap[action] || { title: 'Confirmer', confirmText: 'Valider', presets: [] };
+      openModReasonModal({
+        title: c.title,
+        subtitle: (g.target_title || '') + (g.target_owner_name ? ' · Auteur : ' + g.target_owner_name : ''),
+        confirmText: c.confirmText,
+        confirmClass: c.confirmClass,
+        presets: c.presets,
+        onConfirm: async function(reason, sendEmail) {
+          var res = await modApiFetch('/api/admin/moderation/reports/action', {
+            method: 'POST',
+            body: JSON.stringify({
+              action: action,
+              targetType: g.target_type,
+              targetId: g.target_id,
+              reason: reason,
+              sendEmail: sendEmail
+            })
+          });
+          showToast('✅ ' + (res.message || 'Décision appliquée.'));
+          loadAdminModerationReports();
+        }
+      });
+    }
+    window.triggerReportGroupAction = triggerReportGroupAction;
+
+    function deleteAdminReportGroup(idx) {
+      var g = adminReportsGroupsCache[idx];
+      if (!g) return;
+      openAdminConfirmModal({
+        title: '🧹 Effacer ce groupe de signalements ?',
+        message: 'Les entrées de signalement pour « ' + (g.target_title || 'cet élément') + ' » seront supprimées du journal (le contenu lui-même ne sera pas supprimé).',
+        confirmText: 'Effacer',
+        onConfirm: async function() {
+          await modApiFetch('/api/admin/moderation/reports?targetType=' + encodeURIComponent(g.target_type) + '&targetId=' + encodeURIComponent(g.target_id), { method: 'DELETE' });
+          showToast('✅ Signalements supprimés.');
+          loadAdminModerationReports();
+        }
+      });
+    }
+    window.deleteAdminReportGroup = deleteAdminReportGroup;
+
+    function deleteSingleAdminReport(reportId) {
+      openAdminConfirmModal({
+        title: 'Supprimer ce signalement ?',
+        message: 'Cette ligne de signalement sera supprimée définitivement.',
+        confirmText: 'Supprimer',
+        onConfirm: async function() {
+          await modApiFetch('/api/admin/moderation/reports?id=' + encodeURIComponent(reportId), { method: 'DELETE' });
+          showToast('✅ Signalement supprimé.');
+          loadAdminModerationReports();
+        }
+      });
+    }
+    window.deleteSingleAdminReport = deleteSingleAdminReport;
+
+    function clearAdminReports(clearAll) {
+      openAdminConfirmModal({
+        title: clearAll ? '🔥 Vider TOUS les signalements ?' : '🗑️ Vider les signalements traités ?',
+        message: clearAll
+          ? 'Tous les signalements (y compris ceux en attente) seront supprimés de la base.'
+          : 'Tous les signalements résolus ou classés seront supprimés.',
+        confirmText: 'Vider',
+        onConfirm: async function() {
+          var q = clearAll ? 'clearAll=true' : 'clearResolved=true';
+          var res = await modApiFetch('/api/admin/moderation/reports?' + q, { method: 'DELETE' });
+          showToast('✅ ' + (res.message || 'Journal vidé.'));
+          loadAdminModerationReports();
+        }
+      });
+    }
+    window.clearAdminReports = clearAdminReports;
+
+    // -------------------------------------------------------------------------
+    // VUE 5B : OBSERVATION RESSOURCES PUBLIÉES (#view-obs-resources)
+    // -------------------------------------------------------------------------
+    function renderModPagination(containerId, pagination, fnName) {
+      var el = document.getElementById(containerId);
+      if (!el) return;
+      var p = pagination || {};
+      var page = Number(p.page || 1);
+      var total = Number(p.total || 0);
+      var limit = Number(p.limit || 24);
+      var pages = Math.max(1, Math.ceil(total / limit));
+      if (pages <= 1) { el.innerHTML = ''; return; }
+      var h = '<button type="button" ' + (page <= 1 ? 'disabled ' : '') + 'onclick="' + fnName + '(' + (page - 1) + ')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold text-white cursor-pointer">← Précédent</button>';
+      h += '<span class="text-xs text-slate-400 font-bold">Page ' + page + ' / ' + pages + ' (' + total + ')</span>';
+      h += '<button type="button" ' + (!p.hasMore ? 'disabled ' : '') + 'onclick="' + fnName + '(' + (page + 1) + ')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold text-white cursor-pointer">Suivant →</button>';
+      el.innerHTML = h;
+    }
+
+    async function loadObsResources(page) {
+      obsResCurrentPage = page || 1;
+      var grid = document.getElementById('obs-res-grid');
+      if (!grid) return;
+      var q = String((document.getElementById('obs-res-search') || {}).value || '').trim();
+      var st = String((document.getElementById('obs-res-status') || {}).value || 'all');
+      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement des ressources publiées...</div>';
+
+      try {
+        var res = await modApiFetch('/api/admin/moderation/observe/resources?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&page=' + obsResCurrentPage);
+        var stats = res.stats || {};
+        obsResItemsCache = res.data || [];
+
+        var tEl = document.getElementById('obs-res-total');
+        var aEl = document.getElementById('obs-res-active');
+        var hEl = document.getElementById('obs-res-hidden');
+        if (tEl) tEl.textContent = String(stats.total || 0);
+        if (aEl) aEl.textContent = String(stats.active || 0);
+        if (hEl) hEl.textContent = String(Number(stats.hidden || 0) + Number(stats.quarantined || 0));
+
+        if (obsResItemsCache.length === 0) {
+          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucune ressource trouvée.</div>';
+          renderModPagination('obs-res-pagination', null, 'loadObsResources');
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < obsResItemsCache.length; i++) {
+          var d = obsResItemsCache[i];
+          var mStatus = d.moderation_status || 'active';
+          var isHidden = mStatus !== 'active';
+          html += '<div class="neo-card p-3.5 flex flex-col justify-between gap-3 border ' + (isHidden ? 'border-amber-500/40' : 'border-slate-800') + '">'
+            + '<div class="space-y-1.5">'
+            + '<div class="flex items-center justify-between gap-1.5 flex-wrap">'
+            + '<span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px] font-black uppercase">' + escapeHtml(d.category || 'DOC') + '</span>'
+            + '<div class="flex items-center gap-1">'
+            + (Number(d.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-black">🚩 ' + Number(d.reports_count) + '</span>' : '')
+            + modStatusBadge(mStatus)
+            + '</div></div>'
+            + '<h3 class="text-xs font-black text-white line-clamp-2">' + escapeHtml(d.title || d.file_name || 'Sans titre') + '</h3>'
+            + '<div class="text-[11px] text-sky-300 truncate">📄 ' + escapeHtml(d.file_name || '—') + ' · ' + modFmtSize(d.file_size) + '</div>'
+            + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800/80 text-[10.5px] space-y-0.5">'
+            + '<div class="text-slate-200 font-bold">👤 ' + escapeHtml(d.user_real_name || d.author_name || 'Inconnu') + '</div>'
+            + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(d.user_email || 'Email non renseigné') + '</div>'
+            + '<div class="text-slate-400 truncate">' + escapeHtml((d.school || '—') + (d.filiere ? ' · ' + d.filiere : '') + (d.matiere_name ? ' · ' + d.matiere_name : '')) + '</div>'
+            + '</div></div>'
+            + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
+            + '<button type="button" onclick="previewObsResource(' + i + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Lire</button>'
+            + '<button type="button" onclick="obsResourceAction(' + i + ', \\'message\\')" class="px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
+            + (isHidden
+                ? '<button type="button" onclick="obsResourceAction(' + i + ', \\'show\\')" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Afficher</button>'
+                : '<button type="button" onclick="obsResourceAction(' + i + ', \\'hide\\')" class="px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">⏸️ Masquer</button>')
+            + '<button type="button" onclick="obsResourceAction(' + i + ', \\'delete\\')" class="px-2.5 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+            + '</div></div>';
+        }
+        grid.innerHTML = html;
+        renderModPagination('obs-res-pagination', res.pagination, 'loadObsResources');
+      } catch (err) {
+        grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadObsResources = loadObsResources;
+
+    function previewObsResource(idx) {
+      var d = obsResItemsCache[idx];
+      if (!d) return;
+      openModPreviewModal('resource', d, { ownerName: d.user_real_name || d.author_name, ownerEmail: d.user_email });
+    }
+    window.previewObsResource = previewObsResource;
+
+    async function obsResourceAction(idx, action) {
+      var d = obsResItemsCache[idx];
+      if (!d) return;
+      if (action === 'show') {
+        try {
+          var r = await modApiFetch('/api/admin/moderation/observe/resources/action', {
+            method: 'POST',
+            body: JSON.stringify({ id: d.id, action: 'show' })
+          });
+          showToast('✅ ' + (r.message || 'Ressource remise en ligne.'));
+          loadObsResources(obsResCurrentPage);
+        } catch (err) { showToast('❌ ' + err.message); }
+        return;
+      }
+      var titleMap = {
+        hide: '⏸️ Masquer cette ressource de la Bibliothèque',
+        delete: '🗑️ Supprimer définitivement cette ressource',
+        message: '📩 Envoyer un message à l auteur du fichier'
+      };
+      openModReasonModal({
+        title: titleMap[action] || 'Action ressource',
+        subtitle: (d.title || d.file_name || '') + ' · ' + (d.user_real_name || d.author_name || ''),
+        confirmText: action === 'delete' ? 'Supprimer définitivement' : (action === 'hide' ? 'Masquer' : 'Envoyer'),
+        confirmClass: action === 'delete' ? 'bg-rose-600 hover:bg-rose-500' : (action === 'hide' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'),
+        presets: action === 'delete'
+          ? ['Fichier non conforme aux règles de la Bibliothèque StudyCloud.', 'Contenu inapproprié ou hors sujet académique.', 'Doublon ou fichier corrompu / illisible.']
+          : (action === 'hide' ? ['Masqué temporairement pour vérification.'] : ['Bonjour, merci de vérifier votre fichier publié dans Ressources.']),
+        onConfirm: async function(reason, sendEmail) {
+          var res = await modApiFetch('/api/admin/moderation/observe/resources/action', {
+            method: 'POST',
+            body: JSON.stringify({ id: d.id, action: action, reason: reason, sendEmail: sendEmail })
+          });
+          showToast('✅ ' + (res.message || 'Action exécutée.'));
+          loadObsResources(obsResCurrentPage);
+        }
+      });
+    }
+    window.obsResourceAction = obsResourceAction;
+
+    // -------------------------------------------------------------------------
+    // VUE 5C : OBSERVATION BOUTIQUES & MARKETPLACE (#view-obs-shops)
+    // -------------------------------------------------------------------------
+    function switchObsShopsMode(mode) {
+      obsShopsMode = mode === 'shops' ? 'shops' : 'products';
+      obsSelectedShopUserId = '';
+      var tabP = document.getElementById('obs-shops-tab-products');
+      var tabS = document.getElementById('obs-shops-tab-shops');
+      if (tabP && tabS) {
+        if (obsShopsMode === 'products') {
+          tabP.className = 'px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer';
+          tabS.className = 'px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer';
+        } else {
+          tabS.className = 'px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-extrabold cursor-pointer';
+          tabP.className = 'px-3 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-extrabold cursor-pointer';
+        }
+      }
+      loadObsShops(1);
+    }
+    window.switchObsShopsMode = switchObsShopsMode;
+
+    function openObsSingleShop(userId) {
+      obsShopsMode = 'products';
+      obsSelectedShopUserId = String(userId || '');
+      loadObsShops(1);
+    }
+    window.openObsSingleShop = openObsSingleShop;
+
+    function exitObsSingleShop() {
+      obsSelectedShopUserId = '';
+      obsShopsMode = 'shops';
+      switchObsShopsMode('shops');
+    }
+    window.exitObsSingleShop = exitObsSingleShop;
+
+    async function loadObsShops(page) {
+      obsShopsCurrentPage = page || 1;
+      var grid = document.getElementById('obs-shops-grid');
+      var headerEl = document.getElementById('obs-shop-selected-header');
+      if (!grid) return;
+      var q = String((document.getElementById('obs-shops-search') || {}).value || '').trim();
+      var st = String((document.getElementById('obs-shops-status') || {}).value || 'all');
+      var apiStatus = (obsShopsMode === 'products' && st === 'blocked') ? 'blocked_shop' : st;
+
+      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement du Marketplace...</div>';
+      try {
+        var url = '/api/admin/moderation/observe/shops?view=' + encodeURIComponent(obsShopsMode)
+          + '&search=' + encodeURIComponent(q)
+          + '&status=' + encodeURIComponent(apiStatus)
+          + '&page=' + obsShopsCurrentPage
+          + (obsSelectedShopUserId ? '&shopUserId=' + encodeURIComponent(obsSelectedShopUserId) : '');
+        var res = await modApiFetch(url);
+        var stats = res.stats || {};
+        obsShopsItemsCache = res.data || [];
+
+        var pTot = document.getElementById('obs-shop-prods-total');
+        var sTot = document.getElementById('obs-shop-shops-total');
+        var bTot = document.getElementById('obs-shop-blocked-total');
+        if (pTot) pTot.textContent = String(stats.total_products || 0);
+        if (sTot) sTot.textContent = String(stats.total_shops || 0);
+        if (bTot) bTot.textContent = String(stats.blocked_shops || 0);
+
+        if (headerEl) {
+          if (obsSelectedShopUserId && res.shopHeader) {
+            var sh = res.shopHeader;
+            var shBlocked = Number(sh.effective_blocked || 0) === 1;
+            headerEl.className = 'neo-card p-3.5 border-l-4 ' + (shBlocked ? 'border-l-rose-500' : 'border-l-emerald-500') + ' flex flex-wrap items-center justify-between gap-3';
+            headerEl.innerHTML = '<div class="flex items-center gap-3">'
+              + '<button type="button" onclick="exitObsSingleShop()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer">← Toutes les boutiques</button>'
+              + '<div>'
+              + '<div class="text-sm font-black text-white">🏪 ' + escapeHtml(sh.shop_name || sh.user_name || 'Boutique') + ' ' + (shBlocked ? '<span class="ml-1 px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px]">🚫 BLOQUÉE (ventes en pause)</span>' : '<span class="ml-1 px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px]">✅ Active</span>') + '</div>'
+              + '<div class="text-[11px] text-slate-400">' + escapeHtml((sh.user_name || '') + (sh.user_email ? ' · ' + sh.user_email : '') + (sh.shop_phone ? ' · ' + sh.shop_phone : '')) + '</div>'
+              + '</div></div>'
+              + '<div class="flex items-center gap-2 text-xs">'
+              + '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || sh.user_name || 'Vendeur') + '\\')" class="px-3 py-1.5 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message vendeur</button>'
+              + (shBlocked
+                  ? '<button type="button" onclick="obsShopDirectAction(\\'unblock_shop\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || 'Boutique') + '\\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">🔓 Débloquer la boutique</button>'
+                  : '<button type="button" onclick="obsShopDirectAction(\\'block_shop\\', \\'' + modSafeArg(sh.user_id) + '\\', \\'' + modSafeArg(sh.shop_name || 'Boutique') + '\\')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black cursor-pointer">🚫 Bloquer la boutique</button>')
+              + '</div>';
+          } else {
+            headerEl.className = 'hidden';
+            headerEl.innerHTML = '';
+          }
+        }
+
+        if (obsShopsItemsCache.length === 0) {
+          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucun élément trouvé.</div>';
+          renderModPagination('obs-shops-pagination', null, 'loadObsShops');
+          return;
+        }
+
+        var html = '';
+        if (obsShopsMode === 'shops') {
+          for (var i = 0; i < obsShopsItemsCache.length; i++) {
+            var s = obsShopsItemsCache[i];
+            html += '<div class="neo-card p-4 flex flex-col justify-between gap-3 border ' + (s.is_blocked ? 'border-rose-500/50 bg-rose-950/10' : 'border-slate-800') + '">'
+              + '<div class="space-y-2">'
+              + '<div class="flex items-start justify-between gap-2">'
+              + '<div class="flex items-center gap-2.5 min-w-0">'
+              + (s.shop_avatar_url
+                  ? '<img src="' + escapeHtml(modResolveFileUrl('', s.shop_avatar_url)) + '" class="w-11 h-11 rounded-xl object-cover border border-slate-700 shrink-0" />'
+                  : '<div class="w-11 h-11 rounded-xl bg-orange-500/20 border border-orange-500/35 flex items-center justify-center text-lg shrink-0">🏪</div>')
+              + '<div class="min-w-0">'
+              + '<div class="font-black text-white text-sm truncate">' + escapeHtml(s.shop_name || 'Boutique') + '</div>'
+              + '<div class="text-[11px] text-slate-400 truncate">' + escapeHtml(s.user_name || '') + '</div>'
+              + '</div></div>'
+              + (s.is_blocked
+                  ? '<span class="px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px] font-black shrink-0">🚫 Bloquée</span>'
+                  : '<span class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px] font-black shrink-0">✅ Active</span>')
+              + '</div>'
+              + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] space-y-0.5">'
+              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(s.user_email || '—') + '</div>'
+              + '<div class="text-slate-400">📞 ' + escapeHtml(s.shop_whatsapp || s.shop_phone || '—') + ' · 🛍️ <strong class="text-white">' + Number(s.products_count || 0) + ' produit(s)</strong></div>'
+              + (Number(s.reports_count || 0) > 0 ? '<div class="text-rose-300 font-bold">🚩 ' + Number(s.reports_count) + ' signalement(s)</div>' : '')
+              + '</div></div>'
+              + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
+              + '<button type="button" onclick="openObsSingleShop(\\'' + escapeHtml(s.user_id) + '\\')" class="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer">🚪 Entrer (' + Number(s.products_count || 0) + ')</button>'
+              + '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
+              + (s.is_blocked
+                  ? '<button type="button" onclick="obsShopDirectAction(\\'unblock_shop\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer</button>'
+                  : '<button type="button" onclick="obsShopDirectAction(\\'block_shop\\', \\'' + modSafeArg(s.user_id) + '\\', \\'' + modSafeArg(s.shop_name || 'Boutique') + '\\')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🚫 Bloquer</button>')
+              + '</div></div>';
+          }
+        } else {
+          for (var j = 0; j < obsShopsItemsCache.length; j++) {
+            var p = obsShopsItemsCache[j];
+            var pStatus = p.moderation_status || 'active';
+            var pHidden = pStatus !== 'active';
+            var thumb = (Array.isArray(p.images) && p.images[0]) ? modResolveFileUrl('', p.images[0]) : (MOD_API_WORKER_BASE + '/api/products/' + encodeURIComponent(p.id) + '/image');
+            html += '<div class="neo-card p-3.5 flex flex-col justify-between gap-3 border ' + (p.shop_is_blocked ? 'border-rose-500/50' : (pHidden ? 'border-amber-500/40' : 'border-slate-800')) + '">'
+              + '<div class="space-y-2">'
+              + '<div class="flex gap-2.5">'
+              + '<img src="' + escapeHtml(thumb) + '" onclick="previewObsProduct(' + j + ')" class="w-16 h-16 rounded-xl object-cover bg-black border border-slate-700 cursor-pointer shrink-0" onerror="this.style.visibility=\\'hidden\\'" />'
+              + '<div class="min-w-0 flex-1 space-y-1">'
+              + '<div class="flex items-center gap-1 flex-wrap">'
+              + modStatusBadge(pStatus)
+              + (p.shop_is_blocked ? '<span class="px-1.5 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[9.5px] font-black">🚫 Boutique bloquée</span>' : '')
+              + (Number(p.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9.5px] font-black">🚩 ' + Number(p.reports_count) + '</span>' : '')
+              + '</div>'
+              + '<h3 class="text-xs font-black text-white line-clamp-2">' + escapeHtml(p.title || 'Produit') + '</h3>'
+              + '<div class="text-xs font-black text-orange-400">' + escapeHtml(String(p.price || '—') + ' ' + String(p.currency || 'FCFA')) + '</div>'
+              + '</div></div>'
+              + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10.5px] space-y-0.5">'
+              + '<div class="text-slate-200 font-bold truncate">🏪 ' + escapeHtml(p.shop_name || p.seller_name || p.user_real_name || 'Vendeur') + '</div>'
+              + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(p.user_email || '—') + '</div>'
+              + '</div></div>'
+              + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
+              + '<button type="button" onclick="previewObsProduct(' + j + ')" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Voir</button>'
+              + (!obsSelectedShopUserId && p.seller_id
+                  ? '<button type="button" onclick="openObsSingleShop(\\'' + escapeHtml(p.seller_id) + '\\')" class="px-2 py-1 rounded-lg bg-orange-600/25 hover:bg-orange-600/40 border border-orange-500/40 text-orange-200 font-bold cursor-pointer">🏪 Boutique</button>'
+                  : '')
+              + (pHidden
+                  ? '<button type="button" onclick="obsProductAction(' + j + ', \\'show_product\\')" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">✅ Activer</button>'
+                  : '<button type="button" onclick="obsProductAction(' + j + ', \\'hide_product\\')" class="px-2 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">⏸️ Masquer</button>')
+              + '<button type="button" onclick="obsProductAction(' + j + ', \\'delete_product\\')" class="px-2 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+              + (p.seller_id
+                  ? '<button type="button" onclick="obsShopDirectAction(\\'message_seller\\', \\'' + modSafeArg(p.seller_id) + '\\', \\'' + modSafeArg(p.shop_name || p.seller_name || 'Vendeur') + '\\')" class="px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩</button>'
+                  : '')
+              + '</div></div>';
+          }
+        }
+        grid.innerHTML = html;
+        renderModPagination('obs-shops-pagination', res.pagination, 'loadObsShops');
+      } catch (err) {
+        grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadObsShops = loadObsShops;
+
+    function previewObsProduct(idx) {
+      var p = obsShopsItemsCache[idx];
+      if (!p) return;
+      openModPreviewModal('product', p, { ownerName: p.shop_name || p.seller_name || p.user_real_name, ownerEmail: p.user_email });
+    }
+    window.previewObsProduct = previewObsProduct;
+
+    async function obsProductAction(idx, action) {
+      var p = obsShopsItemsCache[idx];
+      if (!p) return;
+      if (action === 'show_product') {
+        try {
+          var r = await modApiFetch('/api/admin/moderation/observe/shops/action', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'show_product', productId: p.id })
+          });
+          showToast('✅ ' + (r.message || 'Produit réactivé.'));
+          loadObsShops(obsShopsCurrentPage);
+        } catch (err) { showToast('❌ ' + err.message); }
+        return;
+      }
+      openModReasonModal({
+        title: action === 'delete_product' ? '🗑️ Supprimer ce produit de la boutique' : '⏸️ Masquer ce produit du Marketplace',
+        subtitle: (p.title || '') + ' · ' + (p.shop_name || p.seller_name || ''),
+        confirmText: action === 'delete_product' ? 'Supprimer et notifier le vendeur' : 'Masquer le produit',
+        confirmClass: action === 'delete_product' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-amber-600 hover:bg-amber-500',
+        presets: action === 'delete_product'
+          ? ['Produit interdit ou non conforme aux conditions du Marketplace StudyCloud.', 'Annonce trompeuse ou prix / visuel incohérent.', 'Produit signalé par la communauté.']
+          : ['Annonce mise en pause temporairement pour vérification.'],
+        onConfirm: async function(reason, sendEmail) {
+          var res = await modApiFetch('/api/admin/moderation/observe/shops/action', {
+            method: 'POST',
+            body: JSON.stringify({ action: action, productId: p.id, sellerId: p.seller_id, reason: reason, sendEmail: sendEmail })
+          });
+          showToast('✅ ' + (res.message || 'Action exécutée.'));
+          loadObsShops(obsShopsCurrentPage);
+        }
+      });
+    }
+    window.obsProductAction = obsProductAction;
+
+    function obsShopDirectAction(action, sellerId, shopLabel) {
+      var cfg = {
+        block_shop: {
+          title: '🚫 Bloquer la boutique (ventes en pause immédiate)',
+          confirmText: 'Bloquer la boutique',
+          confirmClass: 'bg-rose-600 hover:bg-rose-500',
+          presets: [
+            'Manquement aux conditions d utilisation du Marketplace StudyCloud.',
+            'Signalements répétés de produits non conformes ou suspects.',
+            'Compte vendeur suspendu en attente de vérification.'
+          ]
+        },
+        unblock_shop: {
+          title: '🔓 Débloquer cette boutique',
+          confirmText: 'Débloquer maintenant',
+          confirmClass: 'bg-emerald-600 hover:bg-emerald-500',
+          presets: ['Votre boutique a été débloquée et vos produits actifs sont remis en ligne.']
+        },
+        message_seller: {
+          title: '📩 Envoyer un message au vendeur',
+          confirmText: 'Envoyer le message',
+          confirmClass: 'bg-blue-600 hover:bg-blue-500',
+          presets: ['Bonjour, notre équipe souhaite attirer votre attention sur un élément de votre boutique StudyCloud.']
+        }
+      }[action] || { title: 'Action boutique', confirmText: 'Confirmer', presets: [] };
+
+      openModReasonModal({
+        title: cfg.title,
+        subtitle: 'Boutique : ' + (shopLabel || sellerId),
+        confirmText: cfg.confirmText,
+        confirmClass: cfg.confirmClass,
+        presets: cfg.presets,
+        onConfirm: async function(reason, sendEmail) {
+          var res = await modApiFetch('/api/admin/moderation/observe/shops/action', {
+            method: 'POST',
+            body: JSON.stringify({ action: action, sellerId: sellerId, reason: reason, sendEmail: sendEmail })
+          });
+          showToast('✅ ' + (res.message || 'Boutique mise à jour.'));
+          loadObsShops(obsShopsCurrentPage);
+        }
+      });
+    }
+    window.obsShopDirectAction = obsShopDirectAction;
+
+    // -------------------------------------------------------------------------
+    // VUE 5D : OBSERVATION LIENS PUBLICS (#view-obs-links)
+    // -------------------------------------------------------------------------
+    async function loadObsLinks(page) {
+      obsLinksCurrentPage = page || 1;
+      var grid = document.getElementById('obs-links-grid');
+      if (!grid) return;
+      var q = String((document.getElementById('obs-links-search') || {}).value || '').trim();
+      var st = String((document.getElementById('obs-links-status') || {}).value || 'all');
+      grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-500 text-xs">Chargement des liens publics...</div>';
+
+      try {
+        var res = await modApiFetch('/api/admin/moderation/observe/public-links?search=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&page=' + obsLinksCurrentPage);
+        var stats = res.stats || {};
+        obsLinksItemsCache = res.data || [];
+
+        var pEl = document.getElementById('obs-links-public');
+        var bEl = document.getElementById('obs-links-blocked');
+        if (pEl) pEl.textContent = String(stats.public || 0);
+        if (bEl) bEl.textContent = String(stats.blocked || 0);
+
+        if (obsLinksItemsCache.length === 0) {
+          grid.innerHTML = '<div class="col-span-full neo-card p-8 text-center text-slate-400 text-xs">Aucun lien public trouvé.</div>';
+          renderModPagination('obs-links-pagination', null, 'loadObsLinks');
+          return;
+        }
+
+        var html = '';
+        for (var i = 0; i < obsLinksItemsCache.length; i++) {
+          var lk = obsLinksItemsCache[i];
+          var files = Array.isArray(lk.files) ? lk.files : [];
+          html += '<div class="neo-card p-4 flex flex-col justify-between gap-3 border ' + (lk.public_blocked ? 'border-rose-500/50 bg-rose-950/10' : 'border-slate-800') + '">'
+            + '<div class="space-y-2">'
+            + '<div class="flex items-start justify-between gap-2">'
+            + '<div class="min-w-0">'
+            + '<h3 class="text-sm font-black text-white truncate">🔗 ' + escapeHtml(lk.title || 'Lien partagé') + '</h3>'
+            + '<div class="text-[11px] text-purple-300 font-bold">Code : ' + escapeHtml(lk.share_code || '—') + ' · ' + files.length + ' fichier(s) · ' + Number(lk.downloads_count || 0) + ' téléch.</div>'
+            + '</div>'
+            + '<div class="flex items-center gap-1 shrink-0">'
+            + (Number(lk.reports_count || 0) > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-black">🚩 ' + Number(lk.reports_count) + '</span>' : '')
+            + (lk.public_blocked
+                ? '<span class="px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 text-[10px] font-black">🚫 Public bloqué</span>'
+                : (lk.is_public ? '<span class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 text-[10px] font-black">🌍 Public</span>' : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300 text-[10px] font-bold">🔒 Privé</span>'))
+            + '</div></div>'
+            + (lk.description ? '<div class="text-[11px] text-slate-300 line-clamp-2">' + escapeHtml(lk.description) + '</div>' : '')
+            + '<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10.5px] space-y-0.5">'
+            + '<div class="text-slate-200 font-bold">👤 ' + escapeHtml(lk.user_real_name || lk.author_name || 'Inconnu') + '</div>'
+            + '<div class="text-amber-300 truncate">✉️ ' + escapeHtml(lk.user_email || '—') + '</div>'
+            + '</div></div>'
+            + '<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800 text-[11px]">'
+            + '<button type="button" onclick="previewObsLink(' + i + ')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold cursor-pointer">👁️ Voir fichiers (' + files.length + ')</button>'
+            + '<button type="button" onclick="obsLinkAction(' + i + ', \\'message_owner\\')" class="px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200 font-bold cursor-pointer">📩 Message</button>'
+            + (lk.is_public ? '<button type="button" onclick="obsLinkAction(' + i + ', \\'make_private\\')" class="px-2.5 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-200 font-bold cursor-pointer">🔒 Privé</button>' : '')
+            + (lk.public_blocked
+                ? '<button type="button" onclick="obsLinkAction(' + i + ', \\'unblock_public\\')" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer">🔓 Débloquer public</button>'
+                : '<button type="button" onclick="obsLinkAction(' + i + ', \\'block_public\\')" class="px-2.5 py-1 rounded-lg bg-red-600/25 hover:bg-red-600/40 border border-red-500/45 text-red-200 font-extrabold cursor-pointer">🚫 Bloquer mode public</button>')
+            + '<button type="button" onclick="obsLinkAction(' + i + ', \\'delete\\')" class="px-2.5 py-1 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 font-bold cursor-pointer">🗑️ Supprimer</button>'
+            + '</div></div>';
+        }
+        grid.innerHTML = html;
+        renderModPagination('obs-links-pagination', res.pagination, 'loadObsLinks');
+      } catch (err) {
+        grid.innerHTML = '<div class="col-span-full neo-card p-6 text-center text-rose-400 text-xs">Erreur : ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+    window.loadObsLinks = loadObsLinks;
+
+    function previewObsLink(idx) {
+      var lk = obsLinksItemsCache[idx];
+      if (!lk) return;
+      openModPreviewModal('public_link', lk, { ownerName: lk.user_real_name || lk.author_name, ownerEmail: lk.user_email });
+    }
+    window.previewObsLink = previewObsLink;
+
+    async function obsLinkAction(idx, action) {
+      var lk = obsLinksItemsCache[idx];
+      if (!lk) return;
+      if (action === 'unblock_public') {
+        try {
+          var r = await modApiFetch('/api/admin/moderation/observe/public-links/action', {
+            method: 'POST',
+            body: JSON.stringify({ id: lk.id, action: 'unblock_public' })
+          });
+          showToast('✅ ' + (r.message || 'Lien débloqué.'));
+          loadObsLinks(obsLinksCurrentPage);
+        } catch (err) { showToast('❌ ' + err.message); }
+        return;
+      }
+      var map = {
+        make_private: {
+          title: '🔒 Repasser ce lien en privé',
+          confirmText: 'Repasser en privé',
+          confirmClass: 'bg-amber-600 hover:bg-amber-500',
+          presets: ['Ce lien a été retiré de la Bibliothèque publique et repassé en privé.']
+        },
+        block_public: {
+          title: '🚫 Repasser en privé et bloquer le mode public',
+          confirmText: 'Bloquer le passage public',
+          confirmClass: 'bg-red-600 hover:bg-red-500',
+          presets: ['Ce lien n est pas autorisé à être rendu public suite à une violation des règles d utilisation de StudyCloud.']
+        },
+        delete: {
+          title: '🗑️ Supprimer définitivement ce lien partagé',
+          confirmText: 'Supprimer définitivement',
+          confirmClass: 'bg-rose-600 hover:bg-rose-500',
+          presets: ['Lien supprimé pour non-respect des conditions d utilisation de StudyCloud.']
+        },
+        message_owner: {
+          title: '📩 Écrire à l auteur du lien public',
+          confirmText: 'Envoyer le message',
+          confirmClass: 'bg-blue-600 hover:bg-blue-500',
+          presets: ['Bonjour, merci de vérifier le contenu de votre lien partagé public sur StudyCloud.']
+        }
+      }[action] || { title: 'Action lien', confirmText: 'Confirmer', presets: [] };
+
+      openModReasonModal({
+        title: map.title,
+        subtitle: (lk.title || 'Lien') + ' · ' + (lk.user_real_name || lk.author_name || ''),
+        confirmText: map.confirmText,
+        confirmClass: map.confirmClass,
+        presets: map.presets,
+        onConfirm: async function(reason, sendEmail) {
+          var res = await modApiFetch('/api/admin/moderation/observe/public-links/action', {
+            method: 'POST',
+            body: JSON.stringify({ id: lk.id, action: action, reason: reason, sendEmail: sendEmail })
+          });
+          showToast('✅ ' + (res.message || 'Action exécutée.'));
+          loadObsLinks(obsLinksCurrentPage);
+        }
+      });
+    }
+    window.obsLinkAction = obsLinkAction;
+
+    // Initialiser les badges de modération/support au chargement + toutes les 45s
+    setTimeout(refreshModerationSidebarBadges, 1200);
+    setInterval(refreshModerationSidebarBadges, 45000);
+
+    // =========================================================================
     // GARDE ANTI-AUTOFILL : EMPÊCHE TOUTE SAISIE AUTOMATIQUE DANS LES RECHERCHES
     // =========================================================================
     function scrubAutofilledSearchInputs() {
@@ -23459,7 +25477,12 @@ self.addEventListener('fetch', (event) => {
       // Injecte X-Admin-Key uniquement côté serveur (jamais exposé au navigateur)
       // et bloque tout appel cross-origin tiers.
       // ----------------------------------------------------------------------
-      if (path.startsWith('/api/admin/billing/') || path === '/api/payments/admin/reverify') {
+      if (
+        path.startsWith('/api/admin/billing/') ||
+        path === '/api/payments/admin/reverify' ||
+        path.startsWith('/api/admin/moderation/') ||
+        path.startsWith('/api/admin/support/')
+      ) {
         const reqOrigin = request.headers.get('Origin');
         if (reqOrigin && reqOrigin !== url.origin) {
           return new Response(JSON.stringify({ success: false, error: 'Origine non autorisée pour les routes admin.' }), {
