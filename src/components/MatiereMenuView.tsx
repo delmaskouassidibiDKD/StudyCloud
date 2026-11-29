@@ -30,6 +30,7 @@ import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { ViewerFitButton } from './ViewerFitButton';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
+import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 
 interface MatiereMenuViewProps {
   matiereName: string;
@@ -567,46 +568,42 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
 
   const [selectedMatiereIds, setSelectedMatiereIds] = useState<string[]>([]);
 
-  // Progression d'enregistrement en arrière-plan des fichiers importés (fileId -> pourcentage 0 à 100)
-  const [savingFileProgress, setSavingFileProgress] = useState<Record<string, number>>({});
+  // Verrouillage temps réel sur les téléversements actifs ou échoués (UploadQueue)
+  const { getLockInfo } = useUploadLocks();
+  const startSavingAnimation = (_fileIds: string[]) => {};
 
-  const startSavingAnimation = (fileIds: string[]) => {
-    if (!fileIds || fileIds.length === 0) return;
-
-    setSavingFileProgress(prev => {
-      const next = { ...prev };
-      fileIds.forEach(id => { next[id] = 10; });
-      return next;
-    });
-
-    let current = 10;
-    const interval = setInterval(() => {
-      current += Math.floor(Math.random() * 15) + 15;
-      if (current >= 100) {
-        current = 100;
-        clearInterval(interval);
-        setSavingFileProgress(prev => {
-          const next = { ...prev };
-          fileIds.forEach(id => { next[id] = 100; });
-          return next;
-        });
-
-        setTimeout(() => {
-          setSavingFileProgress(prev => {
-            const next = { ...prev };
-            fileIds.forEach(id => { delete next[id]; });
-            return next;
-          });
-        }, 400);
-      } else {
-        setSavingFileProgress(prev => {
-          const next = { ...prev };
-          fileIds.forEach(id => { next[id] = current; });
-          return next;
-        });
-      }
-    }, 400);
-  };
+  useEffect(() => {
+    const handleCancelled = (e: any) => {
+      const fid = e?.detail?.fileId;
+      if (!fid) return;
+      setImportedFiles(prev => prev.filter(f => f.id !== fid));
+      setSelectedFileIds(prev => prev.filter(id => id !== fid));
+      setSelectedFile(prev => (prev && prev.id === fid ? null : prev));
+    };
+    const handleUploaded = (e: any) => {
+      const { fileId, serverFileId, url, r2Key } = e?.detail || {};
+      if (!fileId) return;
+      setImportedFiles(prev => prev.map(f => {
+        if (f.id === fileId || (serverFileId && f.id === serverFileId)) {
+          return {
+            ...f,
+            id: serverFileId || f.id,
+            url: url || f.url,
+            r2Key: r2Key || f.r2Key,
+            isUploading: false,
+            isSyncError: false,
+          };
+        }
+        return f;
+      }));
+    };
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+    window.addEventListener('studycloud_file_uploaded', handleUploaded);
+    return () => {
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
+      window.removeEventListener('studycloud_file_uploaded', handleUploaded);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isSearchOpen) {
@@ -1539,7 +1536,8 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
           importedAt: now + i,
           createdAt: now + i,
           timestamp: now + i,
-          isFavorite: false
+          isFavorite: false,
+          isUploading: true,
         };
         newItems.push(itemObj);
 
@@ -1563,27 +1561,8 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
           originalSizeFormatted: compResult.originalSizeFormatted
         });
 
-        // 3. Enregistrement D1 immédiat (sans attendre R2)
-        const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
-        const targetMat = savedMatieres.find(m => m.name.toLowerCase() === matiereName.toLowerCase() || m.id === matiereName);
-        const targetMatiereId = targetMat?.id || matiereName;
-        StudyCloudAPI.registerFileMetadata({
-          id,
-          userId,
-          matiereId: targetMatiereId,
-          name: f.name,
-          size: compResult.originalSizeBytes,
-          type: f.type || 'application/octet-stream',
-          extension: extVal,
-          r2Key: null,
-          fileUrl: localUrl,
-          isFavorite: false,
-          isImported: true,
-          lastImported: now + i,
-          originalSizeBytes: compResult.originalSizeBytes,
-          compressedSizeBytes: compResult.compressedSizeBytes,
-          compressionRatio: compResult.compressionRatio
-        }).catch(() => {});
+        // NOTE : L'enregistrement D1 (registerFileMetadata) est exécuté par UploadQueue uniquement
+        // après validation R2, empêchant tout fichier fantôme en base si l'envoi est annulé.
       }
 
       if (newItems.length === 0) return;
@@ -2040,21 +2019,17 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                         (selectedFile.url && f.url && selectedFile.url === f.url)
                       )
                     );
-                    const isSaving = savingFileProgress[f.id] !== undefined;
-                    const progressVal = savingFileProgress[f.id] || 0;
+                    const uploadLock = getLockInfo(f);
+                    const isSaving = uploadLock.isLocked;
                     const formattedSize = typeof f.size === 'number' ? formatFileSize(f.size) : (f.size || '0 Ko');
-                    const isMenuOpen = openMenuId === f.id;
+                    const isMenuOpen = !isSaving && openMenuId === f.id;
 
                     return (
                       <div
                         key={f.id || idx}
                         style={{ background: theme.bg }}
                         onClick={() => {
-                          if (isSaving) {
-                            setSuccessMessage("Enregistrement du fichier en cours dans la base... Veuillez patienter.");
-                            setTimeout(() => setSuccessMessage(null), 2500);
-                            return;
-                          }
+                          if (isSaving) return;
                           if (isSelectionMode) {
                             setOpenMenuId(null);
                             setSelectedFileIds(prev => 
@@ -2070,7 +2045,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                         }}
                         className={`aspect-[3/4] ${isReaderSelected ? '!border-amber-400' : theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${
                           isSaving
-                            ? 'border-emerald-500/40 cursor-wait'
+                            ? 'opacity-50 pointer-events-none cursor-not-allowed border-amber-500/40'
                             : isSelected
                               ? 'ring-4 ring-amber-400 shadow-2xl scale-[1.02] cursor-pointer'
                               : isReaderSelected
@@ -2078,28 +2053,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                                 : 'hover:scale-[1.01] shadow-md cursor-pointer active:scale-98'
                         } ${isMenuOpen ? 'z-50 relative overflow-visible' : isReaderSelected ? 'z-20 relative' : 'z-10 overflow-hidden'}`}
                       >
-                        {/* Trait de progression d'enregistrement en haut */}
-                        {isSaving && (
-                          <div className="absolute top-0 inset-x-0 h-1.5 bg-black/40 z-35 overflow-hidden pointer-events-none rounded-t-2xl">
-                            <div 
-                              className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
-                              style={{ width: `${progressVal}%` }}
-                            />
-                          </div>
-                        )}
-
-                        {/* Overlay d'enregistrement au milieu */}
-                        {isSaving && (
-                          <div className="absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none animate-fadeIn rounded-2xl">
-                            <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-                            <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-                              {progressVal}%
-                            </span>
-                            <span className="text-[8px] font-bold text-white/90 text-center leading-tight">
-                              Enregistrement Cloud...
-                            </span>
-                          </div>
-                        )}
+                        <UploadLockOverlay lock={uploadLock} />
 
                         {/* Barre supérieure : Bouton 3 traits, Checkbox & Taille */}
                         <div className="flex items-center justify-between gap-1 z-20 relative">
@@ -2366,18 +2320,14 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                     else if (isPpt) bgColor = 'bg-orange-500';
                     else if (isImg) bgColor = 'bg-purple-600';
 
-                    const isSaving = savingFileProgress[f.id] !== undefined;
-                    const progressVal = savingFileProgress[f.id] || 0;
+                    const uploadLock = getLockInfo(f);
+                    const isSaving = uploadLock.isLocked;
 
                     return (
                       <div 
                         key={idx} 
                         onClick={() => {
-                          if (isSaving) {
-                            setSuccessMessage("Enregistrement du fichier en cours dans la base... Veuillez patienter.");
-                            setTimeout(() => setSuccessMessage(null), 2500);
-                            return;
-                          }
+                          if (isSaving) return;
                           if (isSelectionMode) {
                             setSelectedFileIds(prev => 
                               prev.includes(f.id) ? prev.filter(i => i !== f.id) : [...prev, f.id]
@@ -2391,7 +2341,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                           }
                         }} 
                         className={`group flex flex-col items-center w-full max-w-[90px] sm:max-w-[110px] relative ${openMenuId === f.id ? 'z-50' : 'z-0'} ${
-                          isSaving ? 'cursor-wait select-none' : 'cursor-pointer hover:scale-105 transition-all'
+                          isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer hover:scale-105 transition-all'
                         }`}
                       >
                         {/* Selection Checkbox or Three dots button */}
@@ -2560,28 +2510,7 @@ export const MatiereMenuView: React.FC<MatiereMenuViewProps> = ({ matiereName, o
                         } ${
                           isSaving ? '' : 'group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:shadow-[1px_1px_0px_0px_#1c1917]'
                         }`}>
-                          {/* Petit trait en haut collé au fichier qui se remplit pendant l'enregistrement */}
-                          {isSaving && (
-                            <div className="absolute top-0 inset-x-0 h-1.5 bg-black/40 z-35 overflow-hidden pointer-events-none rounded-t-xl">
-                              <div 
-                                className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
-                                style={{ width: `${progressVal}%` }}
-                              />
-                            </div>
-                          )}
-
-                          {/* Overlay au milieu du fichier qui se remplit et empêche l'ouverture */}
-                          {isSaving && (
-                            <div className="absolute inset-0 z-30 bg-black/55 backdrop-blur-[1px] flex flex-col items-center justify-center p-2 text-white pointer-events-none animate-fadeIn rounded-xl">
-                              <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-                              <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-                                {progressVal}%
-                              </span>
-                              <span className="text-[7.5px] font-bold text-white/90 text-center leading-tight">
-                                Enregistrement...
-                              </span>
-                            </div>
-                          )}
+                          <UploadLockOverlay lock={uploadLock} compact />
 
                           {f.isFavorite && (
                             <div className="absolute top-2 right-8 z-20 w-6 h-6 rounded-full bg-white text-red-600 border-2 border-stone-800 flex items-center justify-center text-xs shadow-[1px_1px_0px_0px_#1c1917]">

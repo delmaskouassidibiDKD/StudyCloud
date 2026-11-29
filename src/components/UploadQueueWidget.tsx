@@ -13,6 +13,9 @@ import {
   Film,
   Image as ImageIcon,
   Folder,
+  Share2,
+  Trash2,
+  Shield,
 } from 'lucide-react';
 
 export const UploadQueueWidget: React.FC = () => {
@@ -49,17 +52,20 @@ export const UploadQueueWidget: React.FC = () => {
     const unsubscribe = UploadQueue.subscribe((newState: UploadQueueState) => {
       setState(newState);
 
-      if (newState.isProcessing) {
+      if (newState.isProcessing || newState.errorCount > 0) {
         setIsDismissed(false);
-        // Annuler auto-dismiss si on repart en traitement
+        // Annuler auto-dismiss si on repart en traitement ou s'il y a une erreur à traiter
         if (autoDismissTimer.current) {
           clearTimeout(autoDismissTimer.current);
           autoDismissTimer.current = null;
         }
       }
 
-      // Quand de nouveaux téléchargements démarrent avec plusieurs fichiers, replier par défaut
-      if (newState.totalCount > prevTotalCountRef.current && newState.totalCount > 1) {
+      // Si une erreur survient, déplier automatiquement pour exposer les boutons Réessayer / Abandonner
+      if (newState.errorCount > 0) {
+        setIsExpanded(true);
+      } else if (newState.totalCount > prevTotalCountRef.current && newState.totalCount > 1) {
+        // Quand de nouveaux téléchargements démarrent avec plusieurs fichiers, replier par défaut
         setIsExpanded(false);
       }
       prevTotalCountRef.current = newState.totalCount;
@@ -126,6 +132,8 @@ export const UploadQueueWidget: React.FC = () => {
       case 'videos': return <Film className="w-3.5 h-3.5 text-purple-400" />;
       case 'images': return <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />;
       case 'classeur': return <Folder className="w-3.5 h-3.5 text-orange-400" />;
+      case 'share': return <Share2 className="w-3.5 h-3.5 text-sky-400" />;
+      case 'secure': return <Shield className="w-3.5 h-3.5 text-rose-400" />;
       default: return <FileText className="w-3.5 h-3.5 text-blue-400" />;
     }
   };
@@ -136,6 +144,8 @@ export const UploadQueueWidget: React.FC = () => {
       case 'videos': return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
       case 'images': return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
       case 'classeur': return 'bg-orange-500/20 text-orange-300 border-orange-500/30';
+      case 'share': return 'bg-sky-500/20 text-sky-300 border-sky-500/30';
+      case 'secure': return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
       default: return 'bg-blue-500/20 text-blue-300 border-blue-500/30';
     }
   };
@@ -146,6 +156,9 @@ export const UploadQueueWidget: React.FC = () => {
       case 'videos': return 'Vidéos';
       case 'images': return 'Images';
       case 'classeur': return 'Classeur';
+      case 'share': return 'Partager';
+      case 'secure': return 'Dossier sécurisé';
+      case 'mes-fichiers': return 'Mes fichiers';
       default: return 'Documents';
     }
   };
@@ -285,18 +298,46 @@ export const UploadQueueWidget: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* État */}
-                  <div className="flex items-center shrink-0">
+                  {/* État + Bouton individuel Annuler (en cours / attente) ou Réessayer / Abandonner (échec) */}
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {isUploading && (
-                      <div className="flex items-center space-x-1 text-blue-400 font-bold text-[10px] sm:text-[11px]">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>{task.progress}%</span>
-                      </div>
+                      <>
+                        <div className="flex items-center space-x-1 text-blue-400 font-bold text-[10px] sm:text-[11px]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{task.progress}%</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            UploadQueue.cancelTask(task.id);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-red-500/15 hover:bg-red-500/30 text-red-300 hover:text-white border border-red-500/40 text-[10px] font-bold transition-colors cursor-pointer active:scale-95"
+                          title="Annuler le téléversement et nettoyer la base"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Annuler</span>
+                        </button>
+                      </>
                     )}
                     {isPending && (
-                      <span className="text-[9px] sm:text-[10px] text-slate-400 bg-white/5 border border-white/10 px-1.5 py-0.5 rounded-full font-medium">
-                        En attente...
-                      </span>
+                      <>
+                        <span className="text-[9px] sm:text-[10px] text-slate-400 bg-white/5 border border-white/10 px-1.5 py-0.5 rounded-full font-medium">
+                          En attente...
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            UploadQueue.cancelTask(task.id);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-red-500/15 hover:bg-red-500/30 text-red-300 hover:text-white border border-red-500/40 text-[10px] font-bold transition-colors cursor-pointer active:scale-95"
+                          title="Annuler cet élément et nettoyer la base"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Annuler</span>
+                        </button>
+                      </>
                     )}
                     {isDone && (
                       <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold text-emerald-400">
@@ -305,20 +346,41 @@ export const UploadQueueWidget: React.FC = () => {
                       </span>
                     )}
                     {isError && (
-                      <div className="flex items-center space-x-1.5 text-red-400">
-                        <span className="text-[10px] font-bold" title={task.error}>Échec</span>
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => UploadQueue.retryTask(task.id)}
-                          className="p-1 hover:bg-red-500/20 rounded-md text-red-400 border border-red-500/30"
-                          title="Réessayer l'envoi"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            UploadQueue.retryTask(task.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/40 text-[10px] font-bold transition-colors cursor-pointer active:scale-95"
+                          title="Réessayer le téléversement"
                         >
                           <RotateCw className="w-3 h-3" />
+                          <span>Réessayer</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            UploadQueue.cancelTask(task.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/20 hover:bg-red-500/35 text-red-200 border border-red-400/40 text-[10px] font-bold transition-colors cursor-pointer active:scale-95"
+                          title="Abandonner et supprimer proprement ce fichier"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Abandonner</span>
                         </button>
                       </div>
                     )}
                   </div>
                 </div>
+
+                {isError && task.error && (
+                  <p className="text-[10px] text-red-300/90 leading-snug px-1 truncate" title={task.error}>
+                    ⚠️ {task.error}
+                  </p>
+                )}
 
                 {/* Barre de progression individuelle */}
                 <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden">
@@ -341,18 +403,28 @@ export const UploadQueueWidget: React.FC = () => {
 
       {/* ── Pied de widget : en cas d'erreurs (déplié) ────────────────────── */}
       {isExpanded && errorCount > 0 && (
-        <div className="px-3 py-2 bg-black/40 border-t border-white/10 flex items-center justify-between text-xs">
-          <span className="text-amber-400 font-medium text-[10px] sm:text-[11px]">
-            ⚠️ {errorCount} fichier{errorCount > 1 ? 's' : ''} non synchronisé{errorCount > 1 ? 's' : ''}
+        <div className="px-3 py-2 bg-black/40 border-t border-white/10 flex items-center justify-between gap-2 text-xs">
+          <span className="text-amber-400 font-medium text-[10px] sm:text-[11px] truncate">
+            ⚠️ {errorCount} échec{errorCount > 1 ? 's' : ''} d'envoi
           </span>
-          <button
-            type="button"
-            onClick={() => UploadQueue.retryAllFailed()}
-            className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-[10px] font-bold transition-all flex items-center space-x-1"
-          >
-            <RotateCw className="w-3 h-3" />
-            <span>Réessayer</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => UploadQueue.retryAllFailed()}
+              className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 rounded-lg text-[10px] font-bold transition-all flex items-center space-x-1 cursor-pointer"
+            >
+              <RotateCw className="w-3 h-3" />
+              <span>Réessayer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => UploadQueue.cancelAllFailed()}
+              className="px-2 py-0.5 bg-red-500/20 hover:bg-red-500/35 text-red-200 border border-red-500/40 rounded-lg text-[10px] font-bold transition-all flex items-center space-x-1 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Abandonner</span>
+            </button>
+          </div>
         </div>
       )}
 

@@ -346,8 +346,23 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
       });
     });
 
+    const handleCancelled = (ev: Event) => {
+      const fid = (ev as CustomEvent)?.detail?.fileId;
+      if (!fid) return;
+      if (savingIntervalsRef.current[fid]) {
+        clearInterval(savingIntervalsRef.current[fid]);
+        delete savingIntervalsRef.current[fid];
+      }
+      setDocumentsList(prev => prev.filter(d => d.id !== fid));
+      setSelectedDoc(prev => (prev?.id === fid ? null : prev));
+      setSavingProgress(prev => { const n = { ...prev }; delete n[fid]; return n; });
+      setSavingErrors(prev => { const n = { ...prev }; delete n[fid]; return n; });
+    };
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+
     return () => {
       unsubscribe();
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       Object.values(savingIntervalsRef.current).forEach(int => clearInterval(int as any));
     };
   }, []);
@@ -1671,9 +1686,9 @@ export const DocumentsMenuView: React.FC<DocumentsMenuViewProps> = ({
           }
         }}
         className={`aspect-[3/4] ${isSelected ? '!border-amber-400' : theme.border} rounded-xl sm:rounded-2xl p-1.5 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${hasFailed
-          ? 'border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-default'
-          : isSaving
-            ? 'border-emerald-500/40 cursor-wait'
+          ? 'opacity-60 border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-not-allowed'
+          : (isSaving || doc.isUploading)
+            ? 'opacity-50 pointer-events-none border-emerald-500/40 cursor-not-allowed'
             : isChecked
               ? 'ring-4 ring-amber-400 shadow-2xl scale-[1.02] cursor-pointer'
               : isSelected

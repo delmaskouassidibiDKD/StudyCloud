@@ -256,8 +256,23 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
       });
     });
 
+    const handleCancelled = (ev: Event) => {
+      const fid = (ev as CustomEvent)?.detail?.fileId;
+      if (!fid) return;
+      if (savingIntervalsRef.current[fid]) {
+        clearInterval(savingIntervalsRef.current[fid]);
+        delete savingIntervalsRef.current[fid];
+      }
+      setVideosList(prev => prev.filter(v => v.id !== fid));
+      setSelectedVideo(prev => (prev?.id === fid ? null : prev));
+      setSavingProgress(prev => { const n = { ...prev }; delete n[fid]; return n; });
+      setSavingErrors(prev => { const n = { ...prev }; delete n[fid]; return n; });
+    };
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+
     return () => {
       unsubscribe();
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       Object.values(savingIntervalsRef.current).forEach(int => clearInterval(int as any));
     };
   }, []);
@@ -1636,9 +1651,9 @@ export const VideosMenuView: React.FC<VideosMenuViewProps> = ({
         }}
         className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${
           hasFailed
-            ? 'border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-default'
-            : isSaving
-              ? 'border-emerald-500/40 cursor-wait'
+            ? 'opacity-60 border-rose-500 ring-4 ring-rose-500/50 shadow-2xl bg-rose-950/40 cursor-not-allowed'
+            : (isSaving || vid.isUploading)
+              ? 'opacity-50 pointer-events-none border-emerald-500/40 cursor-not-allowed'
               : isChecked
                 ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02] cursor-pointer'
                 : isSelected 

@@ -122,12 +122,14 @@ import {
   validateFilesForMenu,
   validateFilesForMenuAsync,
   validateFilesForHomeAsync,
+  validateFilesForStrictSafeMenuAsync,
   CATEGORY_LABELS,
   isWhatsAppAudio,
   isWhatsAppVideo,
   isWhatsAppImage,
   EXTENSION_MAP
 } from '../services/fileTypeValidator';
+import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 import { AudioMenuView } from './AudioMenuView';
 import { DocumentsMenuView } from './DocumentsMenuView';
 import { VideosMenuView } from './VideosMenuView';
@@ -608,59 +610,97 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
   const folderFileInputRef = useRef<HTMLInputElement>(null);
   const [isDraggingOverFolder, setIsDraggingOverFolder] = useState<boolean>(false);
 
-  // Progression d'enregistrement en arrière-plan des fichiers importés (fileId -> pourcentage 0 à 100)
+  // Progression réelle d'enregistrement via UploadQueue (jamais de faux timer)
   const [savingFileProgress, setSavingFileProgress] = useState<Record<string, number>>({});
+  const { getLockInfo } = useUploadLocks();
 
-  const startSavingAnimation = (fileIds: string[], onComplete?: () => void) => {
-    if (!fileIds || fileIds.length === 0) return;
-
-    setSavingFileProgress(prev => {
-      const next = { ...prev };
-      fileIds.forEach(id => { next[id] = 12; });
-      return next;
-    });
-
-    let current = 12;
-    const interval = setInterval(() => {
-      current += Math.floor(Math.random() * 15) + 15;
-      if (current >= 100) {
-        current = 100;
-        clearInterval(interval);
-        setSavingFileProgress(prev => {
-          const next = { ...prev };
-          fileIds.forEach(id => { next[id] = 100; });
-          return next;
+  // Synchronisation temps réel des annulations, abandons, erreurs et fins d'envoi dans toutes les listes de Page1FilesMenuView
+  useEffect(() => {
+    const onCancelled = (ev: Event) => {
+      const fid = (ev as CustomEvent)?.detail?.fileId;
+      if (!fid) return;
+      setImagesList(prev => prev.filter(f => f.id !== fid));
+      setVideosList(prev => prev.filter(f => f.id !== fid));
+      setAudioList(prev => prev.filter(f => f.id !== fid));
+      setDocumentsList(prev => prev.filter(f => f.id !== fid));
+      setCloudRecentFiles(prev => prev.filter(f => f.id !== fid));
+      setFolderFilesMap(prev => {
+        const next: Record<string, FileItem[]> = {};
+        let changed = false;
+        Object.keys(prev).forEach((k) => {
+          const filtered = (prev[k] || []).filter(f => f.id !== fid);
+          if (filtered.length !== (prev[k] || []).length) changed = true;
+          next[k] = filtered;
         });
+        return changed ? next : prev;
+      });
+      setSavingFileProgress(prev => {
+        if (prev[fid] === undefined) return prev;
+        const next = { ...prev };
+        delete next[fid];
+        return next;
+      });
+    };
+    const onUploaded = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.fileId) return;
+      const patch = (list: FileItem[]) => list.map(f => f.id === d.fileId ? { ...f, url: d.uploadUrl || f.url, r2Key: d.r2Key || f.r2Key, isUploading: false, isSyncError: false } : f);
+      setImagesList(patch);
+      setVideosList(patch);
+      setAudioList(patch);
+      setDocumentsList(patch);
+      setCloudRecentFiles(patch);
+      setFolderFilesMap(prev => {
+        const next: Record<string, FileItem[]> = {};
+        Object.keys(prev).forEach((k) => { next[k] = patch(prev[k] || []); });
+        return next;
+      });
+    };
+    window.addEventListener('studycloud_upload_cancelled', onCancelled);
+    window.addEventListener('studycloud_file_uploaded', onUploaded);
+    return () => {
+      window.removeEventListener('studycloud_upload_cancelled', onCancelled);
+      window.removeEventListener('studycloud_file_uploaded', onUploaded);
+    };
+  }, []);
 
-        setTimeout(() => {
-          setSavingFileProgress(prev => {
-            const next = { ...prev };
-            fileIds.forEach(id => { delete next[id]; });
-            return next;
-          });
-          if (onComplete) onComplete();
-        }, 400);
-      } else {
-        setSavingFileProgress(prev => {
-          const next = { ...prev };
-          fileIds.forEach(id => { next[id] = current; });
-          return next;
-        });
-      }
-    }, 350);
+  const startSavingAnimation = (_fileIds: string[], _onComplete?: () => void) => {
+    // La progression et le verrouillage sont désormais pilotés en temps réel par UploadQueue via useUploadLocks
   };
 
-  // Importer des fichiers dans le dossier ouvert
+  // Importer des fichiers dans le dossier ouvert (avec détecteur strict bloquant logiciels, APK, archives/dossiers dangereux)
   const handleFolderFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, folderId: string, skipDuplicateCheck?: boolean) => {
     if (!e.target.files || e.target.files.length === 0) return;
-    const MAX_IMPORT_FILES = 10;
-    let files = Array.from(e.target.files) as File[];
-    if (files.length > MAX_IMPORT_FILES) {
-      showProfileToast(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers maximum à la fois : seuls les ${MAX_IMPORT_FILES} premiers fichiers seront importés.`, 'warning');
-      files = files.slice(0, MAX_IMPORT_FILES);
-    }
     const targetFolder = classeur3DFolders.find(f => f.id === folderId);
-    const folderName = targetFolder ? targetFolder.name : 'Dossier';
+    const folderName = targetFolder ? targetFolder.name : 'Classeur';
+    let rawFiles = Array.from(e.target.files) as File[];
+    const MAX_IMPORT_FILES = 10;
+    if (rawFiles.length > MAX_IMPORT_FILES) {
+      showProfileToast(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers maximum à la fois : seuls les ${MAX_IMPORT_FILES} premiers fichiers seront importés.`, 'warning');
+      rawFiles = rawFiles.slice(0, MAX_IMPORT_FILES);
+    }
+
+    // DÉTECTEUR STRICT CLASSEUR (Magic Numbers — même détecteur que Espace Cloud / Image 2)
+    const validationRes = await validateFilesForStrictSafeMenuAsync(rawFiles, `Classeur « ${folderName} »`);
+    if (validationRes.rejectedFiles.length > 0) {
+      const first = validationRes.rejectedFiles[0];
+      setIncompatibleAlertInfo({
+        fileName: first.file.name,
+        detectedCategory: first.detectedLabel,
+        menuLabel: `Classeur « ${folderName} »`,
+        dedicatedMenu: `Classeur « ${folderName} »`,
+        reason: first.reason,
+      });
+      if (validationRes.validFiles.length === 0) {
+        if (e.target) e.target.value = '';
+        return;
+      }
+    }
+    const files = validationRes.validFiles;
+    if (files.length === 0) {
+      if (e.target) e.target.value = '';
+      return;
+    }
 
     // DÉTECTION DES DOUBLONS DANS LE DOSSIER DE L'UTILISATEUR
     if (!skipDuplicateCheck) {
@@ -685,7 +725,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
     const newItemsWithFiles = await Promise.all(files.map(async (f: File, idx) => {
       const ext = f.name.includes('.') ? f.name.split('.').pop()?.toLowerCase() || '' : '';
-      const autoCat = detectFileCategory({ name: f.name, type: f.type });
+      const autoCat = validationRes.fileCategories.get(f) || detectFileCategory({ name: f.name, type: f.type });
       let category: FileItem['category'] = 'documents';
       if (autoCat === 'images' || autoCat === 'videos' || autoCat === 'audio') {
         category = autoCat;
@@ -729,7 +769,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         audioUrl: category === 'audio' ? localBlobUrl : undefined,
         positionX: idx * 25,
         positionY: 0,
-        displayOrder: idx
+        displayOrder: idx,
+        isUploading: true,
+        uploadProgress: 10,
       };
 
       return {
@@ -750,37 +792,42 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       };
     });
 
-    startSavingAnimation(newFiles.map(f => f.id));
-
-    // Débloquer des récents supprimés, synchroniser dans CloudDataStore et D1
     newFiles.forEach(f => {
       unmarkRecentLocallyDeleted(f.id);
       unmarkFileLocallyDeleted(f.id);
       CloudDataStore.addOptimisticFile(f, folderId);
-      LocalSyncReplication.recordLocalUpsert(f.id, 'classeur', {
-        ...f,
-        folderId,
-        folderName,
-        category: 'classeur'
-      });
-      CloudStorageAPI.saveClasseurFile(f, folderId).catch(() => { });
     });
 
-
-    // Sauvegarde en arrière-plan via UploadQueue (max 2 parallèles, auto-retry, notifications)
+    // Sauvegarde réelle en arrière-plan via UploadQueue (D1/R2 écrit uniquement après upload confirmé)
     UploadQueue.enqueueExisting(
       newItemsWithFiles,
       { category: 'classeur', folderId, folderName }
     );
 
-    showToast(`${newFiles.length} fichier(s) importé(s) dans "${folderName}" !`);
-    e.target.value = '';
+    showToast(`⏳ Envoi de ${newFiles.length} fichier(s) vers "${folderName}" en cours...`);
+    if (e.target) e.target.value = '';
   };
 
-  const handleDirectFilesImportToFolder = async (fileList: FileList, folderId: string, skipDuplicateCheck?: boolean) => {
-    const files = Array.from(fileList) as File[];
+  const handleDirectFilesImportToFolder = async (fileList: FileList | File[], folderId: string, skipDuplicateCheck?: boolean) => {
+    const rawFiles = Array.from(fileList) as File[];
     const targetFolder = classeur3DFolders.find(f => f.id === folderId);
-    const folderName = targetFolder ? targetFolder.name : 'Dossier';
+    const folderName = targetFolder ? targetFolder.name : 'Classeur';
+
+    // DÉTECTEUR STRICT CLASSEUR (Magic Numbers)
+    const validationRes = await validateFilesForStrictSafeMenuAsync(rawFiles, `Classeur « ${folderName} »`);
+    if (validationRes.rejectedFiles.length > 0) {
+      const first = validationRes.rejectedFiles[0];
+      setIncompatibleAlertInfo({
+        fileName: first.file.name,
+        detectedCategory: first.detectedLabel,
+        menuLabel: `Classeur « ${folderName} »`,
+        dedicatedMenu: `Classeur « ${folderName} »`,
+        reason: first.reason,
+      });
+      if (validationRes.validFiles.length === 0) return;
+    }
+    const files = validationRes.validFiles;
+    if (files.length === 0) return;
 
     // DÉTECTION DES DOUBLONS DANS LE DOSSIER DE L'UTILISATEUR
     if (!skipDuplicateCheck) {
@@ -792,7 +839,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           menuLabel: `dossier "${folderName}"`,
           onConfirm: () => {
             setDuplicateImportModal(null);
-            handleDirectFilesImportToFolder(fileList, folderId, true);
+            handleDirectFilesImportToFolder(files, folderId, true);
           },
           onCancel: () => {
             setDuplicateImportModal(null);
@@ -804,7 +851,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
     const newItemsWithFiles = await Promise.all(files.map(async (f: File, idx) => {
       const ext = f.name.includes('.') ? f.name.split('.').pop()?.toLowerCase() || '' : '';
-      const autoCat = detectFileCategory({ name: f.name, type: f.type });
+      const autoCat = validationRes.fileCategories.get(f) || detectFileCategory({ name: f.name, type: f.type });
       let category: FileItem['category'] = 'documents';
       if (autoCat === 'images' || autoCat === 'videos' || autoCat === 'audio') {
         category = autoCat;
@@ -848,7 +895,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         audioUrl: category === 'audio' ? localBlobUrl : undefined,
         positionX: idx * 25,
         positionY: 0,
-        displayOrder: idx
+        displayOrder: idx,
+        isUploading: true,
+        uploadProgress: 10,
       };
 
       return {
@@ -869,30 +918,19 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       };
     });
 
-    startSavingAnimation(newFiles.map(f => f.id));
-
-    // Les récents d'accueil affichent les fichiers nouvellement importés
     newFiles.forEach(f => {
       unmarkRecentLocallyDeleted(f.id);
       unmarkFileLocallyDeleted(f.id);
       CloudDataStore.addOptimisticFile(f, folderId);
-      LocalSyncReplication.recordLocalUpsert(f.id, 'classeur', {
-        ...f,
-        folderId,
-        folderName,
-        category: 'classeur'
-      });
-      CloudStorageAPI.saveClasseurFile(f, folderId).catch(() => { });
     });
 
-
-    // Sauvegarde en arrière-plan via UploadQueue (max 2 parallèles, auto-retry, notifications)
+    // Sauvegarde réelle en arrière-plan via UploadQueue
     UploadQueue.enqueueExisting(
       newItemsWithFiles,
       { category: 'classeur', folderId, folderName }
     );
 
-    showToast(`${newFiles.length} fichier(s) importé(s) dans "${folderName}" !`);
+    showToast(`⏳ Envoi de ${newFiles.length} fichier(s) vers "${folderName}" en cours...`);
   };
 
   const handleDeleteFileFromFolder = (folderId: string, fileId: string) => {
@@ -2620,48 +2658,10 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const newItems = newItemsWithFiles.map(x => x.item);
     const fileIds = newItems.map(x => x.id);
 
-    const currentUserId = localStorage.getItem('unifolder_user_id') || 'default-user';
     newItems.forEach(item => {
       unmarkRecentLocallyDeleted(item.id);
       unmarkFileLocallyDeleted(item.id);
       CloudDataStore.addOptimisticFile(item as any, folderId);
-
-      // 1. Enregistrement D1 immédiat selon la catégorie dédiée
-      if (targetCategory === 'images') {
-        CloudStorageAPI.saveImage(item as any).catch(() => { });
-      } else if (targetCategory === 'videos') {
-        CloudStorageAPI.saveVideo(item as any).catch(() => { });
-      } else if (targetCategory === 'audio') {
-        CloudStorageAPI.saveAudio(item as any).catch(() => { });
-      } else if (targetCategory === 'documents') {
-        CloudStorageAPI.saveDocument(item as any).catch(() => { });
-      } else if (targetCategory === 'classeur' && folderId) {
-        CloudStorageAPI.saveClasseurFile(item as any, folderId).catch(() => { });
-        LocalSyncReplication.recordLocalUpsert(item.id, 'classeur', {
-          ...item,
-          folderId
-        });
-      }
-
-      // 2. Enregistrement universel D1 (comme Mes fichiers) pour synchronisation instantanée multi-appareils
-      StudyCloudAPI.registerFileMetadata({
-        id: item.id,
-        userId: currentUserId,
-        matiereId: targetCategory === 'classeur' ? (folderName || 'Classeur') : `menu-${targetCategory}`,
-        name: item.name,
-        size: item.sizeBytes || 0,
-        type: targetCategory === 'images' ? 'image/jpeg' : (
-          targetCategory === 'videos' ? 'video/mp4' : (
-            targetCategory === 'audio' ? 'audio/mpeg' : 'application/pdf'
-          )
-        ),
-        extension: item.extension || 'FICHIER',
-        r2Key: null,
-        fileUrl: item.url || '',
-        isFavorite: false,
-        isImported: true,
-        lastImported: Date.now()
-      }).catch(() => { });
     });
 
     if (targetCategory === 'images') {
@@ -2925,9 +2925,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
     const newItems = newItemsWithFiles.map(x => x.item);
     const fileIds = newItems.map(x => x.id);
-    const currentUserId = localStorage.getItem('unifolder_user_id') || 'default-user';
-
-    // Distribution immédiate dans les menus respectifs et synchronisation D1
+    // Distribution optimiste dans les menus respectifs (écriture D1 effectuée uniquement après confirmation R2 dans UploadQueue)
     newItems.forEach(item => {
       unmarkRecentLocallyDeleted(item.id);
       unmarkFileLocallyDeleted(item.id);
@@ -2935,38 +2933,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
       if (item.category === 'images') {
         setImagesList(prev => [item, ...prev.filter(f => f.id !== item.id)]);
-        CloudStorageAPI.saveImage(item as any).catch(() => { });
       } else if (item.category === 'videos') {
         setVideosList(prev => [item, ...prev.filter(f => f.id !== item.id)]);
-        CloudStorageAPI.saveVideo(item as any).catch(() => { });
       } else if (item.category === 'audio') {
         setAudioList(prev => [item, ...prev.filter(f => f.id !== item.id)]);
-        CloudStorageAPI.saveAudio(item as any).catch(() => { });
       } else {
         setDocumentsList(prev => [item, ...prev.filter(f => f.id !== item.id)]);
-        CloudStorageAPI.saveDocument(item as any).catch(() => { });
       }
-
-      StudyCloudAPI.registerFileMetadata({
-        id: item.id,
-        userId: currentUserId,
-        matiereId: `menu-${item.category}`,
-        name: item.name,
-        size: item.sizeBytes || 0,
-        type: item.category === 'images' ? 'image/jpeg' : (
-          item.category === 'videos' ? 'video/mp4' : (
-            item.category === 'audio' ? 'audio/mpeg' : 'application/pdf'
-          )
-        ),
-        extension: item.extension || 'FICHIER',
-        r2Key: null,
-        fileUrl: item.url || '',
-        thumbnailUrl: item.thumbnailUrl || null,
-        previewUrl: item.previewUrl || null,
-        isFavorite: false,
-        isImported: true,
-        lastImported: Date.now()
-      }).catch(() => { });
     });
     const eligibleRecent = newItems.filter(isRecentEligible);
     if (eligibleRecent.length > 0) {
@@ -4222,6 +4195,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
 
   // SÉLECTION D'UN ÉLÉMENT : DÉCLENCHE LA DIVISION EN DEUX (SPLIT SCREEN) OU DÉSÉLECTIONNE SI DÉJÀ ACTIF
   const handleSelectFile = (file: FileItem, forceOpen?: boolean) => {
+    if (!file || UploadQueue.isFileLocked(file.id) || (file as any).isUploading || (file as any).isSyncError) {
+      return;
+    }
     if (
       !forceOpen &&
       (splitSelectedFile?.id === file.id ||
@@ -7745,8 +7721,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isSelected = splitSelectedFile?.id === doc.id;
     const isMenuOpen = activeMenuFileId === doc.id || docMenuOpenId === doc.id;
     const isChecked = selectedItemIds.includes(doc.id);
-    const isSaving = savingFileProgress[doc.id] !== undefined;
-    const progressVal = savingFileProgress[doc.id] || 0;
+    const uploadLock = getLockInfo(doc);
+    const isSaving = uploadLock.isLocked;
+    const progressVal = uploadLock.progress;
 
     // Déterminer alignement du menu
     const isRightCol = typeof index === 'number' && ((index + 1) % (splitSelectedFile ? 3 : 5) === 0 || (index + 1) % (splitSelectedFile ? 3 : 6) === 0);
@@ -7758,13 +7735,10 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
         style={{ background: theme.bg }}
         className={`aspect-[3/4] ${theme.border} ${isSelected ? 'ring-4 ring-white shadow-2xl scale-[1.02]' : ''} ${isChecked ? 'ring-4 ring-amber-400 shadow-2xl' : ''
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'
-          } rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${isSaving ? 'cursor-wait select-none' : 'cursor-pointer active:scale-98'
+          } rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer active:scale-98'
           }`}
         onClick={() => {
-          if (isSaving) {
-            showToast("Enregistrement du document en cours... Veuillez patienter.");
-            return;
-          }
+          if (isSaving) return;
           if (isSelectionMode) {
             toggleItemSelection(doc.id);
           } else {
@@ -7772,26 +7746,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
           }
         }}
       >
+        <UploadLockOverlay lock={uploadLock} />
         {/* Petit trait en haut collé au fichier qui se remplit pendant l'enregistrement */}
-        {isSaving && (
+        {isSaving && !uploadLock.isFailed && (
           <div className="absolute top-0 inset-x-0 h-1.5 bg-black/40 z-35 overflow-hidden pointer-events-none rounded-t-2xl">
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
               style={{ width: `${progressVal}%` }}
             />
-          </div>
-        )}
-
-        {/* Overlay au milieu du fichier qui se remplit et empêche l'ouverture */}
-        {isSaving && (
-          <div className="absolute inset-0 z-30 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none animate-fadeIn rounded-2xl">
-            <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-            <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-              {progressVal}%
-            </span>
-            <span className="text-[8px] font-bold text-white/90 text-center leading-tight">
-              Enregistrement...
-            </span>
           </div>
         )}
         {/* Barre supérieure : Bouton 3 traits, Checkbox (en mode sélection) & Taille */}
@@ -8033,8 +7995,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isSelected = splitSelectedFile?.id === img.id;
     const isMenuOpen = activeMenuFileId === img.id;
     const isChecked = selectedItemIds.includes(img.id);
-    const isSaving = savingFileProgress[img.id] !== undefined;
-    const progressVal = savingFileProgress[img.id] || 0;
+    const uploadLock = getLockInfo(img);
+    const isSaving = uploadLock.isLocked;
+    const progressVal = uploadLock.progress;
 
     // Déterminer alignement du menu (inverser si carte sur la droite pour ne pas déborder de l'écran)
     const isRightCol = typeof index === 'number' && ((index + 1) % (splitSelectedFile ? 3 : 5) === 0 || (index + 1) % (splitSelectedFile ? 3 : 6) === 0);
@@ -8044,17 +8007,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       <div
         key={img.id}
         onClick={() => {
-          if (isSaving) {
-            showToast("Enregistrement de l'image en cours... Veuillez patienter.");
-            return;
-          }
+          if (isSaving) return;
           if (isSelectionMode) {
             toggleItemSelection(img.id);
           } else {
             handleSelectFile(img);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-2xl bg-[#151C2C] border transition-all duration-200 ${isSaving ? 'cursor-wait select-none' : 'cursor-pointer'
+        className={`group relative aspect-[3/4] rounded-2xl bg-[#151C2C] border transition-all duration-200 ${isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer'
           } ${isChecked
             ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02]'
             : isSelected
@@ -8062,26 +8022,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               : 'border-white/10 hover:border-blue-400/50 shadow-md'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Petit trait en haut collé à l'image qui se remplit pendant l'enregistrement */}
-        {isSaving && (
+        <UploadLockOverlay lock={uploadLock} />
+        {isSaving && !uploadLock.isFailed && (
           <div className="absolute top-0 inset-x-0 h-1.5 bg-black/50 z-35 overflow-hidden pointer-events-none rounded-t-2xl">
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
               style={{ width: `${progressVal}%` }}
             />
-          </div>
-        )}
-
-        {/* Overlay d'enregistrement */}
-        {isSaving && (
-          <div className="absolute inset-0 z-30 bg-black/65 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none rounded-2xl animate-fadeIn">
-            <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-            <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-              {progressVal}%
-            </span>
-            <span className="text-[8px] font-bold text-white/90 text-center leading-tight">
-              Enregistrement...
-            </span>
           </div>
         )}
         {/* Conteneur média interne avec overflow-hidden : arrondit l'image et ses dégradés sans couper le menu qui dépasse */}
@@ -8170,8 +8117,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isSelected = splitSelectedFile?.id === vid.id;
     const isMenuOpen = activeMenuFileId === vid.id;
     const isChecked = selectedItemIds.includes(vid.id);
-    const isSaving = savingFileProgress[vid.id] !== undefined;
-    const progressVal = savingFileProgress[vid.id] || 0;
+    const uploadLock = getLockInfo(vid);
+    const isSaving = uploadLock.isLocked;
+    const progressVal = uploadLock.progress;
 
     // Déterminer alignement du menu
     const isRightCol = typeof index === 'number' && ((index + 1) % (splitSelectedFile ? 3 : 5) === 0 || (index + 1) % (splitSelectedFile ? 3 : 6) === 0);
@@ -8181,17 +8129,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       <div
         key={vid.id}
         onClick={() => {
-          if (isSaving) {
-            showToast("Enregistrement de la vidéo en cours... Veuillez patienter.");
-            return;
-          }
+          if (isSaving) return;
           if (isSelectionMode) {
             toggleItemSelection(vid.id);
           } else {
             handleSelectFile(vid);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-2xl bg-[#0A0E18] border transition-all duration-200 ${isSaving ? 'cursor-wait select-none' : 'cursor-pointer'
+        className={`group relative aspect-[3/4] rounded-2xl bg-[#0A0E18] border transition-all duration-200 ${isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer'
           } ${isChecked
             ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02]'
             : isSelected
@@ -8199,26 +8144,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               : 'border-white/10 hover:border-purple-400/50 shadow-md'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Petit trait en haut collé à la carte qui se remplit pendant l'enregistrement */}
-        {isSaving && (
+        <UploadLockOverlay lock={uploadLock} />
+        {isSaving && !uploadLock.isFailed && (
           <div className="absolute top-0 inset-x-0 h-1.5 bg-black/50 z-35 overflow-hidden pointer-events-none rounded-t-2xl">
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
               style={{ width: `${progressVal}%` }}
             />
-          </div>
-        )}
-
-        {/* Overlay d'enregistrement */}
-        {isSaving && (
-          <div className="absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none rounded-2xl animate-fadeIn">
-            <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-            <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-              {progressVal}%
-            </span>
-            <span className="text-[8px] font-bold text-white/90 text-center leading-tight">
-              Enregistrement...
-            </span>
           </div>
         )}
 
@@ -8310,8 +8242,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isSelected = splitSelectedFile?.id === aud.id;
     const isMenuOpen = activeMenuFileId === aud.id || audioMenuSongId === aud.id;
     const isChecked = selectedItemIds.includes(aud.id);
-    const isSaving = savingFileProgress[aud.id] !== undefined;
-    const progressVal = savingFileProgress[aud.id] || 0;
+    const uploadLock = getLockInfo(aud);
+    const isSaving = uploadLock.isLocked;
+    const progressVal = uploadLock.progress;
 
     // Déterminer alignement du menu
     const isRightCol = typeof index === 'number' && ((index + 1) % (splitSelectedFile ? 3 : 5) === 0 || (index + 1) % (splitSelectedFile ? 3 : 6) === 0);
@@ -8321,17 +8254,14 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       <div
         key={aud.id}
         onClick={() => {
-          if (isSaving) {
-            showToast("Enregistrement de l'audio en cours... Veuillez patienter.");
-            return;
-          }
+          if (isSaving) return;
           if (isSelectionMode) {
             toggleItemSelection(aud.id);
           } else {
             handleSelectFile(aud);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-2xl bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 ${isSaving ? 'cursor-wait select-none' : 'cursor-pointer'
+        className={`group relative aspect-[3/4] rounded-2xl bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 ${isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer'
           } ${isChecked
             ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02]'
             : isSelected
@@ -8339,26 +8269,13 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               : 'border-white/10 hover:border-amber-400/50 shadow-md'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
-        {/* Petit trait en haut collé à la carte qui se remplit pendant l'enregistrement */}
-        {isSaving && (
+        <UploadLockOverlay lock={uploadLock} />
+        {isSaving && !uploadLock.isFailed && (
           <div className="absolute top-0 inset-x-0 h-1.5 bg-black/50 z-35 overflow-hidden pointer-events-none rounded-t-2xl">
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
               style={{ width: `${progressVal}%` }}
             />
-          </div>
-        )}
-
-        {/* Overlay d'enregistrement */}
-        {isSaving && (
-          <div className="absolute inset-0 z-30 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-white pointer-events-none rounded-2xl animate-fadeIn">
-            <div className="w-5 h-5 rounded-full border-2 border-white/20 border-t-emerald-400 animate-spin mb-1.5" />
-            <span className="text-[10px] font-black text-emerald-300 tracking-wider">
-              {progressVal}%
-            </span>
-            <span className="text-[8px] font-bold text-white/90 text-center leading-tight">
-              Enregistrement...
-            </span>
           </div>
         )}
 
@@ -8469,24 +8386,22 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     const isSelected = splitSelectedFile?.id === track.id;
     const isMenuOpen = activeMenuFileId === track.id || audioMenuSongId === track.id;
     const isChecked = selectedItemIds.includes(track.id);
-    const isSaving = savingFileProgress[track.id] !== undefined;
-    const progressVal = savingFileProgress[track.id] || 0;
+    const uploadLock = getLockInfo(track);
+    const isSaving = uploadLock.isLocked;
+    const progressVal = uploadLock.progress;
 
     return (
       <div
         key={track.id}
         onClick={() => {
-          if (isSaving) {
-            showToast("Enregistrement de l'audio en cours... Veuillez patienter.");
-            return;
-          }
+          if (isSaving) return;
           if (isSelectionMode) {
             toggleItemSelection(track.id);
           } else {
             handleSelectFile(track);
           }
         }}
-        className={`group relative flex items-center justify-between gap-3 p-2 sm:p-2.5 rounded-2xl transition-all select-none ${isSaving ? 'cursor-wait' : 'cursor-pointer'
+        className={`group relative flex items-center justify-between gap-3 p-2 sm:p-2.5 rounded-2xl transition-all select-none ${isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'relative z-10 overflow-hidden'
           } ${isChecked
             ? 'bg-amber-500/15 border border-amber-400 ring-2 ring-amber-400/40'
@@ -8495,8 +8410,9 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
               : 'hover:bg-[#121826] border border-transparent'
           }`}
       >
+        <UploadLockOverlay lock={uploadLock} compact />
         {/* Petit trait en haut qui se remplit pendant l'enregistrement */}
-        {isSaving && (
+        {isSaving && !uploadLock.isFailed && (
           <div className="absolute top-0 inset-x-0 h-1 bg-black/40 z-20 overflow-hidden rounded-t-2xl pointer-events-none">
             <div
               className="h-full bg-emerald-400 transition-all duration-300 ease-out shadow-[0_0_8px_#34d399]"
@@ -8600,28 +8516,31 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     );
   };
 
-  // Rendu Autre Fichier (Archive, App, etc.)
+  // Rendu Autre Fichier
   const renderOtherFileCard = (item: FileItem) => {
     const isSelected = splitSelectedFile?.id === item.id;
     const isMenuOpen = activeMenuFileId === item.id;
     const isChecked = selectedItemIds.includes(item.id);
+    const uploadLock = getLockInfo(item);
 
     return (
       <div
         key={item.id}
         onClick={() => {
+          if (uploadLock.isLocked) return;
           if (isSelectionMode) {
             toggleItemSelection(item.id);
           } else {
             handleSelectFile(item);
           }
         }}
-        className={`group bg-[#151C2C] hover:bg-[#1A2338] border rounded-2xl p-3 flex items-center justify-between gap-3 shadow-md transition-all cursor-pointer ${isMenuOpen ? 'z-50 relative' : 'relative z-10'
+        className={`group bg-[#151C2C] hover:bg-[#1A2338] border rounded-2xl p-3 flex items-center justify-between gap-3 shadow-md transition-all ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer'} ${isMenuOpen ? 'z-50 relative' : 'relative z-10'
           } ${isChecked
             ? 'border-amber-400 ring-2 ring-amber-400/40'
             : isSelected ? 'border-sky-400 ring-2 ring-sky-400/40' : 'border-slate-800 hover:border-sky-400/50'
           }`}
       >
+        <UploadLockOverlay lock={uploadLock} compact />
         <div className="flex items-center gap-3 min-w-0">
           {isSelectionMode && (
             <button

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { X, Upload, Folder, File, Lock, Sparkles, Check, AlertCircle, Plus, Trash2 } from 'lucide-react';
 import { SharedFolder, SharedFile } from '../types';
 import { CATEGORIES } from '../data/initialData';
+import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFormatModal';
+import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
 
 interface UploadModalProps {
   onClose: () => void;
@@ -19,31 +21,46 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onAddFolder }
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [incompatibleAlert, setIncompatibleAlert] = useState<IncompatibleAlertInfo | null>(null);
 
-  // Handle mock file addition (from simulated phone/computer selection)
+  const validateAndAppendFiles = async (rawFiles: File[]) => {
+    if (!rawFiles || rawFiles.length === 0) return;
+    const { validFiles, rejectedFiles } = await validateFilesForStrictSafeMenuAsync(rawFiles, 'Partager');
+    if (rejectedFiles.length > 0) {
+      const first = rejectedFiles[0];
+      setIncompatibleAlert({
+        fileName: first.file.name,
+        detectedCategory: first.detectedLabel,
+        menuLabel: 'Partager',
+        dedicatedMenu: 'Partager',
+        reason: first.reason,
+      });
+    }
+    if (validFiles.length === 0) return;
+    const MAX_IMPORT_FILES = 10;
+    let fileList = validFiles;
+    if (fileList.length > MAX_IMPORT_FILES) {
+      alert(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers maximum à la fois : seuls les ${MAX_IMPORT_FILES} premiers sont importés.`);
+      fileList = fileList.slice(0, MAX_IMPORT_FILES);
+    }
+    const newFiles: SharedFile[] = fileList.map((f, i) => ({
+      id: `file-${Date.now()}-${i}`,
+      name: f.name,
+      size: f.size,
+      type: f.type || 'application/octet-stream'
+    }));
+    setFiles((prev) => [...prev, ...newFiles]);
+    if (!title && fileList[0]) {
+      const defaultName = fNameWithoutExt(fileList[0].name);
+      setTitle(defaultName);
+    }
+  };
+
+  // Handle file addition with strict magic-byte validation
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      const MAX_IMPORT_FILES = 10;
-      let fileList = Array.from(e.target.files) as File[];
-      if (fileList.length > MAX_IMPORT_FILES) {
-        alert(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers maximum à la fois : seuls les ${MAX_IMPORT_FILES} premiers sont importés.`);
-        fileList = fileList.slice(0, MAX_IMPORT_FILES);
-      }
-      const newFiles: SharedFile[] = [];
-      for (let i = 0; i < fileList.length; i++) {
-        const f = fileList[i];
-        newFiles.push({
-          id: `file-${Date.now()}-${i}`,
-          name: f.name,
-          size: f.size,
-          type: f.type || 'application/octet-stream'
-        });
-      }
-      setFiles((prev) => [...prev, ...newFiles]);
-      if (!title && fileList[0]) {
-        const defaultName = fNameWithoutExt(fileList[0].name);
-        setTitle(defaultName);
-      }
+      validateAndAppendFiles(Array.from(e.target.files) as File[]);
+      e.target.value = '';
     }
   };
 
@@ -245,19 +262,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onAddFolder }
                 onDrop={(e) => {
                   e.preventDefault();
                   setIsDragging(false);
-                  if (e.dataTransfer.files) {
-                    const droppedFiles = e.dataTransfer.files;
-                    const newFiles: SharedFile[] = [];
-                    for (let i = 0; i < droppedFiles.length; i++) {
-                      const f = droppedFiles[i];
-                      newFiles.push({
-                        id: `file-drop-${Date.now()}-${i}`,
-                        name: f.name,
-                        size: f.size,
-                        type: f.type || 'application/octet-stream'
-                      });
-                    }
-                    setFiles((prev) => [...prev, ...newFiles]);
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    validateAndAppendFiles(Array.from(e.dataTransfer.files) as File[]);
                   }
                 }}
               >
@@ -268,7 +274,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onAddFolder }
                   Glissez-déposez vos fichiers ici ou sélectionnez depuis votre téléphone
                 </p>
                 <p className="text-xs text-stone-500 mb-4">
-                  PDF, Word, Images, Archives ZIP, Vidéos (Compatible mobile & PC)
+                  PDF, Word, Excel, PowerPoint, Images, Vidéos, Audio (Logiciels, APK et archives bloqués)
                 </p>
                 <label className="inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all">
                   <Upload className="w-4 h-4" />
@@ -358,6 +364,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onAddFolder }
           </form>
         )}
       </div>
+      <IncompatibleFormatModal
+        info={incompatibleAlert}
+        onClose={() => setIncompatibleAlert(null)}
+      />
     </div>
   );
 };

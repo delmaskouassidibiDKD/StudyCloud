@@ -2601,6 +2601,110 @@ async function createNotification(
 // ----------------------------------------------------------------------------
 let isCloudMediaTablesInitialized = false;
 
+const SERVER_FORBIDDEN_UPLOAD_EXTS = new Set([
+  'apk', 'xapk', 'aab', 'apks', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm',
+  'appimage', 'bat', 'cmd', 'sh', 'com', 'vbs', 'ps1', 'jar', 'ipa', 'bin', 'run',
+  'iso', 'img', 'dll', 'sys', 'scr', 'gadget', 'msp', 'vbe', 'jse', 'wsf', 'wsh',
+  'inf', 'cpl', 'msc', 'reg', 'action', 'appx', 'msix', 'xap', 'snap', 'flatpak',
+  'hta', 'pif', 'lnk', 'ocx', 'drv', 'vxd', 'class', 'so', 'dylib', 'ko', 'swf', 'chm',
+  'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab',
+  'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi',
+  'vhd', 'vhdx', 'qcow2'
+]);
+
+const SERVER_SAFE_ZIP_DOC_EXTS = new Set([
+  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'epub', 'pages', 'numbers', 'key', 'xlsm', 'docm', 'pptm'
+]);
+
+function detectForbiddenUploadServer(
+  fileName: string,
+  contentType: string,
+  fileBuffer: ArrayBuffer
+): { blocked: boolean; label: string; reason: string } {
+  const lowerName = String(fileName || '').toLowerCase().trim();
+  const normMime = String(contentType || '').toLowerCase().trim();
+  const ext = lowerName.includes('.') ? (lowerName.split('.').pop() || '').trim() : '';
+
+  if (SERVER_SAFE_ZIP_DOC_EXTS.has(ext)) {
+    return { blocked: false, label: '', reason: '' };
+  }
+
+  if (SERVER_FORBIDDEN_UPLOAD_EXTS.has(ext)) {
+    const isArchive = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab', 'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi', 'vhd', 'vhdx', 'qcow2'].includes(ext);
+    return {
+      blocked: true,
+      label: isArchive ? 'Archive / Dossier compressé bloqué' : 'Application (APK / Logiciel)',
+      reason: isArchive
+        ? "Les archives, dossiers compressés et fichiers lourds (.zip, .rar, .7z, .tar...) ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont acceptés."
+        : "Les logiciels (.exe), applications (.apk) et fichiers exécutables ou dangereux ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents sont acceptés."
+    };
+  }
+
+  if (
+    normMime.includes('android.package-archive') ||
+    normMime.includes('application/x-msdownload') ||
+    normMime.includes('application/x-msdos-program') ||
+    normMime.includes('application/x-executable') ||
+    normMime.includes('application/x-elf') ||
+    normMime.includes('application/x-apple-diskimage') ||
+    normMime.includes('application/x-debian-package') ||
+    normMime.includes('application/java-archive') ||
+    normMime.includes('application/x-dosexec') ||
+    normMime.includes('application/zip') ||
+    normMime.includes('application/x-zip') ||
+    normMime.includes('application/x-rar') ||
+    normMime.includes('application/vnd.rar') ||
+    normMime.includes('application/x-7z-compressed') ||
+    normMime.includes('application/x-tar') ||
+    normMime.includes('application/gzip') ||
+    normMime.includes('application/x-iso9660-image') ||
+    normMime.includes('application/x-bittorrent')
+  ) {
+    return {
+      blocked: true,
+      label: 'Format logiciel / archive non autorisé',
+      reason: "Ce format de fichier (logiciel, APK, archive ou fichier système) n'est pas autorisé sur StudyCloud."
+    };
+  }
+
+  try {
+    const bytes = new Uint8Array(fileBuffer.slice(0, 16));
+    const len = bytes.length;
+    // Windows PE "MZ"
+    if (len >= 2 && bytes[0] === 0x4D && bytes[1] === 0x5A) {
+      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier exécutable Windows détecté et bloqué par sécurité." };
+    }
+    // Linux ELF
+    if (len >= 4 && bytes[0] === 0x7F && bytes[1] === 0x45 && bytes[2] === 0x4C && bytes[3] === 0x46) {
+      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier binaire exécutable détecté et bloqué par sécurité." };
+    }
+    // macOS Mach-O
+    if (len >= 4 && (
+      (bytes[0] === 0xFE && bytes[1] === 0xED && bytes[2] === 0xFA && (bytes[3] === 0xCE || bytes[3] === 0xCF)) ||
+      ((bytes[0] === 0xCE || bytes[0] === 0xCF) && bytes[1] === 0xFA && bytes[2] === 0xED && bytes[3] === 0xFE) ||
+      (bytes[0] === 0xCA && bytes[1] === 0xFE && bytes[2] === 0xBA && bytes[3] === 0xBE)
+    )) {
+      return { blocked: true, label: 'Application (APK / Logiciel)', reason: "Fichier exécutable macOS détecté et bloqué par sécurité." };
+    }
+    // ZIP non bureautique (PK\x03\x04)
+    if (len >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)) {
+      return { blocked: true, label: 'Archive / Dossier compressé bloqué', reason: "Archive ou paquet ZIP/APK détecté et bloqué. Seuls les images, vidéos, audio et documents (PDF, Word, Excel, PowerPoint...) sont autorisés." };
+    }
+    // RAR / 7z / GZIP / BZIP2 / XZ
+    if (
+      (len >= 6 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1A && bytes[5] === 0x07) ||
+      (len >= 6 && bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC && bytes[3] === 0xAF && bytes[4] === 0x27 && bytes[5] === 0x1C) ||
+      (len >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) ||
+      (len >= 3 && bytes[0] === 0x42 && bytes[1] === 0x5A && bytes[2] === 0x68) ||
+      (len >= 6 && bytes[0] === 0xFD && bytes[1] === 0x37 && bytes[2] === 0x7A && bytes[3] === 0x58 && bytes[4] === 0x5A && bytes[5] === 0x00)
+    ) {
+      return { blocked: true, label: 'Archive / Dossier compressé bloqué', reason: "Archive compressée détectée et bloquée par sécurité." };
+    }
+  } catch {}
+
+  return { blocked: false, label: '', reason: '' };
+}
+
 function getBucketForCategory(rawEnv: any, category?: string): any {
   if (!rawEnv) return undefined;
   if (!category) {
@@ -8035,6 +8139,30 @@ a:hover{transform:translateY(-2px)}
         const headerSize = Number(request.headers.get('x-original-size-bytes') || request.headers.get('content-length') || 0);
         const effectiveSize = headerSize > 0 ? headerSize : rawSize;
 
+        // Protection stricte contre les logiciels, APK, archives et fichiers dangereux sur les partages / imports
+        const isInternalSystemAsset =
+          key.startsWith('avatars/') ||
+          key.startsWith('receipts/') ||
+          key.startsWith('support/') ||
+          key.startsWith('wallpapers/') ||
+          key.startsWith('marketplace/') ||
+          key.endsWith('_thumb.png');
+        if (!isInternalSystemAsset) {
+          const baseFileName = key.split('/').pop() || key;
+          const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
+          if (forbiddenCheck.blocked) {
+            return new Response(JSON.stringify({
+              success: false,
+              error: 'FORBIDDEN_FILE_TYPE',
+              detectedLabel: forbiddenCheck.label,
+              message: forbiddenCheck.reason,
+            }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
         // Vérification stricte du quota utilisateur en base D1 (les ressources publiques published/files/ sont exonérées)
         if (reqUserId && env.DB && !key.startsWith('published/files/')) {
           if (effectiveSize > 0) {
@@ -9215,6 +9343,124 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Nettoyage complet d'un téléversement annulé ou abandonné (D1 + R2 + Quota)
+      // Garantit qu'aucun fichier annulé ou échoué ne reste caché dans la base.
+      // ----------------------------------------------------------------------
+      if (path === '/api/cloud/purge-upload' && method === 'POST') {
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || reqUserId === 'default-user') {
+          return errorResponse('Authentification requise', 401, origin);
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const fileId = String(body.fileId || body.id || '').trim();
+        const providedR2Key = String(body.r2Key || '').trim();
+        if (!fileId && !providedR2Key) {
+          return errorResponse('fileId ou r2Key requis', 400, origin);
+        }
+
+        const r2KeysToDelete = new Set<string>();
+        // Sécurité Anti-IDOR : n'accepter un r2Key fourni directement que s'il appartient à reqUserId
+        if (providedR2Key && !providedR2Key.includes('..') && (
+          providedR2Key.startsWith(`${reqUserId}/`) ||
+          providedR2Key.startsWith(`shares/${reqUserId}/`) ||
+          providedR2Key.startsWith(`staging/${reqUserId}/`)
+        )) {
+          r2KeysToDelete.add(providedR2Key);
+        }
+
+        if (env.DB && fileId) {
+          const collectFromTable = async (tableName: string, cols = 'r2_key, thumbnail_r2_key') => {
+            try {
+              const row: any = await env.DB.prepare(
+                `SELECT ${cols} FROM ${tableName} WHERE id = ? AND user_id = ? LIMIT 1`
+              ).bind(fileId, reqUserId).first().catch(() => null);
+              if (row?.r2_key) r2KeysToDelete.add(String(row.r2_key));
+              if (row?.thumbnail_r2_key) r2KeysToDelete.add(String(row.thumbnail_r2_key));
+            } catch {}
+          };
+
+          await collectFromTable('files', 'r2_key');
+          await collectFromTable('classeur_files', 'r2_key');
+          await collectFromTable('document_files', 'r2_key');
+          await collectFromTable('image_files', 'r2_key');
+          await collectFromTable('video_files', 'r2_key');
+          await collectFromTable('audio_files', 'r2_key');
+          await collectFromTable('secure_files', 'r2_key');
+          await collectFromTable('study_imported_files', 'r2_key');
+
+          // Staging partage de cet utilisateur uniquement
+          try {
+            const stagingId = `staging_${reqUserId}`;
+            const stRow: any = await env.DB.prepare(
+              `SELECT r2_key FROM shared_folder_files WHERE id = ? AND shared_folder_id = ? LIMIT 1`
+            ).bind(fileId, stagingId).first().catch(() => null);
+            if (stRow?.r2_key) {
+              const otherRef: any = await env.DB.prepare(
+                `SELECT COUNT(*) as cnt FROM shared_folder_files WHERE r2_key = ? AND shared_folder_id != ?`
+              ).bind(stRow.r2_key, stagingId).first().catch(() => null);
+              if (!otherRef || Number(otherRef.cnt || 0) === 0) {
+                r2KeysToDelete.add(String(stRow.r2_key));
+              }
+            }
+            await env.DB.prepare(
+              `DELETE FROM shared_folder_files WHERE id = ? AND shared_folder_id = ?`
+            ).bind(fileId, stagingId).run().catch(() => {});
+          } catch {}
+
+          // Purger toutes les tables D1 strictement pour (id = fileId AND user_id = reqUserId)
+          const userTables = [
+            'files',
+            'classeur_files',
+            'document_files',
+            'image_files',
+            'video_files',
+            'audio_files',
+            'secure_files',
+            'study_imported_files',
+            'media_thumbnails',
+          ];
+          for (const tbl of userTables) {
+            try {
+              const col = tbl === 'media_thumbnails' ? 'file_id' : 'id';
+              await env.DB.prepare(`DELETE FROM ${tbl} WHERE ${col} = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
+            } catch {}
+          }
+          try {
+            await env.DB.prepare(`DELETE FROM favorites WHERE item_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
+          } catch {}
+          try {
+            await env.DB.prepare(`DELETE FROM pinned_items WHERE item_id = ? AND user_id = ?`).bind(fileId, reqUserId).run().catch(() => {});
+          } catch {}
+        }
+
+        // Supprimer les objets R2 correspondants de tous les buckets concernés
+        if (r2KeysToDelete.size > 0) {
+          const allBuckets = Array.from(new Set([
+            rawEnv.BUCKET, rawEnv.MON_R2_STUDYCLOUD, rawEnv['MON_R2-STUDYCLOUD'],
+            rawEnv.BUCKET_CLASSEUR, rawEnv.MON_R2_CLASSEUR, rawEnv['MON_R2-CLASSEUR'],
+            rawEnv.BUCKET_MES_FICHIERS, rawEnv.MON_R2_MES_FICHIERS, rawEnv['MON_R2-MES_FICHIERS'],
+            rawEnv.BUCKET_DOCUMENTS, rawEnv.MON_R2_DOCUMENTS, rawEnv['MON_R2-DOCUMENTS'],
+            rawEnv.BUCKET_IMAGES, rawEnv.MON_R2_IMAGES, rawEnv['MON_R2-IMAGES'],
+            rawEnv.BUCKET_VIDEOS, rawEnv.MON_R2_VIDEOS, rawEnv['MON_R2-VIDEOS'],
+            rawEnv.BUCKET_AUDIO, rawEnv.MON_R2_AUDIO, rawEnv['MON_R2-AUDIO'],
+            rawEnv.BUCKET_STUDY, rawEnv.BUCKET_SECURE, rawEnv.BUCKET_DOWNLOADS,
+          ].filter(Boolean)));
+
+          for (const k of r2KeysToDelete) {
+            for (const b of allBuckets) {
+              try { await b.delete(k); } catch {}
+            }
+          }
+        }
+
+        if (env.DB) {
+          try { await recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv); } catch {}
+        }
+
+        return jsonResponse({ success: true, purged: true, fileId, deletedR2Count: r2KeysToDelete.size }, 200, origin);
+      }
+
+      // ----------------------------------------------------------------------
       // Upload Direct R2 & Enregistrement D1 (Intelligent & Strictement typé par menu)
       // ----------------------------------------------------------------------
       if (path === '/api/cloud/upload' && (method === 'PUT' || method === 'POST')) {
@@ -9232,6 +9478,20 @@ a:hover{transform:translateY(-2px)}
         const headerOrigSizeFormatted = request.headers.get('x-original-size') || '';
         const sizeBytes = headerOrigSizeBytes > 0 ? headerOrigSizeBytes : rawSizeBytes;
         const sizeFormatted = headerOrigSizeFormatted || formatBytes(sizeBytes);
+
+        // -1. FILTRE DE SÉCURITÉ SERVEUR : bloquer tout logiciel, APK, archive lourde ou exécutable
+        const forbiddenUpload = detectForbiddenUploadServer(fileName, contentType, fileBuffer);
+        if (forbiddenUpload.blocked) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'FORBIDDEN_FILE_TYPE',
+            detectedLabel: forbiddenUpload.label,
+            message: forbiddenUpload.reason,
+          }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
 
         // 0. VÉRIFICATION STRICTE DU QUOTA DE STOCKAGE D1 / R2
         // Si le fichier dépasse l'espace restant, rejet immédiat SANS rien stocker dans R2 ni D1 (used <= allowed)

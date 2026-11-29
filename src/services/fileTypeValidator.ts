@@ -35,9 +35,95 @@ export const EXTENSION_MAP = {
     'apk', 'xapk', 'aab', 'apks', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm',
     'appimage', 'bat', 'cmd', 'sh', 'com', 'vbs', 'ps1', 'jar', 'ipa', 'bin', 'run',
     'iso', 'img', 'dll', 'sys', 'scr', 'gadget', 'msp', 'vbe', 'jse', 'wsf', 'wsh',
-    'inf', 'cpl', 'msc', 'reg', 'action'
+    'inf', 'cpl', 'msc', 'reg', 'action', 'appx', 'msix', 'xap', 'snap', 'flatpak',
+    'hta', 'pif', 'lnk', 'ocx', 'drv', 'vxd', 'class', 'so', 'dylib', 'ko', 'swf', 'chm'
+  ],
+  archives: [
+    'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab',
+    'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi',
+    'vhd', 'vhdx', 'qcow2', 'bak', 'crdownload', 'part', 'tmp'
   ],
 };
+
+// Extensions basées sur un conteneur ZIP mais légitimes (documents bureautiques et livres numériques)
+export const SAFE_ZIP_BASED_DOCUMENT_EXTS = new Set([
+  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'epub', 'pages', 'numbers', 'key', 'xlsm', 'docm', 'pptm'
+]);
+
+/**
+ * Détecte si un fichier est une archive, dossier compressé ou image disque lourde / dangereuse (.zip, .rar, .7z, .tar, .gz, .iso, etc.)
+ */
+export function isArchiveOrHeavyFile(name?: string, mime?: string): boolean {
+  const normName = ((name || '')).toLowerCase().trim();
+  const normMime = ((mime || '')).toLowerCase().trim();
+  const ext = normName.includes('.') ? (normName.split('.').pop() || '').toLowerCase().trim() : '';
+
+  if (SAFE_ZIP_BASED_DOCUMENT_EXTS.has(ext)) return false;
+
+  if (EXTENSION_MAP.archives.includes(ext)) {
+    return true;
+  }
+
+  if (
+    normMime.includes('application/zip') ||
+    normMime.includes('application/x-zip') ||
+    normMime.includes('application/x-rar') ||
+    normMime.includes('application/vnd.rar') ||
+    normMime.includes('application/x-7z-compressed') ||
+    normMime.includes('application/x-tar') ||
+    normMime.includes('application/gzip') ||
+    normMime.includes('application/x-gzip') ||
+    normMime.includes('application/x-bzip') ||
+    normMime.includes('application/x-xz') ||
+    normMime.includes('application/x-iso9660-image') ||
+    normMime.includes('application/x-bittorrent') ||
+    normMime.includes('application/vnd.ms-cab-compressed')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Analyse binaire asynchrone pour détecter une archive / dossier compressé même renommé.
+ */
+export async function isArchiveBinaryWithMagic(file: File | Blob, fallbackName?: string, fallbackMime?: string): Promise<boolean> {
+  const name = (file instanceof File ? file.name : (fallbackName || '')).trim();
+  const mime = (file.type || fallbackMime || '').toLowerCase().trim();
+  const lowerName = name.toLowerCase();
+  const ext = lowerName.includes('.') ? (lowerName.split('.').pop() || '') : '';
+
+  if (SAFE_ZIP_BASED_DOCUMENT_EXTS.has(ext)) return false;
+  if (isArchiveOrHeavyFile(lowerName, mime)) return true;
+
+  try {
+    const buf = await file.slice(0, 16).arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const len = bytes.length;
+    if (len >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)) {
+      if (!SAFE_ZIP_BASED_DOCUMENT_EXTS.has(ext)) {
+        return true;
+      }
+    }
+    if (len >= 6 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1A && bytes[5] === 0x07) {
+      return true;
+    }
+    if (len >= 6 && bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC && bytes[3] === 0xAF && bytes[4] === 0x27 && bytes[5] === 0x1C) {
+      return true;
+    }
+    if (len >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) {
+      return true;
+    }
+    if (len >= 3 && bytes[0] === 0x42 && bytes[1] === 0x5A && bytes[2] === 0x68) {
+      return true;
+    }
+    if (len >= 6 && bytes[0] === 0xFD && bytes[1] === 0x37 && bytes[2] === 0x7A && bytes[3] === 0x58 && bytes[4] === 0x5A && bytes[5] === 0x00) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
 
 export const CATEGORY_LABELS: Record<FileCategory, string> = {
   images: 'Images',
@@ -456,7 +542,15 @@ export async function validateFilesForMenuAsync(
   targetCategory: FileCategory
 ): Promise<ValidationResult> {
   if (targetCategory === 'classeur') {
-    return { validFiles: files, rejectedFiles: [] };
+    const strictRes = await validateFilesForStrictSafeMenuAsync(files, 'Classeur');
+    return {
+      validFiles: strictRes.validFiles,
+      rejectedFiles: strictRes.rejectedFiles.map((r) => ({
+        file: r.file,
+        detectedCategory: r.detectedCategory === 'apps' ? 'apps' : 'documents',
+        reason: r.reason,
+      })),
+    };
   }
 
   const validFiles: File[] = [];
@@ -464,6 +558,16 @@ export async function validateFilesForMenuAsync(
   const expectedLabel = CATEGORY_LABELS[targetCategory] || targetCategory;
 
   for (const file of files) {
+    const isArchive = await isArchiveBinaryWithMagic(file);
+    if (isArchive) {
+      rejectedFiles.push({
+        file,
+        detectedCategory: 'apps',
+        reason: `« ${file.name} » est une archive ou un dossier compressé non autorisé. Le menu « ${expectedLabel} » n'accepte strictement que des fichiers ${expectedLabel.toLowerCase()}.`,
+      });
+      continue;
+    }
+
     const detected = await detectFileCategoryWithMagic(file);
 
     if (detected === targetCategory) {
@@ -496,7 +600,20 @@ export function validateFilesForMenu(
   targetCategory: FileCategory
 ): ValidationResult {
   if (targetCategory === 'classeur') {
-    return { validFiles: files, rejectedFiles: [] };
+    const validFiles: File[] = [];
+    const rejectedFiles: RejectedFileInfo[] = [];
+    for (const file of files) {
+      if (isAppFile(file.name, file.type) || isArchiveOrHeavyFile(file.name, file.type)) {
+        rejectedFiles.push({
+          file,
+          detectedCategory: 'apps',
+          reason: `« ${file.name} » n'est pas autorisé dans le menu Classeur. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont acceptés.`,
+        });
+      } else {
+        validFiles.push(file);
+      }
+    }
+    return { validFiles, rejectedFiles };
   }
 
   const validFiles: File[] = [];
@@ -581,13 +698,16 @@ export async function validateFilesForMesFichiersAsync(
         dedicatedMenu: 'Vidéos',
         reason: `Le menu ${menuTitle} n'accepte que des documents ou images. Pour vos fichiers vidéo, utilisez le menu dédié Vidéos ou le bouton + Importer sur la page d'accueil.`,
       });
-    } else if (isApp) {
+    } else if (isApp || await isArchiveBinaryWithMagic(file)) {
+      const isArch = !isApp;
       rejectedFiles.push({
         file,
         detectedCategory: 'apps',
-        detectedLabel: 'Application (APK / Logiciel)',
-        dedicatedMenu: 'Applications',
-        reason: `Le menu ${menuTitle} n'accepte que des documents ou images. Pour vos applications et logiciels, utilisez le menu dédié Applications ou le bouton + Importer sur la page d'accueil.`,
+        detectedLabel: isArch ? 'Archive / Dossier compressé bloqué' : 'Application (APK / Logiciel)',
+        dedicatedMenu: menuTitle,
+        reason: isArch
+          ? `Le menu ${menuTitle} bloque les dossiers compressés et archives (.zip, .rar, .7z...). Seuls les documents et images sont acceptés.`
+          : `Le menu ${menuTitle} n'accepte que des documents ou images. Les applications (.apk) et logiciels (.exe) ne sont pas autorisés.`,
       });
     } else {
       // Documents et Images acceptés
@@ -639,13 +759,16 @@ export async function validateFilesForCreationMenuAsync(
     const detected = await detectFileCategoryWithMagic(file);
     const isApp = detected === 'apps' || isAppFile(file.name, file.type);
 
-    if (isApp) {
+    if (isApp || await isArchiveBinaryWithMagic(file)) {
+      const isArch = !isApp;
       rejectedFiles.push({
         file,
-        detectedCategory: 'apps',
-        detectedLabel: 'Application (APK / Logiciel)',
-        dedicatedMenu: 'Applications',
-        reason: `Le menu ${menuTitle} n'accepte que des documents, images, sons ou vidéos d'étude. Pour vos applications et logiciels, utilisez le menu dédié Applications ou le bouton + Importer sur la page d'accueil.`,
+        detectedCategory: isArch ? 'unsupported' : 'apps',
+        detectedLabel: isArch ? 'Archive / Dossier compressé bloqué' : 'Application (APK / Logiciel)',
+        dedicatedMenu: menuTitle,
+        reason: isArch
+          ? `Le menu ${menuTitle} bloque les archives et dossiers compressés (.zip, .rar, .7z...). Seuls les documents, images, sons et vidéos sont acceptés.`
+          : `Le menu ${menuTitle} n'accepte que des documents, images, sons ou vidéos d'étude. Les logiciels (.exe) et applications (.apk) sont bloqués.`,
       });
       continue;
     }
@@ -713,6 +836,22 @@ export async function validateFilesForHomeAsync(
   files: File[],
   menuTitle: string = 'Espace Cloud'
 ): Promise<HomeImportValidationResult> {
+  return validateFilesForStrictSafeMenuAsync(files, menuTitle);
+}
+
+/**
+ * Validation STRICTE universelle par Magic Numbers (Partager, Classeur, Espace Cloud, Dossier Sécurisé).
+ * Bloque STRICTEMENT :
+ *  - Logiciels, applications, installateurs, scripts, exécutables (.exe, .apk, .aab, .msi, .dmg, .sh, .bat, .dll, PE/ELF/Mach-O...)
+ *  - Archives, dossiers compressés et fichiers système lourds (.zip, .rar, .7z, .tar, .gz, .iso, .img, .vmdk, .torrent...)
+ *  - Tout autre format inconnu / dangereux.
+ * Autorise UNIQUEMENT :
+ *  - Images, Vidéos, Audio / Musique et Documents utilisateur (PDF, Word, Excel, PowerPoint, OpenDocument, TXT, RTF, CSV, MD, EPUB...).
+ */
+export async function validateFilesForStrictSafeMenuAsync(
+  files: File[],
+  menuTitle: string = 'Espace Cloud'
+): Promise<HomeImportValidationResult> {
   const validFiles: File[] = [];
   const rejectedFiles: HomeImportRejectedItem[] = [];
   const fileCategories = new Map<File, 'images' | 'videos' | 'audio' | 'documents'>();
@@ -731,8 +870,21 @@ export async function validateFilesForHomeAsync(
         file,
         detectedCategory: 'apps',
         detectedLabel: 'Application (APK / Logiciel)',
-        dedicatedMenu: 'Applications',
-        reason: "Le bouton + Importer n'accepte que des fichiers vidéo, image, audio et documents. Les fichiers d'installation, applications (.apk) et logiciels (.exe) ne sont pas autorisés.",
+        dedicatedMenu: menuTitle,
+        reason: `Le menu ${menuTitle} n'accepte que des fichiers image, vidéo, musique/audio et documents (PDF, Word, Excel, PowerPoint, texte...). Les logiciels (.exe), applications (.apk) et fichiers d'installation ou dangereux sont bloqués.`,
+      });
+      continue;
+    }
+
+    // 1b. Bloquer les archives, dossiers compressés et images disques lourdes (.zip, .rar, .7z, .tar, .gz, .iso...)
+    const isArchive = await isArchiveBinaryWithMagic(file);
+    if (isArchive) {
+      rejectedFiles.push({
+        file,
+        detectedCategory: 'unsupported',
+        detectedLabel: 'Archive / Dossier compressé bloqué',
+        dedicatedMenu: menuTitle,
+        reason: `Le menu ${menuTitle} bloque les dossiers compressés, archives (.zip, .rar, .7z, .tar...) et fichiers lourds ou dangereux. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont autorisés.`,
       });
       continue;
     }
@@ -761,23 +913,34 @@ export async function validateFilesForHomeAsync(
       continue;
     }
 
-    // 5. Détection Documents
-    if (detected === 'documents' || EXTENSION_MAP.documents.includes(ext) ||
-        mime.startsWith('text/') || mime.includes('pdf') || mime.includes('document') ||
-        mime.includes('sheet') || mime.includes('presentation') || mime.includes('msword') ||
-        mime.includes('excel') || mime.includes('powerpoint')) {
+    // 5. Détection Documents utilisateur (PDF, Word, Excel, PowerPoint, TXT, ODT, EPUB...)
+    const isKnownDocument =
+      EXTENSION_MAP.documents.includes(ext) ||
+      mime.startsWith('text/') ||
+      mime.includes('pdf') ||
+      mime.includes('document') ||
+      mime.includes('sheet') ||
+      mime.includes('presentation') ||
+      mime.includes('msword') ||
+      mime.includes('excel') ||
+      mime.includes('powerpoint') ||
+      mime.includes('opendocument') ||
+      mime.includes('rtf') ||
+      mime.includes('epub');
+
+    if (isKnownDocument) {
       validFiles.push(file);
       fileCategories.set(file, 'documents');
       continue;
     }
 
-    // Format non supporté / non autorisé
+    // Format inconnu / non supporté / potentiellement dangereux -> bloqué
     rejectedFiles.push({
       file,
       detectedCategory: 'unsupported',
-      detectedLabel: ext ? ('Format .' + ext.toUpperCase()) : 'Format non supporté',
+      detectedLabel: ext ? ('Format .' + ext.toUpperCase() + ' non autorisé') : 'Format non supporté',
       dedicatedMenu: menuTitle,
-      reason: "Ce format de fichier n'est pas autorisé. Seuls les fichiers audio, vidéo, images et documents sont acceptés.",
+      reason: `Ce fichier n'est pas autorisé dans ${menuTitle}. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont acceptés.`,
     });
   }
 

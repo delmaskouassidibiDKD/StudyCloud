@@ -58,6 +58,9 @@ import { ModernImageViewer } from './ModernImageViewer';
 import { ModernVideoPlayer } from './ModernVideoPlayer';
 import { ViewerHeaderActionsMenu } from './ViewerHeaderActionsMenu';
 import { parseSizeToBytes } from './HeaderMenuControls';
+import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFormatModal';
+import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
+import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 
 const getDocumentTheme = (ext: string = 'PDF') => {
   const upper = (ext || 'PDF').toUpperCase();
@@ -361,22 +364,66 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     }
   };
 
-  // 6. Import direct dans le dossier sécurisé
+  const [incompatibleAlert, setIncompatibleAlert] = useState<IncompatibleAlertInfo | null>(null);
+  const { getLockInfo } = useUploadLocks();
+
+  useEffect(() => {
+    const onCancelled = (ev: Event) => {
+      const fid = (ev as CustomEvent)?.detail?.fileId;
+      if (!fid) return;
+      setSecureFiles(prev => prev.filter(f => f.id !== fid));
+      setSelectedFile(prev => (prev?.id === fid ? null : prev));
+    };
+    const onUploaded = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.fileId) return;
+      setSecureFiles(prev => prev.map(f => f.id === d.fileId ? { ...f, url: d.uploadUrl || f.url, r2Key: d.r2Key || f.r2Key, isUploading: false, isSyncError: false } : f));
+    };
+    window.addEventListener('studycloud_upload_cancelled', onCancelled);
+    window.addEventListener('studycloud_file_uploaded', onUploaded);
+    return () => {
+      window.removeEventListener('studycloud_upload_cancelled', onCancelled);
+      window.removeEventListener('studycloud_file_uploaded', onUploaded);
+    };
+  }, []);
+
+  // 6. Import direct dans le dossier sécurisé (avec détecteur strict)
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
+    const rawFiles = Array.from(e.target.files) as File[];
+    const validationRes = await validateFilesForStrictSafeMenuAsync(rawFiles, 'Dossier sécurisé');
+    if (validationRes.rejectedFiles.length > 0) {
+      const first = validationRes.rejectedFiles[0];
+      setIncompatibleAlert({
+        fileName: first.file.name,
+        detectedCategory: first.detectedLabel,
+        menuLabel: 'Dossier sécurisé',
+        dedicatedMenu: 'Dossier sécurisé',
+        reason: first.reason,
+      });
+      if (validationRes.validFiles.length === 0) {
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
+    }
+
     const MAX_IMPORT_FILES = 10;
-    let files = Array.from(e.target.files) as File[];
+    let files = validationRes.validFiles;
     if (files.length > MAX_IMPORT_FILES) {
       showToast(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers max à la fois : seuls les ${MAX_IMPORT_FILES} premiers sont importés.`);
       files = files.slice(0, MAX_IMPORT_FILES);
     }
+    if (files.length === 0) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
 
-    showToast(`Chiffrement et ajout de ${files.length} fichier(s)...`);
+    showToast(`⏳ Envoi sécurisé de ${files.length} fichier(s) en cours...`);
 
     const newItemsWithFiles = await Promise.all(
       files.map(async (f, idx) => {
         const ext = f.name.includes('.') ? f.name.split('.').pop()?.toLowerCase() || '' : '';
-        let category: FileItem['category'] = 'documents';
+        let category: FileItem['category'] = validationRes.fileCategories.get(f) || 'documents';
         if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'].includes(ext)) category = 'images';
         else if (['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext)) category = 'videos';
         else if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) category = 'audio';
@@ -400,7 +447,9 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           url: localBlobUrl,
           previewUrl: localBlobUrl,
           isSecure: true,
-          isFavorite: false
+          isFavorite: false,
+          isUploading: true,
+          uploadProgress: 10,
         };
 
         return { file: comp.file, item };
@@ -413,7 +462,6 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
 
     UploadQueue.enqueueExisting(newItemsWithFiles, { category: 'secure' });
     invalidateCloudQueries.secure().catch(() => { });
-    showToast(`${newItems.length} fichier(s) protégé(s) avec succès !`);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1264,11 +1312,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     const isChecked = selectedIds.has(file.id);
     const isMenuOpen = activeMenuFileId === file.id;
     const isCurrentViewer = selectedFile?.id === file.id;
+    const uploadLock = getLockInfo(file);
 
     return (
       <div
         key={file.id}
         onClick={() => {
+          if (uploadLock.isLocked) return;
           if (selectedFile?.id === file.id) {
             setSelectedFile(null);
             setIsViewerMaximized(false);
@@ -1277,7 +1327,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[3/4] rounded-2xl bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 cursor-pointer select-none shadow-md ${isChecked
+        className={`group relative aspect-[3/4] rounded-2xl bg-gradient-to-br from-[#121929] via-[#0B0F19] to-black border transition-all duration-200 select-none shadow-md ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
           ? 'border-amber-400 ring-4 ring-amber-400/50 shadow-2xl scale-[1.02]'
           : isCurrentViewer
             ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
@@ -1286,6 +1336,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               : 'border-white/10 hover:border-amber-400/50 hover:scale-[1.01]'
           } ${isMenuOpen ? 'z-[100] relative overflow-visible' : isChecked ? 'z-20 relative overflow-hidden' : 'z-10 overflow-hidden'}`}
       >
+        <UploadLockOverlay lock={uploadLock} />
         {/* Arrière-plan : aperçu audio haute fidélité */}
         <div className="absolute inset-0 rounded-2xl overflow-hidden pointer-events-none">
           <AudioCardPreview
@@ -1382,11 +1433,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     const isMenuOpen = activeMenuFileId === file.id;
     const isChecked = selectedIds.has(file.id);
     const isCurrentViewer = selectedFile?.id === file.id;
+    const uploadLock = getLockInfo(file);
 
     return (
       <div
         key={file.id}
         onClick={() => {
+          if (uploadLock.isLocked) return;
           if (selectedFile?.id === file.id) {
             setSelectedFile(null);
             setIsViewerMaximized(false);
@@ -1395,7 +1448,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isChecked
+        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
           ? 'border-emerald-400 ring-4 ring-emerald-400/90 shadow-2xl scale-[1.02]'
           : isCurrentViewer
             ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
@@ -1404,6 +1457,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               : 'border-white/10 hover:border-emerald-500/50 shadow-md'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
+        <UploadLockOverlay lock={uploadLock} />
         {/* Conteneur média interne : arrondit l'image sans couper le menu déroulant */}
         <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
           <ImageCardPreview img={file as any} className="w-full h-full object-cover" />
@@ -1472,11 +1526,13 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     const isMenuOpen = activeMenuFileId === file.id;
     const isChecked = selectedIds.has(file.id);
     const isCurrentViewer = selectedFile?.id === file.id;
+    const uploadLock = getLockInfo(file);
 
     return (
       <div
         key={file.id}
         onClick={() => {
+          if (uploadLock.isLocked) return;
           if (selectedFile?.id === file.id) {
             setSelectedFile(null);
             setIsViewerMaximized(false);
@@ -1485,7 +1541,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none cursor-pointer ${isChecked
+        className={`group relative aspect-[4/5] rounded-xl sm:rounded-2xl bg-[#0A0E18] border transition-all duration-200 select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
           ? 'border-purple-400 ring-4 ring-purple-400/90 shadow-2xl scale-[1.02]'
           : isCurrentViewer
             ? 'border-blue-500 ring-4 ring-blue-500/80 shadow-2xl scale-[1.02]'
@@ -1494,6 +1550,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               : 'border-white/10 hover:border-purple-500/50 shadow-md'
           } ${isMenuOpen ? 'z-50 relative overflow-visible' : 'z-10 overflow-hidden'}`}
       >
+        <UploadLockOverlay lock={uploadLock} />
         {/* Conteneur média interne : arrondit la vignette sans couper le menu déroulant */}
         <div className="absolute inset-0 rounded-xl sm:rounded-2xl overflow-hidden pointer-events-none">
           <VideoCardPreview vid={file} className="w-full h-full object-cover" />
@@ -1569,6 +1626,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
     const isMenuOpen = activeMenuFileId === file.id;
     const isChecked = selectedIds.has(file.id);
     const isCurrentViewer = selectedFile?.id === file.id;
+    const uploadLock = getLockInfo(file);
     const theme = getDocumentTheme(file.extension || (file.name.includes('.') ? file.name.split('.').pop() || 'PDF' : 'PDF'));
 
     return (
@@ -1576,6 +1634,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
         key={file.id}
         style={{ background: theme.bg }}
         onClick={() => {
+          if (uploadLock.isLocked) return;
           if (selectedFile?.id === file.id) {
             setSelectedFile(null);
             setIsViewerMaximized(false);
@@ -1584,7 +1643,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
             setSelectedFile(file);
           }
         }}
-        className={`group aspect-[3/4] ${theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative select-none cursor-pointer ${isChecked
+        className={`group aspect-[3/4] ${theme.border} rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative select-none ${uploadLock.isLocked ? 'opacity-50 pointer-events-none cursor-not-allowed' : 'cursor-pointer'} ${isChecked
           ? 'ring-4 ring-white/90 shadow-2xl scale-[1.02] z-20'
           : isCurrentViewer
             ? 'ring-4 ring-blue-400 shadow-2xl scale-[1.02] z-20'
@@ -1593,6 +1652,7 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
               : 'hover:scale-[1.01] shadow-md active:scale-98 z-10 overflow-hidden'
           }`}
       >
+        <UploadLockOverlay lock={uploadLock} />
         {/* Barre supérieure : Bouton 3 traits, Checkbox & Badge Sécurisé / Taille */}
         <div className={`${isMenuOpen ? 'relative z-[80]' : 'relative z-20'} flex items-center justify-between gap-1`}>
           <div className="flex items-center gap-1">
@@ -2440,6 +2500,10 @@ export const SecureFolderMenuView: React.FC<SecureFolderMenuViewProps> = ({
           <span>{toastMessage}</span>
         </div>
       )}
+      <IncompatibleFormatModal
+        info={incompatibleAlert}
+        onClose={() => setIncompatibleAlert(null)}
+      />
     </div>
   );
 };

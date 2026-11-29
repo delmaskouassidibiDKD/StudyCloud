@@ -29,6 +29,7 @@ import {
 } from '../services/fileTypeValidator';
 import { IncompatibleFormatModal, IncompatibleAlertInfo } from './IncompatibleFormatModal';
 import { sanitizeItemForStorage } from '../utils/safeStorage';
+import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
 
 
 interface LeftMenuProps {
@@ -64,6 +65,44 @@ export function LeftMenu({
   const [viewHistory, setViewHistory] = useState<string[]>([]);
   const [sessionImportedIds, setSessionImportedIds] = useState<string[]>([]);
   const [incompatibleAlertInfo, setIncompatibleAlertInfo] = useState<IncompatibleAlertInfo | null>(null);
+  const { getLockInfo } = useUploadLocks();
+
+  useEffect(() => {
+    const handleCancelled = (e: any) => {
+      const fid = e?.detail?.fileId;
+      if (!fid) return;
+      setMenuFiles(prev => prev.filter(f => f.id !== fid));
+      setSessionImportedIds(prev => prev.filter(id => id !== fid));
+      setSelectedIds(prev => prev.filter(id => id !== fid));
+      setAttachedResources(prev => prev.filter(res => res.id !== fid));
+      if (activePreviewItem?.id === fid && setActivePreviewItem) {
+        setActivePreviewItem(null);
+      }
+    };
+    const handleUploaded = (e: any) => {
+      const { fileId, serverFileId, url, r2Key } = e?.detail || {};
+      if (!fileId) return;
+      setMenuFiles(prev => prev.map(f => {
+        if (f.id === fileId || (serverFileId && f.id === serverFileId)) {
+          return {
+            ...f,
+            id: serverFileId || f.id,
+            url: url || f.url,
+            r2Key: r2Key || f.r2Key,
+            isUploading: false,
+            isSyncError: false,
+          };
+        }
+        return f;
+      }));
+    };
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+    window.addEventListener('studycloud_file_uploaded', handleUploaded);
+    return () => {
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
+      window.removeEventListener('studycloud_file_uploaded', handleUploaded);
+    };
+  }, [activePreviewItem?.id, setActivePreviewItem]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const importedScrollRef = React.useRef<HTMLDivElement>(null);
@@ -726,25 +765,11 @@ export function LeftMenu({
         artist: audioArtist || (isAudio ? 'Artiste inconnu' : undefined),
         videoUrl: file.type.startsWith('video/') ? localUrl : undefined,
         audioUrl: isAudio ? localUrl : undefined,
+        isUploading: true,
       };
 
-      // 1. Enregistrement D1 immédiat dans la table dédiée study_imported_files (sans polluer Mes fichiers)
-      if (userId && userId !== 'default-user') {
-        StudyCloudAPI.registerStudyFile({
-          id,
-          userId,
-          name: file.name,
-          size: originalSizeBytes,
-          type: file.type || 'application/octet-stream',
-          extension: extVal,
-          r2Key: null,
-          fileUrl: localUrl,
-          isFavorite: false,
-          importedAt: now,
-          originalSizeBytes,
-          compressedSizeBytes
-        }).catch(() => {});
-      }
+      // NOTE : L'enregistrement D1 study_imported_files est effectué par UploadQueue uniquement
+      // une fois le transfert Cloudflare R2 validé (évite tout fichier orphelin en base si annulé).
 
       // 2. Préparation pour l'envoi en arrière-plan vers Cloudflare R2
       itemsWithFiles.push({
@@ -946,6 +971,7 @@ export function LeftMenu({
 
   const handleOpenPreviewFile = (file: any, isImportedSection: boolean = false) => {
     if (!setActivePreviewItem) return;
+    if (getLockInfo(file).isLocked) return;
     const isAud = file.category === 'audio' || !!file.isAudio || !!file.audioUrl || file.type?.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'wma'].includes((file.extension || (file.name && file.name.includes('.') ? file.name.split('.').pop() : '') || '').toLowerCase()) || selectedSource?.type === 'audio';
     const nextFolder = isImportedSection 
       ? 'Fichiers importés' 
@@ -1002,13 +1028,15 @@ export function LeftMenu({
 
     return sortedFiles.map((f) => {
       const ext = f.extension || (f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER');
-      const isActive = activePreviewItem?.id === f.id;
-      const isSelected = selectedIds.includes(f.id);
-      const isAttached = attachedResources.some(res => res.id === f.id);
+      const uploadLock = getLockInfo(f);
+      const isLocked = uploadLock.isLocked;
+      const isActive = !isLocked && activePreviewItem?.id === f.id;
+      const isSelected = !isLocked && selectedIds.includes(f.id);
+      const isAttached = !isLocked && attachedResources.some(res => res.id === f.id);
       
       const totalContextCount = (activePreviewItem ? 1 : 0) + attachedResources.filter(res => res.id !== activePreviewItem?.id).length;
       const isLimitReached = totalContextCount >= 3;
-      const showMenuButton = !isSelectionMode && (isActive || isAttached || !isLimitReached);
+      const showMenuButton = !isLocked && !isSelectionMode && (isActive || isAttached || !isLimitReached);
       
       let containerClass = "border-2 border-transparent bg-transparent";
       let textClass = "text-stone-700";
@@ -1027,6 +1055,7 @@ export function LeftMenu({
         <div 
           key={f.id} 
           onClick={() => {
+            if (isLocked) return;
             if (isImportedSection && isSelectionMode) {
               setSelectedIds(prev => 
                 prev.includes(f.id) ? prev.filter(id => id !== f.id) : [...prev, f.id]
@@ -1050,11 +1079,16 @@ export function LeftMenu({
             // 3. Sinon, ouvrir comme fichier actif principal en orange
             handleOpenPreviewFile(f, isImportedSection);
           }} 
-          className={`group flex flex-col items-center cursor-pointer transition-all ${
+          className={`group flex flex-col items-center transition-all ${
             isHorizontal ? 'w-[92px] min-w-[92px] max-w-[92px] shrink-0' : 'w-full min-w-0'
-          } relative ${isActive || isAttached ? 'scale-[1.03]' : 'hover:scale-105'} p-1 select-none`}
+          } relative ${
+            isLocked
+              ? 'opacity-50 pointer-events-none cursor-not-allowed'
+              : `cursor-pointer ${isActive || isAttached ? 'scale-[1.03]' : 'hover:scale-105'}`
+          } p-1 select-none`}
         >
-          <div className={`relative p-2 rounded-xl transition-all ${containerClass}`}>
+          <div className={`relative p-2 rounded-xl overflow-hidden transition-all ${containerClass}`}>
+            <UploadLockOverlay lock={uploadLock} compact />
             <FileIconBadge 
               fileName={f.name} 
               size={isHorizontal ? 44 : 48} 

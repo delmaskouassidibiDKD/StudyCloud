@@ -45,6 +45,9 @@ import { ShopBlockedModal } from './components/ShopBlockedModal';
 import { NotificationsView, NotificationSidebarSection } from './components/NotificationsView';
 import { WallpaperSelectorDrawer } from './components/WallpaperSelectorDrawer';
 import { UploadQueueWidget } from './components/UploadQueueWidget';
+import { IncompatibleFormatModal, IncompatibleAlertInfo } from './components/IncompatibleFormatModal';
+import { validateFilesForStrictSafeMenuAsync, validateFilesForMenuAsync, CATEGORY_LABELS, isWhatsAppAudio } from './services/fileTypeValidator';
+import { UploadQueue } from './services/uploadQueue';
 import { checkAndPerformWallpaperAutoRotation } from './utils/wallpaperHelper';
 import { purgeVolatileStorage, safeLocalStorageRemove, sanitizeItemForStorage } from './utils/safeStorage';
 import { documentSpeechService, useDocumentSpeech } from './services/documentSpeechService';
@@ -842,14 +845,69 @@ export default function App() {
   // Synchronisation temps réel TanStack Query (@tanstack/react-query) depuis Cloudflare D1
   const { data: cloudStagingFiles, isLoading: isLoadingStagingFiles, refetch: refetchStagingFiles } = useStagingShareFiles(user?.id);
 
-  const [uploadedItems, setUploadedItems] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean }[]>([]);
+  const [uploadedItems, setUploadedItems] = useState<{ id: string; name: string; size: number; type: string; url?: string; r2Key?: string; isImage?: boolean; isUploading?: boolean; isSyncError?: boolean; uploadError?: string }[]>([]);
+  const [shareIncompatibleAlert, setShareIncompatibleAlert] = useState<IncompatibleAlertInfo | null>(null);
 
   // Synchronisation réactive immédiate dès que D1 renvoie les fichiers pour cet utilisateur sur n'importe quel appareil
+  // tout en préservant les éléments en cours d'envoi ou en attente de réessai dans UploadQueue
   useEffect(() => {
     if (Array.isArray(cloudStagingFiles)) {
-      setUploadedItems(cloudStagingFiles);
+      setUploadedItems((prev) => {
+        const serverIds = new Set(cloudStagingFiles.map((f: any) => f.id));
+        const inFlight = prev.filter((item) => !serverIds.has(item.id) && UploadQueue.isFileLocked(item.id));
+        return [...cloudStagingFiles, ...inFlight];
+      });
     }
   }, [cloudStagingFiles]);
+
+  // Synchroniser les événements UploadQueue du menu Partager (terminé, annulé/abandonné, erreur, réessai)
+  useEffect(() => {
+    const onShareUploaded = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.id) return;
+      setUploadedItems((prev) => {
+        const exists = prev.some((i) => i.id === d.id);
+        if (exists) {
+          return prev.map((i) =>
+            i.id === d.id
+              ? { ...i, url: d.url || i.url, r2Key: d.r2Key || i.r2Key, isUploading: false, isSyncError: false, uploadError: undefined }
+              : i
+          );
+        }
+        return [...prev, { id: d.id, name: d.name, size: d.size, type: d.type, url: d.url, r2Key: d.r2Key, isImage: d.isImage, isUploading: false }];
+      });
+    };
+    const onUploadCancelled = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.fileId) return;
+      setUploadedItems((prev) => prev.filter((i) => i.id !== d.fileId));
+      setSelectedItemIds((prev) => prev.filter((id) => id !== d.fileId));
+    };
+    const onUploadError = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.fileId) return;
+      setUploadedItems((prev) =>
+        prev.map((i) => (i.id === d.fileId ? { ...i, isUploading: false, isSyncError: true, uploadError: d.error } : i))
+      );
+    };
+    const onUploadRetrying = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.fileId) return;
+      setUploadedItems((prev) =>
+        prev.map((i) => (i.id === d.fileId ? { ...i, isUploading: true, isSyncError: false, uploadError: undefined } : i))
+      );
+    };
+    window.addEventListener('studycloud_share_file_uploaded', onShareUploaded);
+    window.addEventListener('studycloud_upload_cancelled', onUploadCancelled);
+    window.addEventListener('studycloud_upload_error', onUploadError);
+    window.addEventListener('studycloud_upload_retrying', onUploadRetrying);
+    return () => {
+      window.removeEventListener('studycloud_share_file_uploaded', onShareUploaded);
+      window.removeEventListener('studycloud_upload_cancelled', onUploadCancelled);
+      window.removeEventListener('studycloud_upload_error', onUploadError);
+      window.removeEventListener('studycloud_upload_retrying', onUploadRetrying);
+    };
+  }, []);
 
   const loadStagingShareFilesFromD1 = useCallback(async () => {
     refetchStagingFiles();
@@ -1442,54 +1500,56 @@ export default function App() {
   }, [isResizingRight, previewLeftWidth, previewRightWidth]);
 
 
-  const handleReplaceFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReplaceFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0] && replacingItemId) {
       const f = e.target.files[0];
+      e.target.value = '';
+      const targetItemId = replacingItemId;
+
+      const { validFiles, rejectedFiles } = await validateFilesForStrictSafeMenuAsync([f], 'Partager');
+      if (rejectedFiles.length > 0 || validFiles.length === 0) {
+        const first = rejectedFiles[0];
+        setShareIncompatibleAlert({
+          fileName: first?.file?.name || f.name,
+          detectedCategory: first?.detectedLabel || 'Format non autorisé',
+          menuLabel: 'Partager',
+          dedicatedMenu: 'Partager',
+          reason: first?.reason || "Le menu Partager bloque les logiciels, APK, dossiers compressés et fichiers dangereux. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont autorisés.",
+        });
+        setReplacingItemId(null);
+        setActiveLongPressItem(null);
+        return;
+      }
+
+      const currentUserId = user?.id || localStorage.getItem('unifolder_user_id') || 'default-user';
       const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
       const isImg = !isPdf && (f.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name));
+      const r2Key = buildShareFileR2Key(currentUserId, targetItemId, f.name);
+      const tempUrl = isImg ? URL.createObjectURL(f) : undefined;
 
-      // Sauvegarder le binaire réel dans IndexedDB
-      storeFileBlob(replacingItemId, f).catch((err) => console.warn('Erreur stockage IndexedDB:', err));
+      storeFileBlob(targetItemId, f).catch((err) => console.warn('Erreur stockage IndexedDB:', err));
+      setUploadedItems((prev) =>
+        prev.map((item) =>
+          item.id === targetItemId
+            ? { ...item, name: f.name, size: f.size, type: f.type || 'file', url: tempUrl, r2Key, isImage: isImg, isUploading: true, isSyncError: false }
+            : item
+        )
+      );
+      setReplacingItemId(null);
+      setActiveLongPressItem(null);
 
-      if (isImg) {
-        const tempUrl = URL.createObjectURL(f);
-        setUploadedItems((prev) =>
-          prev.map((item) =>
-            item.id === replacingItemId
-              ? { ...item, name: f.name, size: f.size, type: f.type || 'file', url: tempUrl, isImage: true }
-              : item
-          )
-        );
-        setReplacingItemId(null);
-        setActiveLongPressItem(null);
-
-        compressImage(f).then((dataUrl) => {
-          if (dataUrl) {
-            setUploadedItems((prev) =>
-              prev.map((item) => (item.id === replacingItemId ? { ...item, url: dataUrl } : item))
-            );
-          }
-        });
-      } else {
-        setUploadedItems((prev) =>
-          prev.map((item) =>
-            item.id === replacingItemId
-              ? { ...item, name: f.name, size: f.size, type: f.type || 'file', url: undefined, isImage: false }
-              : item
-          )
-        );
-        setReplacingItemId(null);
-        setActiveLongPressItem(null);
-      }
-      e.target.value = '';
+      UploadQueue.enqueueShareFiles([
+        { id: targetItemId, file: f, userId: currentUserId, r2Key, defaultType: f.type || 'Fichiers', isImage: isImg, previewUrl: tempUrl }
+      ]);
     }
   };
 
   const handleSelectAll = () => {
-    if (selectedItemIds.length === uploadedItems.length) {
+    const readyItems = uploadedItems.filter((i) => !i.isUploading && !i.isSyncError && !UploadQueue.isFileLocked(i.id));
+    if (selectedItemIds.length === readyItems.length) {
       setSelectedItemIds([]);
     } else {
-      setSelectedItemIds(uploadedItems.map((i) => i.id));
+      setSelectedItemIds(readyItems.map((i) => i.id));
     }
     setActiveLongPressItem(null);
   };
@@ -1497,61 +1557,95 @@ export default function App() {
 
   const processAndUploadShareFiles = async (fileList: File[], defaultType: string) => {
     const currentUserId = user?.id || localStorage.getItem('unifolder_user_id') || 'default-user';
+    const normType = (defaultType || '').toLowerCase();
+
+    // 1. Détecteur strict par Magic Numbers (même détecteur que Espace Cloud — Image 2)
+    // Bloque strictement logiciels (.exe), APK, dossiers compressés/archives (.zip, .rar, .7z...) et fichiers dangereux
+    let validFiles: File[] = [];
+    if (normType === 'images') {
+      const menuCheck = await validateFilesForMenuAsync(fileList, 'images');
+      validFiles = menuCheck.validFiles;
+      if (menuCheck.rejectedFiles.length > 0) {
+        const first = menuCheck.rejectedFiles[0];
+        const isWa = isWhatsAppAudio(first.file.name, first.file.type);
+        setShareIncompatibleAlert({
+          fileName: first.file.name,
+          detectedCategory: isWa ? 'Audio (WhatsApp / Vocal)' : (CATEGORY_LABELS[first.detectedCategory] || first.detectedCategory),
+          menuLabel: 'Partager (Images)',
+          dedicatedMenu: 'Partager',
+          reason: first.reason,
+        });
+      }
+    } else if (normType === 'son') {
+      const menuCheck = await validateFilesForMenuAsync(fileList, 'audio');
+      validFiles = menuCheck.validFiles;
+      if (menuCheck.rejectedFiles.length > 0) {
+        const first = menuCheck.rejectedFiles[0];
+        setShareIncompatibleAlert({
+          fileName: first.file.name,
+          detectedCategory: CATEGORY_LABELS[first.detectedCategory] || first.detectedCategory,
+          menuLabel: 'Partager (Son / Audio)',
+          dedicatedMenu: 'Partager',
+          reason: first.reason,
+        });
+      }
+    } else {
+      const strictCheck = await validateFilesForStrictSafeMenuAsync(fileList, 'Partager');
+      validFiles = strictCheck.validFiles;
+      if (strictCheck.rejectedFiles.length > 0) {
+        const first = strictCheck.rejectedFiles[0];
+        setShareIncompatibleAlert({
+          fileName: first.file.name,
+          detectedCategory: first.detectedLabel,
+          menuLabel: 'Partager',
+          dedicatedMenu: 'Partager',
+          reason: first.reason,
+        });
+      }
+    }
+
+    if (validFiles.length === 0) return;
+
     const MAX_IMPORT_FILES = 10;
-    let filesToProcess = fileList;
+    let filesToProcess = validFiles;
     if (filesToProcess.length > MAX_IMPORT_FILES) {
       setToastMessage(`⚠️ Limite de ${MAX_IMPORT_FILES} fichiers maximum à la fois : seuls les ${MAX_IMPORT_FILES} premiers sont importés.`);
       filesToProcess = filesToProcess.slice(0, MAX_IMPORT_FILES);
     }
 
-    setToastMessage(`⏳ Enregistrement de ${filesToProcess.length} fichier(s)...`);
+    const queueBatch: Array<{
+      id: string;
+      file: File;
+      userId: string;
+      r2Key: string;
+      defaultType: string;
+      isImage: boolean;
+      previewUrl?: string;
+    }> = [];
 
-    const imageFilesToCompress: { id: string; file: File }[] = [];
+    const optimisticEntries: Array<{
+      id: string;
+      name: string;
+      size: number;
+      type: string;
+      url?: string;
+      r2Key?: string;
+      isImage?: boolean;
+      isUploading?: boolean;
+    }> = [];
 
     for (let i = 0; i < filesToProcess.length; i++) {
       const f = filesToProcess[i];
       const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
-      const isImg = !isPdf && (f.type.startsWith('image/') || defaultType.toLowerCase().includes('image') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name));
+      const isImg = !isPdf && (f.type.startsWith('image/') || normType.includes('image') || /\.(jpg|jpeg|png|webp|gif|avif|svg)$/i.test(f.name));
       const id = generateShareFileId(currentUserId);
-
-      // 1. Sauvegarde locale de secours
-      storeFileBlob(id, f).catch(() => { });
-
-      // 2. Upload immédiat vers Cloudflare R2 avec clé unique dédiée
       const r2Key = buildShareFileR2Key(currentUserId, id, f.name);
-      let r2Url = '';
-      try {
-        const r2Res = await StudyCloudAPI.uploadFileToR2(f, r2Key, f.type || 'application/octet-stream', f.size);
-        if (r2Res.success && r2Res.url) {
-          r2Url = r2Res.url;
-          // 3. Enregistrement immédiat dans la table D1 de staging
-          await StudyCloudAPI.stageShareFile({
-            userId: currentUserId,
-            id,
-            name: f.name,
-            size: f.size,
-            type: f.type || defaultType,
-            r2Key,
-            url: r2Url,
-          }).catch((err) => console.warn('Erreur staging:', err));
-        }
-      } catch (uploadErr: any) {
-        if (uploadErr?.message?.includes('STORAGE_LIMIT_EXCEEDED') || uploadErr?.status === 413) {
-          setToastMessage(`⚠️ Votre espace de stockage est insuffisant pour enregistrer "${f.name}".`);
-          continue;
-        }
-        console.warn('Erreur upload:', uploadErr);
+      let previewUrl = '';
+      if (isImg) {
+        try { previewUrl = URL.createObjectURL(f); } catch {}
       }
 
-      let previewUrl = r2Url;
-      if (!previewUrl && isImg) {
-        try {
-          previewUrl = URL.createObjectURL(f);
-          imageFilesToCompress.push({ id, file: f });
-        } catch (e) { }
-      }
-
-      const newItem = {
+      optimisticEntries.push({
         id,
         name: f.name,
         size: f.size,
@@ -1559,25 +1653,27 @@ export default function App() {
         url: previewUrl,
         r2Key,
         isImage: isImg,
-      };
+        isUploading: true,
+      });
 
-      setUploadedItems((prev) => [...prev, newItem]);
+      queueBatch.push({
+        id,
+        file: f,
+        userId: currentUserId,
+        r2Key,
+        defaultType,
+        isImage: isImg,
+        previewUrl,
+      });
     }
 
+    setUploadedItems((prev) => [...prev, ...optimisticEntries]);
     setCurrentTab('upload');
     localStorage.setItem('unifolder_current_tab', 'upload');
-    setToastMessage(`✓ Vos fichiers ont été enregistrés avec succès. Vous pouvez appuyer sur « Créer le lien de partage » pour générer votre lien ou sur « Nouveau partage » pour les effacer.`);
-    invalidateCloudQueries.stagingShareFiles();
+    setToastMessage(`⏳ Téléversement de ${filesToProcess.length} fichier(s) en cours...`);
 
-    imageFilesToCompress.forEach(({ id, file }) => {
-      compressImage(file).then((dataUrl) => {
-        if (dataUrl) {
-          setUploadedItems((prev) =>
-            prev.map((item) => (item.id === id && !item.url ? { ...item, url: dataUrl } : item))
-          );
-        }
-      });
-    });
+    // Envoyer dans UploadQueue unifié (progression, Annuler, Réessayer, Abandonner et verrouillage transparent)
+    UploadQueue.enqueueShareFiles(queueBatch);
   };
 
   const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>, typeLabel: string) => {
@@ -2925,6 +3021,12 @@ export default function App() {
 
       {/* Panneau latéral gauche de choix des fonds d'écran du tableau de bord */}
       <WallpaperSelectorDrawer />
+
+      {/* Modale globale de détecteur de format non compatible (Menu Partager) */}
+      <IncompatibleFormatModal
+        info={shareIncompatibleAlert}
+        onClose={() => setShareIncompatibleAlert(null)}
+      />
 
       {/* Modale globale de boutique bloquée (expulsion temps réel + lien vers le service client) */}
       <ShopBlockedModal

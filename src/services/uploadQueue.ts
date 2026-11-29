@@ -30,10 +30,17 @@ export interface UploadTask {
   id: string; // Identifiant unique du fichier (cf-...)
   file: File;
   fileName: string;
-  category: FileItem['category'];
+  category: FileItem['category'] | 'share';
   folderId?: string;
   folderName?: string;
   uploadSource?: string;
+  r2Key?: string;
+  shareMeta?: {
+    userId: string;
+    r2Key: string;
+    defaultType: string;
+    isImage: boolean;
+  };
   status: 'pending' | 'uploading' | 'completed' | 'error';
   progress: number; // 0 - 100
   error?: string;
@@ -56,13 +63,24 @@ export interface UploadQueueState {
 }
 
 const MAX_CONCURRENT_UPLOADS = 2;
-const MAX_RETRIES = 3;
+const MAX_RETRIES = 1;
 
 class UploadQueueManager {
   private queue: UploadTask[] = [];
   private activeTasks = new Set<string>();
+  private abortControllers = new Map<string, AbortController>();
+  private cancelledIds = new Set<string>();
   private listeners = new Set<(state: UploadQueueState) => void>();
   private autoClearTimeout: any = null;
+
+  public getTaskById(taskId: string): UploadTask | undefined {
+    return this.queue.find(t => t.id === taskId);
+  }
+
+  public isFileLocked(fileId: string): boolean {
+    const t = this.queue.find(x => x.id === fileId);
+    return Boolean(t && (t.status === 'pending' || t.status === 'uploading' || t.status === 'error'));
+  }
 
   public getState(): UploadQueueState {
     const activeCount = this.activeTasks.size;
@@ -247,6 +265,71 @@ class UploadQueueManager {
         originalSizeFormatted: originalSizeFormatted || item.size,
         addedAt: now,
       };
+      this.cancelledIds.delete(item.id);
+      this.queue.push(task);
+    });
+    this.notify();
+    this.processQueue();
+  }
+
+  /**
+   * Enfile des fichiers du menu Partager (UploadView) dans le gestionnaire unifié
+   * pour offrir progression temps réel, transparence de verrouillage, Annuler, Réessayer et Abandonner.
+   */
+  public enqueueShareFiles(
+    items: Array<{
+      id: string;
+      file: File;
+      userId: string;
+      r2Key: string;
+      defaultType: string;
+      isImage: boolean;
+      previewUrl?: string;
+    }>
+  ): void {
+    const now = Date.now();
+    items.forEach(({ id, file, userId, r2Key, defaultType, isImage, previewUrl }) => {
+      this.cancelledIds.delete(id);
+      storeFileBlob(id, file as any).catch(() => {});
+      const k = 1024;
+      const sizes = ['o', 'Ko', 'Mo', 'Go'];
+      const i = file.size > 0 ? Math.floor(Math.log(file.size) / Math.log(k)) : 0;
+      const sizeStr = file.size > 0 ? parseFloat((file.size / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i] : '0 o';
+      const ext = file.name.includes('.') ? (file.name.split('.').pop()?.toUpperCase() || 'FICHIER') : 'FICHIER';
+
+      const fileItem: FileItem = {
+        id,
+        name: file.name,
+        category: 'documents',
+        source: 'Partager',
+        size: sizeStr,
+        sizeBytes: file.size,
+        date: "Aujourd'hui",
+        extension: ext,
+        url: previewUrl || '',
+        previewUrl: previewUrl || '',
+        r2Key,
+        isImage,
+        isUploading: true,
+        uploadProgress: 5,
+      };
+
+      const task: UploadTask = {
+        id,
+        file,
+        fileName: file.name,
+        category: 'share',
+        uploadSource: 'share-menu',
+        r2Key,
+        shareMeta: { userId, r2Key, defaultType, isImage },
+        status: 'pending',
+        progress: 5,
+        retries: 0,
+        fileItem,
+        originalSizeBytes: file.size,
+        originalSizeFormatted: sizeStr,
+        addedAt: now,
+      };
       this.queue.push(task);
     });
     this.notify();
@@ -259,17 +342,18 @@ class UploadQueueManager {
   private async processQueue() {
     if (this.activeTasks.size >= MAX_CONCURRENT_UPLOADS) return;
 
-    const nextTask = this.queue.find(t => t.status === 'pending');
+    const nextTask = this.queue.find(t => t.status === 'pending' && !this.cancelledIds.has(t.id));
     if (!nextTask) return;
 
     this.activeTasks.add(nextTask.id);
     nextTask.status = 'uploading';
-    nextTask.progress = 25;
+    nextTask.progress = Math.max(nextTask.progress || 10, 12);
     this.notify();
 
     // Lancer la tâche de manière asynchrone
     this.executeTask(nextTask).finally(() => {
       this.activeTasks.delete(nextTask.id);
+      this.abortControllers.delete(nextTask.id);
       this.notify();
       // Enchaîner sur la tâche suivante
       this.processQueue();
@@ -282,11 +366,15 @@ class UploadQueueManager {
   }
 
   /**
-   * Exécution d'un téléversement avec gestion des aperçus et retry
+   * Exécution d'un téléversement avec support d'annulation réelle (AbortController), aperçus et retry
    */
   private async executeTask(task: UploadTask): Promise<void> {
     const { file, category, folderId, id, fileName } = task;
     const normName = fileName.toLowerCase();
+
+    if (this.cancelledIds.has(id)) return;
+    const controller = new AbortController();
+    this.abortControllers.set(id, controller);
 
     try {
       // Étape 0 : Vérification proactive du quota disponible avant transfert
@@ -311,12 +399,85 @@ class UploadQueueManager {
         if (checkErr?.isStorageLimitExceeded) throw checkErr;
       }
 
+      if (this.cancelledIds.has(id) || controller.signal.aborted) return;
+
+      // ─── CAS DÉDIÉ : MENU PARTAGER (R2 + Staging D1) ──────────────────────
+      if (category === 'share' && task.shareMeta) {
+        const { userId, r2Key: shareKey, defaultType, isImage } = task.shareMeta;
+        const r2Res = await StudyCloudAPI.uploadFileToR2WithProgress(
+          file,
+          shareKey,
+          file.type || 'application/octet-stream',
+          file.size,
+          (pct) => {
+            if (this.cancelledIds.has(id)) return;
+            task.progress = Math.max(8, Math.min(96, pct));
+            this.notify();
+          },
+          controller.signal
+        );
+
+        if (r2Res.aborted || this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(id, shareKey, 'share').catch(() => {});
+          return;
+        }
+        if (!r2Res.success || !r2Res.url) {
+          const err: any = new Error(r2Res.message || r2Res.error || "Échec de l'envoi vers Cloudflare R2");
+          err.isStorageLimitExceeded = r2Res.isStorageLimitExceeded || r2Res.status === 413;
+          err.isForbiddenFormat = r2Res.isForbiddenFormat;
+          err.storageMessage = r2Res.message;
+          throw err;
+        }
+
+        if (this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(id, shareKey, 'share').catch(() => {});
+          return;
+        }
+
+        const stageRes = await StudyCloudAPI.stageShareFile({
+          userId,
+          id,
+          name: file.name,
+          size: file.size,
+          type: file.type || defaultType,
+          r2Key: shareKey,
+          url: r2Res.url,
+        });
+
+        if (this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(id, shareKey, 'share').catch(() => {});
+          return;
+        }
+
+        if (stageRes && (stageRes as any).success === false) {
+          throw new Error((stageRes as any).error || "Impossible d'enregistrer le fichier en base D1.");
+        }
+
+        task.status = 'completed';
+        task.progress = 100;
+        task.completedAt = Date.now();
+        task.r2Key = shareKey;
+        if (task.fileItem) {
+          task.fileItem.url = r2Res.url;
+          task.fileItem.r2Key = shareKey;
+          task.fileItem.isUploading = false;
+          task.fileItem.uploadProgress = 100;
+        }
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud_share_file_uploaded', {
+            detail: { id, url: r2Res.url, r2Key: shareKey, name: file.name, size: file.size, type: file.type || defaultType, isImage }
+          }));
+        }
+        try { invalidateCloudQueries.stagingShareFiles(); } catch {}
+        return;
+      }
+
       // Étape A : Génération / Réutilisation de la miniature réelle
       let previewDataUrl: string | null = task.fileItem?.thumbnailUrl || task.fileItem?.previewUrl || task.fileItem?.coverUrl || null;
       const isAudio = category === 'audio' || normName.match(/\.(mp3|wav|ogg|m4a|aac|flac|wma|opus|m4b)$/i);
 
       if (isAudio) {
-        // Pour les pistes audio, vérifier si on a déjà une vraie pochette d'artiste (JPEG/PNG)
         if (!isRealEmbeddedArtwork(previewDataUrl, task.fileItem)) {
           const cached = getCachedMediaThumbnail(id);
           if (isRealEmbeddedArtwork(cached, task.fileItem)) {
@@ -344,12 +505,13 @@ class UploadQueueManager {
         }
       }
 
+      if (this.cancelledIds.has(id) || controller.signal.aborted) return;
+
       if (category !== 'images' && previewDataUrl && previewDataUrl.startsWith('data:image')) {
         CloudStorageAPI.saveMediaThumbnail(id, category, previewDataUrl, fileName).catch(() => { });
       }
 
-
-      task.progress = 50;
+      task.progress = 20;
       this.notify();
 
       // Étape B : Upload vers Cloudflare R2 + Enregistrement D1
@@ -373,20 +535,33 @@ class UploadQueueManager {
           task.originalSizeBytes,
           task.originalSizeFormatted,
           (pct) => {
-            task.progress = Math.max(10, Math.min(99, pct));
+            if (this.cancelledIds.has(id)) return;
+            task.progress = Math.max(10, Math.min(98, pct));
             this.notify();
           },
-          id
+          id,
+          controller.signal
         );
+        if (uploadRes?.aborted || this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(uploadRes?.id || id, uploadRes?.key, 'classeur').catch(() => {});
+          return;
+        }
         if (!uploadRes || uploadRes.success === false) {
           const err: any = new Error((uploadRes as any)?.message || (uploadRes as any)?.error || "Échec de l'envoi du classeur");
           err.isStorageLimitExceeded = (uploadRes as any)?.isStorageLimitExceeded || (uploadRes as any)?.error === 'STORAGE_LIMIT_EXCEEDED';
+          err.isForbiddenFormat = (uploadRes as any)?.isForbiddenFormat || (uploadRes as any)?.error === 'FORBIDDEN_FILE_TYPE';
           err.storageMessage = (uploadRes as any)?.message;
           throw err;
         }
-        uploadUrl = uploadRes.url;
-        r2Key = uploadRes.key;
+        uploadUrl = uploadRes.url || '';
+        r2Key = uploadRes.key || '';
         serverFileId = uploadRes.id || id;
+        task.r2Key = r2Key;
+
+        if (this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(serverFileId || id, r2Key, 'classeur').catch(() => {});
+          return;
+        }
 
         const fileToSave = {
           ...task.fileItem,
@@ -426,15 +601,24 @@ class UploadQueueManager {
           task.originalSizeFormatted,
           id,
           (pct) => {
-            task.progress = Math.max(10, Math.min(99, pct));
+            if (this.cancelledIds.has(id)) return;
+            task.progress = Math.max(10, Math.min(98, pct));
             this.notify();
           },
-          Number((task.fileItem as any)?.durationSec || 0) || undefined
+          Number((task.fileItem as any)?.durationSec || 0) || undefined,
+          controller.signal
         );
+
+        if (res?.aborted || this.cancelledIds.has(id)) {
+          const maybeKey = (res?.file as any)?.r2Key || (res as any)?.r2Key || '';
+          StudyCloudAPI.purgeAbortedUpload(res?.file?.id || id, maybeKey, category).catch(() => {});
+          return;
+        }
 
         if (!res || res.success === false) {
           const err: any = new Error(res?.message || res?.error || "Échec de l'envoi");
           err.isStorageLimitExceeded = (res as any)?.isStorageLimitExceeded || res?.error === 'STORAGE_LIMIT_EXCEEDED';
+          err.isForbiddenFormat = (res as any)?.isForbiddenFormat || res?.error === 'FORBIDDEN_FILE_TYPE';
           err.storageMessage = (res as any)?.message;
           throw err;
         }
@@ -459,6 +643,12 @@ class UploadQueueManager {
             }
           }
         }
+        task.r2Key = r2Key;
+
+        if (this.cancelledIds.has(id)) {
+          StudyCloudAPI.purgeAbortedUpload(serverFileId || id, r2Key, category).catch(() => {});
+          return;
+        }
 
         // Si importé directement dans le dossier sécurisé, persister immédiatement dans secure_files sur D1
         if (category === 'secure') {
@@ -476,6 +666,11 @@ class UploadQueueManager {
           };
           await CloudStorageAPI.moveToSecureFolder(secureFileItem, detectedMediaCat).catch(console.error);
         }
+      }
+
+      if (this.cancelledIds.has(id)) {
+        StudyCloudAPI.purgeAbortedUpload(serverFileId || id, r2Key, category).catch(() => {});
+        return;
       }
 
       // Étape C : Succès - mise à jour définitive du CloudDataStore et nettoyage du tampon local
@@ -643,7 +838,9 @@ class UploadQueueManager {
                     r2Key: r2Key || f.r2Key,
                     r2_key: r2Key || f.r2_key,
                     previewUrl: previewDataUrl || uploadUrl,
-                    thumbnailUrl: previewDataUrl || uploadUrl
+                    thumbnailUrl: previewDataUrl || uploadUrl,
+                    isUploading: false,
+                    isSyncError: false,
                   };
                 }
                 return f;
@@ -654,7 +851,14 @@ class UploadQueueManager {
             }
           } catch (e) { }
         };
-        ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports', 'unifolder_files_menu_items'].forEach(updateLocalKey);
+        const keysToUpdate = ['unifolder_study_imported_files', 'unifolder_left_menu_general_imports', 'unifolder_files_menu_items'];
+        for (let i = 0; i < localStorage.length; i++) {
+          const lsKey = localStorage.key(i);
+          if (lsKey && lsKey.startsWith('unifolder_matiere_files_')) {
+            keysToUpdate.push(lsKey);
+          }
+        }
+        keysToUpdate.forEach(updateLocalKey);
         window.dispatchEvent(new Event('unifolder_files_updated'));
       } catch (err) { }
 
@@ -680,7 +884,15 @@ class UploadQueueManager {
         }));
       }
     } catch (err: any) {
+      if (this.cancelledIds.has(id) || err?.aborted || err?.message === 'UPLOAD_CANCELLED') {
+        return;
+      }
       console.warn(`[UploadQueue] Échec sur "${fileName}":`, err);
+
+      if (err?.isForbiddenFormat || err?.message?.includes('FORBIDDEN_FILE_TYPE')) {
+        await this.cancelTask(id);
+        return;
+      }
 
       const isQuotaExceeded = err?.isStorageLimitExceeded ||
         err?.code === 'STORAGE_LIMIT_EXCEEDED' ||
@@ -697,6 +909,7 @@ class UploadQueueManager {
         // Détruire / supprimer le fichier temporaire du store pour ne rien laisser consommer d'espace
         try {
           CloudDataStore.removeFile(id);
+          deleteFileBlob(id).catch(() => {});
         } catch (e) { }
 
         this.notify();
@@ -711,20 +924,25 @@ class UploadQueueManager {
 
       if (task.retries < MAX_RETRIES) {
         task.retries++;
-        task.status = 'pending'; // Re-placer dans la file
+        task.status = 'pending'; // Re-placer dans la file pour 1 tentative auto rapide
         task.progress = 10;
         task.error = `Nouvelle tentative (${task.retries}/${MAX_RETRIES})...`;
         this.notify();
-        // Attendre un délai exponentiel avant de retenter
-        await new Promise(res => setTimeout(res, task.retries * 1500));
+        await new Promise(res => setTimeout(res, 1200));
+        if (this.cancelledIds.has(id)) return;
       } else {
         task.status = 'error';
         const errorMsg = err?.message?.includes('413')
-          ? 'Fichier trop volumineux pour Cloudflare (> 100 Mo)'
+          ? 'Fichier trop volumineux (> 100 Mo)'
           : err?.message?.includes('timeout')
-            ? 'Délai d\'envoi dépassé (connexion trop lente)'
-            : (err?.message || 'Erreur réseau ou timeout');
+            ? "Délai d'envoi dépassé (connexion trop lente)"
+            : (err?.message || 'Erreur réseau ou connexion interrompue');
         task.error = errorMsg;
+        if (task.fileItem) {
+          task.fileItem.isUploading = false;
+          (task.fileItem as any).isSyncError = true;
+          (task.fileItem as any).uploadError = errorMsg;
+        }
         CloudDataStore.updateFile(id, {
           isUploading: false,
           isSyncError: true,
@@ -734,25 +952,133 @@ class UploadQueueManager {
 
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('studycloud_upload_error', {
-            detail: { fileId: id, fileName, error: errorMsg }
+            detail: { fileId: id, fileName, error: errorMsg, category, folderId }
           }));
         }
       }
     }
   }
 
+  /**
+   * Annule un téléversement en cours OU abandonne un téléversement échoué :
+   * 1. Stoppe immédiatement la requête XHR en cours (AbortController)
+   * 2. Supprime le fichier de l'UI (CloudDataStore, localStorage, IndexedDB et événement global)
+   * 3. Nettoie proprement Cloudflare D1 + R2 + quota pour qu'aucune trace ne reste cachée
+   */
+  public async cancelTask(taskId: string): Promise<void> {
+    const task = this.queue.find(t => t.id === taskId);
+    const wasActive = this.activeTasks.has(taskId);
+
+    this.cancelledIds.add(taskId);
+    const ctrl = this.abortControllers.get(taskId);
+    if (ctrl) {
+      try { ctrl.abort(); } catch {}
+      this.abortControllers.delete(taskId);
+    }
+
+    this.activeTasks.delete(taskId);
+    this.queue = this.queue.filter(t => t.id !== taskId);
+
+    // Libérer les éventuelles URLs blob en mémoire
+    try {
+      const u = task?.fileItem?.url;
+      if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+    } catch {}
+
+    // Nettoyage local complet : CloudDataStore + IndexedDB + localStorage
+    try { CloudDataStore.removeFile(taskId); } catch {}
+    try { deleteFileBlob(taskId).catch(() => {}); } catch {}
+    try {
+      const localKeys = [
+        'unifolder_study_imported_files',
+        'unifolder_left_menu_general_imports',
+        'unifolder_files_menu_items',
+      ];
+      for (let i = 0; i < localStorage.length; i++) {
+        const lsKey = localStorage.key(i);
+        if (lsKey && lsKey.startsWith('unifolder_matiere_files_')) {
+          localKeys.push(lsKey);
+        }
+      }
+      for (const k of localKeys) {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        try {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) {
+            const filtered = arr.filter((f: any) => f && f.id !== taskId);
+            if (filtered.length !== arr.length) {
+              localStorage.setItem(k, JSON.stringify(filtered));
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+
+    // Notifier immédiatement toutes les vues pour faire disparaître la carte du fichier
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studycloud_upload_cancelled', {
+        detail: { fileId: taskId, category: task?.category, folderId: task?.folderId }
+      }));
+      window.dispatchEvent(new Event('unifolder_files_updated'));
+    }
+
+    this.notify();
+    this.processQueue();
+
+    // Nettoyage serveur D1 + R2 + quota (garantit zéro fichier caché en base)
+    const r2Key = task?.r2Key || task?.shareMeta?.r2Key || task?.fileItem?.r2Key || '';
+    const cat = task?.category || '';
+    StudyCloudAPI.purgeAbortedUpload(taskId, r2Key, cat).catch(() => {});
+    if (wasActive) {
+      // Seconde passe de sécurité 1,5s plus tard au cas où le Worker venait tout juste d'écrire avant coupure XHR
+      setTimeout(() => {
+        StudyCloudAPI.purgeAbortedUpload(taskId, r2Key, cat).catch(() => {});
+      }, 1500);
+    }
+
+    try {
+      if (cat === 'share') invalidateCloudQueries.stagingShareFiles();
+      else if (cat === 'classeur') invalidateCloudQueries.classeurFiles(task?.folderId);
+      else if (cat === 'mes-fichiers') invalidateCloudQueries.filesMenu();
+      else if (cat === 'audio') invalidateCloudQueries.audio();
+      else if (cat === 'videos') invalidateCloudQueries.videos();
+      else if (cat === 'images') invalidateCloudQueries.images();
+      else if (cat === 'documents') invalidateCloudQueries.documents();
+      invalidateCloudQueries.overview();
+    } catch {}
+  }
+
+  public async cancelAllFailed(): Promise<void> {
+    const failedIds = this.queue.filter(t => t.status === 'error').map(t => t.id);
+    for (const fid of failedIds) {
+      await this.cancelTask(fid);
+    }
+  }
+
   public retryTask(taskId: string) {
     const task = this.queue.find(t => t.id === taskId);
     if (task && task.status === 'error') {
+      this.cancelledIds.delete(taskId);
       task.status = 'pending';
       task.retries = 0;
       task.error = undefined;
       task.progress = 15;
+      if (task.fileItem) {
+        task.fileItem.isUploading = true;
+        (task.fileItem as any).isSyncError = false;
+        (task.fileItem as any).uploadError = undefined;
+      }
       CloudDataStore.updateFile(task.id, {
         isUploading: true,
         isSyncError: false,
         uploadError: undefined
       } as any, task.folderId);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('studycloud_upload_retrying', {
+          detail: { fileId: task.id, category: task.category, folderId: task.folderId }
+        }));
+      }
       this.notify();
       this.processQueue();
     }
@@ -761,15 +1087,26 @@ class UploadQueueManager {
   public retryAllFailed() {
     this.queue.forEach(task => {
       if (task.status === 'error') {
+        this.cancelledIds.delete(task.id);
         task.status = 'pending';
         task.retries = 0;
         task.error = undefined;
         task.progress = 15;
+        if (task.fileItem) {
+          task.fileItem.isUploading = true;
+          (task.fileItem as any).isSyncError = false;
+          (task.fileItem as any).uploadError = undefined;
+        }
         CloudDataStore.updateFile(task.id, {
           isUploading: true,
           isSyncError: false,
           uploadError: undefined
         } as any, task.folderId);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud_upload_retrying', {
+            detail: { fileId: task.id, category: task.category, folderId: task.folderId }
+          }));
+        }
       }
     });
     this.notify();
@@ -782,8 +1119,7 @@ class UploadQueueManager {
   }
 
   public removeTask(taskId: string) {
-    this.queue = this.queue.filter(t => t.id !== taskId);
-    this.notify();
+    this.cancelTask(taskId);
   }
 }
 

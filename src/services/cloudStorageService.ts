@@ -1067,7 +1067,8 @@ export const CloudStorageAPI = {
     originalSizeFormatted?: string,
     fileId?: string,
     onProgress?: (percent: number) => void,
-    durationSec?: number
+    durationSec?: number,
+    abortSignal?: AbortSignal
   ): Promise<{
     success: boolean;
     category?: string;
@@ -1076,10 +1077,16 @@ export const CloudStorageAPI = {
     error?: string;
     message?: string;
     isStorageLimitExceeded?: boolean;
+    isForbiddenFormat?: boolean;
+    aborted?: boolean;
     status?: number;
   }> {
     return new Promise((resolve) => {
       try {
+        if (abortSignal?.aborted) {
+          resolve({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+          return;
+        }
         const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
         const sourceQuery = uploadSource ? `&source=${encodeURIComponent(uploadSource)}` : '';
         const origSizeParam = originalSizeBytes ? `&originalSizeBytes=${encodeURIComponent(String(originalSizeBytes))}` : '';
@@ -1088,6 +1095,23 @@ export const CloudStorageAPI = {
         const uploadUrl = `${baseUrl}/api/cloud/upload?category=${encodeURIComponent(category)}&name=${encodeURIComponent(fileName)}&folderId=${encodeURIComponent(folderId || '')}&userId=${getUserIdParam()}${sourceQuery}${origSizeParam}${idParam}${durParam}`;
 
         const xhr = new XMLHttpRequest();
+        let settled = false;
+        const finish = (val: any) => {
+          if (settled) return;
+          settled = true;
+          if (abortSignal && onAbortHandler) {
+            abortSignal.removeEventListener('abort', onAbortHandler);
+          }
+          resolve(val);
+        };
+        const onAbortHandler = () => {
+          try { xhr.abort(); } catch {}
+          finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+        };
+        if (abortSignal) {
+          abortSignal.addEventListener('abort', onAbortHandler, { once: true });
+        }
+
         xhr.open('POST', uploadUrl, true);
         xhr.timeout = 240000; // 4 minutes
 
@@ -1105,6 +1129,7 @@ export const CloudStorageAPI = {
 
         if (xhr.upload && onProgress) {
           xhr.upload.onprogress = (e) => {
+            if (abortSignal?.aborted) return;
             if (e.lengthComputable && e.total > 0) {
               const pct = Math.round((e.loaded / e.total) * 100);
               onProgress(pct);
@@ -1116,23 +1141,25 @@ export const CloudStorageAPI = {
           try {
             const json = JSON.parse(xhr.responseText);
             if (xhr.status >= 200 && xhr.status < 300 && json.success) {
-              resolve(json);
+              finish(json);
             } else {
               const isStorageLimit = json.error === 'STORAGE_LIMIT_EXCEEDED' || xhr.status === 413 || (typeof json.message === 'string' && json.message.toLowerCase().includes('stockage est insuffisant'));
-              resolve({
+              const isForbidden = json.error === 'FORBIDDEN_FILE_TYPE';
+              finish({
                 success: false,
                 error: json.error || `Erreur serveur (${xhr.status})`,
                 message: json.message || (isStorageLimit ? "Votre espace de stockage est insuffisant pour enregistrer ce fichier." : undefined),
                 isStorageLimitExceeded: isStorageLimit,
+                isForbiddenFormat: isForbidden,
                 status: xhr.status
               });
             }
           } catch {
             if (xhr.status >= 200 && xhr.status < 300) {
-              resolve({ success: true });
+              finish({ success: true });
             } else {
               const isStorageLimit = xhr.status === 413;
-              resolve({
+              finish({
                 success: false,
                 error: `Erreur serveur HTTP ${xhr.status}`,
                 message: isStorageLimit ? "Votre espace de stockage est insuffisant pour enregistrer ce fichier." : undefined,
@@ -1143,12 +1170,16 @@ export const CloudStorageAPI = {
           }
         };
 
+        xhr.onabort = () => {
+          finish({ success: false, aborted: true, error: 'UPLOAD_CANCELLED', message: 'Téléversement annulé.' });
+        };
+
         xhr.onerror = () => {
-          resolve({ success: false, error: 'Connexion réseau perdue ou interrompue' });
+          finish({ success: false, error: 'Connexion réseau perdue ou interrompue' });
         };
 
         xhr.ontimeout = () => {
-          resolve({ success: false, error: 'Délai d\'envoi dépassé (connexion trop lente)' });
+          finish({ success: false, error: 'Délai d\'envoi dépassé (connexion trop lente)' });
         };
 
         xhr.send(file);
@@ -1168,11 +1199,19 @@ export const CloudStorageAPI = {
     originalSizeBytes?: number,
     originalSizeFormatted?: string,
     onProgress?: (percent: number) => void,
-    fileId?: string
-  ): Promise<{ success: boolean; id?: string; key?: string; url?: string; error?: string }> {
-    const res = await this.uploadFile(file, category as any, fileName, folderId, undefined, uploadSource, originalSizeBytes, originalSizeFormatted, fileId, onProgress);
+    fileId?: string,
+    abortSignal?: AbortSignal
+  ): Promise<{ success: boolean; id?: string; key?: string; url?: string; error?: string; message?: string; aborted?: boolean; isStorageLimitExceeded?: boolean; isForbiddenFormat?: boolean }> {
+    const res = await this.uploadFile(file, category as any, fileName, folderId, undefined, uploadSource, originalSizeBytes, originalSizeFormatted, fileId, onProgress, undefined, abortSignal);
     if (!res.success) {
-      return { success: false, error: res.error };
+      return {
+        success: false,
+        error: res.error,
+        message: res.message,
+        aborted: res.aborted,
+        isStorageLimitExceeded: res.isStorageLimitExceeded,
+        isForbiddenFormat: res.isForbiddenFormat,
+      };
     }
     return {
       success: true,

@@ -441,10 +441,24 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
     };
     window.addEventListener('studycloud_online_reconnected', handleReconnected);
 
+    const handleCancelled = (ev: Event) => {
+      const fid = (ev as CustomEvent)?.detail?.fileId;
+      if (!fid) return;
+      if (savingIntervalsRef.current[fid]) {
+        clearInterval(savingIntervalsRef.current[fid]);
+        delete savingIntervalsRef.current[fid];
+      }
+      setAudioList(prev => prev.filter(a => a.id !== fid));
+      setSavingProgress(prev => { const n = { ...prev }; delete n[fid]; return n; });
+      setSavingErrors(prev => { const n = { ...prev }; delete n[fid]; return n; });
+    };
+    window.addEventListener('studycloud_upload_cancelled', handleCancelled);
+
     return () => {
       unsubscribe();
       window.removeEventListener('studycloud_file_uploaded', handleUploadedEvent);
       window.removeEventListener('studycloud_online_reconnected', handleReconnected);
+      window.removeEventListener('studycloud_upload_cancelled', handleCancelled);
       Object.values(savingIntervalsRef.current).forEach(int => clearInterval(int as any));
     };
   }, []);
@@ -2177,9 +2191,9 @@ export const AudioMenuView: React.FC<AudioMenuViewProps> = ({
                       }}
                       className={`group flex items-center justify-between gap-3 p-3 rounded-2xl transition-all select-none border relative overflow-hidden ${isMenuOpen ? 'z-50 overflow-visible' : 'z-10'
                         } ${hasFailed
-                          ? 'border-rose-500 bg-rose-950/20 shadow-md ring-1 ring-rose-500/40 cursor-default'
-                          : isSaving
-                            ? 'border-amber-400/40 bg-amber-500/5 cursor-wait'
+                          ? 'opacity-60 border-rose-500 bg-rose-950/20 shadow-md ring-1 ring-rose-500/40 cursor-not-allowed'
+                          : (isSaving || track.isUploading)
+                            ? 'opacity-50 pointer-events-none border-amber-400/40 bg-amber-500/5 cursor-not-allowed'
                             : isChecked
                               ? 'bg-amber-500/15 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500 shadow-sm ring-1 ring-amber-400/40 cursor-pointer'
                               : isSelected

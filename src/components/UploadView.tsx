@@ -2,6 +2,20 @@ import React from 'react';
 import { Upload, FolderPlus, Share2, Plus, X, MoreVertical, ArrowLeft, Link } from 'lucide-react';
 import { NavigationTab } from '../types';
 import { FileIconBadge } from './FileIconBadge';
+import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
+
+interface UploadItemEntry {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  url?: string;
+  r2Key?: string;
+  isImage?: boolean;
+  isUploading?: boolean;
+  isSyncError?: boolean;
+  uploadError?: string;
+}
 
 interface UploadViewProps {
   currentTab: NavigationTab;
@@ -12,8 +26,8 @@ interface UploadViewProps {
   onOpenAddMenu: () => void;
   onOpenClearConfirm: (targetIds?: string[]) => void;
   onOpenCreateShareLink: (items?: any[]) => void;
-  uploadedItems: { id: string; name: string; size: number; type: string; url?: string; isImage?: boolean }[];
-  setUploadedItems: React.Dispatch<React.SetStateAction<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean }[]>>;
+  uploadedItems: UploadItemEntry[];
+  setUploadedItems: React.Dispatch<React.SetStateAction<UploadItemEntry[]>>;
   selectedItemIds: string[];
   setSelectedItemIds: React.Dispatch<React.SetStateAction<string[]>>;
   setActivePreviewItem: (item: any) => void;
@@ -59,6 +73,11 @@ export const UploadView: React.FC<UploadViewProps> = ({
 }) => {
   const [isDragging, setIsDragging] = React.useState(false);
   const [failedImageIds, setFailedImageIds] = React.useState<Record<string, boolean>>({});
+  const { getLockInfo } = useUploadLocks();
+  const readyUploadedItems = React.useMemo(
+    () => uploadedItems.filter((item) => !getLockInfo(item).isLocked),
+    [uploadedItems, getLockInfo]
+  );
 
   const resolvePreviewUrl = (rawUrl?: string) => {
     if (!rawUrl) return '';
@@ -108,8 +127,8 @@ export const UploadView: React.FC<UploadViewProps> = ({
           <div className="w-20 h-20 rounded-3xl bg-orange-500/20 border-2 border-orange-500 text-orange-400 flex items-center justify-center mb-4 shadow-xl animate-bounce">
             <Upload className="w-10 h-10 stroke-[2.5]" />
           </div>
-          <h2 className="text-2xl font-black text-white drop-shadow-md">Déposez vos fichiers ou dossiers ici</h2>
-          <p className="text-sm font-bold text-stone-300 mt-1">Tous les formats sont acceptés pour être importés dans votre espace de partage</p>
+          <h2 className="text-2xl font-black text-white drop-shadow-md">Déposez vos fichiers autorisés ici</h2>
+          <p className="text-sm font-bold text-stone-300 mt-1">Images, vidéos, musique/audio et documents (PDF, Word, Excel, PowerPoint...). Logiciels, APK et archives bloqués.</p>
         </div>
       )}
 
@@ -194,8 +213,16 @@ export const UploadView: React.FC<UploadViewProps> = ({
 
             {uploadedItems.length > 0 && (
               <button
-                onClick={() => onOpenCreateShareLink(uploadedItems)}
-                className="flex-1 md:flex-initial flex items-center justify-center gap-1 sm:gap-1.5 bg-orange-500 hover:bg-orange-600 text-white font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-2 border-stone-800 dark:border-orange-400/40 shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none transition-all active:translate-x-0.5 active:translate-y-0.5 cursor-pointer shrink-0"
+                onClick={() => {
+                  if (readyUploadedItems.length > 0) onOpenCreateShareLink(readyUploadedItems);
+                }}
+                disabled={readyUploadedItems.length === 0}
+                className={`flex-1 md:flex-initial flex items-center justify-center gap-1 sm:gap-1.5 font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-2 transition-all shrink-0 ${
+                  readyUploadedItems.length === 0
+                    ? 'bg-orange-400/50 text-white/70 border-stone-500/40 cursor-not-allowed opacity-60'
+                    : 'bg-orange-500 hover:bg-orange-600 text-white border-stone-800 dark:border-orange-400/40 shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 cursor-pointer'
+                }`}
+                title={readyUploadedItems.length === 0 ? "Attendez la fin du téléversement des fichiers..." : "Créer un lien de partage"}
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="whitespace-nowrap">Créer le lien de partage</span>
@@ -231,29 +258,38 @@ export const UploadView: React.FC<UploadViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 mt-2">
-            {uploadedItems.map((item) => (
+            {uploadedItems.map((item) => {
+              const lock = getLockInfo(item);
+              return (
               <div
                 key={item.id}
                 onClick={() => {
+                  if (lock.isLocked) return;
                   setSelectedItemIds((prev) =>
                     prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
                   );
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
+                  if (lock.isLocked) return;
                   setActiveLongPressItem(item);
                 }}
-                onTouchStart={() => handleTouchStart(item)}
+                onTouchStart={() => { if (!lock.isLocked) handleTouchStart(item); }}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
-                onMouseDown={() => handleTouchStart(item)}
+                onMouseDown={() => { if (!lock.isLocked) handleTouchStart(item); }}
                 onMouseUp={handleTouchEnd}
                 onMouseLeave={handleTouchEnd}
                 style={{ WebkitTouchCallout: 'none' }}
-                className={`aspect-square bg-[#2A2B2E] border rounded-2xl p-2.5 flex flex-col justify-between shadow-md hover:shadow-xl transition-all relative group cursor-pointer select-none ${
-                  selectedItemIds.includes(item.id) ? 'border-orange-500 ring-2 ring-orange-500 bg-orange-950/30' : 'border-stone-800'
+                className={`aspect-square bg-[#2A2B2E] border rounded-2xl p-2.5 flex flex-col justify-between shadow-md transition-all relative group select-none ${
+                  lock.isLocked
+                    ? 'opacity-50 pointer-events-none cursor-not-allowed border-stone-700'
+                    : selectedItemIds.includes(item.id)
+                      ? 'border-orange-500 ring-2 ring-orange-500 bg-orange-950/30 hover:shadow-xl cursor-pointer'
+                      : 'border-stone-800 hover:shadow-xl cursor-pointer'
                 }`}
               >
+                <UploadLockOverlay lock={lock} />
                 <div className="flex-1 w-full h-full flex items-center justify-center overflow-hidden rounded-xl bg-[#1E1F22] relative mb-1.5">
                   {selectedItemIds.includes(item.id) && (
                     <div className="absolute top-1 right-1 z-25 w-5 h-5 bg-orange-500 text-white rounded-full flex items-center justify-center text-xs shadow-md">
@@ -366,7 +402,8 @@ export const UploadView: React.FC<UploadViewProps> = ({
                   </>
                 )}
               </div>
-            ))}
+              );
+            })}
 
             <button
               onClick={onOpenAddMenu}
