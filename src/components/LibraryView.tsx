@@ -1290,13 +1290,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] animate-fadeIn w-full px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19] min-h-screen transition-colors">
-      {/* Bande d'en-tête professionnelle moderne (verre perle-slate / nuit profonde + boutons 3D modèle image 4 + bouton Plein écran) */}
-      <div className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 py-2.5 transition-all`}>
-        <div className={`flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'} mx-auto`}>
-          {/* Ligne 1 (mobile) / Gauche (desktop) : Actualiser + Recherche moderne + Boutons contextuels mobile */}
-          <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
-            {/* Bouton Actualiser 3D blanc (style image 4) */}
+    <div
+      className={`flex flex-col animate-fadeIn w-full min-h-screen transition-colors ${
+        activeSubTab === 'librairie'
+          ? 'bg-[#FFFFFF] dark:bg-[#0b0f19] p-0'
+          : 'space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]'
+      }`}
+    >
+      {/* Bande d'en-tête Bibliothèque fixe (collée à top-0, hauteur exacte 48px mobile / 52px desktop en mode Marketplace) */}
+      <div
+        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all ${
+          activeSubTab === 'librairie'
+            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6'
+            : 'px-3 sm:px-5 md:px-8 py-2.5'
+        }`}
+      >
+        <div
+          className={`flex ${
+            activeSubTab === 'librairie'
+              ? 'flex-row items-center justify-between gap-2'
+              : 'flex-col md:flex-row md:items-center md:justify-between gap-2.5'
+          } w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'} mx-auto`}
+        >
+          {/* Gauche : Actualiser + (Recherche & boutons contextuels uniquement pour Ressources / Liens publics) */}
+          <div className={`flex items-center gap-2 sm:gap-2.5 ${activeSubTab === 'librairie' ? 'shrink-0' : 'w-full md:w-auto md:flex-1 min-w-0'}`}>
+            {/* Bouton Actualiser 3D blanc */}
             <button
               type="button"
               onClick={handleGlobalRefresh}
@@ -1308,113 +1326,87 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   ? "Actualiser la marketplace"
                   : "Actualiser les liens publics"
               }
-              className="h-9 px-2.5 sm:px-3.5 text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+              className={`${activeSubTab === 'librairie' ? 'h-8 px-2 sm:px-3' : 'h-9 px-2.5 sm:px-3.5'} text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-4px_rgba(15,23,42,0.11),0_2px_4px_-1px_rgba(15,23,42,0.06)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50`}
             >
               <RefreshCw className={`w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualiser</span>
             </button>
 
-            {/* Champ de recherche flottant 3D moderne */}
-            <div className="relative flex-1 min-w-0 md:w-72 lg:w-80 md:flex-initial group">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 group-focus-within:text-[#EF4B34] dark:group-focus-within:text-orange-400 transition-colors">
-                <Search className="w-4 h-4" />
-              </span>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={
-                  activeSubTab === 'librairie'
-                    ? "Rechercher un livre, cours..."
-                    : activeSubTab === 'ressources'
-                    ? "Rechercher un fichier..."
-                    : "Rechercher un lien..."
-                }
-                className="w-full h-9 bg-white dark:bg-[#141E34] text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 border border-white/90 dark:border-white/10 focus:border-[#FF7552]/70 dark:focus:border-orange-400/60 focus:ring-2 focus:ring-[#FF7552]/25 rounded-xl pl-10 pr-8 text-xs font-semibold outline-none shadow-[0_6px_18px_-4px_rgba(15,23,42,0.09),inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)] transition-all"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
-                  title="Effacer la recherche"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+            {/* Champ de recherche (uniquement pour Ressources et Liens publics — StudyMarket a sa propre barre centrée juste dessous) */}
+            {activeSubTab !== 'librairie' && (
+              <div className="relative flex-1 min-w-0 md:w-56 lg:w-68 md:flex-initial group">
+                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 group-focus-within:text-[#EF4B34] dark:group-focus-within:text-orange-400 transition-colors">
+                  <Search className="w-4 h-4" />
+                </span>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={activeSubTab === 'ressources' ? "Rechercher un fichier..." : "Rechercher un lien..."}
+                  className="w-full h-9 bg-white dark:bg-[#141E34] text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 border border-white/90 dark:border-white/10 focus:border-[#FF7552]/70 dark:focus:border-orange-400/60 focus:ring-2 focus:ring-[#FF7552]/25 rounded-xl pl-10 pr-8 text-xs font-semibold outline-none shadow-[0_6px_18px_-4px_rgba(15,23,42,0.09),inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)] transition-all"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+                    title="Effacer la recherche"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
 
-            {/* Boutons contextuels affichés sur la Ligne 1 UNIQUEMENT sur mobile */}
-            <div className="flex md:hidden items-center gap-1.5 shrink-0">
-              {activeSubTab === 'librairie' && (
+            {/* Boutons contextuels Ressources sur mobile */}
+            {activeSubTab === 'ressources' && (
+              <div className="flex md:hidden items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsCartViewOpen(!isCartViewOpen)}
-                  className={`h-9 px-2.5 text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
-                    isCartViewOpen
-                      ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] text-white shadow-[0_8px_18px_-4px_rgba(239,75,52,0.45)] font-extrabold'
-                      : 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)] font-bold'
+                  onClick={() => setShowMatiereModal(true)}
+                  className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
+                    selectedMatiereFilter
+                      ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
+                      : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-blue-600 dark:text-blue-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
                   }`}
-                  title="Voir mon panier"
+                  title="Filtrer par matière"
                 >
-                  <ShoppingCart className="w-3.5 h-3.5 text-white" />
-                  {cartItemIds.length > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF6B4A] text-white text-[10px] flex items-center justify-center font-black">
-                      {cartItemIds.length}
-                    </span>
-                  )}
+                  <BookOpen className="w-4 h-4" />
                 </button>
-              )}
 
-              {activeSubTab === 'ressources' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowMatiereModal(true)}
-                    className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
-                      selectedMatiereFilter
-                        ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
-                        : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-blue-600 dark:text-blue-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
-                    }`}
-                    title="Filtrer par matière"
-                  >
-                    <BookOpen className="w-4 h-4" />
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSchoolsModal(true)}
+                  className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
+                    selectedSchoolFilter
+                      ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
+                      : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-[#EF4B34] dark:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
+                  }`}
+                  title="Filtrer par école"
+                >
+                  <Building2 className="w-4 h-4" />
+                </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowSchoolsModal(true)}
-                    className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
-                      selectedSchoolFilter
-                        ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
-                        : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-[#EF4B34] dark:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
-                    }`}
-                    title="Filtrer par école"
-                  >
-                    <Building2 className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowMenuModal(true)}
-                    className="h-9 w-9 bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white rounded-xl shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)] transition-all cursor-pointer flex items-center justify-center"
-                    title="Options du menu"
-                  >
-                    <Menu className="w-4 h-4" />
-                  </button>
-                </>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMenuModal(true)}
+                  className="h-9 w-9 bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white rounded-xl shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)] transition-all cursor-pointer flex items-center justify-center"
+                  title="Options du menu"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Ligne 2 (mobile) / Droite (desktop) : Les 3 onglets 3D (modèle image 4) + Boutons contextuels desktop */}
-          <div className="flex items-center gap-1.5 sm:gap-2 w-full md:w-auto justify-between md:justify-end shrink-0">
+          {/* Droite : Les 3 onglets 3D + Boutons contextuels Ressources desktop + Bouton Plein écran */}
+          <div className={`flex items-center gap-1.5 sm:gap-2 ${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial justify-end' : 'w-full md:w-auto justify-between md:justify-end'} shrink-0`}>
             <button
               type="button"
               onClick={() => { setActiveSubTab('librairie'); setIsRecentFilterActive(false); }}
-              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
                 activeSubTab === 'librairie'
-                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
                   : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
@@ -1426,9 +1418,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={() => { setActiveSubTab('ressources'); setIsCartViewOpen(false); }}
-              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
                 activeSubTab === 'ressources'
-                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
                   : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
@@ -1440,9 +1432,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               onClick={() => { setActiveSubTab('liens'); setIsCartViewOpen(false); setIsRecentFilterActive(false); }}
-              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              className={`${activeSubTab === 'librairie' ? 'flex-1 md:flex-initial h-8 px-2 sm:px-3.5' : 'flex-1 md:flex-initial h-9 px-2.5 sm:px-3.5'} justify-center text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
                 activeSubTab === 'liens'
-                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_8px_20px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
                   : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
@@ -1452,39 +1444,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {activeSubTab === 'liens' && <ChevronRight className="hidden lg:inline w-3.5 h-3.5 opacity-90 shrink-0" />}
             </button>
 
-            {/* Bouton Panier 3D obsidienne (visible sur desktop ici) */}
-            {activeSubTab === 'librairie' && (
-              <>
-                <div className="hidden md:block h-6 w-px bg-slate-300/75 dark:bg-white/10 shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => setIsCartViewOpen(!isCartViewOpen)}
-                  className={`hidden md:flex h-9 px-3.5 text-xs rounded-xl transition-all cursor-pointer items-center gap-1.5 shrink-0 hover:-translate-y-[1px] active:translate-y-0 ${
-                    isCartViewOpen
-                      ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] text-white shadow-[0_10px_22px_-5px_rgba(239,75,52,0.45),inset_0_1px_0_rgba(255,255,255,0.3)] font-extrabold'
-                      : 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] hover:from-[#343B49] hover:to-[#242834] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38),inset_0_1px_0_rgba(255,255,255,0.16)] font-bold'
-                  }`}
-                  title="Voir mon panier"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5 text-white" />
-                  <span>Panier</span>
-                  {cartItemIds.length > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF6B4A] text-white text-[10px] flex items-center justify-center font-black shadow-xs">
-                      {cartItemIds.length}
-                    </span>
-                  )}
-                </button>
-              </>
-            )}
-
             {/* Boutons contextuels en mode Ressources sur Desktop */}
             {activeSubTab === 'ressources' && (
-              <div className="hidden md:flex items-center gap-2 shrink-0">
+              <div className="hidden md:flex items-center gap-1.5 shrink-0">
                 <div className="h-6 w-px bg-slate-300/75 dark:bg-white/10 shrink-0" />
                 <button
                   type="button"
                   onClick={() => setShowMatiereModal(true)}
-                  className={`h-9 px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
+                  className={`h-9 px-2.5 lg:px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
                     selectedMatiereFilter
                       ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38)]'
                       : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10)]'
@@ -1492,13 +1459,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   title="Filtrer par matière"
                 >
                   <BookOpen className={`w-3.5 h-3.5 ${selectedMatiereFilter ? 'text-sky-400' : 'text-blue-600 dark:text-blue-400'}`} />
-                  <span className="hidden sm:inline">Matières</span>
+                  <span className="hidden lg:inline">Matières</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setShowSchoolsModal(true)}
-                  className={`h-9 px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
+                  className={`h-9 px-2.5 lg:px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
                     selectedSchoolFilter
                       ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38)]'
                       : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10)]'
@@ -1506,7 +1473,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   title="Filtrer par école"
                 >
                   <Building2 className={`w-3.5 h-3.5 ${selectedSchoolFilter ? 'text-orange-400' : 'text-[#EF4B34] dark:text-orange-400'}`} />
-                  <span className="hidden sm:inline">Écoles</span>
+                  <span className="hidden lg:inline">Écoles</span>
                 </button>
 
                 <button
@@ -1520,12 +1487,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             )}
 
-            {/* Bouton Plein écran (masque la barre latérale gauche sur ordinateur pour profiter de tout l'écran) */}
+            {/* Bouton Plein écran / Zoom (masque la barre latérale gauche sur ordinateur pour profiter de tout l'écran) */}
             <div className="hidden md:flex items-center pl-1 shrink-0">
               <ViewerSuperExpandButton
                 expandLevel={isSidebarHidden ? 2 : 1}
                 onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
-                className="h-9 px-3 rounded-xl"
+                className={activeSubTab === 'librairie' ? 'h-8 px-3 rounded-xl' : 'h-9 px-3 rounded-xl'}
               />
             </div>
           </div>
@@ -1744,6 +1711,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             isCartViewOpen={isCartViewOpen}
             setIsCartViewOpen={setIsCartViewOpen}
             followedSellerIds={followedSellerIds}
+            isSidebarHidden={isSidebarHidden}
             onToggleCartItem={toggleCartItem}
             onOrderProduct={handleOrderProduct}
             onSelectProduct={(item) => {

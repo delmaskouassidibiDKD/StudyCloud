@@ -1,5 +1,5 @@
 import React from 'react';
-import { Upload, FolderPlus, Share2, Plus, X, MoreVertical, ArrowLeft, Link } from 'lucide-react';
+import { Upload, FolderPlus, Share2, Plus, X, MoreVertical, ArrowLeft, Link, Folder, FileText, Image as ImageIcon, Music, ChevronRight } from 'lucide-react';
 import { NavigationTab } from '../types';
 import { FileIconBadge } from './FileIconBadge';
 import { useUploadLocks, UploadLockOverlay } from '../hooks/useUploadLocks';
@@ -117,7 +117,7 @@ export const UploadView: React.FC<UploadViewProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`flex flex-col space-y-4 pb-24 ${uploadedItems.length > 0 ? 'pt-[90px] sm:pt-[96px]' : 'pt-16'} md:pt-16 animate-fadeIn min-h-screen relative transition-colors bg-transparent ${
+      className={`flex flex-col space-y-4 pb-24 ${uploadedItems.length > 0 ? 'pt-[104px] sm:pt-[110px]' : 'pt-[70px]'} md:pt-[74px] animate-fadeIn min-h-screen relative transition-colors bg-transparent ${
         isDragging ? 'ring-4 ring-orange-500 ring-inset bg-orange-50/20' : ''
       }`}
     >
@@ -132,15 +132,15 @@ export const UploadView: React.FC<UploadViewProps> = ({
         </div>
       )}
 
-      {/* Fixed Header for Upload Tab - Solid Dark #070a13 */}
-      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-white/95 dark:bg-[#070a13]/95 backdrop-blur-md py-1.5 sm:py-2 px-2.5 sm:px-4 md:px-8 border-b-2 border-stone-800 dark:border-[#1e293b] shadow-sm transition-colors">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 sm:gap-2.5 max-w-7xl mx-auto w-full">
-          {/* Ligne 1 sur mobile : Boutons d'importation + Compteur d'éléments importés */}
-          <div className="flex items-center justify-between md:justify-start gap-1.5 sm:gap-3 w-full md:w-auto">
-            <div className="flex items-center gap-1 sm:gap-2">
-              <label className="flex flex-col items-center justify-center bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-800 dark:text-white font-bold px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none text-[9px] sm:text-[10px] cursor-pointer select-none active:translate-x-0.5 active:translate-y-0.5 transition-all">
-                <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-600 dark:text-orange-400 mb-0.5" />
-                <span className="leading-none">dossier</span>
+      {/* Bande d'en-tête professionnelle moderne pour le menu Partager (verre perle-slate / nuit profonde + boutons 3D modèle image 4) */}
+      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl py-2.5 px-3 sm:px-5 md:px-8 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] transition-all">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 sm:gap-2.5 max-w-7xl mx-auto w-full">
+          {/* Ligne 1 sur mobile / Gauche sur desktop : 4 Boutons d'importation 3D flottants + Compteur moderne */}
+          <div className="flex items-center justify-between md:justify-start gap-2 sm:gap-3 w-full md:w-auto min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
+              <label className="flex-1 sm:flex-initial justify-center h-9 px-2 sm:px-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 text-[10.5px] sm:text-xs font-bold cursor-pointer select-none transition-all flex items-center gap-1 sm:gap-1.5">
+                <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">Dossier</span>
                 <input
                   type="file"
                   className="hidden"
@@ -150,9 +150,9 @@ export const UploadView: React.FC<UploadViewProps> = ({
                 />
               </label>
 
-              <label className="flex flex-col items-center justify-center bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-800 dark:text-white font-bold px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none text-[9px] sm:text-[10px] cursor-pointer select-none active:translate-x-0.5 active:translate-y-0.5 transition-all">
-                <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-600 dark:text-orange-400 mb-0.5" />
-                <span className="leading-none">fichier</span>
+              <label className="flex-1 sm:flex-initial justify-center h-9 px-2 sm:px-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 text-[10.5px] sm:text-xs font-bold cursor-pointer select-none transition-all flex items-center gap-1 sm:gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span className="truncate">Fichier</span>
                 <input
                   type="file"
                   className="hidden"
@@ -161,9 +161,9 @@ export const UploadView: React.FC<UploadViewProps> = ({
                 />
               </label>
 
-              <label className="flex flex-col items-center justify-center bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-800 dark:text-white font-bold px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none text-[9px] sm:text-[10px] cursor-pointer select-none active:translate-x-0.5 active:translate-y-0.5 transition-all">
-                <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-600 dark:text-orange-400 mb-0.5" />
-                <span className="leading-none">images</span>
+              <label className="flex-1 sm:flex-initial justify-center h-9 px-2 sm:px-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 text-[10.5px] sm:text-xs font-bold cursor-pointer select-none transition-all flex items-center gap-1 sm:gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                <span className="truncate">Images</span>
                 <input
                   type="file"
                   className="hidden"
@@ -173,9 +173,9 @@ export const UploadView: React.FC<UploadViewProps> = ({
                 />
               </label>
 
-              <label className="flex flex-col items-center justify-center bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-800 dark:text-white font-bold px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none text-[9px] sm:text-[10px] cursor-pointer select-none active:translate-x-0.5 active:translate-y-0.5 transition-all">
-                <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-orange-600 dark:text-orange-400 mb-0.5" />
-                <span className="leading-none">son</span>
+              <label className="flex-1 sm:flex-initial justify-center h-9 px-2 sm:px-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 text-[10.5px] sm:text-xs font-bold cursor-pointer select-none transition-all flex items-center gap-1 sm:gap-1.5">
+                <Music className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                <span className="truncate">Son</span>
                 <input
                   type="file"
                   className="hidden"
@@ -187,45 +187,49 @@ export const UploadView: React.FC<UploadViewProps> = ({
             </div>
 
             {uploadedItems.length > 0 && (
-              <span className="text-[9.5px] sm:text-xs font-bold text-stone-600 dark:text-stone-300 uppercase tracking-wider px-2 py-1 rounded-lg bg-black/5 dark:bg-white/5 border border-stone-300 dark:border-stone-700/60 shrink-0">
-                Éléments importés ({uploadedItems.length})
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-[10.5px] sm:text-xs font-extrabold text-slate-600 dark:text-slate-200 uppercase tracking-wider px-3 py-1.5 rounded-xl bg-[#FFFFFF]/80 dark:bg-[#16213b] border border-slate-200/80 dark:border-slate-700/70 shadow-2xs shrink-0">
+                <span className="w-2 h-2 rounded-full bg-[#EF4B34]" />
+                <span>Éléments importés ({uploadedItems.length})</span>
               </span>
             )}
           </div>
 
-          {/* Ligne 2 sur mobile (ou à droite sur desktop) : Actions Nouveau partage + Créer le lien de partage */}
-          <div className={`flex items-center gap-1.5 sm:gap-2 ${uploadedItems.length > 0 ? 'w-full md:w-auto' : 'w-auto'} justify-end shrink-0`}>
+          {/* Ligne 2 sur mobile / Droite sur desktop : Actions 3D (Nouveau partage obsidienne + Créer le lien corail lumineux) */}
+          <div className={`flex items-center gap-2 ${uploadedItems.length > 0 ? 'w-full md:w-auto' : 'w-auto'} justify-end shrink-0`}>
             <button
+              type="button"
               onClick={uploadedItems.length > 0 ? () => onOpenClearConfirm() : undefined}
               disabled={uploadedItems.length === 0}
-              className={`flex items-center justify-center gap-1 sm:gap-1.5 font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-2 transition-all shrink-0 select-none ${
+              className={`h-9 flex items-center justify-center gap-1.5 font-bold text-[11px] sm:text-xs px-3 sm:px-4 rounded-xl transition-all shrink-0 select-none ${
                 uploadedItems.length > 0 ? 'flex-1 md:flex-initial' : ''
               } ${
                 uploadedItems.length === 0
-                  ? 'bg-stone-100 dark:bg-stone-800 text-stone-400 dark:text-stone-500 border-stone-300 dark:border-stone-700 cursor-not-allowed shadow-none opacity-60'
-                  : 'bg-white hover:bg-stone-100 dark:bg-stone-900 dark:hover:bg-stone-800 text-stone-800 dark:text-white border-stone-800 dark:border-stone-600 shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 cursor-pointer'
+                  ? 'bg-slate-200/70 dark:bg-slate-800/70 text-slate-400 dark:text-slate-500 border border-slate-300/60 dark:border-slate-700 cursor-not-allowed opacity-65'
+                  : 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] hover:from-[#343B49] hover:to-[#242834] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38),inset_0_1px_0_rgba(255,255,255,0.16)] hover:-translate-y-[1px] active:translate-y-0 cursor-pointer'
               }`}
               title={uploadedItems.length === 0 ? "Aucun élément importé pour créer un nouveau partage" : "Commencer un nouveau partage"}
             >
-              <FolderPlus className="w-3.5 h-3.5 text-stone-800 dark:text-white shrink-0" />
+              <FolderPlus className="w-3.5 h-3.5 shrink-0" />
               <span className="whitespace-nowrap">Nouveau partage</span>
             </button>
 
             {uploadedItems.length > 0 && (
               <button
+                type="button"
                 onClick={() => {
                   if (readyUploadedItems.length > 0) onOpenCreateShareLink(readyUploadedItems);
                 }}
                 disabled={readyUploadedItems.length === 0}
-                className={`flex-1 md:flex-initial flex items-center justify-center gap-1 sm:gap-1.5 font-bold text-[10.5px] sm:text-xs px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-2 transition-all shrink-0 ${
+                className={`h-9 flex-1 md:flex-initial flex items-center justify-center gap-1.5 font-extrabold text-[11px] sm:text-xs px-3 sm:px-4 rounded-xl transition-all shrink-0 ${
                   readyUploadedItems.length === 0
-                    ? 'bg-orange-400/50 text-white/70 border-stone-500/40 cursor-not-allowed opacity-60'
-                    : 'bg-orange-500 hover:bg-orange-600 text-white border-stone-800 dark:border-orange-400/40 shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 cursor-pointer'
+                    ? 'bg-orange-400/50 text-white/75 border border-orange-300/30 cursor-not-allowed opacity-65'
+                    : 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] active:translate-y-0 cursor-pointer'
                 }`}
                 title={readyUploadedItems.length === 0 ? "Attendez la fin du téléversement des fichiers..." : "Créer un lien de partage"}
               >
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="whitespace-nowrap">Créer le lien de partage</span>
+                <ChevronRight className="hidden sm:inline w-3.5 h-3.5 opacity-90 shrink-0" />
               </button>
             )}
           </div>
