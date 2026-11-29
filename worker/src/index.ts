@@ -16879,8 +16879,17 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path === '/api/user-dashboard-sites' || path === '/api/dkd-store/user-sites') {
         const reqUserId = await extractRequestUserId();
-        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        if (!reqUserId || reqUserId === 'default-user' || reqUserId === 'guest' || reqUserId === 'default') {
+          return errorResponse('Authentification requise', 401, origin);
+        }
         if (!env.DB) return errorResponse('Base de données D1 indisponible', 500, origin);
+
+        const noStoreHeaders = {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+          Pragma: 'no-cache',
+          ...corsHeaders(origin),
+        };
 
         // Initialisation de la table dédiée liée au compte utilisateur
         await env.DB.prepare(`
@@ -16901,32 +16910,82 @@ a:hover{transform:translateY(-2px)}
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
           )
         `).run().catch(() => {});
+        await env.DB.prepare(`ALTER TABLE user_dashboard_sites ADD COLUMN subcategory_name TEXT DEFAULT ''`).run().catch(() => {});
+        await env.DB.prepare(`ALTER TABLE user_dashboard_sites ADD COLUMN badge TEXT DEFAULT ''`).run().catch(() => {});
+        await env.DB.prepare(`ALTER TABLE user_dashboard_sites ADD COLUMN description TEXT DEFAULT ''`).run().catch(() => {});
         await env.DB.prepare(`ALTER TABLE user_dashboard_sites ADD COLUMN is_external INTEGER DEFAULT 0`).run().catch(() => {});
+        await env.DB.prepare(`ALTER TABLE user_dashboard_sites ADD COLUMN position INTEGER DEFAULT 0`).run().catch(() => {});
         try {
           await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_user_dash_sites_user ON user_dashboard_sites(user_id)").run();
         } catch (e) {}
 
+        const fetchUserDashboardSitesList = async () => {
+          const { results } = await env.DB.prepare(`
+            SELECT uds.*,
+              COALESCE(NULLIF(dss.name, ''), uds.name) AS name,
+              COALESCE(NULLIF(dss.url, ''), uds.url) AS url,
+              COALESCE(NULLIF(dss.logo_url, ''), uds.logo_url) AS logo_url,
+              COALESCE(dss.is_external, uds.is_external, 0) AS is_external
+            FROM user_dashboard_sites uds
+            LEFT JOIN dkd_store_sites dss ON uds.site_id = dss.id
+            WHERE uds.user_id = ?
+            ORDER BY uds.position ASC, uds.installed_at ASC
+          `).bind(reqUserId).all<any>();
+          return results || [];
+        };
+
         if (method === 'GET') {
           try {
-            const { results } = await env.DB.prepare(`
-              SELECT uds.*, COALESCE(dss.is_external, uds.is_external, 0) AS is_external
-              FROM user_dashboard_sites uds
-              LEFT JOIN dkd_store_sites dss ON uds.site_id = dss.id
-              WHERE uds.user_id = ?
-              ORDER BY uds.position ASC, uds.installed_at ASC
-            `).bind(reqUserId).all<any>();
-            return jsonResponse({ success: true, sites: results || [] }, 200, origin);
+            const sites = await fetchUserDashboardSitesList();
+            return new Response(JSON.stringify({ success: true, sites }), {
+              status: 200,
+              headers: noStoreHeaders,
+            });
           } catch (e: any) {
-            return jsonResponse({ success: false, error: e?.message || 'Erreur D1' }, 500, origin);
+            return new Response(JSON.stringify({ success: false, error: e?.message || 'Erreur D1' }), {
+              status: 500,
+              headers: noStoreHeaders,
+            });
+          }
+        }
+
+        if (method === 'DELETE' || (method === 'POST' && url.searchParams.get('action') === 'delete')) {
+          try {
+            let siteId = (url.searchParams.get('site_id') || url.searchParams.get('id') || '').trim();
+            if (!siteId && method === 'POST') {
+              const body: any = await request.json().catch(() => ({}));
+              siteId = String(body.site_id || body.id || '').trim();
+            }
+            if (!siteId) return errorResponse('site_id requis', 400, origin);
+
+            await env.DB.prepare(`
+              DELETE FROM user_dashboard_sites
+              WHERE user_id = ? AND (site_id = ? OR id = ?)
+            `).bind(reqUserId, siteId, siteId).run();
+
+            const sites = await fetchUserDashboardSitesList();
+            return new Response(JSON.stringify({
+              success: true,
+              message: 'Application retirée de votre tableau de bord',
+              sites,
+            }), {
+              status: 200,
+              headers: noStoreHeaders,
+            });
+          } catch (e: any) {
+            return new Response(JSON.stringify({ success: false, error: e?.message || 'Erreur D1' }), {
+              status: 500,
+              headers: noStoreHeaders,
+            });
           }
         }
 
         if (method === 'POST') {
           try {
             const body: any = await request.json().catch(() => ({}));
-            const siteId = (body.site_id || body.id || '').trim();
-            const name = (body.name || '').trim();
-            const siteUrl = (body.url || '').trim();
+            const siteId = String(body.site_id || body.id || '').trim();
+            const name = String(body.name || '').trim();
+            const siteUrl = String(body.url || '').trim();
             if (!siteId || !name || !siteUrl) {
               return errorResponse('Données du site incomplètes (id, name, url requis)', 400, origin);
             }
@@ -16963,43 +17022,37 @@ a:hover{transform:translateY(-2px)}
               position, installedAt
             ).run();
 
-            return jsonResponse({
+            const sites = await fetchUserDashboardSitesList();
+            const savedSite = sites.find((s: any) => String(s.site_id) === String(siteId)) || {
+              id,
+              user_id: reqUserId,
+              site_id: siteId,
+              name,
+              url: siteUrl,
+              logo_url: logoUrl,
+              category_name: categoryName,
+              subcategory_name: subcategoryName,
+              badge,
+              description,
+              is_external: isExternal,
+              position,
+              installed_at: installedAt,
+            };
+
+            return new Response(JSON.stringify({
               success: true,
               message: 'Application ajoutée à votre tableau de bord',
-              site: {
-                id,
-                user_id: reqUserId,
-                site_id: siteId,
-                name,
-                url: siteUrl,
-                logo_url: logoUrl,
-                category_name: categoryName,
-                subcategory_name: subcategoryName,
-                badge,
-                description,
-                is_external: isExternal,
-                position,
-                installed_at: installedAt
-              }
-            }, 200, origin);
+              site: savedSite,
+              sites,
+            }), {
+              status: 200,
+              headers: noStoreHeaders,
+            });
           } catch (e: any) {
-            return jsonResponse({ success: false, error: e?.message || 'Erreur D1' }, 500, origin);
-          }
-        }
-
-        if (method === 'DELETE') {
-          try {
-            const siteId = url.searchParams.get('site_id') || url.searchParams.get('id');
-            if (!siteId) return errorResponse('site_id requis', 400, origin);
-
-            await env.DB.prepare(`
-              DELETE FROM user_dashboard_sites
-              WHERE user_id = ? AND (site_id = ? OR id = ?)
-            `).bind(reqUserId, siteId, siteId).run();
-
-            return jsonResponse({ success: true, message: 'Application retirée de votre tableau de bord' }, 200, origin);
-          } catch (e: any) {
-            return jsonResponse({ success: false, error: e?.message || 'Erreur D1' }, 500, origin);
+            return new Response(JSON.stringify({ success: false, error: e?.message || 'Erreur D1' }), {
+              status: 500,
+              headers: noStoreHeaders,
+            });
           }
         }
       }

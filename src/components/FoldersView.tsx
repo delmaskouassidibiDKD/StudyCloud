@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Folder, FolderPlus, Sparkles, Layers, ArrowLeft, ArrowRight, X, Search, Globe, Sun, Moon, BookOpen, ChevronLeft, ChevronRight, Menu, Check, RefreshCw, Bell } from 'lucide-react';
 import { NotificationsView, NotificationSidebarSection } from './NotificationsView';
 import { useAuth } from '../context/AuthContext';
-import { getUserDashboardSites, UserDashboardSite } from '../services/api';
+import { getCachedUserDashboardSites, getUserDashboardSites, UserDashboardSite } from '../services/api';
 import { MenuDrawer } from './MenuDrawer';
 import { DelmasRobot } from './DelmasRobot';
 import { CreationMenuBookIcon } from './CreationMenuBookIcon';
@@ -228,22 +228,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const { user } = useAuth();
 
   // Applications personnalisées ajoutées au tableau de bord par l'utilisateur connecté
-  const [installedSites, setInstalledSites] = useState<UserDashboardSite[]>(() => {
-    try {
-      const cached = localStorage.getItem(`sc_user_dashboard_sites_${user?.id || 'guest'}`);
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [installedSites, setInstalledSites] = useState<UserDashboardSite[]>(() => getCachedUserDashboardSites(user?.id));
+  const installedAppInStoreRef = useRef<boolean>(false);
 
   // Application ouverte dans le lecteur plein écran intégré depuis le tableau de bord
   const [openedAppSite, setOpenedAppSite] = useState<UserDashboardSite | null>(null);
   const [openedAppIframeKey, setOpenedAppIframeKey] = useState<number>(0);
 
-  // Synchronisation des applications installées par l'utilisateur
+  // Synchronisation temps réel + multi-appareils des applications installées depuis D1
   useEffect(() => {
     let isMounted = true;
+    setInstalledSites(getCachedUserDashboardSites(user?.id));
+
     const fetchSites = async () => {
       try {
         const sites = await getUserDashboardSites(user?.id);
@@ -252,15 +248,64 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     };
     fetchSites();
 
-    const handleUpdate = () => {
+    const handleUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.addedSiteId) {
+        installedAppInStoreRef.current = true;
+      }
+      if (detail && Array.isArray(detail.sites)) {
+        if (isMounted) setInstalledSites(detail.sites);
+        return;
+      }
       fetchSites();
     };
+    const handleForegroundSync = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchSites();
+      }
+    };
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key && e.key.startsWith('sc_user_dashboard_sites_')) {
+        setInstalledSites(getCachedUserDashboardSites(user?.id));
+      }
+    };
+
     window.addEventListener('studycloud_user_sites_updated', handleUpdate);
+    window.addEventListener('focus', handleForegroundSync);
+    window.addEventListener('online', handleForegroundSync);
+    window.addEventListener('storage', handleStorageSync);
+    document.addEventListener('visibilitychange', handleForegroundSync);
+
+    const pollInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        fetchSites();
+      }
+    }, 20000);
+
     return () => {
       isMounted = false;
       window.removeEventListener('studycloud_user_sites_updated', handleUpdate);
+      window.removeEventListener('focus', handleForegroundSync);
+      window.removeEventListener('online', handleForegroundSync);
+      window.removeEventListener('storage', handleStorageSync);
+      document.removeEventListener('visibilitychange', handleForegroundSync);
+      window.clearInterval(pollInterval);
     };
   }, [user?.id]);
+
+  // Rafraîchir dès le retour sur l'écran d'accueil
+  useEffect(() => {
+    if (viewMode !== 'home') return;
+    let active = true;
+    getUserDashboardSites(user?.id)
+      .then((sites) => {
+        if (active) setInstalledSites(sites);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [viewMode, user?.id]);
 
   // Découpage des applications en espaces de 12 applications (même grille que l'accueil)
   const installedAppPages = useMemo(() => {
@@ -297,6 +342,26 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     } catch { }
     return 1;
   });
+
+  const prevAppPagesCountRef = useRef<number>(orderedAppPages.length);
+
+  // Maintenir l'écran logique stable lorsque des applications se synchronisent depuis un autre appareil
+  useEffect(() => {
+    const prevLen = prevAppPagesCountRef.current;
+    const nextLen = orderedAppPages.length;
+    if (prevLen !== nextLen) {
+      prevAppPagesCountRef.current = nextLen;
+      const delta = nextLen - prevLen;
+      if (viewMode === 'home') {
+        setActivePageIndex((prev) => {
+          if (prev >= prevLen) {
+            return Math.max(0, Math.min(nextLen + 1, prev + delta));
+          }
+          return Math.max(0, Math.min(nextLen + 1, prev));
+        });
+      }
+    }
+  }, [orderedAppPages.length, viewMode]);
 
   // Ajuster activePageIndex si le nombre d'espaces change
   useEffect(() => {
@@ -2458,7 +2523,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       {viewMode === 'dkd-store' && (
         <DkdStoreView
           onBack={() => {
-            setActivePageIndex(espaceLibreIndex);
+            if (installedAppInStoreRef.current && orderedAppPages.length > 0) {
+              installedAppInStoreRef.current = false;
+              setActivePageIndex(0);
+            } else {
+              installedAppInStoreRef.current = false;
+              setActivePageIndex(espaceLibreIndex);
+            }
+            setViewMode('home');
+          }}
+          onGoToInstalledApps={() => {
+            installedAppInStoreRef.current = false;
+            setActivePageIndex(0);
             setViewMode('home');
           }}
         />
@@ -2466,7 +2542,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       {viewMode === 'home' && (
         <div
-          className="w-full max-w-[1400px] mx-auto px-1 sm:px-4 py-1 sm:py-2 relative z-10 flex-1 flex flex-col h-full min-h-[calc(100dvh-140px)] md:min-h-0 select-none touch-pan-x"
+          className="w-full max-w-[1400px] mx-auto px-1 sm:px-4 py-1 sm:py-2 relative z-10 flex-1 flex flex-col h-full min-h-[calc(100dvh-140px)] md:min-h-0 select-none touch-pan-y"
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
@@ -2476,19 +2552,63 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
         >
-          {/* Titre de l'écran actif décalé vers la droite sur ordinateur pour ne pas chevaucher le bouton flèche */}
-          <div className="flex items-center justify-between mb-2 sm:mb-3 px-2 md:pl-16 shrink-0">
-            <span className={`text-xs font-black select-none transition-all duration-200 ${dashboardWallpaper
+          {/* Titre de l'écran actif + raccourci Mes apps & flèches rapides mobile */}
+          <div className="flex items-center justify-between gap-2 mb-2 sm:mb-3 px-2 md:pl-16 shrink-0">
+            <span className={`text-xs font-black select-none transition-all duration-200 truncate ${dashboardWallpaper
                 ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] bg-black/45 px-3 py-1 rounded-full border border-white/10'
                 : 'text-stone-500 dark:text-stone-400'
               }`}>
               {getPageTitle(activePageIndex)}
             </span>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {orderedAppPages.length > 0 && activePageIndex >= orderedAppPages.length && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleGoToPage(0);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-orange-500 hover:bg-orange-600 text-white shadow-md border border-orange-300/40 cursor-pointer active:scale-95 transition-all touch-manipulation"
+                  title="Voir mes applications ajoutées depuis DKD Store"
+                >
+                  <span>✨ Mes apps ({installedSites.length})</span>
+                </button>
+              )}
+
+              {/* Navigation tactile directe entre espaces sur téléphone */}
+              <div className="flex md:hidden items-center gap-1">
+                <button
+                  type="button"
+                  disabled={activePageIndex === 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleGoToPage(activePageIndex - 1);
+                  }}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center border border-white/25 bg-black/50 text-white shadow-sm active:scale-95 transition touch-manipulation ${activePageIndex === 0 ? 'opacity-30 pointer-events-none' : ''}`}
+                  aria-label="Espace précédent"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={activePageIndex === maxPageIndex}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleGoToPage(activePageIndex + 1);
+                  }}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center border border-white/25 bg-black/50 text-white shadow-sm active:scale-95 transition touch-manipulation ${activePageIndex === maxPageIndex ? 'opacity-30 pointer-events-none' : ''}`}
+                  aria-label="Espace suivant"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Conteneur Carrousel / Glissement fluide (Swipe phone & Desktop) */}
           <div
-            className="w-full flex-1 overflow-hidden select-none touch-pan-x relative flex flex-col"
+            className="w-full flex-1 overflow-hidden select-none touch-pan-y relative flex flex-col"
           >
             <div
               className="flex h-full will-change-transform"

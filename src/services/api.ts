@@ -4139,20 +4139,21 @@ export interface DkdStorePublicData {
  * 3. studycloud-worker
  */
 export async function getDkdStorePublicData(): Promise<DkdStorePublicData> {
-  const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
+  const rawCandidates = [
     getWorkerApiUrl().replace(/\/+$/, ''),
     'https://api-worker.dkd-technologies.com',
+    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
     'https://studycloud-worker.delmaskouassidibi.workers.dev'
-  ];
+  ].filter(Boolean);
+  const candidateUrls = Array.from(new Set(rawCandidates));
 
   for (const baseUrl of candidateUrls) {
-    if (!baseUrl) continue;
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
-      const res = await fetch(`${baseUrl}/api/public/dkd-store`, {
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      const res = await fetch(`${baseUrl}/api/public/dkd-store?_t=${Date.now()}`, {
         method: 'GET',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           'Cache-Control': 'no-cache, no-store, must-revalidate',
@@ -4200,39 +4201,106 @@ export interface UserDashboardSite {
   created_at?: string;
 }
 
-/**
- * Récupère les sites ajoutés au tableau de bord par l'utilisateur connecté depuis D1
- * avec cache local immédiat et synchronisation réactive.
- */
-export async function getUserDashboardSites(userId?: string): Promise<UserDashboardSite[]> {
-  const resolvedUserId = (userId || (typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_user_id') : '') || 'default-user').trim();
-  const cacheKey = `sc_user_dashboard_sites_${resolvedUserId}`;
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+const INVALID_USER_IDS = new Set(['', 'guest', 'default', 'default-user', 'null', 'undefined']);
 
-  // 1. Lire d'abord depuis le cache local pour réactivité instantanée
-  let cachedSites: UserDashboardSite[] = [];
+function isValidUserId(val: unknown): val is string {
+  return typeof val === 'string' && !INVALID_USER_IDS.has(val.trim());
+}
+
+/**
+ * Résout de manière fiable l'identifiant authentifié de l'utilisateur connecté
+ * (jamais 'default-user' ni 'guest' lorsqu'une session est présente).
+ */
+export function resolveAuthenticatedUserId(explicitUserId?: string): string {
+  if (isValidUserId(explicitUserId)) return explicitUserId.trim();
   if (typeof localStorage !== 'undefined') {
     try {
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) cachedSites = JSON.parse(raw);
+      const rawUser = localStorage.getItem('sc_auth_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (isValidUserId(parsed?.id)) return parsed.id.trim();
+      }
+    } catch {}
+    try {
+      const uniId = localStorage.getItem('unifolder_user_id');
+      if (isValidUserId(uniId)) return uniId.trim();
+    } catch {}
+    try {
+      const legacyId = localStorage.getItem('sc_auth_user_id');
+      if (isValidUserId(legacyId)) return legacyId.trim();
+    } catch {}
+    try {
+      const token = localStorage.getItem('sc_auth_token') || '';
+      const parts = token.split('.');
+      if (parts.length >= 2) {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
+        const jwtId = payload?.userId || payload?.sub || payload?.id;
+        if (isValidUserId(jwtId)) return String(jwtId).trim();
+      }
     } catch {}
   }
+  return '';
+}
 
-  const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
+function getDashboardSitesCandidateUrls(): string[] {
+  const raw = [
     getWorkerApiUrl().replace(/\/+$/, ''),
-    'https://studycloud-worker.delmaskouassidibi.workers.dev'
-  ];
+    'https://api-worker.dkd-technologies.com',
+    'https://studycloud-worker.delmaskouassidibi.workers.dev',
+    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev'
+  ].filter(Boolean);
+  return Array.from(new Set(raw));
+}
+
+function getUserDashboardCacheKey(resolvedUserId: string): string {
+  return `sc_user_dashboard_sites_${resolvedUserId}`;
+}
+
+export function getCachedUserDashboardSites(userId?: string): UserDashboardSite[] {
+  const resolvedUserId = resolveAuthenticatedUserId(userId);
+  if (!resolvedUserId || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(getUserDashboardCacheKey(resolvedUserId));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function saveUserDashboardSitesCache(resolvedUserId: string, sites: UserDashboardSite[]) {
+  if (!resolvedUserId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(getUserDashboardCacheKey(resolvedUserId), JSON.stringify(sites));
+  } catch {}
+}
+
+/**
+ * Récupère les sites ajoutés au tableau de bord par l'utilisateur connecté depuis D1
+ * avec cache local immédiat et synchronisation multi-appareils sans cache HTTP périmé.
+ */
+export async function getUserDashboardSites(userId?: string): Promise<UserDashboardSite[]> {
+  const resolvedUserId = resolveAuthenticatedUserId(userId);
+  if (!resolvedUserId) return [];
+
+  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const cachedSites = getCachedUserDashboardSites(resolvedUserId);
+  const candidateUrls = getDashboardSitesCandidateUrls();
 
   for (const baseUrl of candidateUrls) {
-    if (!baseUrl) continue;
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
-      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}`, {
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'GET',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           'x-user-id': resolvedUserId
         },
@@ -4242,9 +4310,7 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.sites)) {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(cacheKey, JSON.stringify(data.sites));
-          }
+          saveUserDashboardSitesCache(resolvedUserId, data.sites);
           return data.sites;
         }
       }
@@ -4255,12 +4321,18 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
 }
 
 /**
- * Enregistre un site sur le tableau de bord de l'utilisateur dans la base D1
+ * Enregistre un site sur le tableau de bord de l'utilisateur dans la base D1.
+ * Garantit la persistance réelle côté serveur (rollback + erreur si échec)
+ * et diffuse la liste canonique sans condition de course.
  */
 export async function addUserDashboardSite(site: DkdStoreSite, userId?: string): Promise<UserDashboardSite> {
-  const resolvedUserId = (userId || (typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_user_id') : '') || 'default-user').trim();
-  const cacheKey = `sc_user_dashboard_sites_${resolvedUserId}`;
+  const resolvedUserId = resolveAuthenticatedUserId(userId);
+  if (!resolvedUserId) {
+    throw new Error('Veuillez vous connecter à votre compte pour ajouter cette application.');
+  }
+
   const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const previousList = getCachedUserDashboardSites(resolvedUserId);
 
   const installedSite: UserDashboardSite = {
     id: `uds_${resolvedUserId}_${site.id}`,
@@ -4277,101 +4349,145 @@ export async function addUserDashboardSite(site: DkdStoreSite, userId?: string):
     installed_at: Date.now()
   };
 
-  // Mettre à jour immédiatement le cache local
-  if (typeof localStorage !== 'undefined') {
-    try {
-      let list: UserDashboardSite[] = [];
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) list = JSON.parse(raw);
-      const existingIdx = list.findIndex(s => s.site_id === site.id);
-      if (existingIdx >= 0) {
-        list[existingIdx] = installedSite;
-      } else {
-        list.push(installedSite);
-      }
-      localStorage.setItem(cacheKey, JSON.stringify(list));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', { detail: { sites: list } }));
-      }
-    } catch {}
+  // 1. Mise à jour optimiste locale SANS déclencher de GET concurrent avant la fin du POST
+  const optimisticList = [...previousList];
+  const existingIdx = optimisticList.findIndex(s => String(s.site_id) === String(site.id));
+  if (existingIdx >= 0) {
+    optimisticList[existingIdx] = installedSite;
+  } else {
+    optimisticList.push(installedSite);
+  }
+  saveUserDashboardSitesCache(resolvedUserId, optimisticList);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+      detail: { sites: optimisticList, source: 'optimistic', userId: resolvedUserId, addedSiteId: String(site.id) }
+    }));
   }
 
-  const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
-    getWorkerApiUrl().replace(/\/+$/, ''),
-    'https://studycloud-worker.delmaskouassidibi.workers.dev'
-  ];
+  const candidateUrls = getDashboardSitesCandidateUrls();
+  let lastError = '';
 
   for (const baseUrl of candidateUrls) {
-    if (!baseUrl) continue;
     try {
-      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}`, {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
+      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'POST',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           'x-user-id': resolvedUserId
         },
-        body: JSON.stringify(installedSite)
+        body: JSON.stringify(installedSite),
+        signal: controller ? controller.signal : undefined
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.success && data.site) {
-          return data.site;
+      if (timeoutId) clearTimeout(timeoutId);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.success) {
+        const finalSite: UserDashboardSite = data.site || installedSite;
+        const finalList: UserDashboardSite[] = Array.isArray(data.sites)
+          ? data.sites
+          : optimisticList.map(s => String(s.site_id) === String(site.id) ? finalSite : s);
+        saveUserDashboardSitesCache(resolvedUserId, finalList);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+            detail: { sites: finalList, source: 'server', userId: resolvedUserId, addedSiteId: String(site.id) }
+          }));
         }
+        return finalSite;
       }
-    } catch {}
+      if (data?.error) lastError = String(data.error);
+    } catch (err: any) {
+      if (err?.message) lastError = String(err.message);
+    }
   }
 
-  return installedSite;
+  // Échec de tous les serveurs : restaurer le cache précédent et informer l'utilisateur
+  saveUserDashboardSitesCache(resolvedUserId, previousList);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+      detail: { sites: previousList, source: 'rollback', userId: resolvedUserId }
+    }));
+  }
+  throw new Error(lastError || "Impossible d'enregistrer l'application sur le serveur. Vérifiez votre connexion et réessayez.");
 }
 
 /**
- * Retire un site du tableau de bord de l'utilisateur dans la base D1
+ * Retire un site du tableau de bord de l'utilisateur dans la base D1.
+ * Utilise DELETE avec bascule automatique sur POST ?action=delete pour compatibilité mobile maximale.
  */
 export async function removeUserDashboardSite(siteId: string, userId?: string): Promise<boolean> {
-  const resolvedUserId = (userId || (typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_user_id') : '') || 'default-user').trim();
-  const cacheKey = `sc_user_dashboard_sites_${resolvedUserId}`;
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
-
-  // Retirer immédiatement du cache local
-  if (typeof localStorage !== 'undefined') {
-    try {
-      let list: UserDashboardSite[] = [];
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) list = JSON.parse(raw);
-      list = list.filter(s => s.site_id !== siteId && s.id !== siteId);
-      localStorage.setItem(cacheKey, JSON.stringify(list));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', { detail: { sites: list } }));
-      }
-    } catch {}
+  const resolvedUserId = resolveAuthenticatedUserId(userId);
+  if (!resolvedUserId) {
+    throw new Error('Veuillez vous connecter à votre compte pour modifier vos applications.');
   }
 
-  const candidateUrls = [
-    'https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev',
-    getWorkerApiUrl().replace(/\/+$/, ''),
-    'https://studycloud-worker.delmaskouassidibi.workers.dev'
-  ];
+  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const previousList = getCachedUserDashboardSites(resolvedUserId);
+
+  // 1. Retrait optimiste immédiat SANS GET concurrent
+  const optimisticList = previousList.filter(s => String(s.site_id) !== String(siteId) && String(s.id) !== String(siteId));
+  saveUserDashboardSitesCache(resolvedUserId, optimisticList);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+      detail: { sites: optimisticList, source: 'optimistic', userId: resolvedUserId, removedSiteId: String(siteId) }
+    }));
+  }
+
+  const candidateUrls = getDashboardSitesCandidateUrls();
+  let lastError = '';
 
   for (const baseUrl of candidateUrls) {
-    if (!baseUrl) continue;
-    try {
-      const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}`, {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'x-user-id': resolvedUserId
+    };
+
+    const attempts: Array<() => Promise<Response>> = [
+      () => fetch(`${baseUrl}/api/dkd-store/user-sites?site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          'x-user-id': resolvedUserId
+        cache: 'no-store',
+        headers
+      }),
+      () => fetch(`${baseUrl}/api/dkd-store/user-sites?action=delete&site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers,
+        body: JSON.stringify({ site_id: siteId })
+      })
+    ];
+
+    for (const runAttempt of attempts) {
+      try {
+        const res = await runAttempt();
+        const data = await res.json().catch(() => null);
+        if (res.ok && (!data || data.success !== false)) {
+          const finalList: UserDashboardSite[] = Array.isArray(data?.sites) ? data.sites : optimisticList;
+          saveUserDashboardSitesCache(resolvedUserId, finalList);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+              detail: { sites: finalList, source: 'server', userId: resolvedUserId, removedSiteId: String(siteId) }
+            }));
+          }
+          return true;
         }
-      });
-      if (res.ok) {
-        return true;
+        if (data?.error) lastError = String(data.error);
+      } catch (err: any) {
+        if (err?.message) lastError = String(err.message);
       }
-    } catch {}
+    }
   }
 
-  return true;
+  // Rollback en cas d'échec réseau total
+  saveUserDashboardSitesCache(resolvedUserId, previousList);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('studycloud_user_sites_updated', {
+      detail: { sites: previousList, source: 'rollback', userId: resolvedUserId }
+    }));
+  }
+  throw new Error(lastError || "Impossible de retirer l'application sur le serveur. Vérifiez votre connexion.");
 }
 
 

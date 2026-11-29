@@ -27,6 +27,7 @@ import {
   DkdStoreCategory,
   DkdStoreSubcategory,
   UserDashboardSite,
+  getCachedUserDashboardSites,
   getUserDashboardSites,
   addUserDashboardSite,
   removeUserDashboardSite
@@ -34,6 +35,7 @@ import {
 
 interface DkdStoreViewProps {
   onBack: () => void;
+  onGoToInstalledApps?: () => void;
   initialActiveSite?: DkdStoreSite | null;
 }
 
@@ -92,23 +94,31 @@ const DkdAppTile: React.FC<DkdAppTileProps> = ({
           }}
         />
 
-        {/* Bouton rapide d'ajout au tableau de bord (flèche vers le bas) */}
+        {/* Bouton rapide d'ajout au tableau de bord (flèche vers le bas) — zone tactile confortable sur mobile */}
         <button
           type="button"
-          onClick={(e) => onToggleDashboard(site, e)}
-          className={`absolute top-1.5 right-1.5 w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center backdrop-blur-md transition-all duration-150 z-10 cursor-pointer ${
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onToggleDashboard(site, e);
+          }}
+          disabled={isLoading}
+          className={`absolute top-1.5 right-1.5 w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center backdrop-blur-md transition-all duration-150 z-20 cursor-pointer touch-manipulation ${
             isInstalled
-              ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md ring-2 ring-white/60 opacity-100 hover:scale-110'
-              : 'bg-black/50 hover:bg-black/80 text-white opacity-0 group-hover:opacity-100 sm:opacity-0 max-sm:opacity-85 hover:scale-110 shadow-xs'
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md ring-2 ring-white/70 opacity-100 hover:scale-110'
+              : 'bg-black/65 hover:bg-black/85 text-white opacity-100 md:opacity-0 md:group-hover:opacity-100 hover:scale-110 shadow-sm border border-white/25'
           }`}
           title={isInstalled ? "Retirer de votre tableau de bord" : "Ajouter au tableau de bord"}
+          aria-label={isInstalled ? `Retirer ${site.name} du tableau de bord` : `Ajouter ${site.name} au tableau de bord`}
         >
           {isLoading ? (
-            <RefreshCw className="w-3 h-3 sm:w-3.5 sm:h-3.5 animate-spin" />
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
           ) : isInstalled ? (
-            <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
+            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
           ) : (
-            <ArrowDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.5]" />
+            <ArrowDown className="w-3.5 h-3.5 stroke-[2.5]" />
           )}
         </button>
 
@@ -137,7 +147,7 @@ const DkdAppTile: React.FC<DkdAppTileProps> = ({
   );
 };
 
-export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiveSite = null }) => {
+export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, onGoToInstalledApps, initialActiveSite = null }) => {
   const { user } = useAuth();
 
   // 1. ÉTAT DES DONNÉES D1 & CHARGEMENT
@@ -149,13 +159,16 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Applications ajoutées au tableau de bord par l'utilisateur connecté
-  const [installedSites, setInstalledSites] = useState<UserDashboardSite[]>([]);
+  // Applications ajoutées au tableau de bord par l'utilisateur connecté (cache instantané + sync D1)
+  const [installedSites, setInstalledSites] = useState<UserDashboardSite[]>(() => getCachedUserDashboardSites(user?.id));
   const [isActionLoading, setIsActionLoading] = useState<boolean>(false);
+  const pendingSiteActionsRef = useRef<Set<string>>(new Set());
 
-  // Charger les applications du tableau de bord de l'utilisateur
+  // Charger et synchroniser les applications du tableau de bord de l'utilisateur
   useEffect(() => {
     let isMounted = true;
+    setInstalledSites(getCachedUserDashboardSites(user?.id));
+
     const fetchInstalled = async () => {
       try {
         const userSites = await getUserDashboardSites(user?.id);
@@ -166,13 +179,28 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
     };
     fetchInstalled();
 
-    const handleUpdate = () => {
+    const handleUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && Array.isArray(detail.sites)) {
+        if (isMounted) setInstalledSites(detail.sites);
+        return;
+      }
       fetchInstalled();
     };
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchInstalled();
+      }
+    };
+
     window.addEventListener('studycloud_user_sites_updated', handleUpdate);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
       isMounted = false;
       window.removeEventListener('studycloud_user_sites_updated', handleUpdate);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [user?.id]);
 
@@ -273,46 +301,40 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
     }
   }, [initialActiveSite]);
 
-  // Actions d'ajout et suppression au tableau de bord personnel
+  // Actions d'ajout et suppression au tableau de bord personnel (identique sur fiche, tuile et mobile)
   const handleAddToDashboard = async (site: DkdStoreSite) => {
+    const key = String(site.id);
+    if (pendingSiteActionsRef.current.has(key)) return;
+    pendingSiteActionsRef.current.add(key);
     try {
       setIsActionLoading(true);
-      setInstalledSites(prev => {
-        if (prev.some(s => String(s.site_id) === String(site.id))) return prev;
-        return [...prev, {
-          id: `uds_${user?.id || 'default'}_${site.id}`,
-          user_id: user?.id || 'default',
-          site_id: site.id,
-          name: site.name,
-          url: site.url,
-          logo_url: site.logo_url || '',
-          category_name: site.category_name || '',
-          subcategory_name: site.subcategory_name || '',
-          badge: site.badge || '',
-          description: site.description || '',
-          is_external: Number(site.is_external) ? 1 : 0,
-          installed_at: Date.now()
-        }];
-      });
+      setLoadingSiteId(key);
       await addUserDashboardSite(site, user?.id);
       showToast(`✨ "${site.name}" ajouté à votre tableau de bord !`);
     } catch (e: any) {
-      showToast(`Erreur : ${e?.message || "Impossible d'ajouter le site"}`);
+      showToast(`⚠️ ${e?.message || "Impossible d'ajouter le site. Vérifiez votre connexion."}`);
     } finally {
+      pendingSiteActionsRef.current.delete(key);
       setIsActionLoading(false);
+      setLoadingSiteId(prev => (prev === key ? null : prev));
     }
   };
 
   const handleRemoveFromDashboard = async (site: DkdStoreSite) => {
+    const key = String(site.id);
+    if (pendingSiteActionsRef.current.has(key)) return;
+    pendingSiteActionsRef.current.add(key);
     try {
       setIsActionLoading(true);
-      setInstalledSites(prev => prev.filter(s => String(s.site_id) !== String(site.id) && String(s.id) !== String(site.id)));
+      setLoadingSiteId(key);
       await removeUserDashboardSite(site.id, user?.id);
       showToast(`"${site.name}" retiré de votre tableau de bord.`);
     } catch (e: any) {
-      showToast(`Erreur : ${e?.message || "Impossible de retirer le site"}`);
+      showToast(`⚠️ ${e?.message || "Impossible de retirer le site. Vérifiez votre connexion."}`);
     } finally {
+      pendingSiteActionsRef.current.delete(key);
       setIsActionLoading(false);
+      setLoadingSiteId(prev => (prev === key ? null : prev));
     }
   };
 
@@ -323,15 +345,10 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
       e.stopPropagation();
     }
     const isInstalled = installedSiteIds.includes(String(site.id));
-    setLoadingSiteId(String(site.id));
-    try {
-      if (isInstalled) {
-        await handleRemoveFromDashboard(site);
-      } else {
-        await handleAddToDashboard(site);
-      }
-    } finally {
-      setLoadingSiteId(null);
+    if (isInstalled) {
+      await handleRemoveFromDashboard(site);
+    } else {
+      await handleAddToDashboard(site);
     }
   };
 
@@ -850,7 +867,7 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
           return (
             <div
               ref={detailScrollRef}
-              className="flex-1 w-full overflow-y-auto px-2.5 sm:px-6 py-4 sm:py-6 relative min-h-0 bg-transparent"
+              className="flex-1 w-full overflow-y-auto px-2.5 sm:px-6 py-4 sm:py-6 pb-24 md:pb-10 relative min-h-0 bg-transparent"
             >
               <div className="w-full space-y-6 pb-12">
 
@@ -903,45 +920,65 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
                     </div>
 
                     {/* Boutons d'action principaux + Petit indicateur bleu "Site" (non cliquable) en dessous */}
-                    <div className="flex flex-col items-end gap-2 shrink-0">
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <div className="w-full md:w-auto flex flex-col items-stretch md:items-end gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto shrink-0">
                         {installedSiteIds.includes(String(selectedSiteForDetail.id)) ? (
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
                             {Number(selectedSiteForDetail.is_external) !== 1 && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenSite(selectedSiteForDetail)}
-                                className="flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-xs sm:text-sm shadow-md shadow-emerald-500/20 border border-emerald-400/40 transition-all cursor-pointer active:scale-95"
+                                className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-xs sm:text-sm shadow-md shadow-emerald-500/20 border border-emerald-400/40 transition-all cursor-pointer active:scale-95 touch-manipulation"
                               >
                                 <Play className="w-4 h-4 fill-current" />
                                 <span>Ouvrir l'application</span>
                               </button>
                             )}
 
+                            {onGoToInstalledApps && (
+                              <button
+                                type="button"
+                                onClick={() => onGoToInstalledApps()}
+                                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-3 min-h-[44px] rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 text-xs sm:text-sm font-extrabold transition-all cursor-pointer active:scale-95 touch-manipulation"
+                                title="Aller dans votre espace Mes applications"
+                              >
+                                <Check className="w-4 h-4 stroke-[2.5]" />
+                                <span>Voir sur l'accueil</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              disabled={isActionLoading}
+                              disabled={isActionLoading || loadingSiteId === String(selectedSiteForDetail.id)}
                               onClick={() => handleRemoveFromDashboard(selectedSiteForDetail)}
-                              className="flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-2xl bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 text-xs font-bold transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                              className="flex items-center justify-center gap-1.5 px-3.5 py-3 min-h-[44px] rounded-2xl bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 text-xs font-bold transition-all cursor-pointer active:scale-95 disabled:opacity-50 touch-manipulation"
                               title="Retirer cette application de mon tableau de bord"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {loadingSiteId === String(selectedSiteForDetail.id) ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
                               <span>Retirer</span>
                             </button>
                           </div>
                         ) : (
                           <button
                             type="button"
-                            disabled={isActionLoading}
+                            disabled={isActionLoading || loadingSiteId === String(selectedSiteForDetail.id)}
                             onClick={() => handleAddToDashboard(selectedSiteForDetail)}
-                            className="flex-1 sm:flex-initial flex items-center justify-center gap-2.5 px-6 py-3 rounded-2xl bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs sm:text-sm shadow-md shadow-orange-500/30 border border-orange-400/40 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                            className="w-full md:w-auto flex items-center justify-center gap-2.5 px-6 py-3 min-h-[46px] rounded-2xl bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs sm:text-sm shadow-md shadow-orange-500/30 border border-orange-400/40 transition-all cursor-pointer active:scale-95 disabled:opacity-50 touch-manipulation"
                           >
-                            {isActionLoading ? (
+                            {loadingSiteId === String(selectedSiteForDetail.id) || isActionLoading ? (
                               <RefreshCw className="w-4 h-4 animate-spin" />
                             ) : (
                               <Download className="w-4 h-4" />
                             )}
-                            <span>Ajouter à mon tableau de bord</span>
+                            <span>
+                              {loadingSiteId === String(selectedSiteForDetail.id) || isActionLoading
+                                ? 'Ajout en cours...'
+                                : 'Ajouter à mon tableau de bord'}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -1168,7 +1205,7 @@ export const DkdStoreView: React.FC<DkdStoreViewProps> = ({ onBack, initialActiv
       ) : (
         /* 3. MODE CATALOGUE DKD STORE (Catégories D1 en haut à gauche, Sites)  */
         /* ==================================================================== */
-        <div className="flex-1 w-full overflow-y-auto px-3 sm:px-5 md:px-6 py-2.5 sm:py-3.5 relative min-h-0 flex flex-col items-start justify-start">
+        <div className="flex-1 w-full overflow-y-auto px-3 sm:px-5 md:px-6 py-2.5 sm:py-3.5 pb-24 md:pb-8 relative min-h-0 flex flex-col items-start justify-start">
           <div className="w-full flex flex-col items-start space-y-3 sm:space-y-3.5">
 
             {/* 3.1 BARRE HORIZONTALE DES CATÉGORIES (Commence en haut à gauche sous l'en-tête) */}

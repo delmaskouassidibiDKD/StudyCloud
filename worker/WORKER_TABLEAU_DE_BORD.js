@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-11-28-v65';
+const DASHBOARD_BUILD_VERSION = '2026-11-28-v67';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -8919,7 +8919,7 @@ function renderDashboardHtml(data) {
               <span>Images publicitaires du site *</span>
               <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black">Obligatoire : Min 1 / Max 3</span>
             </label>
-            <p class="text-[10px] text-slate-400 mt-0.5">Stockées automatiquement dans le dossier spécial R2 <code class="text-indigo-300 font-mono">dkd-store-promo-images/</code></p>
+            <p class="text-[10px] text-slate-400 mt-0.5">Aperçu local uniquement — transférées dans R2 (<code class="text-indigo-300 font-mono">dkd-store-promo-images/</code>) uniquement à la validation du site.</p>
           </div>
           <label class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-extrabold shadow-md cursor-pointer inline-flex items-center gap-1.5 shrink-0 transition active:scale-95">
             <span>📸 Ajouter des images (1 à 3)</span>
@@ -18173,7 +18173,7 @@ function formatBytes(bytes, decimals = 2) {
                   '<span>Images publicitaires du site *</span>' +
                   '<span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black">Obligatoire : Min 1 / Max 3</span>' +
                 '</label>' +
-                '<p class="text-[10px] text-slate-400 mt-0.5">Stockées automatiquement dans le dossier spécial R2 <code class="text-indigo-300 font-mono">dkd-store-promo-images/</code></p>' +
+                '<p class="text-[10px] text-slate-400 mt-0.5">Aperçu local — transférées dans R2 (<code class="text-indigo-300 font-mono">dkd-store-promo-images/</code>) uniquement lorsque vous enregistrez.</p>' +
               '</div>' +
               '<label class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-extrabold shadow-md cursor-pointer inline-flex items-center gap-1.5 shrink-0 transition active:scale-95">' +
                 '<span>📸 Ajouter des images (1 à 3)</span>' +
@@ -18332,7 +18332,7 @@ function formatBytes(bytes, decimals = 2) {
               if (targetMode === 'modal') window.modalDkdPromoImages = list.slice(0, 3);
               else window.detailDkdPromoImages = list.slice(0, 3);
               renderDkdPromoImagesPreview(targetMode);
-              showToast("✓ Image(s) publicitaire(s) prête(s) pour le stockage R2 !");
+              showToast("✓ Aperçu local chargé (non enregistré tant que le site n’est pas créé).");
             }
           };
           img.src = ev.target.result;
@@ -18445,6 +18445,12 @@ function formatBytes(bytes, decimals = 2) {
       if (ev && ev.target && ev.target.id !== 'modal-dkd-site') return;
       const modal = document.getElementById('modal-dkd-site');
       if (modal) modal.classList.add('hidden');
+      // Purger immédiatement l'aperçu local en mémoire en cas d'abandon (aucune donnée envoyée en base/R2)
+      window.modalDkdPromoImages = [];
+      const logoInp = document.getElementById('dkd-site-form-logo');
+      if (logoInp) logoInp.value = '';
+      updateDkdLogoPreview('', 'dkd-site-form-logo-preview');
+      renderDkdPromoImagesPreview('modal');
     }
     window.closeDkdSiteModal = closeDkdSiteModal;
 
@@ -25159,9 +25165,45 @@ async function handleAiBillingRoutes(request, path, url, origin, db, env = {}) {
 // ============================================================================
 // GESTIONNAIRE ULTRA-RAPIDE DES ROUTES DKD STORE (/api/dkd-store/* & /api/public/dkd-store)
 // ============================================================================
-async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
+async function handleDkdStoreRoutes(request, path, url, origin, db, bucket, env = {}) {
   await safeRun(db, "ALTER TABLE dkd_store_sites ADD COLUMN is_external INTEGER DEFAULT 0");
   await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN is_external INTEGER DEFAULT 0");
+
+  const extractDkdManagedR2Key = (fileUrl) => {
+    if (!fileUrl || typeof fileUrl !== 'string') return '';
+    const marker = '/api/storage/file/';
+    const idx = fileUrl.indexOf(marker);
+    if (idx === -1) return '';
+    try {
+      const raw = fileUrl.slice(idx + marker.length).split('?')[0];
+      const decoded = decodeURIComponent(raw);
+      if (decoded.startsWith('dkd-store-promo-images/') || decoded.startsWith('dkd-store-logos/')) {
+        return decoded;
+      }
+    } catch (_) {}
+    return '';
+  };
+
+  const collectSiteR2Keys = (siteRow) => {
+    const keys = new Set();
+    if (!siteRow) return keys;
+    const lk = extractDkdManagedR2Key(siteRow.logo_url || '');
+    if (lk) keys.add(lk);
+    let promos = [];
+    if (Array.isArray(siteRow.promo_images)) {
+      promos = siteRow.promo_images;
+    } else if (typeof siteRow.promo_images === 'string' && siteRow.promo_images.trim()) {
+      try {
+        const parsed = JSON.parse(siteRow.promo_images);
+        if (Array.isArray(parsed)) promos = parsed;
+      } catch (_) {}
+    }
+    for (const p of promos) {
+      const pk = extractDkdManagedR2Key(String(p || ''));
+      if (pk) keys.add(pk);
+    }
+    return keys;
+  };
 
   const getFullDkdState = async () => {
     const nowMs = Date.now();
@@ -25218,7 +25260,11 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
       sites
     }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        ...corsHeaders(origin)
+      }
     });
   }
 
@@ -25265,6 +25311,12 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
       });
     }
 
+    // Si modification d'un site existant, mémoriser les anciennes clés R2 pour purger celles remplacées/retirées
+    const existingSiteBeforeSave = body.id
+      ? await safeFirst(db, "SELECT id, logo_url, promo_images FROM dkd_store_sites WHERE id = ?", [id], null)
+      : null;
+    const newlyUploadedR2Keys = [];
+
     // Si le logo est en base64 et que R2 est disponible, l'enregistrer proprement dans R2
     if (logoUrl.startsWith('data:image/') && bucket) {
       try {
@@ -25278,6 +25330,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
         }
         const r2Key = `dkd-store-logos/${id}_${Date.now()}.png`;
         await bucket.put(r2Key, bytes.buffer, { httpMetadata: { contentType } });
+        newlyUploadedR2Keys.push(r2Key);
         logoUrl = `${url.origin}/api/storage/file/${encodeURIComponent(r2Key)}`;
       } catch (e) {
         console.warn('Fallback base64 logo D1:', e);
@@ -25285,14 +25338,8 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
     }
 
     // Stocker les images publicitaires (1 à 3) dans le dossier spécial R2 : dkd-store-promo-images/
+    // Uniquement déclenché ici lors de la validation finale de création / modification du site
     const finalPromoImages = [];
-    if (bucket) {
-      try {
-        await bucket.put('dkd-store-promo-images/.keep', new Uint8Array(0), {
-          httpMetadata: { contentType: 'text/plain' }
-        });
-      } catch {}
-    }
     for (let idx = 0; idx < Math.min(3, rawPromoImages.length); idx++) {
       let promoImg = String(rawPromoImages[idx] || '').trim();
       if (!promoImg) continue;
@@ -25309,6 +25356,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
           }
           const promoR2Key = `dkd-store-promo-images/${id}_promo_${idx + 1}_${Date.now()}.${ext}`;
           await bucket.put(promoR2Key, bytes.buffer, { httpMetadata: { contentType } });
+          newlyUploadedR2Keys.push(promoR2Key);
           promoImg = `${url.origin}/api/storage/file/${encodeURIComponent(promoR2Key)}`;
         } catch (e) {
           console.warn('Fallback base64 promo image D1:', e);
@@ -25346,7 +25394,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
       subcategoryName = '';
     }
 
-    await safeRun(db, `
+    const writeSiteRes = await safeRun(db, `
       INSERT INTO dkd_store_sites (
         id, name, url, logo_url, category_id, category_name, subcategory_id, subcategory_name, description, badge, promo_images, is_active, is_external, sort_order, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -25367,7 +25415,34 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
         updated_at = CURRENT_TIMESTAMP
     `, [id, name, siteUrl, logoUrl, categoryId, categoryName, subcategoryId, subcategoryName, description, badge, promoImagesJson, isActive, isExternal, sortOrder]);
 
-    await safeRun(db, "UPDATE user_dashboard_sites SET is_external = ? WHERE site_id = ?", [isExternal, id]);
+    if (!writeSiteRes) {
+      // Rollback atomique R2 : si le site n'a pas été créé/enregistré en D1, supprimer immédiatement les images R2 fraîchement déposées
+      if (bucket && newlyUploadedR2Keys.length > 0) {
+        for (const r2k of newlyUploadedR2Keys) {
+          try { await bucket.delete(r2k); } catch (_) {}
+        }
+      }
+      return new Response(JSON.stringify({
+        success: false,
+        error: "Échec de l’enregistrement du site en base D1. Aucune image n’a été conservée."
+      }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      });
+    }
+
+    // Nettoyer dans R2 les anciennes images remplacées/supprimées lors d'une modification
+    if (bucket && existingSiteBeforeSave) {
+      const oldKeys = collectSiteR2Keys(existingSiteBeforeSave);
+      const newKeys = collectSiteR2Keys({ logo_url: logoUrl, promo_images: finalPromoImages });
+      for (const oldKey of oldKeys) {
+        if (!newKeys.has(oldKey)) {
+          try { await bucket.delete(oldKey); } catch (_) {}
+        }
+      }
+    }
+
+    await safeRun(db, "UPDATE user_dashboard_sites SET name = ?, url = ?, logo_url = ?, is_external = ? WHERE site_id = ?", [name, siteUrl, logoUrl, isExternal, id]);
 
     const state = await getFullDkdState();
     const savedSite = state.sites.find(s => s.id === id);
@@ -25428,7 +25503,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
     });
   }
 
-  // 4. POST /api/dkd-store/site/delete (Supprimer un site)
+  // 4. POST /api/dkd-store/site/delete (Supprimer un site + purger ses images R2 et raccourcis)
   if (request.method === 'POST' && path === '/api/dkd-store/site/delete') {
     const body = await request.json().catch(() => ({}));
     const id = (body.id || '').trim();
@@ -25438,7 +25513,15 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
         headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
       });
     }
+    const siteToDelete = await safeFirst(db, "SELECT logo_url, promo_images FROM dkd_store_sites WHERE id = ?", [id], null);
     await safeRun(db, "DELETE FROM dkd_store_sites WHERE id = ?", [id]);
+    await safeRun(db, "DELETE FROM user_dashboard_sites WHERE site_id = ?", [id]);
+    if (bucket && siteToDelete) {
+      const keysToPurge = collectSiteR2Keys(siteToDelete);
+      for (const r2k of keysToPurge) {
+        try { await bucket.delete(r2k); } catch (_) {}
+      }
+    }
     const state = await getFullDkdState();
     return new Response(JSON.stringify({
       success: true,
@@ -25688,23 +25771,34 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
 
   // 11. GESTION DES APPLICATIONS DU TABLEAU DE BORD UTILISATEUR (/api/dkd-store/user-sites & /api/user-dashboard-sites)
   if (path === '/api/dkd-store/user-sites' || path === '/api/user-dashboard-sites') {
-    let userId = request.headers.get('x-user-id') || url.searchParams.get('userId') || url.searchParams.get('user_id');
-    const authHeader = request.headers.get('Authorization') || '';
-    if (!userId && authHeader.startsWith('Bearer ')) {
-      try {
-        const token = authHeader.substring(7);
-        const parts = token.split('.');
-        if (parts.length >= 2) {
-          const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-          userId = payload.userId || payload.sub || payload.id;
-        }
-      } catch (e) {}
+    const noStoreHeaders = {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      Pragma: 'no-cache',
+      ...corsHeaders(origin)
+    };
+
+    let userId = '';
+    const verifiedJwt = await verifyDashboardJwt(request, env);
+    if (verifiedJwt && verifiedJwt.userId) {
+      userId = String(verifiedJwt.userId).trim();
+    }
+    if (!userId) {
+      const candidate = String(
+        request.headers.get('x-user-id') ||
+        url.searchParams.get('userId') ||
+        url.searchParams.get('user_id') ||
+        ''
+      ).trim();
+      if (candidate && !['default-user', 'guest', 'default', 'null', 'undefined'].includes(candidate)) {
+        userId = candidate;
+      }
     }
 
-    if (!userId) {
+    if (!userId || ['default-user', 'guest', 'default', 'null', 'undefined'].includes(userId)) {
       return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur requis' }), {
         status: 401,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        headers: noStoreHeaders
       });
     }
 
@@ -25726,33 +25820,79 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `);
+    await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN subcategory_name TEXT DEFAULT ''");
+    await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN badge TEXT DEFAULT ''");
+    await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN description TEXT DEFAULT ''");
+    await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN is_external INTEGER DEFAULT 0");
+    await safeRun(db, "ALTER TABLE user_dashboard_sites ADD COLUMN position INTEGER DEFAULT 0");
     try { await safeRun(db, "CREATE INDEX IF NOT EXISTS idx_user_dash_sites_user ON user_dashboard_sites(user_id)"); } catch(e){}
 
-    if (request.method === 'GET') {
-      const rows = await safeAll(
+    const loadUserSites = async () => {
+      const rowsRes = await safeQuery(
         db,
-        `SELECT uds.*, COALESCE(dss.is_external, uds.is_external, 0) AS is_external
+        `SELECT uds.*,
+          COALESCE(NULLIF(dss.name, ''), uds.name) AS name,
+          COALESCE(NULLIF(dss.url, ''), uds.url) AS url,
+          COALESCE(NULLIF(dss.logo_url, ''), uds.logo_url) AS logo_url,
+          COALESCE(dss.is_external, uds.is_external, 0) AS is_external
          FROM user_dashboard_sites uds
          LEFT JOIN dkd_store_sites dss ON uds.site_id = dss.id
          WHERE uds.user_id = ?
          ORDER BY uds.position ASC, uds.installed_at ASC`,
-        [userId]
+        [userId],
+        { results: [] }
       );
-      return new Response(JSON.stringify({ success: true, sites: rows || [] }), {
+      return (rowsRes && Array.isArray(rowsRes.results)) ? rowsRes.results : [];
+    };
+
+    if (request.method === 'GET') {
+      const sites = await loadUserSites();
+      return new Response(JSON.stringify({ success: true, sites }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        headers: noStoreHeaders
+      });
+    }
+
+    if (request.method === 'DELETE' || (request.method === 'POST' && url.searchParams.get('action') === 'delete')) {
+      let siteId = (url.searchParams.get('site_id') || url.searchParams.get('id') || '').trim();
+      if (!siteId && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        siteId = String(body.site_id || body.id || '').trim();
+      }
+      if (!siteId) {
+        return new Response(JSON.stringify({ success: false, error: 'site_id requis' }), {
+          status: 400,
+          headers: noStoreHeaders
+        });
+      }
+
+      const delRes = await safeRun(db, "DELETE FROM user_dashboard_sites WHERE user_id = ? AND (site_id = ? OR id = ?)", [userId, siteId, siteId]);
+      if (!delRes) {
+        return new Response(JSON.stringify({ success: false, error: 'Erreur D1 lors du retrait' }), {
+          status: 500,
+          headers: noStoreHeaders
+        });
+      }
+      const sites = await loadUserSites();
+      return new Response(JSON.stringify({
+        success: true,
+        message: 'Application retirée de votre tableau de bord',
+        sites
+      }), {
+        status: 200,
+        headers: noStoreHeaders
       });
     }
 
     if (request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      const siteId = (body.site_id || body.id || '').trim();
-      const name = (body.name || '').trim();
-      const siteUrl = (body.url || '').trim();
+      const siteId = String(body.site_id || body.id || '').trim();
+      const name = String(body.name || '').trim();
+      const siteUrl = String(body.url || '').trim();
       if (!siteId || !name || !siteUrl) {
         return new Response(JSON.stringify({ success: false, error: 'Champs obligatoires manquants (id, name, url)' }), {
           status: 400,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          headers: noStoreHeaders
         });
       }
 
@@ -25766,7 +25906,7 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
       const installedAt = Number(body.installed_at || Date.now());
       const position = Number(body.position || 0);
 
-      await safeRun(db, `
+      const insRes = await safeRun(db, `
         INSERT INTO user_dashboard_sites (
           id, user_id, site_id, name, url, logo_url,
           category_name, subcategory_name, badge, description, is_external,
@@ -25784,29 +25924,28 @@ async function handleDkdStoreRoutes(request, path, url, origin, db, bucket) {
           position = excluded.position
       `, [id, userId, siteId, name, siteUrl, logoUrl, categoryName, subcategoryName, badge, description, isExternal, position, installedAt]);
 
-      return new Response(JSON.stringify({
-        success: true,
-        message: 'Application ajoutée à votre tableau de bord',
-        site: { id, user_id: userId, site_id: siteId, name, url: siteUrl, logo_url: logoUrl, category_name: categoryName, subcategory_name: subcategoryName, badge, description, is_external: isExternal, position, installed_at: installedAt }
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-      });
-    }
-
-    if (request.method === 'DELETE' || (request.method === 'POST' && url.searchParams.get('action') === 'delete')) {
-      const siteId = (url.searchParams.get('site_id') || url.searchParams.get('id') || '').trim();
-      if (!siteId) {
-        return new Response(JSON.stringify({ success: false, error: 'site_id requis' }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+      if (!insRes) {
+        return new Response(JSON.stringify({ success: false, error: 'Erreur D1 lors de l’ajout au tableau de bord' }), {
+          status: 500,
+          headers: noStoreHeaders
         });
       }
 
-      await safeRun(db, "DELETE FROM user_dashboard_sites WHERE user_id = ? AND (site_id = ? OR id = ?)", [userId, siteId, siteId]);
-      return new Response(JSON.stringify({ success: true, message: 'Application retirée de votre tableau de bord' }), {
+      const sites = await loadUserSites();
+      const savedSite = sites.find((s) => String(s.site_id) === String(siteId)) || {
+        id, user_id: userId, site_id: siteId, name, url: siteUrl, logo_url: logoUrl,
+        category_name: categoryName, subcategory_name: subcategoryName, badge, description,
+        is_external: isExternal, position, installed_at: installedAt
+      };
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: 'Application ajoutée à votre tableau de bord',
+        site: savedSite,
+        sites
+      }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+        headers: noStoreHeaders
       });
     }
   }
@@ -26016,8 +26155,8 @@ self.addEventListener('fetch', (event) => {
       if (path.startsWith('/api/ai/')) {
         return await handleAiBillingRoutes(request, path, url, origin, db, env);
       }
-      if (path.startsWith('/api/dkd-store') || path === '/api/public/dkd-store') {
-        return await handleDkdStoreRoutes(request, path, url, origin, db, bucket);
+      if (path.startsWith('/api/dkd-store') || path === '/api/public/dkd-store' || path === '/api/user-dashboard-sites') {
+        return await handleDkdStoreRoutes(request, path, url, origin, db, bucket, env);
       }
       // ----------------------------------------------------------------------
       // ROUTE GET : /api/storage/file/* (Téléchargement / Affichage Fichiers & Reçus R2)
