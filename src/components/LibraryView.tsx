@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { BookOpen, Search, FileText, Download, Folder, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, Store } from 'lucide-react';
+import { BookOpen, Search, FileText, Download, Folder, FolderOpen, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ChevronRight, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, Store, HardDrive } from 'lucide-react';
 import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
+import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './FolderCard';
 import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
@@ -1278,13 +1279,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col space-y-3 pb-24 pt-[88px] sm:pt-[92px] md:pt-16 animate-fadeIn w-full px-2 sm:px-4 bg-[#DDDDDD] dark:bg-[#0b0f19] min-h-screen transition-colors">
-      {/* Fixed Header Container - Responsive 2 lignes sur mobile, 1 ligne sur desktop */}
-      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-[#DDDDDD] dark:bg-[#070a13] border-b-2 border-stone-800 dark:border-[#1e293b] shadow-sm px-2.5 sm:px-6 py-1.5 sm:py-2 transition-colors">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 sm:gap-2.5 w-full max-w-7xl mx-auto">
-          {/* Ligne 1 sur mobile : Actualiser + Barre de recherche fluide + Boutons contextuels (Matières, Écoles, Menu ou Panier sur mobile) */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
-            {/* Bouton Actualiser */}
+    <div className="flex flex-col space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] animate-fadeIn w-full px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19] min-h-screen transition-colors">
+      {/* Bande d'en-tête professionnelle moderne (verre perle-slate / nuit profonde + boutons 3D modèle image 4) */}
+      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 py-2.5 transition-all">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full max-w-7xl mx-auto">
+          {/* Ligne 1 (mobile) / Gauche (desktop) : Actualiser + Recherche moderne + Boutons contextuels mobile */}
+          <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
+            {/* Bouton Actualiser 3D blanc (style image 4) */}
             <button
               type="button"
               onClick={handleGlobalRefresh}
@@ -1296,16 +1297,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   ? "Actualiser la marketplace"
                   : "Actualiser les liens publics"
               }
-              className="p-1.5 sm:px-3 sm:py-1.5 text-xs font-extrabold rounded-xl border-2 border-stone-800 dark:border-[#334155] bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-800 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              className="h-9 px-2.5 sm:px-3.5 text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.11),0_2px_5px_-1px_rgba(15,23,42,0.06)] hover:shadow-[0_10px_22px_-4px_rgba(15,23,42,0.15)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-orange-500 dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline font-bold">Actualiser</span>
+              <RefreshCw className={`w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Actualiser</span>
             </button>
 
-            {/* Champ de recherche fluide (flex-1 sur mobile, fixe sur desktop) */}
-            <div className="relative flex-1 min-w-0 md:w-64 lg:w-72 md:flex-initial">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 sm:pl-3 pointer-events-none text-stone-400">
-                <Search className="w-3.5 h-3.5" />
+            {/* Champ de recherche flottant 3D moderne */}
+            <div className="relative flex-1 min-w-0 md:w-72 lg:w-80 md:flex-initial group">
+              <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-slate-400 group-focus-within:text-[#EF4B34] dark:group-focus-within:text-orange-400 transition-colors">
+                <Search className="w-4 h-4" />
               </span>
               <input
                 type="text"
@@ -1318,26 +1319,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     ? "Rechercher un fichier..."
                     : "Rechercher un lien..."
                 }
-                className="w-full bg-white dark:bg-[#111a2e] dark:border-[#334155] dark:text-white dark:placeholder-slate-400 border-2 border-stone-800 rounded-xl pl-8 pr-2.5 sm:pr-3 py-1.5 text-xs font-medium outline-none shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none transition-all"
+                className="w-full h-9 bg-white dark:bg-[#141E34] text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-400 border border-white/90 dark:border-white/10 focus:border-[#FF7552]/70 dark:focus:border-orange-400/60 focus:ring-2 focus:ring-[#FF7552]/25 rounded-xl pl-10 pr-8 text-xs font-semibold outline-none shadow-[0_6px_18px_-4px_rgba(15,23,42,0.09),inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[0_6px_18px_-4px_rgba(0,0,0,0.45)] transition-all"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+                  title="Effacer la recherche"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Boutons contextuels affichés sur la Ligne 1 UNIQUEMENT sur mobile */}
-            <div className="flex md:hidden items-center gap-1 shrink-0">
+            <div className="flex md:hidden items-center gap-1.5 shrink-0">
               {activeSubTab === 'librairie' && (
                 <button
                   type="button"
                   onClick={() => setIsCartViewOpen(!isCartViewOpen)}
-                  className={`p-1.5 text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1 shrink-0 active:translate-x-0.5 active:translate-y-0.5 ${
+                  className={`h-9 px-2.5 text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
                     isCartViewOpen
-                      ? 'bg-sky-400 dark:bg-sky-500 text-stone-950 dark:text-white border-stone-900 dark:border-stone-300 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none ring-2 ring-sky-300 dark:ring-sky-400/60 font-black'
-                      : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none font-bold'
+                      ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] text-white shadow-[0_8px_18px_-4px_rgba(239,75,52,0.45)] font-extrabold'
+                      : 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)] font-bold'
                   }`}
                   title="Voir mon panier"
                 >
-                  <ShoppingCart className="w-3.5 h-3.5 text-stone-900 dark:text-white" />
+                  <ShoppingCart className="w-3.5 h-3.5 text-white" />
                   {cartItemIds.length > 0 && (
-                    <span className="w-4 h-4 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-black">
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF6B4A] text-white text-[10px] flex items-center justify-center font-black">
                       {cartItemIds.length}
                     </span>
                   )}
@@ -1347,140 +1358,153 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {activeSubTab === 'ressources' && (
                 <>
                   <button
+                    type="button"
                     onClick={() => setShowMatiereModal(true)}
-                    className={`p-1.5 font-extrabold text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center justify-center active:translate-x-0.5 active:translate-y-0.5 ${
+                    className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
                       selectedMatiereFilter
-                        ? 'bg-blue-600 text-white border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]'
-                        : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917]'
+                        ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
+                        : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-blue-600 dark:text-blue-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
                     }`}
                     title="Filtrer par matière"
                   >
-                    <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <BookOpen className="w-4 h-4" />
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => setShowSchoolsModal(true)}
-                    className={`p-1.5 font-extrabold text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center justify-center active:translate-x-0.5 active:translate-y-0.5 ${
+                    className={`h-9 w-9 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center ${
                       selectedSchoolFilter
-                        ? 'bg-orange-500 text-white border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]'
-                        : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917]'
+                        ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)]'
+                        : 'bg-[#FFFFFF] dark:bg-[#1C2842] text-[#EF4B34] dark:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10)]'
                     }`}
                     title="Filtrer par école"
                   >
-                    <Building2 className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                    <Building2 className="w-4 h-4" />
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => setShowMenuModal(true)}
-                    className="p-1.5 bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center justify-center"
+                    className="h-9 w-9 bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white rounded-xl shadow-[0_6px_14px_-3px_rgba(15,23,42,0.35)] transition-all cursor-pointer flex items-center justify-center"
                     title="Options du menu"
                   >
-                    <Menu className="w-3.5 h-3.5 text-stone-800 dark:text-white" />
+                    <Menu className="w-4 h-4" />
                   </button>
                 </>
               )}
             </div>
           </div>
 
-          {/* Ligne 2 sur mobile / Côté droit sur Desktop : Les 3 onglets (Marketplace, Ressources, Liens publics) + Boutons contextuels desktop */}
-          <div className="flex items-center gap-1 sm:gap-2 w-full md:w-auto justify-between md:justify-end shrink-0 py-0.5">
+          {/* Ligne 2 (mobile) / Droite (desktop) : Les 3 onglets 3D (modèle image 4) + Boutons contextuels desktop */}
+          <div className="flex items-center gap-1.5 sm:gap-2 w-full md:w-auto justify-between md:justify-end shrink-0">
             <button
               type="button"
               onClick={() => { setActiveSubTab('librairie'); setIsRecentFilterActive(false); }}
-              className={`flex-1 md:flex-initial justify-center px-2 sm:px-3 py-1.5 text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
                 activeSubTab === 'librairie'
-                  ? 'bg-sky-400 dark:bg-sky-500 text-stone-950 dark:text-white border-stone-900 dark:border-stone-300 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none ring-2 ring-sky-300 dark:ring-sky-400/60 font-black'
-                  : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-700 dark:text-slate-200 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none font-bold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
-              <span>📚</span>
+              <Store className="w-3.5 h-3.5 stroke-[2.2] shrink-0" />
               <span className="truncate">Marketplace</span>
+              {activeSubTab === 'librairie' && <ChevronRight className="hidden lg:inline w-3.5 h-3.5 opacity-90 shrink-0" />}
             </button>
 
             <button
               type="button"
               onClick={() => { setActiveSubTab('ressources'); setIsCartViewOpen(false); }}
-              className={`flex-1 md:flex-initial justify-center px-2 sm:px-3 py-1.5 text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
                 activeSubTab === 'ressources'
-                  ? 'bg-sky-400 dark:bg-sky-500 text-stone-950 dark:text-white border-stone-900 dark:border-stone-300 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none ring-2 ring-sky-300 dark:ring-sky-400/60 font-black'
-                  : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-700 dark:text-slate-200 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none font-bold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
-              <span>📁</span>
+              <FolderOpen className="w-3.5 h-3.5 stroke-[2.2] shrink-0" />
               <span className="truncate">Ressources</span>
+              {activeSubTab === 'ressources' && <ChevronRight className="hidden lg:inline w-3.5 h-3.5 opacity-90 shrink-0" />}
             </button>
 
             <button
               type="button"
               onClick={() => { setActiveSubTab('liens'); setIsCartViewOpen(false); setIsRecentFilterActive(false); }}
-              className={`flex-1 md:flex-initial justify-center px-2 sm:px-3 py-1.5 text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+              className={`flex-1 md:flex-initial h-9 justify-center px-2.5 sm:px-3.5 text-[11px] sm:text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
                 activeSubTab === 'liens'
-                  ? 'bg-sky-400 dark:bg-sky-500 text-stone-950 dark:text-white border-stone-900 dark:border-stone-300 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none ring-2 ring-sky-300 dark:ring-sky-400/60 font-black'
-                  : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-700 dark:text-slate-200 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none font-bold'
+                  ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white border border-orange-300/40 shadow-[0_10px_22px_-5px_rgba(239,75,52,0.48),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] font-extrabold'
+                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10),0_2px_5px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px] font-bold'
               }`}
             >
-              <span>🔗</span>
+              <Link2 className="w-3.5 h-3.5 stroke-[2.2] shrink-0" />
               <span className="truncate sm:hidden">Liens</span>
               <span className="hidden sm:inline truncate">Liens publics</span>
+              {activeSubTab === 'liens' && <ChevronRight className="hidden lg:inline w-3.5 h-3.5 opacity-90 shrink-0" />}
             </button>
 
-            {/* Bouton Panier (visible sur desktop ici) */}
+            {/* Bouton Panier 3D obsidienne (visible sur desktop ici) */}
             {activeSubTab === 'librairie' && (
-              <button
-                type="button"
-                onClick={() => setIsCartViewOpen(!isCartViewOpen)}
-                className={`hidden md:flex px-2.5 sm:px-3 py-1.5 text-xs rounded-xl border-2 transition-all cursor-pointer items-center gap-1.5 shrink-0 active:translate-x-0.5 active:translate-y-0.5 ${
-                  isCartViewOpen
-                    ? 'bg-sky-400 dark:bg-sky-500 text-stone-950 dark:text-white border-stone-900 dark:border-stone-300 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none ring-2 ring-sky-300 dark:ring-sky-400/60 font-black'
-                    : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none font-bold'
-                }`}
-                title="Voir mon panier"
-              >
-                <ShoppingCart className="w-3.5 h-3.5 text-stone-900 dark:text-white" />
-                <span>Panier</span>
-                {cartItemIds.length > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center font-black">
-                    {cartItemIds.length}
-                  </span>
-                )}
-              </button>
+              <>
+                <div className="hidden md:block h-6 w-px bg-slate-300/75 dark:bg-white/10 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setIsCartViewOpen(!isCartViewOpen)}
+                  className={`hidden md:flex h-9 px-3.5 text-xs rounded-xl transition-all cursor-pointer items-center gap-1.5 shrink-0 hover:-translate-y-[1px] active:translate-y-0 ${
+                    isCartViewOpen
+                      ? 'bg-gradient-to-r from-[#FF7654] to-[#EF4B34] text-white shadow-[0_10px_22px_-5px_rgba(239,75,52,0.45),inset_0_1px_0_rgba(255,255,255,0.3)] font-extrabold'
+                      : 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] hover:from-[#343B49] hover:to-[#242834] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38),inset_0_1px_0_rgba(255,255,255,0.16)] font-bold'
+                  }`}
+                  title="Voir mon panier"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5 text-white" />
+                  <span>Panier</span>
+                  {cartItemIds.length > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF6B4A] text-white text-[10px] flex items-center justify-center font-black shadow-xs">
+                      {cartItemIds.length}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
 
             {/* Boutons contextuels en mode Ressources sur Desktop */}
             {activeSubTab === 'ressources' && (
-              <div className="hidden md:flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="hidden md:flex items-center gap-2 shrink-0">
+                <div className="h-6 w-px bg-slate-300/75 dark:bg-white/10 shrink-0" />
                 <button
+                  type="button"
                   onClick={() => setShowMatiereModal(true)}
-                  className={`px-2.5 py-1.5 font-extrabold text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1.5 active:translate-x-0.5 active:translate-y-0.5 ${
+                  className={`h-9 px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
                     selectedMatiereFilter
-                      ? 'bg-blue-600 text-white border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]'
-                      : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917]'
+                      ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38)]'
+                      : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10)]'
                   }`}
                   title="Filtrer par matière"
                 >
-                  <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <BookOpen className={`w-3.5 h-3.5 ${selectedMatiereFilter ? 'text-sky-400' : 'text-blue-600 dark:text-blue-400'}`} />
                   <span className="hidden sm:inline">Matières</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowSchoolsModal(true)}
-                  className={`px-2.5 py-1.5 font-extrabold text-xs rounded-xl border-2 transition-all cursor-pointer flex items-center gap-1.5 active:translate-x-0.5 active:translate-y-0.5 ${
+                  className={`h-9 px-3 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5 hover:-translate-y-[1px] active:translate-y-0 ${
                     selectedSchoolFilter
-                      ? 'bg-orange-500 text-white border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]'
-                      : 'bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917]'
+                      ? 'bg-gradient-to-b from-[#2B303C] to-[#1D2029] text-white shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38)]'
+                      : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 border border-white/90 dark:border-slate-600/40 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.10)]'
                   }`}
                   title="Filtrer par école"
                 >
-                  <Building2 className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                  <Building2 className={`w-3.5 h-3.5 ${selectedSchoolFilter ? 'text-orange-400' : 'text-[#EF4B34] dark:text-orange-400'}`} />
                   <span className="hidden sm:inline">Écoles</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowMenuModal(true)}
-                  className="p-1.5 sm:p-2 bg-white dark:bg-[#1e293b] hover:bg-stone-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center justify-center"
+                  className="h-9 w-9 bg-gradient-to-b from-[#2B303C] to-[#1D2029] hover:from-[#343B49] hover:to-[#242834] text-white rounded-xl shadow-[0_8px_18px_-4px_rgba(15,23,42,0.38),inset_0_1px_0_rgba(255,255,255,0.16)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center"
                   title="Options du menu"
                 >
-                  <Menu className="w-4 h-4 text-stone-800 dark:text-white" />
+                  <Menu className="w-4 h-4 text-white" />
                 </button>
               </div>
             )}
@@ -2588,127 +2612,167 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3 md:gap-3.5 w-full">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 w-full max-w-7xl mx-auto">
                   {filteredPublicFolders.map((folder) => {
                     const isCopied = copiedLinkId === folder.id;
                     const totalBytes = folder.totalSize || folder.files.reduce((acc, f) => acc + (f.size || 0), 0);
-                    const totalSizeStr = formatSize(totalBytes);
+                    const totalSizeStr = formatLinkCardSize(totalBytes);
                     const downloadsCount = folder.downloadsCount || 0;
+                    const dateLabel = formatLinkCardDate(folder.createdAt);
+                    const descriptionDisplay =
+                      folder.description && folder.description.trim() !== ''
+                        ? folder.description.trim()
+                        : folder.files.length > 0
+                          ? folder.files.map((f) => f.name).join(', ')
+                          : 'Aucun fichier inclus';
+                    const isMenuOpen = openPublicLinkMenuId === folder.id;
 
                     return (
                       <div
                         key={folder.id}
-                        className="bg-[#FDFBF7] dark:bg-slate-900/70 dark:backdrop-blur-xl border-2 border-stone-800 dark:border-white/10 rounded-xl sm:rounded-2xl p-2 sm:p-3 md:p-3.5 shadow-[1.5px_1.5px_0px_0px_#1c1917] sm:shadow-[2.5px_2.5px_0px_0px_#1c1917] dark:shadow-[0_8px_20px_rgba(0,0,0,0.3)] hover:shadow-[3.5px_3.5px_0px_0px_#1c1917] dark:hover:border-blue-500/30 transition-all flex flex-col justify-between group relative overflow-hidden w-full min-h-[195px] sm:min-h-0"
+                        className={`group relative rounded-[22px] p-[4.5px] sm:p-[5px] bg-white dark:bg-[#0f172a] shadow-[0_16px_34px_-10px_rgba(239,68,68,0.24),0_10px_24px_-10px_rgba(15,23,42,0.20),0_2px_6px_rgba(15,23,42,0.08)] dark:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.78),0_0_26px_-8px_rgba(244,63,94,0.34)] hover:-translate-y-1 hover:shadow-[0_24px_44px_-10px_rgba(239,68,68,0.32),0_14px_28px_-10px_rgba(15,23,42,0.26)] dark:hover:shadow-[0_26px_48px_-12px_rgba(0,0,0,0.88),0_0_32px_-6px_rgba(244,63,94,0.45)] transition-all duration-300 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10 ${isMenuOpen ? 'z-40' : 'z-10'}`}
+                        style={{
+                          backgroundImage:
+                            'linear-gradient(180deg, #FF5A4E 0%, #EF3B33 21%, rgba(239, 59, 51, 0.72) 44%, rgba(239, 59, 51, 0.14) 74%, rgba(203, 213, 225, 0.35) 100%)',
+                        }}
                       >
-                        <div>
-                          {/* Top badges */}
-                          <div className="flex items-start justify-between gap-1 mb-1.5 sm:mb-2">
-                            <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                              <span
-                                className="text-[11px] sm:text-xs font-black px-1.5 sm:px-2.5 py-0.5 bg-orange-100 dark:bg-orange-500/15 border-2 border-stone-800 dark:border-orange-500/30 rounded-md sm:rounded-lg text-orange-700 dark:text-orange-300 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none truncate max-w-[85px] sm:max-w-[150px]"
-                                title={folder.title}
-                              >
-                                {folder.title}
-                              </span>
-                              {folder.country && (
-                                <span className="text-[8.5px] sm:text-[10px] text-stone-500 dark:text-slate-400 font-semibold flex items-center gap-0.5 mt-0.5">
-                                  <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#EA4335] shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                                    <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/>
-                                  </svg>
-                                  <span className="truncate">{folder.country}</span>
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
-                              <span className="text-[9.5px] sm:text-[11px] font-mono text-stone-600 dark:text-slate-400 font-bold">
-                                {totalSizeStr}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenPublicLinkMenuId((prev) => (prev === folder.id ? null : folder.id));
-                                }}
-                                className="p-1 rounded-lg bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 dark:hover:bg-slate-700 text-stone-700 dark:text-slate-200 border border-stone-300 dark:border-slate-600 transition cursor-pointer"
-                                title="Options de ce lien public"
-                              >
-                                <Menu className="w-3.5 h-3.5" />
-                              </button>
-                              {openPublicLinkMenuId === folder.id && (
-                                <div
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="absolute right-0 top-full mt-1.5 w-48 bg-white dark:bg-[#111a2e] border-2 border-stone-800 dark:border-slate-600 rounded-xl shadow-2xl py-1 z-50 animate-fadeIn"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenPublicLinkMenuId(null);
-                                      setReportTarget({
-                                        targetType: 'public_link',
-                                        targetId: folder.id,
-                                        targetTitle: folder.title || 'Lien partagé public',
-                                        targetSubtitle: `${folder.files.length} fichier(s) inclus${folder.country ? ` • ${folder.country}` : ''}`,
-                                      });
-                                    }}
-                                    className="w-full px-3 py-2 text-left text-xs font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 transition cursor-pointer"
-                                  >
-                                    <Flag className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Signaler ce lien public</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
+                        {/* Reflet brillant 3D sur la couronne supérieure */}
+                        <div
+                          className="pointer-events-none absolute inset-x-1 top-0.5 h-8 rounded-t-[19px] opacity-85"
+                          style={{
+                            background:
+                              'linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.10) 58%, rgba(255,255,255,0) 100%)',
+                          }}
+                        />
+
+                        {/* Bandeau supérieur brillant (modèle image 3) + bouton 3 traits discret en haut à droite */}
+                        <div className="relative z-20 flex items-center justify-center px-8 pt-1 pb-1.5 select-none">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Globe className="w-3 h-3 text-white/95 drop-shadow-[0_1px_2px_rgba(127,29,29,0.5)] shrink-0" />
+                            <span className="text-[10.5px] sm:text-[11.5px] font-black uppercase tracking-[0.16em] text-white drop-shadow-[0_1px_2px_rgba(127,29,29,0.48)] truncate">
+                              LIEN PUBLIC
+                            </span>
                           </div>
 
-                          {/* Description / Subtitle */}
-                          {folder.description && folder.description.trim() !== '' && (
-                            <p className="text-[9px] sm:text-[11px] text-stone-600 dark:text-slate-300 line-clamp-1 sm:line-clamp-2 mb-1.5 sm:mb-2 leading-tight">
-                              {folder.description}
-                            </p>
-                          )}
-
-                          {/* Clean files summary box */}
-                          <div
-                            onClick={() => onSelectFolder(folder)}
-                            className="bg-[#F5F1E9] dark:bg-slate-950/70 dark:hover:bg-slate-950/90 hover:bg-[#efe9df] border-2 border-stone-800 dark:border-white/10 rounded-lg sm:rounded-xl p-1.5 sm:p-2 mb-1.5 sm:mb-2.5 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center gap-1.5 sm:gap-2 cursor-pointer transition-colors group/box"
-                          >
-                            <div className="shrink-0 flex items-center justify-center">
-                              <div className="w-7 h-7 sm:w-9 sm:h-9 bg-amber-400 dark:bg-amber-500/20 border-2 border-stone-800 dark:border-amber-500/40 rounded-lg flex items-center justify-center shrink-0 shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none">
-                                <Folder className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-950 dark:text-amber-400 fill-amber-300 dark:fill-amber-400/30 stroke-[2]" />
+                          <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenPublicLinkMenuId((prev) => (prev === folder.id ? null : folder.id));
+                              }}
+                              style={{ backgroundColor: 'rgba(255, 255, 255, 0.22)' }}
+                              className="p-1 rounded-lg hover:brightness-110 text-white backdrop-blur-sm transition cursor-pointer flex items-center justify-center"
+                              title="Options de ce lien public"
+                            >
+                              <Menu className="w-3.5 h-3.5" />
+                            </button>
+                            {isMenuOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 top-full mt-2 w-52 bg-white/98 dark:bg-[#111a2e]/98 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-2xl shadow-[0_20px_45px_-10px_rgba(15,23,42,0.32)] py-1.5 z-50 animate-fadeIn"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenPublicLinkMenuId(null);
+                                    setReportTarget({
+                                      targetType: 'public_link',
+                                      targetId: folder.id,
+                                      targetTitle: folder.title || 'Lien partagé public',
+                                      targetSubtitle: `${folder.files.length} fichier(s) inclus${folder.country ? ` • ${folder.country}` : ''}`,
+                                    });
+                                  }}
+                                  className="w-full px-3.5 py-2 text-left text-xs font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 transition cursor-pointer"
+                                >
+                                  <Flag className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Signaler ce lien public</span>
+                                </button>
                               </div>
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-[9.5px] sm:text-[11px] font-extrabold text-stone-900 dark:text-white group-hover/box:text-orange-600 dark:group-hover/box:text-orange-400 transition-colors truncate">
-                                {folder.files.length} fichier{folder.files.length > 1 ? 's' : ''} inclus
-                              </p>
-                              <p className="text-[8.5px] sm:text-[10px] text-stone-600 dark:text-slate-400 truncate font-medium">
-                                {folder.files.length > 0 ? folder.files.map(f => f.name).join(', ') : 'Aucun fichier'}
-                              </p>
-                            </div>
+                            )}
                           </div>
                         </div>
 
-                        <div>
-                          {/* Analytics stats */}
-                          <div className="flex items-center justify-center text-[8.5px] sm:text-[10px] text-stone-600 dark:text-slate-400 pt-1 sm:pt-2 border-t border-dashed border-stone-300 dark:border-white/10 mb-1.5 sm:mb-2">
-                            <div className="flex items-center gap-0.5 sm:gap-1 font-medium">
-                              <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-orange-600 dark:text-orange-400" />
-                              <span>{downloadsCount} téléch.</span>
+                        {/* Corps interne flottant blanc / sombre 3D */}
+                        <div className="relative z-10 flex-1 flex flex-col justify-between bg-white dark:bg-[#11192c] rounded-[17px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+                          {/* Zone centrale encadrée en pointillés (signature exacte du modèle image 3) */}
+                          <div
+                            onClick={() => onSelectFolder(folder)}
+                            className="m-2 sm:m-2.5 rounded-[14px] border-[1.5px] border-dashed border-slate-200/95 dark:border-slate-700/80 bg-gradient-to-b from-white via-white to-slate-50/75 dark:from-[#16213b] dark:to-[#10182c] p-2.5 sm:p-3.5 cursor-pointer hover:border-[#FF5A4E]/55 dark:hover:border-rose-400/50 transition-all group/box flex flex-col justify-between gap-3"
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <h3
+                                  className="text-[14px] sm:text-[16px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug truncate group-hover/box:text-[#EF3B33] dark:group-hover/box:text-rose-400 transition-colors"
+                                  title={folder.title}
+                                >
+                                  {folder.title}
+                                </h3>
+                                {folder.country && (
+                                  <span className="inline-flex items-center gap-0.5 text-[9.5px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-400 shrink-0 mt-0.5 max-w-[95px]">
+                                    <svg className="w-3 h-3 text-[#EF4444] shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                                      <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z" />
+                                    </svg>
+                                    <span className="truncate">{folder.country}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed min-h-[32px] sm:min-h-[36px]">
+                                {descriptionDisplay}
+                              </p>
+                            </div>
+
+                            {/* Pile de fichiers 3D + pilule pastel bleu (style "In Progress") */}
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <SharedLinkFileStack files={folder.files} />
+
+                              <span className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-lg bg-[#E8F3FF] group-hover/box:bg-[#D6E9FF] dark:bg-sky-500/15 dark:group-hover/box:bg-sky-500/25 text-[#2563EB] dark:text-sky-300 text-[10.5px] sm:text-[11.5px] font-bold shadow-[0_2px_8px_rgba(37,99,235,0.12)] transition-all shrink-0">
+                                <span>Ouvrir</span>
+                                <ChevronRight className="w-3 h-3" />
+                              </span>
                             </div>
                           </div>
 
-                          {/* Bottom Action Row: Lien + Download Arrow Button */}
-                          <div className="flex items-center gap-1 sm:gap-1.5">
+                          {/* Barre de statistiques propre + date (modèle image 3) */}
+                          <div className="px-3 sm:px-3.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                              <span className="inline-flex items-center gap-1 shrink-0" title="Nombre de fichiers">
+                                <Folder className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                <span className="text-slate-700 dark:text-slate-200 font-bold">{folder.files.length}</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 shrink-0" title="Téléchargements">
+                                <Download className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                <span className="text-slate-700 dark:text-slate-200 font-bold">{downloadsCount}</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 truncate" title="Taille totale">
+                                <HardDrive className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                                <span className="text-slate-700 dark:text-slate-200 font-bold truncate">{totalSizeStr}</span>
+                              </span>
+                            </div>
+                            {dateLabel && (
+                              <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+                                {dateLabel}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Boutons d'action 3D modernes (modèle image 4 : Lien blanc 3D + Télécharger corail brillant 3D) */}
+                          <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1 flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => handleCopyLink(folder)}
-                              className="flex-1 bg-white dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 text-stone-800 dark:text-white text-[9px] sm:text-[11px] font-bold py-1 sm:py-1.5 px-1 sm:px-2 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-white/15 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center justify-center gap-1 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
+                              className={`flex-1 py-1.5 sm:py-2 px-2.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.98] ${
+                                isCopied
+                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_8px_18px_-4px_rgba(16,185,129,0.45)]'
+                                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-slate-200/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10),0_2px_4px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px]'
+                              }`}
                               title="Copier le lien sécurisé"
                             >
                               {isCopied ? (
-                                <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-600 dark:text-emerald-400" />
+                                <Check className="w-3.5 h-3.5 stroke-[2.6]" />
                               ) : (
-                                <Copy className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-stone-700 dark:text-slate-300" />
+                                <Copy className="w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400" />
                               )}
                               <span className="truncate">{isCopied ? 'Copié' : 'Lien'}</span>
                             </button>
@@ -2716,11 +2780,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <button
                               type="button"
                               onClick={(e) => handleDownloadFolder(folder, e)}
-                              className="bg-white dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 text-stone-800 dark:text-white text-[9px] sm:text-[11px] font-bold py-1 sm:py-1.5 px-2 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-white/15 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center justify-center gap-1 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer shrink-0"
+                              className="flex-[1.35] py-1.5 sm:py-2 px-3 rounded-xl bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white text-[11px] sm:text-xs font-extrabold shadow-[0_8px_18px_-4px_rgba(239,75,52,0.45),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] active:scale-[0.98] flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
                               title="Télécharger les fichiers du dossier"
                             >
-                              <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-stone-900 dark:text-white stroke-[2.5]" />
-                              <span className="hidden sm:inline">Télécharger</span>
+                              <Download className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
+                              <span className="truncate">Télécharger</span>
                             </button>
                           </div>
                         </div>

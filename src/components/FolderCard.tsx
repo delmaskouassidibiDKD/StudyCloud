@@ -1,7 +1,27 @@
 import React, { useState } from 'react';
-import { Folder, FileText, Download, Share2, QrCode, Copy, Check, Lock, Unlock, Globe, Eye, Trash2, AlertTriangle, Loader2 } from 'lucide-react';
-import { SharedFolder } from '../types';
-import { FileIconBadge } from './FileIconBadge';
+import {
+  Folder,
+  FileText,
+  Download,
+  QrCode,
+  Copy,
+  Check,
+  Lock,
+  Unlock,
+  Globe,
+  Trash2,
+  AlertTriangle,
+  Loader2,
+  HardDrive,
+  ChevronRight,
+  Image as ImageIcon,
+  Film,
+  Music,
+  FileSpreadsheet,
+  Presentation,
+  File as FileGenericIcon,
+} from 'lucide-react';
+import { SharedFolder, SharedFile } from '../types';
 import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { useBackHandler } from '../services/backNavigation';
 
@@ -14,7 +34,166 @@ interface FolderCardProps {
   isPublicView?: boolean;
 }
 
-export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpenQR, onDelete, onUpdateFolder, isPublicView = false }) => {
+export const formatLinkCardDate = (isoDate?: string): string => {
+  if (!isoDate) return '';
+  try {
+    const d = new Date(isoDate);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  } catch {
+    return '';
+  }
+};
+
+export const formatLinkCardSize = (bytes: number): string => {
+  if (!bytes || bytes <= 0) return '0 o';
+  const k = 1024;
+  const sizes = ['o', 'Ko', 'Mo', 'Go'];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+};
+
+const getMiniFileBadgeStyle = (file: SharedFile) => {
+  const name = (file.name || '').toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  const ext = name.includes('.') ? name.split('.').pop() || '' : '';
+
+  if (type.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) {
+    return {
+      isImage: true,
+      gradient: 'from-violet-500 to-fuchsia-600',
+      Icon: ImageIcon,
+      label: 'IMG',
+    };
+  }
+  if (ext === 'pdf' || type.includes('pdf')) {
+    return {
+      isImage: false,
+      gradient: 'from-rose-500 to-red-600',
+      Icon: FileText,
+      label: 'PDF',
+    };
+  }
+  if (['doc', 'docx', 'odt', 'rtf'].includes(ext) || type.includes('word')) {
+    return {
+      isImage: false,
+      gradient: 'from-blue-500 to-indigo-600',
+      Icon: FileText,
+      label: 'DOC',
+    };
+  }
+  if (['xls', 'xlsx', 'csv', 'ods'].includes(ext) || type.includes('excel') || type.includes('sheet')) {
+    return {
+      isImage: false,
+      gradient: 'from-emerald-500 to-teal-600',
+      Icon: FileSpreadsheet,
+      label: 'XLS',
+    };
+  }
+  if (['ppt', 'pptx', 'odp'].includes(ext) || type.includes('presentation')) {
+    return {
+      isImage: false,
+      gradient: 'from-orange-500 to-amber-600',
+      Icon: Presentation,
+      label: 'PPT',
+    };
+  }
+  if (type.startsWith('video/') || ['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(ext)) {
+    return {
+      isImage: false,
+      gradient: 'from-indigo-500 to-purple-600',
+      Icon: Film,
+      label: 'VID',
+    };
+  }
+  if (type.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'].includes(ext)) {
+    return {
+      isImage: false,
+      gradient: 'from-amber-500 to-orange-600',
+      Icon: Music,
+      label: 'AUD',
+    };
+  }
+  return {
+    isImage: false,
+    gradient: 'from-slate-500 to-slate-700',
+    Icon: FileGenericIcon,
+    label: ext ? ext.slice(0, 3).toUpperCase() : 'DOC',
+  };
+};
+
+/**
+ * Pile circulaire 3D chevauchée (fidèle au modèle image 3) représentant les fichiers inclus.
+ */
+export const SharedLinkFileStack: React.FC<{ files: SharedFile[] }> = ({ files }) => {
+  const safeFiles = Array.isArray(files) ? files : [];
+  const visible = safeFiles.slice(0, 4);
+  const extraCount = Math.max(0, safeFiles.length - 4);
+
+  if (visible.length === 0) {
+    return (
+      <div className="flex items-center">
+        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 ring-2 ring-white dark:ring-[#152038] shadow-md flex items-center justify-center text-white">
+          <Folder className="w-3.5 h-3.5" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center -space-x-2 shrink-0">
+      {visible.map((file, idx) => {
+        const meta = getMiniFileBadgeStyle(file);
+        const Icon = meta.Icon;
+        const canShowThumb =
+          meta.isImage &&
+          typeof file.url === 'string' &&
+          (file.url.startsWith('http') || file.url.startsWith('/api/') || file.url.startsWith('data:'));
+
+        return (
+          <div
+            key={file.id || `${file.name}-${idx}`}
+            title={file.name}
+            className={`relative w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br ${meta.gradient} ring-2 ring-white dark:ring-[#152038] shadow-[0_3px_8px_rgba(15,23,42,0.22)] flex items-center justify-center text-white overflow-hidden shrink-0`}
+            style={{ zIndex: 10 - idx }}
+          >
+            {canShowThumb ? (
+              <img
+                src={file.url}
+                alt={file.name}
+                className="w-full h-full object-cover"
+                loading="lazy"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+              />
+            ) : (
+              <Icon className="w-3.5 h-3.5 drop-shadow-xs" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-white/30 via-transparent to-black/15 pointer-events-none" />
+          </div>
+        );
+      })}
+      {extraCount > 0 && (
+        <div
+          className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-[#2A2F3D] to-[#171A23] ring-2 ring-white dark:ring-[#152038] shadow-[0_3px_8px_rgba(15,23,42,0.25)] flex items-center justify-center text-[10px] font-black text-white shrink-0"
+          style={{ zIndex: 5 }}
+        >
+          +{extraCount}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const FolderCard: React.FC<FolderCardProps> = ({
+  folder,
+  onSelect,
+  onOpenQR,
+  onDelete,
+  onUpdateFolder,
+  isPublicView = false,
+}) => {
   const [copied, setCopied] = useState(false);
   const [showDeleteMenu, setShowDeleteMenu] = useState(false);
   const [showPublishModal, setShowPublishModal] = useState(false);
@@ -36,24 +215,18 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const formatSize = (bytes: number) => {
-    if (bytes === 0) return '0 o';
-    const k = 1024;
-    const sizes = ['o', 'Ko', 'Mo', 'Go'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
   const fileNamesSummary = folder.files.map((f) => f.name).join(', ');
+  const dateLabel = formatLinkCardDate(folder.createdAt);
+  const sizeLabel = formatLinkCardSize(folder.totalSize || folder.files.reduce((acc, f) => acc + (f.size || 0), 0));
 
   const genericPrefixes = [
     'Dossier partagé contenant',
-    'Dossier partagé par un étudiant'
+    'Dossier partagé par un étudiant',
   ];
 
   const handlePublish = async () => {
     const trimmed = commentInput.trim();
-    const isGeneric = genericPrefixes.some(prefix => trimmed.startsWith(prefix));
+    const isGeneric = genericPrefixes.some((prefix) => trimmed.startsWith(prefix));
 
     if (!trimmed || isGeneric) {
       setCommentError(true);
@@ -99,283 +272,322 @@ export const FolderCard: React.FC<FolderCardProps> = ({ folder, onSelect, onOpen
   };
 
   const isPublic = folder.isPublic !== undefined ? Boolean(folder.isPublic) : false;
+  const descriptionDisplay =
+    folder.description && folder.description.trim() !== ''
+      ? folder.description.trim()
+      : fileNamesSummary || `${folder.files.length} fichier${folder.files.length > 1 ? 's' : ''} prêt${folder.files.length > 1 ? 's' : ''} au partage`;
 
   return (
     <div
-      className="bg-[#FDFBF7] dark:bg-slate-900/70 dark:backdrop-blur-xl border-2 border-stone-800 dark:border-white/10 rounded-xl sm:rounded-2xl p-2 sm:p-3 md:p-3.5 shadow-[1.5px_1.5px_0px_0px_#1c1917] sm:shadow-[2.5px_2.5px_0px_0px_#1c1917] dark:shadow-[0_8px_20px_rgba(0,0,0,0.3)] hover:shadow-[3.5px_3.5px_0px_0px_#1c1917] dark:hover:border-blue-500/30 transition-all flex flex-col justify-between group relative overflow-hidden w-full min-h-[195px] sm:min-h-0"
+      className="group relative rounded-[22px] p-[4.5px] sm:p-[5px] bg-white dark:bg-[#0f172a] shadow-[0_16px_34px_-10px_rgba(239,68,68,0.24),0_10px_24px_-10px_rgba(15,23,42,0.22),0_2px_6px_rgba(15,23,42,0.08)] dark:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.78),0_0_26px_-8px_rgba(244,63,94,0.34)] hover:-translate-y-1 hover:shadow-[0_24px_44px_-10px_rgba(239,68,68,0.32),0_14px_28px_-10px_rgba(15,23,42,0.26)] dark:hover:shadow-[0_26px_48px_-12px_rgba(0,0,0,0.88),0_0_32px_-6px_rgba(244,63,94,0.45)] transition-all duration-300 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10"
+      style={{
+        backgroundImage:
+          'linear-gradient(180deg, #FF5A4E 0%, #EF3B33 21%, rgba(239, 59, 51, 0.72) 44%, rgba(239, 59, 51, 0.14) 74%, rgba(203, 213, 225, 0.35) 100%)',
+      }}
     >
-      {/* Delete Confirmation Menu Overlay */}
-      {showDeleteMenu && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute inset-0 z-20 bg-[#FDFBF7]/95 backdrop-blur-sm p-2 sm:p-5 flex flex-col items-center justify-center text-center animate-fadeIn"
-        >
-          <div className="w-8 h-8 sm:w-12 sm:h-12 bg-red-100 border-2 border-stone-800 rounded-xl sm:rounded-2xl flex items-center justify-center text-red-600 mb-1 sm:mb-3 shadow-[1.5px_1.5px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917]">
-            <AlertTriangle className="w-4 h-4 sm:w-6 sm:h-6" />
-          </div>
-          <h4 className="text-[10px] sm:text-sm font-extrabold text-stone-900 mb-0.5 sm:mb-1">
-            Supprimer ce lien ?
-          </h4>
-          <p className="text-[8.5px] sm:text-xs text-stone-600 mb-2 sm:mb-4 px-1 sm:px-2 leading-tight">
-            Cette action est irréversible et supprimera le partage de ce dossier.
-          </p>
-          <div className="flex items-center gap-1.5 sm:gap-3 w-full max-w-xs">
-            <button
-              onClick={() => setShowDeleteMenu(false)}
-              className="flex-1 bg-white hover:bg-stone-100 text-stone-800 text-[9px] sm:text-xs font-bold py-1.5 sm:py-2.5 px-2 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
-            >
-              Annuler
-            </button>
-            <button
-              onClick={() => {
-                onDelete(folder.id);
-                setShowDeleteMenu(false);
-              }}
-              className="flex-1 bg-red-600 hover:bg-red-700 text-white text-[9px] sm:text-xs font-bold py-1.5 sm:py-2.5 px-2 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
-            >
-              Oui
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Reflet brillant 3D sur la couronne supérieure */}
+      <div
+        className="pointer-events-none absolute inset-x-1 top-0.5 h-8 rounded-t-[19px] opacity-85"
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.10) 58%, rgba(255,255,255,0) 100%)',
+        }}
+      />
 
-      {/* Publish / Make Public Modal Overlay */}
-      {showPublishModal && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute inset-0 z-20 bg-[#FDFBF7]/98 backdrop-blur-sm p-2 sm:p-4 flex flex-col justify-between animate-fadeIn overflow-y-auto no-scrollbar"
-        >
-          {publishingState === 'loading' ? (
-            <div className="flex-1 flex flex-col items-center justify-center space-y-2 sm:space-y-4">
-              <div className="w-10 h-10 sm:w-16 sm:h-16 bg-orange-100 border-2 sm:border-3 border-stone-800 rounded-xl sm:rounded-2xl flex items-center justify-center text-orange-600 shadow-[2px_2px_0px_0px_#1c1917] sm:shadow-[4px_4px_0px_0px_#1c1917]">
-                <Loader2 className="w-5 h-5 sm:w-8 sm:h-8 animate-spin" />
-              </div>
-              <p className="text-[10px] sm:text-xs font-extrabold text-stone-950">Publication en cours...</p>
+      {/* Bandeau supérieur brillant (style URGENT du modèle image 3) */}
+      <div className="relative z-10 flex items-center justify-center gap-1.5 px-3 pt-1 pb-1.5 select-none">
+        {isPublic ? (
+          <Globe className="w-3 h-3 text-white/95 drop-shadow-[0_1px_2px_rgba(127,29,29,0.5)] shrink-0" />
+        ) : (
+          <Lock className="w-3 h-3 text-white/95 drop-shadow-[0_1px_2px_rgba(127,29,29,0.5)] shrink-0" />
+        )}
+        <span className="text-[10.5px] sm:text-[11.5px] font-black uppercase tracking-[0.16em] text-white drop-shadow-[0_1px_2px_rgba(127,29,29,0.48)] truncate">
+          {isPublic ? 'LIEN PUBLIC' : 'LIEN PRIVÉ'}
+        </span>
+      </div>
+
+      {/* Corps interne flottant blanc / sombre 3D */}
+      <div className="relative z-10 flex-1 flex flex-col justify-between bg-white dark:bg-[#11192c] rounded-[17px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+        {/* Delete Confirmation Overlay */}
+        {showDeleteMenu && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-30 bg-white/96 dark:bg-[#0f172a]/96 backdrop-blur-md p-4 flex flex-col items-center justify-center text-center animate-fadeIn rounded-[17px]"
+          >
+            <div className="w-11 h-11 bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 rounded-2xl flex items-center justify-center text-rose-600 dark:text-rose-400 mb-2.5 shadow-[0_6px_16px_-4px_rgba(225,29,72,0.22)]">
+              <AlertTriangle className="w-5 h-5" />
             </div>
-          ) : publishingState === 'success' ? (
-            <div className="flex-1 flex flex-col items-center justify-center space-y-2 sm:space-y-4 animate-scaleUp">
-              <div className="w-10 h-10 sm:w-16 sm:h-16 bg-emerald-100 border-2 sm:border-3 border-stone-800 rounded-xl sm:rounded-2xl flex items-center justify-center text-emerald-600 shadow-[2px_2px_0px_0px_#1c1917] sm:shadow-[4px_4px_0px_0px_#1c1917]">
-                <Check className="w-5 h-5 sm:w-8 sm:h-8 stroke-[3]" />
-              </div>
-              <p className="text-[10px] sm:text-xs font-extrabold text-emerald-700">Publié avec succès !</p>
+            <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">
+              Supprimer ce lien ?
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 px-2 leading-relaxed">
+              Cette action est irréversible et supprimera définitivement le partage.
+            </p>
+            <div className="flex items-center gap-2.5 w-full max-w-[230px]">
+              <button
+                onClick={() => setShowDeleteMenu(false)}
+                className="flex-1 bg-white dark:bg-[#1b2740] hover:bg-slate-50 dark:hover:bg-[#233252] text-slate-700 dark:text-slate-200 text-xs font-bold py-2 px-3 rounded-xl border border-slate-200 dark:border-white/10 shadow-[0_4px_12px_-3px_rgba(15,23,42,0.12)] transition-all cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                onClick={() => {
+                  onDelete(folder.id);
+                  setShowDeleteMenu(false);
+                }}
+                className="flex-1 bg-gradient-to-r from-[#FF5A4E] to-[#DC2626] hover:from-[#EF4444] hover:to-[#B91C1C] text-white text-xs font-extrabold py-2 px-3 rounded-xl shadow-[0_8px_18px_-4px_rgba(220,38,38,0.45)] transition-all cursor-pointer"
+              >
+                Supprimer
+              </button>
             </div>
-          ) : (
-            <>
-              <div>
-                <div className="flex items-center justify-between mb-1 sm:mb-2">
-                  <h4 className="text-[10px] sm:text-xs font-black text-stone-900 uppercase tracking-tight flex items-center gap-1 min-w-0">
-                    <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span className="truncate sm:hidden">Rendre public</span>
-                    <span className="hidden sm:inline">Rendre ce lien public</span>
-                  </h4>
-                  <button
-                    onClick={() => setShowPublishModal(false)}
-                    className="text-stone-500 hover:text-stone-800 text-xs font-bold p-0.5 ml-1 shrink-0 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <p className="text-[9px] sm:text-xs text-stone-700 font-medium mb-1.5 sm:mb-3 leading-snug">
-                  Voulez-vous rendre ce lien public ? Tout le monde le verra !
-                </p>
-                <div className="mb-1 sm:mb-2">
-                  <label className="block text-[9px] sm:text-[11px] font-extrabold text-stone-800 mb-0.5 sm:mb-1">
-                    Commentaire (obligatoire) <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    value={commentInput}
-                    onChange={(e) => {
-                      setCommentInput(e.target.value);
-                      const val = e.target.value.trim();
-                      const isGeneric = genericPrefixes.some(prefix => val.startsWith(prefix));
-                      if (val && !isGeneric) setCommentError(false);
-                    }}
-                    placeholder="Écrivez un commentaire ou une description..."
-                    rows={2}
-                    className={`w-full bg-white border-2 ${
-                      commentError ? 'border-red-500 bg-red-50/30' : 'border-stone-800'
-                    } rounded-lg sm:rounded-xl p-1.5 sm:p-2 text-[9.5px] sm:text-xs font-medium outline-none shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] resize-none leading-tight`}
-                  />
-                  {commentError && (
-                    <p className="text-[8.5px] sm:text-[10px] font-bold text-red-600 mt-0.5 sm:mt-1 leading-tight">
-                      {commentInput.trim() && genericPrefixes.some(p => commentInput.trim().startsWith(p))
-                        ? "Veuillez compléter ou modifier la description générique avant de publier."
-                        : "Le commentaire est obligatoire pour publier."}
-                    </p>
-                  )}
-                  {publishBlockError && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-red-50 border border-red-400 text-red-700 text-[9px] sm:text-[10.5px] font-bold leading-snug flex items-start gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
-                      <span>{publishBlockError}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1 sm:gap-2 pt-1 sm:pt-2">
-                {isPublic && (
-                  <button
-                    onClick={() => {
-                      const updated: SharedFolder = {
-                        ...folder,
-                        isPasswordProtected: true,
-                        isPublic: false,
-                      };
-                      if (onUpdateFolder) {
-                        onUpdateFolder(updated);
-                      }
-                      StudyCloudAPI.toggleSharePublic(folder.id, false).catch(() => {});
-                      setShowPublishModal(false);
-                    }}
-                    className="w-full bg-amber-100 hover:bg-amber-200 text-amber-900 text-[9px] sm:text-xs font-bold py-1 sm:py-2 px-1.5 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer text-center"
-                  >
-                    Repasser en privé
-                  </button>
-                )}
-                <div className="flex items-center gap-1 sm:gap-2">
-                  <button
-                    onClick={() => setShowPublishModal(false)}
-                    className="flex-1 bg-white hover:bg-stone-100 text-stone-800 text-[9.5px] sm:text-xs font-bold py-1 sm:py-2 px-1.5 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer text-center"
-                  >
-                    Annuler
-                  </button>
-                  <button
-                    onClick={handlePublish}
-                    className="flex-1 bg-orange-500 hover:bg-orange-600 text-white text-[9.5px] sm:text-xs font-black py-1 sm:py-2 px-1.5 sm:px-3 rounded-lg sm:rounded-xl border-2 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[2px_2px_0px_0px_#1c1917] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer text-center truncate"
-                  >
-                    <span className="sm:hidden">{isPublic ? 'Modifier' : 'Publier'}</span>
-                    <span className="hidden sm:inline">{isPublic ? 'Mettre à jour' : 'Rendre public'}</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      <div>
-        {/* Top badges */}
-        <div className="flex items-start justify-between gap-1 mb-1.5 sm:mb-2">
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <span className="text-[11px] sm:text-xs font-black px-1.5 sm:px-2.5 py-0.5 bg-orange-100 dark:bg-orange-500/15 border-2 border-stone-800 dark:border-orange-500/30 rounded-md sm:rounded-lg text-orange-700 dark:text-orange-300 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none truncate max-w-[85px] sm:max-w-[150px]" title={folder.title}>
-              {folder.title}
-            </span>
-            {folder.country && (
-              <span className="text-[8.5px] sm:text-[10px] text-stone-500 dark:text-slate-400 font-semibold flex items-center gap-0.5 mt-0.5">
-                <svg className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#EA4335] shrink-0" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/>
-                </svg>
-                <span className="truncate">{folder.country}</span>
-              </span>
-            )}
           </div>
-          <div className="flex items-start gap-1 sm:gap-2 shrink-0">
-            <span className="text-[9.5px] sm:text-[11px] font-mono text-stone-600 dark:text-slate-400 font-bold mt-0.5">
-              {formatSize(folder.totalSize)}
-            </span>
-            {!isPublicView && (
-              <div className="flex flex-col items-center">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCommentInput(folder.description || '');
-                    setCommentError(false);
-                    setShowPublishModal(true);
-                  }}
-                  className={`p-0.5 sm:p-1 border-2 border-stone-800 dark:border-white/15 rounded-md sm:rounded-lg shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer ${
-                    isPublic
-                      ? 'bg-emerald-100 dark:bg-emerald-500/20 hover:bg-emerald-200 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-[#FFF3D6] dark:bg-amber-500/20 hover:bg-[#ffe8b3] text-amber-800 dark:text-amber-300'
-                  }`}
-                  title={isPublic ? 'Lien public (Cliquer pour modifier ou repasser en privé)' : 'Rendre ce lien public'}
-                >
-                  {isPublic ? <Unlock className="w-2.5 h-2.5 sm:w-3 sm:h-3" /> : <Lock className="w-2.5 h-2.5 sm:w-3 sm:h-3" />}
-                </button>
-                <span className="text-[8px] sm:text-[9px] font-extrabold text-stone-700 dark:text-slate-400 mt-0.5 tracking-tight">
-                  {isPublic ? 'Public' : 'Privé'}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Description / Comment */}
-        {folder.description && folder.description.trim() !== '' && (
-          <p className="text-[9px] sm:text-[11px] text-stone-600 dark:text-slate-300 line-clamp-1 sm:line-clamp-2 mb-1.5 sm:mb-2 leading-tight">
-            {folder.description}
-          </p>
         )}
 
-        {/* Clean files summary box (without checkboxes) - Dark mode modern inset box */}
+        {/* Publish / Make Public Overlay */}
+        {showPublishModal && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-30 bg-white/98 dark:bg-[#0f172a]/98 backdrop-blur-md p-3.5 flex flex-col justify-between animate-fadeIn overflow-y-auto no-scrollbar rounded-[17px]"
+          >
+            {publishingState === 'loading' ? (
+              <div className="flex-1 flex flex-col items-center justify-center space-y-3">
+                <div className="w-12 h-12 bg-orange-50 dark:bg-orange-500/15 border border-orange-200 dark:border-orange-500/30 rounded-2xl flex items-center justify-center text-orange-600 dark:text-orange-400 shadow-md">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                </div>
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white">Publication en cours...</p>
+              </div>
+            ) : publishingState === 'success' ? (
+              <div className="flex-1 flex flex-col items-center justify-center space-y-3 animate-scaleUp">
+                <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 rounded-2xl flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-md">
+                  <Check className="w-6 h-6 stroke-[3]" />
+                </div>
+                <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">Publié avec succès !</p>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <h4 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wide flex items-center gap-1.5 min-w-0">
+                      <Globe className="w-3.5 h-3.5 text-[#EF4B34] shrink-0" />
+                      <span className="truncate">Rendre ce lien public</span>
+                    </h4>
+                    <button
+                      onClick={() => setShowPublishModal(false)}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-xs font-bold p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2 leading-snug">
+                    Tout le monde pourra découvrir ce lien dans la Bibliothèque publique.
+                  </p>
+                  <div className="mb-1.5">
+                    <label className="block text-[10.5px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Description (obligatoire) <span className="text-rose-500">*</span>
+                    </label>
+                    <textarea
+                      value={commentInput}
+                      onChange={(e) => {
+                        setCommentInput(e.target.value);
+                        const val = e.target.value.trim();
+                        const isGeneric = genericPrefixes.some((prefix) => val.startsWith(prefix));
+                        if (val && !isGeneric) setCommentError(false);
+                      }}
+                      placeholder="Décrivez brièvement le contenu partagé..."
+                      rows={2}
+                      className={`w-full bg-slate-50 dark:bg-[#17223a] text-slate-900 dark:text-white border ${
+                        commentError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-200 dark:border-white/15 focus:border-[#FF6B4A]'
+                      } rounded-xl p-2 text-xs font-medium outline-none resize-none leading-snug transition`}
+                    />
+                    {commentError && (
+                      <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400 mt-1 leading-tight">
+                        {commentInput.trim() && genericPrefixes.some((p) => commentInput.trim().startsWith(p))
+                          ? 'Veuillez compléter ou modifier la description générique avant de publier.'
+                          : 'La description est obligatoire pour publier.'}
+                      </p>
+                    )}
+                    {publishBlockError && (
+                      <div className="mt-1.5 p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-[10px] font-bold leading-snug flex items-start gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+                        <span>{publishBlockError}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 pt-1">
+                  {isPublic && (
+                    <button
+                      onClick={() => {
+                        const updated: SharedFolder = {
+                          ...folder,
+                          isPasswordProtected: true,
+                          isPublic: false,
+                        };
+                        if (onUpdateFolder) {
+                          onUpdateFolder(updated);
+                        }
+                        StudyCloudAPI.toggleSharePublic(folder.id, false).catch(() => {});
+                        setShowPublishModal(false);
+                      }}
+                      className="w-full bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-[11px] font-bold py-1.5 px-3 rounded-xl border border-amber-200 dark:border-amber-500/30 transition cursor-pointer text-center"
+                    >
+                      Repasser en privé
+                    </button>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setShowPublishModal(false)}
+                      className="flex-1 bg-white dark:bg-[#1b2740] hover:bg-slate-50 dark:hover:bg-[#233252] text-slate-700 dark:text-slate-200 text-[11px] font-bold py-1.5 px-3 rounded-xl border border-slate-200 dark:border-white/10 shadow-xs transition cursor-pointer text-center"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      onClick={handlePublish}
+                      className="flex-1 bg-gradient-to-r from-[#FF7552] to-[#EF4B34] hover:from-[#FF633D] hover:to-[#DC3A24] text-white text-[11px] font-extrabold py-1.5 px-3 rounded-xl shadow-[0_6px_16px_-4px_rgba(239,75,52,0.45)] transition cursor-pointer text-center truncate"
+                    >
+                      {isPublic ? 'Mettre à jour' : 'Rendre public'}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Zone centrale encadrée en pointillés (signature exacte du modèle image 3) */}
         <div
           onClick={(e) => {
             e.stopPropagation();
             onSelect(folder);
           }}
-          className="bg-[#F5F1E9] dark:bg-slate-950/70 dark:hover:bg-slate-950/90 hover:bg-[#efe9df] border-2 border-stone-800 dark:border-white/10 rounded-lg sm:rounded-xl p-1.5 sm:p-2 mb-1.5 sm:mb-2.5 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center gap-1.5 sm:gap-2 cursor-pointer transition-colors group/box"
+          className="m-2 sm:m-2.5 rounded-[14px] border-[1.5px] border-dashed border-slate-200/95 dark:border-slate-700/80 bg-gradient-to-b from-white via-white to-slate-50/75 dark:from-[#16213b] dark:to-[#10182c] p-2.5 sm:p-3.5 cursor-pointer hover:border-[#FF5A4E]/55 dark:hover:border-rose-400/50 transition-all group/box flex flex-col justify-between gap-3"
         >
-          <div className="shrink-0 flex items-center justify-center">
-            <div className="sm:hidden">
-              <FileIconBadge isFolder={true} size={22} />
+          <div>
+            {/* Titre principal + pays */}
+            <div className="flex items-start justify-between gap-2">
+              <h3
+                className="text-[14px] sm:text-[16px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug truncate group-hover/box:text-[#EF3B33] dark:group-hover/box:text-rose-400 transition-colors"
+                title={folder.title}
+              >
+                {folder.title}
+              </h3>
+              {folder.country && (
+                <span className="inline-flex items-center gap-0.5 text-[9.5px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-400 shrink-0 mt-0.5 max-w-[95px]">
+                  <svg className="w-3 h-3 text-[#EF4444] shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z" />
+                  </svg>
+                  <span className="truncate">{folder.country}</span>
+                </span>
+              )}
             </div>
-            <div className="hidden sm:flex">
-              <FileIconBadge isFolder={true} size={32} />
-            </div>
+
+            {/* Description / aperçu des fichiers inclus (2 lignes aérées comme image 3) */}
+            <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed min-h-[32px] sm:min-h-[36px]">
+              {descriptionDisplay}
+            </p>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-[9.5px] sm:text-[11px] font-extrabold text-stone-900 dark:text-white group-hover/box:text-orange-600 dark:group-hover/box:text-orange-400 transition-colors truncate">
-              {folder.files.length} fichier{folder.files.length > 1 ? 's' : ''} inclus
-            </p>
-            <p className="text-[8.5px] sm:text-[10px] text-stone-600 dark:text-slate-400 truncate font-medium">
-              {fileNamesSummary || 'Aucun fichier'}
-            </p>
+
+          {/* Ligne inférieure de la boîte pointillée : pile de fichiers 3D + pilule statut pastel (style "In Progress") */}
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <SharedLinkFileStack files={folder.files} />
+
+            {!isPublicView ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCommentInput(folder.description || '');
+                  setCommentError(false);
+                  setPublishBlockError(null);
+                  setShowPublishModal(true);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-lg text-[10.5px] sm:text-[11.5px] font-bold transition-all cursor-pointer shrink-0 active:scale-95 ${
+                  isPublic
+                    ? 'bg-[#E8F3FF] hover:bg-[#D6E9FF] dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-[#2563EB] dark:text-sky-300 shadow-[0_2px_8px_rgba(37,99,235,0.12)]'
+                    : 'bg-[#EEF2FF] hover:bg-[#E0E7FF] dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-[#4338CA] dark:text-indigo-300 shadow-[0_2px_8px_rgba(67,56,202,0.10)]'
+                }`}
+                title={isPublic ? 'Lien public (Cliquer pour modifier ou repasser en privé)' : 'Cliquer pour rendre ce lien public'}
+              >
+                {isPublic ? <Unlock className="w-3 h-3 shrink-0" /> : <Lock className="w-3 h-3 shrink-0" />}
+                <span>{isPublic ? 'Public' : 'Privé'}</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E8F3FF] dark:bg-sky-500/15 text-[#2563EB] dark:text-sky-300 text-[10.5px] sm:text-[11.5px] font-bold shrink-0">
+                <span>Ouvrir</span>
+                <ChevronRight className="w-3 h-3" />
+              </span>
+            )}
           </div>
         </div>
-      </div>
 
-      <div>
-        {/* Analytics stats */}
-        <div className="flex items-center justify-center text-[8.5px] sm:text-[10px] text-stone-600 dark:text-slate-400 pt-1 sm:pt-2 border-t border-dashed border-stone-300 dark:border-white/10 mb-1.5 sm:mb-2">
-          <div className="flex items-center gap-0.5 sm:gap-1 font-medium">
-            <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-orange-600 dark:text-orange-400" />
-            <span>{folder.downloadsCount} téléch.</span>
+        {/* Barre de statistiques propre + date (style icônes + "September, 17" du modèle image 3) */}
+        <div className="px-3 sm:px-3.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <span className="inline-flex items-center gap-1 shrink-0" title="Nombre de fichiers">
+              <Folder className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+              <span className="text-slate-700 dark:text-slate-200 font-bold">{folder.files.length}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 shrink-0" title="Téléchargements">
+              <Download className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+              <span className="text-slate-700 dark:text-slate-200 font-bold">{folder.downloadsCount || 0}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 truncate" title="Taille totale">
+              <HardDrive className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+              <span className="text-slate-700 dark:text-slate-200 font-bold truncate">{sizeLabel}</span>
+            </span>
           </div>
+          {dateLabel && (
+            <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+              {dateLabel}
+            </span>
+          )}
         </div>
 
-        {/* Action buttons */}
-        <div className={`grid ${isPublicView ? 'grid-cols-2' : 'grid-cols-3'} gap-1 sm:gap-1.5`}>
+        {/* Boutons d'action 3D modernes (inspirés du modèle image 4) */}
+        <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1 flex items-center gap-2">
           <button
+            type="button"
             onClick={handleCopyLink}
-            className="bg-white dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 text-stone-800 dark:text-white text-[9px] sm:text-[11px] font-bold py-1 sm:py-1.5 px-0.5 sm:px-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-white/15 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center justify-center gap-0.5 sm:gap-1 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
+            className={`flex-1 py-1.5 sm:py-2 px-2.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.98] ${
+              copied
+                ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_8px_18px_-4px_rgba(16,185,129,0.45)]'
+                : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-slate-200/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10),0_2px_4px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px]'
+            }`}
             title="Copier le lien sécurisé"
           >
-            {copied ? <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-stone-700 dark:text-slate-300" />}
+            {copied ? (
+              <Check className="w-3.5 h-3.5 stroke-[2.6]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400" />
+            )}
             <span className="truncate">{copied ? 'Copié' : 'Lien'}</span>
           </button>
 
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               onOpenQR(folder);
             }}
-            className="bg-white dark:bg-white/10 hover:bg-stone-100 dark:hover:bg-white/15 text-stone-800 dark:text-white text-[9px] sm:text-[11px] font-bold py-1 sm:py-1.5 px-0.5 sm:px-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-white/15 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center justify-center gap-0.5 sm:gap-1 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
+            className="flex-1 py-1.5 sm:py-2 px-2.5 rounded-xl bg-gradient-to-b from-[#2B303C] to-[#1D2029] hover:from-[#343B49] hover:to-[#242834] text-white text-[11px] sm:text-xs font-bold shadow-[0_7px_16px_-4px_rgba(15,23,42,0.38),inset_0_1px_0_rgba(255,255,255,0.16)] hover:-translate-y-[1px] active:scale-[0.98] flex items-center justify-center gap-1.5 transition-all cursor-pointer"
             title="Générer QR Code mobile"
           >
-            <QrCode className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-stone-700 dark:text-slate-300" />
-            <span className="truncate sm:hidden">QR</span>
-            <span className="truncate hidden sm:inline">QR Code</span>
+            <QrCode className="w-3.5 h-3.5 text-white/90" />
+            <span className="truncate">QR Code</span>
           </button>
 
           {!isPublicView && (
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setShowDeleteMenu(true);
               }}
-              className="bg-red-50 dark:bg-red-500/15 hover:bg-red-100 dark:hover:bg-red-500/25 text-red-600 dark:text-red-400 text-[9px] sm:text-[11px] font-bold py-1 sm:py-1.5 px-0.5 sm:px-1 rounded-lg sm:rounded-xl border-2 border-stone-800 dark:border-red-500/30 shadow-[1px_1px_0px_0px_#1c1917] sm:shadow-[1.5px_1.5px_0px_0px_#1c1917] dark:shadow-none flex items-center justify-center gap-0.5 sm:gap-1 active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
-              title="Supprimer le dossier"
+              className="p-1.5 sm:p-2 rounded-xl bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 border border-rose-200/80 dark:border-rose-500/25 shadow-[0_5px_12px_-3px_rgba(225,29,72,0.16)] hover:-translate-y-[1px] active:scale-[0.96] flex items-center justify-center transition-all cursor-pointer shrink-0"
+              title="Supprimer ce lien"
             >
-              <Trash2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+              <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           )}
         </div>
