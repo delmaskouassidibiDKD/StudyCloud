@@ -25,6 +25,7 @@ import {
   CheckCircle2,
   Eye,
   LayoutGrid,
+  MessageCircle,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -32,6 +33,7 @@ import { setViewerExpandLevel } from '../utils/viewerExpandManager';
 import { StudyCloudAPI } from '../services/api';
 import { ReportContentTarget } from './ReportContentModal';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
+import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
 
 interface ProductDetailViewProps {
@@ -51,6 +53,7 @@ interface ProductDetailViewProps {
   onToggleCart: (productId: string, title?: string) => void;
   onOrderProduct: (item: MarketplaceProductItem) => void;
   onReport: (target: ReportContentTarget) => void;
+  onOpenClipTok?: (target: ClipTokInitialTarget) => void;
   triggerToast: (msg: string) => void;
 }
 
@@ -71,6 +74,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onToggleCart,
   onOrderProduct,
   onReport,
+  onOpenClipTok,
   triggerToast,
 }) => {
   // Panneau latéral du produit sélectionné (repliable de manière fluide)
@@ -822,8 +826,29 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   </div>
                 </div>
 
-                {/* Actions Boutique : S'abonner + Partager */}
-                <div className="flex items-center gap-2 shrink-0">
+                {/* Actions Boutique : Discuter ClipTok + S'abonner + Partager */}
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {onOpenClipTok && currentSellerId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenClipTok({
+                          targetUserId: String(currentSellerId),
+                          targetName: currentSellerName,
+                          targetAvatar: currentSellerAvatar,
+                          targetPhone: currentSellerPhone,
+                          targetRole: 'boutique',
+                          product,
+                        })
+                      }
+                      className="flex-1 sm:flex-none px-4 py-2.5 bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white font-extrabold text-xs rounded-2xl shadow-[0_6px_18px_-4px_rgba(192,38,211,0.55)] cursor-pointer transition-all flex items-center justify-center gap-1.5 active:scale-95"
+                      title={`Discuter avec ${currentSellerName} sur ClipTok`}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 fill-white/15" />
+                      <span>ClipTok</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleToggleFollow}

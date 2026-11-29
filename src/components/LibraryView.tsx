@@ -4,12 +4,13 @@ import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
 import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './FolderCard';
 import { MarketplaceStorefront } from './MarketplaceStorefront';
 import { ProductDetailView } from './ProductDetailView';
+import { ClipTokView, ClipTokInitialTarget } from './ClipTokView';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
 import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
-import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
+import { StudyCloudAPI, getWorkerApiUrl, fetchClipTokConversations } from '../services/api';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
 import { importFilesToMesFichiers } from '../services/userSync';
 import { storeFileBlob } from '../services/localFileStorage';
@@ -450,6 +451,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, []);
 
   const [downloadMenuTarget, setDownloadMenuTarget] = useState<{ doc: any; rect: DOMRect } | null>(null);
+
+  // Messagerie ClipTok (Clients <-> Boutiques)
+  const [isClipTokOpen, setIsClipTokOpen] = useState(false);
+  const [clipTokTarget, setClipTokTarget] = useState<ClipTokInitialTarget | null>(null);
+  const [clipTokUnreadCount, setClipTokUnreadCount] = useState(0);
+
+  const handleOpenClipTok = useCallback((target?: ClipTokInitialTarget) => {
+    setClipTokTarget(target || null);
+    setIsClipTokOpen(true);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const syncUnread = async () => {
+      try {
+        const res = await fetchClipTokConversations();
+        if (active) setClipTokUnreadCount(res.totalUnread || 0);
+      } catch {
+        // utilisateur non connecté ou hors-ligne
+      }
+    };
+    syncUnread();
+    const timer = window.setInterval(syncUnread, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const handleOpenDownloadMenu = (e: React.MouseEvent, doc: any) => {
     e.stopPropagation();
@@ -1714,6 +1743,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             setIsCartViewOpen={setIsCartViewOpen}
             followedSellerIds={followedSellerIds}
             isSidebarHidden={isSidebarHidden}
+            clipTokUnreadCount={clipTokUnreadCount}
+            onOpenClipTok={handleOpenClipTok}
             onToggleCartItem={toggleCartItem}
             onOrderProduct={handleOrderProduct}
             onSelectProduct={(item) => {
@@ -2581,9 +2612,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onToggleCart={toggleCartItem}
           onOrderProduct={handleOrderProduct}
           onReport={(target) => setReportTarget(target)}
+          onOpenClipTok={handleOpenClipTok}
           triggerToast={triggerToast}
         />
       )}
+
+      {/* Messagerie ClipTok (Mobile Image 5 + Ordinateur Image 6) */}
+      <ClipTokView
+        isOpen={isClipTokOpen}
+        isSidebarHidden={isSidebarHidden}
+        productsList={productsList}
+        initialTarget={clipTokTarget}
+        onClose={() => {
+          setIsClipTokOpen(false);
+          setClipTokTarget(null);
+        }}
+        onUnreadChange={setClipTokUnreadCount}
+        onSelectProduct={(item) => {
+          setIsClipTokOpen(false);
+          setSelectedDetailProduct(item as ProductItem);
+          setActiveDetailImageIndex(0);
+          setIsDescriptionExpanded(false);
+        }}
+        triggerToast={triggerToast}
+      />
 
       {/* Menu déroulant de téléchargement vertical vers le bas (Design néo-brutaliste StudyCloud, zéro débordement) */}
       {downloadMenuTarget && (

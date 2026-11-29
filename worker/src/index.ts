@@ -27,6 +27,7 @@ import {
   cleanupExpiredSupportConversations,
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
+import { handleClipTokRoutes } from './cliptokChat';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -5999,6 +6000,23 @@ a:hover{transform:translateY(-2px)}
           errorResponse,
         });
         if (modRes) return modRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE MESSAGERIE CLIPTOK (CLIENTS <-> BOUTIQUES & CONTACTS)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/cliptok/')) {
+        const cliptokRes = await handleClipTokRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          getAuthUser,
+          extractUserId: extractRequestUserId,
+          jsonResponse,
+          errorResponse,
+        });
+        if (cliptokRes) return cliptokRes;
       }
 
       // ----------------------------------------------------------------------

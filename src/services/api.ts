@@ -4594,6 +4594,195 @@ export async function removeUserDashboardSite(siteId: string, userId?: string): 
   throw new Error(lastError || "Impossible de retirer l'application sur le serveur. Vérifiez votre connexion.");
 }
 
+// ============================================================================
+// MESSAGERIE CLIPTOK (CLIENTS <-> BOUTIQUES & CONTACTS)
+// ============================================================================
+
+export interface ClipTokConversation {
+  id: string;
+  peerId: string;
+  peerName: string;
+  peerAvatar: string;
+  peerPhone: string;
+  peerRole: string;
+  isSelf?: boolean;
+  unreadCount: number;
+  isFavorite: boolean;
+  lastMessageText: string;
+  lastMessageType: string;
+  lastMessageSenderId: string;
+  lastMessageAt: string;
+  productId?: string;
+  productTitle?: string;
+  productPrice?: string;
+  productImage?: string;
+}
+
+export interface ClipTokMessage {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name: string;
+  receiver_id: string;
+  body: string;
+  message_type: 'text' | 'image' | 'product' | string;
+  image_key?: string;
+  image_url?: string;
+  product_id?: string;
+  product_title?: string;
+  product_price?: string;
+  product_image?: string;
+  is_read: number;
+  created_at: string;
+}
+
+export interface ClipTokContact {
+  id: string;
+  name: string;
+  ownerName?: string;
+  avatar: string;
+  phone: string;
+  school?: string;
+  filiere?: string;
+  role: 'boutique' | 'client' | string;
+  isSelf?: boolean;
+}
+
+function getClipTokAuthHeaders(): { headers: Record<string, string>; userId: string } {
+  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '').trim() : '';
+  const userId = resolveAuthenticatedUserId();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(userId ? { 'x-user-id': userId } : {}),
+  };
+  return { headers, userId };
+}
+
+export async function fetchClipTokConversations(): Promise<{
+  me?: { id: string; name: string; avatar: string; phone: string };
+  totalUnread: number;
+  conversations: ClipTokConversation[];
+}> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return { totalUnread: 0, conversations: [] };
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/conversations?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || 'Impossible de charger vos discussions ClipTok.');
+  }
+  return {
+    me: data.me,
+    totalUnread: Number(data.totalUnread || 0),
+    conversations: Array.isArray(data.conversations) ? data.conversations : [],
+  };
+}
+
+export async function fetchClipTokContacts(query = ''): Promise<ClipTokContact[]> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return [];
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(
+    `${baseUrl}/api/cliptok/contacts?userId=${encodeURIComponent(userId)}&q=${encodeURIComponent(query)}&_t=${Date.now()}`,
+    { method: 'GET', cache: 'no-store', headers }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) return [];
+  return Array.isArray(data.contacts) ? data.contacts : [];
+}
+
+export async function openClipTokConversation(payload: {
+  targetUserId: string;
+  targetName?: string;
+  targetAvatar?: string;
+  targetPhone?: string;
+  targetRole?: string;
+  productId?: string;
+  productTitle?: string;
+  productPrice?: string;
+  productImage?: string;
+}): Promise<ClipTokConversation> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) throw new Error('Veuillez vous connecter pour discuter sur ClipTok.');
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/conversations/open`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, userId }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.conversation) {
+    throw new Error(data?.error || "Impossible d'ouvrir la discussion ClipTok.");
+  }
+  return data.conversation as ClipTokConversation;
+}
+
+export async function fetchClipTokMessages(conversationId: string): Promise<{
+  conversation?: ClipTokConversation;
+  messages: ClipTokMessage[];
+}> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return { messages: [] };
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(
+    `${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/messages?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
+    { method: 'GET', cache: 'no-store', headers }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || 'Impossible de charger les messages.');
+  }
+  return {
+    conversation: data.conversation,
+    messages: Array.isArray(data.messages) ? data.messages : [],
+  };
+}
+
+export async function sendClipTokMessage(
+  conversationId: string,
+  payload: {
+    body?: string;
+    imageBase64?: string;
+    imageName?: string;
+    productId?: string;
+    productTitle?: string;
+    productPrice?: string;
+    productImage?: string;
+  }
+): Promise<ClipTokMessage> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, userId }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.message) {
+    throw new Error(data?.error || "Impossible d'envoyer le message.");
+  }
+  return data.message as ClipTokMessage;
+}
+
+export async function toggleClipTokFavorite(conversationId: string): Promise<boolean> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return false;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(
+    `${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/favorite?userId=${encodeURIComponent(userId)}`,
+    { method: 'POST', headers }
+  );
+  const data = await res.json().catch(() => null);
+  return Boolean(data?.isFavorite);
+}
+
+
 
 
 

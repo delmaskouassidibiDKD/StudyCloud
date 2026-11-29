@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Menu,
   Search,
@@ -8,9 +8,6 @@ import {
   ArrowRight,
   Zap,
   Star,
-  Truck,
-  RotateCcw,
-  ShieldCheck,
   Home,
   LayoutGrid,
   Tag,
@@ -29,8 +26,10 @@ import {
   BadgeCheck,
   Flame,
   TrendingUp,
+  MessageCircle,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
+import { ClipTokInitialTarget } from './ClipTokView';
 
 export interface MarketplaceProductItem {
   id: string;
@@ -82,6 +81,8 @@ interface MarketplaceStorefrontProps {
   setIsCartViewOpen: (v: boolean) => void;
   followedSellerIds: string[];
   isSidebarHidden?: boolean;
+  clipTokUnreadCount?: number;
+  onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
   onToggleCartItem: (productId: string, productTitle: string) => void;
   onOrderProduct: (product: { id: string; title: string }) => void;
   onSelectProduct: (item: MarketplaceProductItem) => void;
@@ -358,6 +359,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   setIsCartViewOpen,
   followedSellerIds,
   isSidebarHidden = false,
+  clipTokUnreadCount = 0,
+  onOpenClipTok,
   onToggleCartItem,
   onOrderProduct,
   onSelectProduct,
@@ -373,6 +376,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [sortMode, setSortMode] = useState<SortMode>('recommended');
   const [showSortFilterSheet, setShowSortFilterSheet] = useState(false);
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
+  const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(() => Boolean(searchQuery.trim()));
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleSearchBar = () => {
+    setIsSearchBarOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        window.setTimeout(() => searchInputRef.current?.focus(), 60);
+      }
+      return next;
+    });
+  };
 
   // Synchronisation avec isCartViewOpen
   useEffect(() => {
@@ -833,8 +848,51 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })}
             </nav>
 
-            {/* Droite : Les 3 icônes (Boutiques, Favoris, Panier) */}
-            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            {/* Droite : Bouton Loupe « Recherche » (Image 1) + Bouton « ClipTok » violet (Image 4/5) + Boutiques / Favoris / Panier */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              {/* Bouton Loupe avec « Recherche » écrit en bas (Image 1) — déplie/replie la barre de recherche */}
+              <button
+                type="button"
+                onClick={toggleSearchBar}
+                className={`px-2 py-1 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[54px] border active:scale-95 ${
+                  isSearchBarOpen || searchQuery.trim()
+                    ? 'bg-gradient-to-b from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/25 dark:to-orange-600/15 text-[#EA580C] dark:text-orange-400 border-orange-300 dark:border-orange-500/50 shadow-xs'
+                    : 'bg-[#FFFBF7] dark:bg-[#192235] text-stone-700 dark:text-slate-200 border-orange-200/80 dark:border-slate-700 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C] hover:border-orange-300'
+                }`}
+                title={isSearchBarOpen ? 'Masquer la recherche' : 'Rechercher un produit ou une boutique'}
+                aria-expanded={isSearchBarOpen}
+              >
+                <div className="relative">
+                  <Search className="w-4 h-4 sm:w-[17px] sm:h-[17px] stroke-[2.4]" />
+                  {searchQuery.trim() && (
+                    <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-[#EA580C] ring-2 ring-[#FFFFFF] dark:ring-[#101624]" />
+                  )}
+                </div>
+                <span className="text-[9px] sm:text-[9.5px] font-extrabold leading-none mt-1 tracking-tight">
+                  Recherche
+                </span>
+              </button>
+
+              {/* Bouton ClipTok (Discussion clients style WhatsApp aux couleurs violet/rose Image 5 — emplacement Image 4) */}
+              <button
+                type="button"
+                onClick={() => onOpenClipTok && onOpenClipTok()}
+                className="px-2 py-1 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[52px] hover:bg-purple-50 dark:hover:bg-purple-950/40 active:scale-95 group"
+                title="Ouvrir ClipTok — Discuter avec les clients et boutiques"
+              >
+                <div className="relative w-6 h-6 sm:w-[25px] sm:h-[25px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white flex items-center justify-center shadow-[0_4px_14px_-2px_rgba(192,38,211,0.65)] group-hover:scale-105 transition-transform">
+                  <MessageCircle className="w-3.5 h-3.5 stroke-[2.4] fill-white/15" />
+                  {clipTokUnreadCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#EC4899] border border-white dark:border-[#101624] text-white text-[9px] font-black flex items-center justify-center shadow-sm">
+                      {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[9px] sm:text-[9.5px] font-black leading-none mt-1 tracking-tight text-[#9333EA] dark:text-[#E879F9]">
+                  ClipTok
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => navigateSection('boutiques')}
@@ -886,49 +944,66 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
           </div>
 
-          {/* Ligne 2 : Barre de recherche pilule raccourcie & parfaitement centrée + bouton orange "Rechercher" */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (activeSection === 'panier') navigateSection('accueil');
-            }}
-            className="w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFBF7] dark:bg-[#171f32] border border-orange-200/90 dark:border-slate-700 rounded-full p-1 pl-3.5 shadow-[0_3px_12px_-4px_rgba(124,45,18,0.10)] focus-within:bg-[#FFFFFF] dark:focus-within:bg-[#1a243a] focus-within:ring-2 focus-within:ring-orange-400/35 focus-within:border-[#EA580C] transition-all"
-          >
-            <Search className="w-4 h-4 text-stone-400 shrink-0" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                if (activeSection === 'panier') setIsCartViewOpen(false);
+          {/* Ligne 2 (Dépliable à la demande via le bouton loupe « Recherche » pour garder l'en-tête ultra-compact) */}
+          {isSearchBarOpen && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (activeSection === 'panier') navigateSection('accueil');
               }}
-              placeholder="Rechercher un produit, une boutique..."
-              className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-800 dark:text-white placeholder-stone-400 outline-none min-w-0"
-            />
-            {searchQuery && (
+              className="w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFBF7] dark:bg-[#171f32] border border-orange-300 dark:border-slate-600 rounded-full p-1 pl-3.5 shadow-[0_6px_18px_-4px_rgba(234,88,12,0.18)] focus-within:bg-[#FFFFFF] dark:focus-within:bg-[#1a243a] focus-within:ring-2 focus-within:ring-orange-400/40 focus-within:border-[#EA580C] transition-all animate-fadeIn"
+            >
+              <Search className="w-4 h-4 text-[#EA580C] shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (activeSection === 'panier') setIsCartViewOpen(false);
+                }}
+                placeholder="Rechercher un produit, une boutique..."
+                className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-800 dark:text-white placeholder-stone-400 outline-none min-w-0"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="p-1 mr-1 text-stone-400 hover:text-stone-700 dark:hover:text-white rounded-full cursor-pointer shrink-0"
+                  title="Effacer la recherche"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="submit"
+                className="px-3.5 sm:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-xs font-extrabold shadow-sm transition cursor-pointer shrink-0"
+              >
+                Rechercher
+              </button>
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="p-1 mr-1 text-stone-400 hover:text-stone-700 dark:hover:text-white rounded-full cursor-pointer shrink-0"
-                title="Effacer"
+                onClick={() => setIsSearchBarOpen(false)}
+                className="ml-1 p-1.5 rounded-full text-stone-400 hover:text-stone-800 dark:hover:text-white hover:bg-orange-100/70 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                title="Fermer la barre de recherche"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
-            )}
-            <button
-              type="submit"
-              className="px-3.5 sm:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-xs font-extrabold shadow-sm transition cursor-pointer shrink-0"
-            >
-              Rechercher
-            </button>
-          </form>
+            </form>
+          )}
         </div>
       </header>
 
       {/* =================================================================== */}
       {/* CONTENU DÉFILANT PLEINE PAGE (FOND LÉGÈREMENT ORANGÉ #FDF6EE)       */}
       {/* =================================================================== */}
-      <div className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto pt-[150px] sm:pt-[158px] md:pt-[160px] px-3 sm:px-5 lg:px-8 pb-24 md:pb-12`}>
+      <div
+        className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto ${
+          isSearchBarOpen
+            ? 'pt-[152px] sm:pt-[158px] md:pt-[160px]'
+            : 'pt-[102px] sm:pt-[108px] md:pt-[110px]'
+        } px-3 sm:px-5 lg:px-8 pb-24 md:pb-12 transition-[padding] duration-200`}
+      >
         {/* Barre de navigation rapide mobile (5 menus dédiés sur mobile) */}
         <div className="flex md:hidden items-center justify-between gap-1 bg-[#FFFFFF] dark:bg-[#131926] border border-orange-200/80 dark:border-slate-800 rounded-2xl p-1 mb-4 shadow-2xs">
           {(
@@ -1010,121 +1085,287 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </button>
             </div>
 
-            {/* Hero Publicitaire (100 % tons chauds orange/crème, zéro bleu) */}
-            {!searchQuery.trim() && (
-              <div className="rounded-[22px] sm:rounded-[26px] overflow-hidden border border-orange-200/90 dark:border-slate-800 shadow-[0_14px_38px_-14px_rgba(124,45,18,0.16)] bg-[#FFF8F1] dark:bg-[#141a29]">
-                <div className="relative min-h-[245px] sm:min-h-[300px] lg:min-h-[345px] flex items-center overflow-hidden">
-                  <img
-                    src="/marketplace/hero-banner.jpg"
-                    alt="Vitrine StudyMarket"
-                    className="absolute inset-0 w-full h-full object-cover object-right pointer-events-none select-none"
-                  />
-                  <div
-                    className="absolute inset-0 pointer-events-none dark:hidden"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #FFF7EE 0%, #FFF7EE 44%, rgba(255,247,238,0.92) 60%, rgba(255,247,238,0.28) 78%, rgba(255,247,238,0.04) 100%)',
-                    }}
-                  />
-                  <div
-                    className="absolute inset-0 pointer-events-none hidden dark:block"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, #111520 0%, #111520 46%, rgba(17,21,32,0.92) 62%, rgba(17,21,32,0.45) 80%, rgba(17,21,32,0.18) 100%)',
-                    }}
-                  />
+            {/* ================================================================= */}
+            {/* CARROUSEL PUBLICITAIRE COMPACT AUTO-DÉFILANT (IMAGE 2)            */}
+            {/* 3 cartes/ligne sur ordinateur • 2 cartes compactes sur téléphone  */}
+            {/* Défilement horizontal fluide & continu de droite à gauche         */}
+            {/* (Sans les 3 badges garanties retirés — Image 3)                   */}
+            {/* ================================================================= */}
+            {!searchQuery.trim() && (() => {
+              // Cartes sponsorisées dynamiques issues des produits boostés réels + campagnes StudyMarket
+              const boostedAds = productsList
+                .filter((p) => (p.isBoosted || p.is_boosted) && getProductImage(p))
+                .slice(0, 3)
+                .map((p) => ({
+                  id: `ad-boost-${p.id}`,
+                  badge: 'SPONSORISÉ',
+                  title: p.title,
+                  subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
+                  cta: 'Voir le produit',
+                  image: getProductImage(p),
+                  variant: 'boosted' as const,
+                  onClick: () => onSelectProduct(p),
+                }));
 
-                  {/* Badge circulaire doré-orange */}
-                  <div className="absolute top-3 right-3 sm:top-5 sm:right-6 z-20 w-14 h-14 sm:w-20 sm:h-20 rounded-full bg-gradient-to-br from-[#FBBF24] via-[#F97316] to-[#EA580C] shadow-[0_10px_24px_-4px_rgba(234,88,12,0.55),inset_0_2px_4px_rgba(255,255,255,0.45)] flex flex-col items-center justify-center text-white leading-none select-none rotate-3">
-                    <span className="text-[7px] sm:text-[9px] font-black uppercase tracking-wider opacity-95">JUSQU'À</span>
-                    <span className="text-base sm:text-2xl font-black tracking-tight my-0.5">60%</span>
-                    <span className="text-[7px] sm:text-[9px] font-extrabold uppercase tracking-widest opacity-95">PROMO</span>
-                  </div>
+              const promoCards: Array<{
+                id: string;
+                badge: string;
+                title: string;
+                subtitle: string;
+                cta: string;
+                image?: string;
+                variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
+                onClick: () => void;
+              }> = [
+                ...boostedAds,
+                {
+                  id: 'ad-promo-60',
+                  badge: 'JUSQU’À -60%',
+                  title: 'Qualité Premium, Prix Étudiant',
+                  subtitle: 'Tout ce dont vous avez besoin en un seul endroit.',
+                  cta: 'Explorer',
+                  image: '/marketplace/hero-banner.jpg',
+                  variant: 'hero',
+                  onClick: () => navigateSection('offres'),
+                },
+                {
+                  id: 'ad-campus-50',
+                  badge: 'COLLECTION -50%',
+                  title: 'Fournitures & Accessoires Campus',
+                  subtitle: 'Calculatrices, géométrie et essentiels de cours.',
+                  cta: 'Découvrir',
+                  image: '/marketplace/promo-amber.jpg',
+                  variant: 'amber',
+                  onClick: () => {
+                    setActiveCategory('fournitures');
+                    navigateSection('categories');
+                  },
+                },
+                {
+                  id: 'ad-flash-deal',
+                  badge: `FLASH ${pad2(countdown.hours)}h:${pad2(countdown.mins)}m`,
+                  title: flashDealProduct ? flashDealProduct.title : 'Offres Flash du Jour',
+                  subtitle: flashDealProduct ? `Prix spécial ${flashDealProduct.price}` : 'Promotions limitées des boutiques',
+                  cta: 'Profiter',
+                  image: flashDealProduct ? getProductImage(flashDealProduct) : undefined,
+                  variant: 'flash',
+                  onClick: () => (flashDealProduct ? onSelectProduct(flashDealProduct) : navigateSection('offres')),
+                },
+                {
+                  id: 'ad-tech-40',
+                  badge: 'HIGH-TECH -40%',
+                  title: 'Essentiels Études & Électronique',
+                  subtitle: 'Écouteurs, PC, accessoires et outils numériques.',
+                  cta: 'Voir le rayon',
+                  variant: 'terracotta',
+                  onClick: () => {
+                    setActiveCategory('electronique');
+                    navigateSection('categories');
+                  },
+                },
+                {
+                  id: 'ad-boutiques',
+                  badge: 'VÉRIFIÉES',
+                  title: 'Boutiques Étudiantes & Vendeurs',
+                  subtitle: 'Discutez en direct sur ClipTok avec vos vendeurs.',
+                  cta: 'Voir boutiques',
+                  variant: 'dark',
+                  onClick: () => navigateSection('boutiques'),
+                },
+              ];
 
-                  <div className="relative z-10 w-full md:w-[58%] lg:w-[52%] p-4 sm:p-8 lg:p-10 space-y-2.5 sm:space-y-4">
-                    <p className="text-[9.5px] sm:text-xs font-extrabold uppercase tracking-[0.14em] text-[#C2410C] dark:text-orange-400 pr-14 sm:pr-0">
-                      QUALITÉ PREMIUM, PRIX ÉTUDIANT.
-                    </p>
-                    <h1 className="text-xl sm:text-3xl lg:text-[42px] font-black text-stone-950 dark:text-white leading-[1.12] tracking-tight pr-14 sm:pr-0">
-                      Tout ce dont vous avez besoin,{' '}
-                      <span className="block sm:inline">
-                        en <span className="text-[#EA580C] dark:text-orange-400">un seul endroit</span>
-                      </span>
-                    </h1>
-                    <p className="text-[11.5px] sm:text-sm text-stone-600 dark:text-slate-300 leading-relaxed max-w-md font-medium">
-                      Découvrez les meilleurs produits des boutiques vérifiées StudyCloud. Meilleurs prix, qualité garantie et commande directe rapide.
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => navigateSection('categories')}
-                        className="px-4 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-xs sm:text-sm shadow-[0_10px_22px_-6px_rgba(234,88,12,0.55)] hover:-translate-y-0.5 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer"
-                      >
-                        <span>Acheter maintenant</span>
-                        <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigateSection('offres')}
-                        className="px-4 sm:px-6 py-2.5 sm:py-3 rounded-xl bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-orange-50 dark:hover:bg-[#273147] text-stone-800 dark:text-white font-bold text-xs sm:text-sm border border-orange-200 dark:border-slate-600 shadow-xs hover:-translate-y-0.5 transition-all cursor-pointer"
-                      >
-                        Voir les offres
-                      </button>
-                    </div>
+              const marqueeItems = [...promoCards, ...promoCards];
+
+              return (
+                <div className="studymarket-promo-viewport rounded-2xl">
+                  <div className="studymarket-promo-track">
+                    {marqueeItems.map((ad, idx) => (
+                      <div key={`${ad.id}-${idx}`} className="studymarket-promo-slot">
+                        <div
+                          onClick={ad.onClick}
+                          className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
+                            ad.variant === 'hero'
+                              ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
+                              : ad.variant === 'amber'
+                              ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] border-amber-300'
+                              : ad.variant === 'flash'
+                              ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border-orange-400/50 text-white'
+                              : ad.variant === 'terracotta'
+                              ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] border-orange-300'
+                              : ad.variant === 'boosted'
+                              ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] border-orange-400/60 text-white'
+                              : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] border-orange-500/40 text-white'
+                          }`}
+                        >
+                          {/* Image de fond pour les bannières photo */}
+                          {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
+                            <>
+                              <img
+                                src={ad.image}
+                                alt={ad.title}
+                                className="absolute inset-0 w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500 pointer-events-none select-none"
+                              />
+                              <div
+                                className="absolute inset-0 pointer-events-none"
+                                style={{
+                                  background:
+                                    ad.variant === 'hero'
+                                      ? 'linear-gradient(90deg, rgba(255,247,238,0.98) 0%, rgba(255,247,238,0.92) 55%, rgba(255,247,238,0.18) 88%, transparent 100%)'
+                                      : 'linear-gradient(90deg, rgba(251,191,36,0.97) 0%, rgba(251,191,36,0.86) 56%, rgba(251,191,36,0.15) 86%, transparent 100%)',
+                                }}
+                              />
+                            </>
+                          )}
+
+                          {/* Contenu compact de la carte publicitaire */}
+                          <div className="relative z-10 h-full p-2.5 sm:p-4 flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+                              <div className="space-y-1">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[8.5px] sm:text-[9.5px] font-black uppercase tracking-wider ${
+                                    ad.variant === 'hero' || ad.variant === 'terracotta'
+                                      ? 'bg-[#EA580C] text-white'
+                                      : ad.variant === 'amber'
+                                      ? 'bg-stone-950 text-amber-300'
+                                      : 'bg-[#FDE047] text-stone-950'
+                                  }`}
+                                >
+                                  <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
+                                  <span className="truncate">{ad.badge}</span>
+                                </span>
+
+                                <h3
+                                  className={`text-[11.5px] sm:text-sm lg:text-[15px] font-black leading-tight line-clamp-2 ${
+                                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                                      ? 'text-stone-950'
+                                      : 'text-white'
+                                  }`}
+                                >
+                                  {ad.title}
+                                </h3>
+
+                                <p
+                                  className={`hidden sm:block text-[10.5px] lg:text-[11px] font-semibold line-clamp-1 ${
+                                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                                      ? 'text-stone-700'
+                                      : 'text-orange-100/90'
+                                  }`}
+                                >
+                                  {ad.subtitle}
+                                </p>
+                              </div>
+
+                              <div className="pt-1">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-extrabold shadow-xs ${
+                                    ad.variant === 'hero' || ad.variant === 'terracotta'
+                                      ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white'
+                                      : ad.variant === 'amber'
+                                      ? 'bg-stone-950 text-white'
+                                      : 'bg-[#FFFFFF] text-[#C2410C]'
+                                  }`}
+                                >
+                                  <span>{ad.cta}</span>
+                                  <ArrowRight className="w-3 h-3" />
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Vignette produit pour Offre Flash ou Produit Sponsorisé */}
+                            {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
+                              <div className="w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl bg-[#FFFFFF] p-1.5 shadow-md shrink-0 flex items-center justify-center overflow-hidden">
+                                <img
+                                  src={ad.image}
+                                  alt={ad.title}
+                                  className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                                />
+                              </div>
+                            )}
+
+                            {ad.variant === 'terracotta' && (
+                              <div className="hidden sm:flex w-20 lg:w-24 h-24 shrink-0 items-end justify-end">
+                                <WarmEssentialsStudioScene />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
+              );
+            })()}
 
-                {/* Bandeau des 3 garanties */}
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] border-t border-orange-200/75 dark:border-slate-800 px-3.5 sm:px-8 py-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/30 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0">
-                      <Truck className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">Livraison Rapide</div>
-                      <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">Sur campus et à domicile</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/30 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0">
-                      <RotateCcw className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">Échanges Faciles</div>
-                      <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">Boutiques étudiantes vérifiées</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/30 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0">
-                      <ShieldCheck className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">Commande Sécurisée</div>
-                      <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">100 % protégé &amp; direct vendeur</div>
-                    </div>
-                  </div>
-                </div>
+            {/* ================================================================= */}
+            {/* PRODUITS IMMÉDIATEMENT APRÈS LES PUBLICITÉS (EXACT DEMANDE USER)  */}
+            {/* ================================================================= */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
+                <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight flex items-center gap-2">
+                  <span>{searchQuery.trim() ? `Résultats pour « ${searchQuery.trim()} »` : 'Produits populaires'}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400 text-[11px] font-black">
+                    {homeProducts.length}
+                  </span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Actualiser</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            )}
 
-            {/* Bannière Offre Flash — Dégradé Charbon & Orange Vif (zéro bleu!) */}
+              {renderSortFilterBar(homeProducts.length)}
+
+              {isLoadingProducts && productsList.length === 0 ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-3">
+                  <RefreshCw className="w-8 h-8 animate-spin text-[#EA580C]" />
+                  <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement des produits...</p>
+                </div>
+              ) : homeProducts.length === 0 ? (
+                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 px-4 text-center space-y-2.5">
+                  <div className="w-14 h-14 rounded-2xl bg-orange-50 dark:bg-orange-500/15 text-[#EA580C] flex items-center justify-center mx-auto">
+                    <Package className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun produit trouvé</h3>
+                  <p className="text-xs text-stone-500 dark:text-slate-400">Essayez un autre mot-clé ou actualisez.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+                  {homeProducts.map((item, idx) => renderProductCard(item, idx, idx < 4))}
+                </div>
+              )}
+
+              <div ref={infiniteProductsSentinelRef} className="w-full py-2 flex items-center justify-center">
+                {isLoadingMoreProducts && (
+                  <div className="flex items-center gap-2 text-stone-600 dark:text-slate-300 text-xs font-bold bg-[#FFFFFF] dark:bg-[#131926] px-4 py-2 rounded-xl shadow-xs border border-orange-200 dark:border-slate-700">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#EA580C]" />
+                    <span>Chargement d'autres produits...</span>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Bannière Offre Flash compacte placée après les produits */}
             {!searchQuery.trim() && (
-              <div className="relative rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border border-orange-400/30 p-4 sm:p-6 shadow-[0_16px_38px_-12px_rgba(234,88,12,0.45)] text-white">
+              <div className="relative rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border border-orange-400/30 p-4 sm:p-5 shadow-[0_16px_38px_-12px_rgba(234,88,12,0.45)] text-white">
                 <div
                   className="pointer-events-none absolute -top-24 right-1/4 w-96 h-96 rounded-full opacity-25 blur-3xl"
                   style={{ background: 'radial-gradient(circle, #FBBF24 0%, transparent 70%)' }}
                 />
 
                 <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-4 sm:gap-5">
-                  <div className="flex items-center gap-3.5 sm:gap-6 w-full md:w-auto min-w-0">
+                  <div className="flex items-center gap-3.5 sm:gap-5 w-full md:w-auto min-w-0">
                     <div
                       onClick={() => flashDealProduct && onSelectProduct(flashDealProduct)}
-                      className="w-20 h-20 sm:w-28 sm:h-28 rounded-2xl bg-[#FFFFFF] border-2 border-orange-200 p-2 shadow-lg flex items-center justify-center shrink-0 cursor-pointer hover:scale-105 transition-transform overflow-hidden"
+                      className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#FFFFFF] border-2 border-orange-200 p-2 shadow-lg flex items-center justify-center shrink-0 cursor-pointer hover:scale-105 transition-transform overflow-hidden"
                     >
                       {flashDealProduct && getProductImage(flashDealProduct) ? (
                         <img src={getProductImage(flashDealProduct)} alt={flashDealProduct.title} className="w-full h-full object-contain" />
                       ) : (
-                        <CategoryStudioArt id="fournitures" className="w-16 h-16 sm:w-20 sm:h-20" />
+                        <CategoryStudioArt id="fournitures" className="w-14 h-14 sm:w-18 sm:h-18" />
                       )}
                     </div>
 
@@ -1158,7 +1399,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         <button
                           type="button"
                           onClick={() => navigateSection('offres')}
-                          className="px-3 py-1.5 sm:py-2 rounded-xl border border-white/30 hover:bg-white/10 text-white font-bold text-xs transition cursor-pointer"
+                          className="px-3 py-1.5 sm:py-2 rounded-xl border border-white/30 hover:bg-black/20 text-white font-bold text-xs transition cursor-pointer"
                         >
                           Toutes les offres →
                         </button>
@@ -1176,7 +1417,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     ].map((unit) => (
                       <div
                         key={unit.label}
-                        className="h-14 sm:w-16 sm:h-[74px] rounded-xl border border-white/25 flex flex-col items-center justify-center shadow-inner"
+                        className="h-14 sm:w-16 sm:h-[70px] rounded-xl border border-white/25 flex flex-col items-center justify-center shadow-inner"
                         style={{ backgroundColor: 'rgba(0, 0, 0, 0.25)' }}
                       >
                         <span className="text-base sm:text-2xl font-black tracking-tight leading-none">{unit.value}</span>
@@ -1238,261 +1479,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </div>
               </section>
             )}
-
-            {/* Produits en Vedette (2 colonnes horizontales, boutons orange) */}
-            {!searchQuery.trim() && featuredProducts.length > 0 && (
-              <section className="space-y-3">
-                <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                  <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight">
-                    Produits en Vedette
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => navigateSection('offres')}
-                    className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Voir tout</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-                  {featuredProducts.map((item, index) => {
-                    const imgUrl = getProductImage(item);
-                    const isInCart = cartItemIds.includes(item.id);
-                    const isFav = wishlistIds.includes(item.id);
-                    const oldPrice = formatOldPrice(item.price);
-                    const discount = index === 0 ? '-25 %' : '-20 %';
-
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => onSelectProduct(item)}
-                        className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 shadow-[0_6px_22px_-8px_rgba(124,45,18,0.12)] hover:shadow-[0_14px_30px_-10px_rgba(234,88,12,0.22)] hover:border-orange-300 hover:-translate-y-0.5 transition-all p-3 sm:p-4 flex items-stretch gap-3.5 sm:gap-4 cursor-pointer"
-                      >
-                        <div className="relative w-28 sm:w-40 md:w-44 h-32 sm:h-36 rounded-xl bg-[#FFFBF7] dark:bg-[#1a2233] border border-orange-100 dark:border-slate-800 p-2 flex items-center justify-center shrink-0 overflow-hidden">
-                          <div className="absolute top-2 left-2 z-10 inline-flex items-center rounded-full overflow-hidden shadow-xs border border-[#9F1239]/25">
-                            <span className="px-1.5 py-0.5 bg-[#9F1239] text-white text-[9px] font-black flex items-center gap-0.5">
-                              <Zap className="w-2.5 h-2.5 text-amber-300 fill-amber-300" />
-                              <span>FLASH</span>
-                            </span>
-                            <span className="px-1.5 py-0.5 bg-[#FFFFFF] text-[#9F1239] text-[9px] font-black">
-                              {discount}
-                            </span>
-                          </div>
-                          {imgUrl ? (
-                            <img src={imgUrl} alt={item.title} loading="eager" className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300" />
-                          ) : (
-                            <Package className="w-9 h-9 text-orange-200" />
-                          )}
-                        </div>
-
-                        <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
-                          <div>
-                            <div className="flex items-start justify-between gap-1.5">
-                              <h3 className="text-xs sm:text-base font-extrabold text-stone-900 dark:text-white line-clamp-2 leading-snug group-hover:text-[#EA580C] transition-colors">
-                                {item.title}
-                              </h3>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleWishlist(item.id);
-                                }}
-                                className="p-1.5 rounded-full text-stone-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer shrink-0"
-                              >
-                                <Heart className={`w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                              <div className="flex items-center gap-0.5">
-                                {[0, 1, 2, 3, 4].map((s) => (
-                                  <Star key={s} className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-amber-400 text-amber-400" />
-                                ))}
-                              </div>
-                              <span className="text-[10.5px] sm:text-[11px] font-semibold text-stone-400 truncate">
-                                ({Math.max(12, item.views || 0)}) • {item.sellerName || item.seller_name || 'Boutique'}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-end justify-between gap-2 pt-2">
-                            <div className="min-w-0">
-                              <div className="flex items-baseline gap-1.5 flex-wrap">
-                                <span className="text-sm sm:text-lg font-black text-stone-950 dark:text-white">{item.price}</span>
-                                {oldPrice && (
-                                  <span className="text-[10px] sm:text-xs text-stone-400 line-through font-semibold">{oldPrice}</span>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOrderProduct(item);
-                                }}
-                                className="px-3 sm:px-4 py-2 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-[11px] sm:text-xs font-extrabold shadow-sm transition cursor-pointer"
-                              >
-                                Commander
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleCartItem(item.id, item.title);
-                                }}
-                                className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shadow-sm ${
-                                  isInCart
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400 hover:bg-[#EA580C] hover:text-white'
-                                }`}
-                                title={isInCart ? 'Retirer du panier' : 'Ajouter au panier'}
-                              >
-                                {isInCart ? <Check className="w-4 h-4 stroke-[2.6]" /> : <ShoppingCart className="w-4 h-4" />}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* 2 Cartes Publicitaires Éditoriales (Ambre Doré + Crème Terracotta — zéro bleu!) */}
-            {!searchQuery.trim() && (
-              <section className="space-y-3">
-                <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                  <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight">
-                    Recommandé par nos Boutiques
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => navigateSection('boutiques')}
-                    className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Voir les boutiques</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
-                  {/* Bannière Ambre Doré */}
-                  <div className="relative rounded-2xl overflow-hidden min-h-[168px] sm:min-h-[198px] flex items-center bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] border border-amber-300 shadow-[0_12px_28px_-10px_rgba(245,158,11,0.45)] group">
-                    <img
-                      src="/marketplace/promo-amber.jpg"
-                      alt="Collection Campus"
-                      className="absolute inset-0 w-full h-full object-cover object-top scale-[1.06] group-hover:scale-[1.09] transition-transform duration-500 pointer-events-none select-none"
-                    />
-                    <div
-                      className="absolute inset-0 pointer-events-none"
-                      style={{
-                        background:
-                          'linear-gradient(90deg, rgba(251,191,36,0.97) 0%, rgba(251,191,36,0.88) 48%, rgba(251,191,36,0.14) 74%, transparent 100%)',
-                      }}
-                    />
-                    <div className="relative z-10 p-4 sm:p-6 max-w-[66%] space-y-1.5 sm:space-y-2">
-                      <h3 className="text-base sm:text-2xl font-black text-stone-950 leading-tight">Collection Campus</h3>
-                      <p className="text-[11px] sm:text-sm font-semibold text-stone-900/85 leading-snug">
-                        Jusqu'à -50% sur les fournitures &amp; accessoires
-                      </p>
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveCategory('fournitures');
-                            navigateSection('categories');
-                          }}
-                          className="px-4 py-2 rounded-xl bg-stone-950 hover:bg-stone-800 text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md transition cursor-pointer"
-                        >
-                          <span>Découvrir</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Bannière Crème Pêche / Terracotta (zéro bleu!) */}
-                  <div className="relative rounded-2xl overflow-hidden min-h-[168px] sm:min-h-[198px] flex items-center justify-between bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] border border-orange-300/80 shadow-[0_12px_28px_-10px_rgba(234,88,12,0.30)] group">
-                    <div className="relative z-10 p-4 sm:p-6 max-w-[58%] space-y-1.5 sm:space-y-2">
-                      <h3 className="text-base sm:text-2xl font-black text-stone-950 leading-tight">
-                        Essentiels Études &amp; Bureau
-                      </h3>
-                      <p className="text-[11px] sm:text-sm font-semibold text-stone-800/85 leading-snug">
-                        Jusqu'à -40% sur le matériel high-tech &amp; cours
-                      </p>
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveCategory('electronique');
-                            navigateSection('categories');
-                          }}
-                          className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 shadow-md transition cursor-pointer"
-                        >
-                          <span>Explorer</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="w-[44%] sm:w-[48%] h-[150px] sm:h-[185px] pr-2 sm:pr-3 flex items-end justify-end shrink-0 group-hover:scale-105 transition-transform duration-500">
-                      <WarmEssentialsStudioScene />
-                    </div>
-                  </div>
-                </div>
-              </section>
-            )}
-
-            {/* Meilleures Ventes / Catalogue complet */}
-            <section className="space-y-3.5">
-              <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight">
-                  {searchQuery.trim() ? `Résultats pour « ${searchQuery.trim()} »` : 'Meilleures Ventes'}
-                </h2>
-                <button
-                  type="button"
-                  onClick={onRefresh}
-                  className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Actualiser</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {renderSortFilterBar(homeProducts.length)}
-
-              {isLoadingProducts && productsList.length === 0 ? (
-                <div className="py-16 flex flex-col items-center justify-center gap-3">
-                  <RefreshCw className="w-8 h-8 animate-spin text-[#EA580C]" />
-                  <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement des produits...</p>
-                </div>
-              ) : homeProducts.length === 0 ? (
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 px-4 text-center space-y-2.5">
-                  <div className="w-14 h-14 rounded-2xl bg-orange-50 dark:bg-orange-500/15 text-[#EA580C] flex items-center justify-center mx-auto">
-                    <Package className="w-7 h-7" />
-                  </div>
-                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun produit trouvé</h3>
-                  <p className="text-xs text-stone-500 dark:text-slate-400">Essayez un autre mot-clé ou actualisez.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
-                  {homeProducts.map((item, idx) => renderProductCard(item, idx, idx < 4))}
-                </div>
-              )}
-
-              <div ref={infiniteProductsSentinelRef} className="w-full py-2 flex items-center justify-center">
-                {isLoadingMoreProducts && (
-                  <div className="flex items-center gap-2 text-stone-600 dark:text-slate-300 text-xs font-bold bg-[#FFFFFF] dark:bg-[#131926] px-4 py-2 rounded-xl shadow-xs border border-orange-200 dark:border-slate-700">
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#EA580C]" />
-                    <span>Chargement d'autres produits...</span>
-                  </div>
-                )}
-              </div>
-            </section>
           </div>
         )}
 
@@ -1762,8 +1748,28 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             'Boutique StudyCloud'}
                         </span>
                       </p>
-                      <div className="text-xs font-extrabold text-[#EA580C] dark:text-orange-400">
-                        {shopProducts.length} produit{shopProducts.length > 1 ? 's' : ''} en vente
+                      <div className="flex items-center gap-2.5 flex-wrap pt-1">
+                        <span className="text-xs font-extrabold text-[#EA580C] dark:text-orange-400">
+                          {shopProducts.length} produit{shopProducts.length > 1 ? 's' : ''} en vente
+                        </span>
+                        {onOpenClipTok && selectedShop.id && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenClipTok({
+                                targetUserId: selectedShop.id,
+                                targetName: selectedShop.name,
+                                targetAvatar: activeShopObj?.avatar,
+                                targetRole: 'boutique',
+                                product: shopProducts[0],
+                              })
+                            }
+                            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer transition active:scale-95"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 fill-white/15" />
+                            <span>Discuter sur ClipTok</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
