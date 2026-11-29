@@ -2,6 +2,9 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { BookOpen, Search, FileText, Download, Folder, FolderOpen, Eye, Sparkles, Building2, Menu, X, GraduationCap, Package, ChevronDown, ChevronRight, ArrowLeft, Share2, Copy, Check, ShoppingCart, RefreshCw, Globe, Hash, RotateCcw, Link2, CloudDownload, MonitorDown, Flag, Store, HardDrive } from 'lucide-react';
 import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
 import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './FolderCard';
+import { MarketplaceStorefront } from './MarketplaceStorefront';
+import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
+import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
 import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
@@ -388,6 +391,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [activeCategoryTooltipId, setActiveCategoryTooltipId] = useState<string | null>(null);
   const [schoolSearchQuery, setSchoolSearchQuery] = useState('');
   const [matiereSearchQuery, setMatiereSearchQuery] = useState('');
+  const viewerExpandLevel = useViewerExpandLevel();
+  const isSidebarHidden = viewerExpandLevel >= 2;
+
+  useEffect(() => {
+    return () => {
+      resetViewerExpand();
+    };
+  }, []);
 
   // Mode d'affichage des ressources : 'preview' (Image 2 avec aperçus par défaut) ou 'compact' (style informations actuelles)
   const [resourceViewMode, setResourceViewMode] = useState<'preview' | 'compact'>(() => {
@@ -1280,9 +1291,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div className="flex flex-col space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] animate-fadeIn w-full px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19] min-h-screen transition-colors">
-      {/* Bande d'en-tête professionnelle moderne (verre perle-slate / nuit profonde + boutons 3D modèle image 4) */}
-      <div className="fixed top-0 left-0 right-0 md:left-64 z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 py-2.5 transition-all">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full max-w-7xl mx-auto">
+      {/* Bande d'en-tête professionnelle moderne (verre perle-slate / nuit profonde + boutons 3D modèle image 4 + bouton Plein écran) */}
+      <div className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_10px_30px_-14px_rgba(15,23,42,0.18)] dark:shadow-[0_12px_32px_-12px_rgba(0,0,0,0.72)] px-3 sm:px-5 md:px-8 py-2.5 transition-all`}>
+        <div className={`flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'} mx-auto`}>
           {/* Ligne 1 (mobile) / Gauche (desktop) : Actualiser + Recherche moderne + Boutons contextuels mobile */}
           <div className="flex items-center gap-2 sm:gap-2.5 w-full md:w-auto md:flex-1 min-w-0">
             {/* Bouton Actualiser 3D blanc (style image 4) */}
@@ -1508,6 +1519,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Bouton Plein écran (masque la barre latérale gauche sur ordinateur pour profiter de tout l'écran) */}
+            <div className="hidden md:flex items-center pl-1 shrink-0">
+              <ViewerSuperExpandButton
+                expandLevel={isSidebarHidden ? 2 : 1}
+                onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
+                className="h-9 px-3 rounded-xl"
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -1711,265 +1731,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Main Content Scrollable Area */}
       <div className="w-full">
-        {/* ONGLET LIBRAIRIE */}
+        {/* ONGLET MARKETPLACE (Vitrine e-commerce complète StudyMarket) */}
         {activeSubTab === 'librairie' && (
-          <div className="space-y-4">
-            {/* Si le panier est ouvert, afficher la vue du panier avec le bouton Retour 3D et le titre centré */}
-            {isCartViewOpen ? (
-              <div className="space-y-4">
-                {/* Header connecté avec bouton Retour 3D Pilule et Titre Mon Panier centré */}
-                <div className="sticky top-[92px] z-30 bg-[#DDDDDD]/95 dark:bg-[#070a13]/95 backdrop-blur-sm -mt-2 pt-1 pb-2 mb-2 flex items-center justify-between gap-2 border-b border-stone-200/80 dark:border-[#1e293b]">
-                  {/* 3D Pill 'Retour' Button */}
-                  <button
-                    type="button"
-                    onClick={() => setIsCartViewOpen(false)}
-                    className="px-3.5 py-1.5 bg-white hover:bg-stone-100 active:bg-stone-200 text-stone-900 rounded-full border-2 border-stone-800 shadow-[2.5px_2.5px_0px_0px_#1c1917] transition-all cursor-pointer flex items-center gap-2 shrink-0 active:translate-x-0.5 active:translate-y-0.5"
-                    title="Retour à la marketplace"
-                  >
-                    <ArrowLeft className="w-4 h-4 stroke-[2.5] text-stone-900" />
-                    <span className="font-black text-xs sm:text-sm text-stone-900 tracking-tight">Retour</span>
-                  </button>
-
-                  {/* Centered Cart Title */}
-                  <div className="flex-1 flex items-center justify-center gap-2 font-black text-xs sm:text-sm md:text-base text-stone-900 text-center px-1 truncate">
-                    <ShoppingCart className="w-4 h-4 sm:w-5 sm:h-5 text-amber-600 shrink-0" />
-                    <span className="truncate">Mon Panier ({cartProducts.length})</span>
-                  </div>
-
-                  {/* Invisible spacer to maintain centered title */}
-                  <div className="w-[88px] sm:w-[98px] shrink-0 pointer-events-none" aria-hidden="true" />
-                </div>
-
-                {cartProducts.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-                    <div className="w-14 h-14 bg-amber-100 dark:bg-amber-950/40 rounded-2xl flex items-center justify-center text-amber-700 dark:text-amber-400 mx-auto mb-3">
-                      <ShoppingCart className="w-7 h-7 stroke-[1.8]" />
-                    </div>
-                    <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Votre panier est vide</h3>
-                    <p className="text-xs text-stone-500 dark:text-slate-400 mt-1 max-w-sm">Parcourez les produits de la marketplace pour ajouter des articles à votre panier !</p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-5 gap-2.5 sm:gap-3 w-full">
-                    {cartProducts.map((item) => {
-                      const displayImages = item.imageUrls && item.imageUrls.length > 0
-                        ? item.imageUrls
-                        : (item.imageUrl ? [item.imageUrl] : []);
-
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => {
-                            setSelectedDetailProduct(item);
-                            setActiveDetailImageIndex(0);
-                            setIsDescriptionExpanded(false);
-                          }}
-                          className="bg-white rounded-2xl border border-stone-200/80 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between text-left cursor-pointer group"
-                        >
-                          <div>
-                            {/* Top Image Box (Ajusté verticalement, image bien cadrée sans espace perdu) */}
-                            <div className="w-full h-44 sm:h-52 bg-[#f8f7f4] relative overflow-hidden flex items-center justify-center p-1.5 rounded-t-2xl">
-                              {displayImages.length > 0 ? (
-                                <img
-                                  src={displayImages[0]}
-                                  alt={item.title}
-                                  loading="eager"
-                                  decoding="async"
-                                  className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-stone-300">
-                                  <Package className="w-10 h-10 stroke-[1.5]" />
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Details avec ellipses pour éviter les débordements */}
-                            <div className="p-2.5 sm:p-3 space-y-0.5">
-                              <h4 
-                                className="font-extrabold text-xs sm:text-sm text-stone-900 truncate leading-snug group-hover:text-orange-600 transition-colors"
-                                title={item.title}
-                              >
-                                {item.title}
-                              </h4>
-                              {item.description && (
-                                <p 
-                                  className="text-[11px] text-stone-500 truncate"
-                                  title={item.description}
-                                >
-                                  {item.description}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="p-2.5 sm:p-3 pt-0 space-y-1.5">
-                            <div className="font-extrabold text-xs sm:text-sm text-orange-600 truncate">
-                              {item.price}
-                            </div>
-
-                            {/* Boutons Commander et Ajouter au panier sur la même ligne */}
-                            <div className="flex items-center gap-1.5 w-full">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOrderProduct(item);
-                                }}
-                                className="flex-1 py-1.5 sm:py-2 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-extrabold text-xs rounded-xl shadow-xs transition-all cursor-pointer text-center active:scale-[0.98] truncate"
-                                title="Commander"
-                              >
-                                Commander
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleCartItem(item.id, item.title);
-                                }}
-                                className="py-1.5 sm:py-2 px-2 sm:px-2.5 bg-amber-100 text-amber-900 border border-amber-300 font-extrabold rounded-xl text-xs transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 hover:bg-amber-200"
-                                title="Retirer du panier"
-                              >
-                                <ShoppingCart className="w-3.5 h-3.5 text-amber-800 fill-amber-700" />
-                                <span className="text-[11px]">Ajouté</span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : (
-              /* Vue standard des produits */
-              isLoadingProducts && productsList.length === 0 ? (
-                <div className="py-20 text-center flex flex-col items-center justify-center gap-3">
-                  <RefreshCw className="w-8 h-8 animate-spin text-orange-600" />
-                  <p className="text-xs font-bold text-stone-500">Sélection personnalisée selon votre profil...</p>
-                </div>
-              ) : productsList.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-                  <div className="w-14 h-14 bg-amber-100 dark:bg-amber-950/40 rounded-2xl flex items-center justify-center text-amber-700 dark:text-amber-400 mx-auto mb-3">
-                    <Package className="w-7 h-7 stroke-[1.8]" />
-                  </div>
-                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun produit trouvé</h3>
-                  <p className="text-xs text-stone-500 dark:text-slate-400 mt-1 max-w-sm">Aucun produit ne correspond à votre recherche.</p>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-5 gap-2.5 sm:gap-3 w-full">
-                    {productsList.map((item) => {
-                      const displayImages = item.imageUrls && item.imageUrls.length > 0
-                        ? item.imageUrls
-                        : (item.imageUrl ? [item.imageUrl] : []);
-
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => {
-                            setSelectedDetailProduct(item);
-                            setActiveDetailImageIndex(0);
-                            setIsDescriptionExpanded(false);
-                            const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
-                            StudyCloudAPI.trackProductInteraction(userId, item.id, 'view').catch(() => {});
-                          }}
-                          className="bg-white rounded-2xl border border-stone-200/80 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between text-left cursor-pointer group"
-                        >
-                          <div>
-                            {/* Top Image Box (Ajusté verticalement, image bien cadrée sans espace perdu) */}
-                            <div className="w-full h-44 sm:h-52 bg-[#f8f7f4] relative overflow-hidden flex items-center justify-center p-1.5 rounded-t-2xl">
-                              {displayImages.length > 0 ? (
-                                <img
-                                  src={displayImages[0]}
-                                  alt={item.title}
-                                  loading="eager"
-                                  decoding="async"
-                                  className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center text-stone-300">
-                                  <Package className="w-10 h-10 stroke-[1.5]" />
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Details avec ellipses pour éviter les débordements */}
-                            <div className="p-2.5 sm:p-3 space-y-0.5">
-                              <h4 
-                                className="font-extrabold text-xs sm:text-sm text-stone-900 truncate leading-snug group-hover:text-orange-600 transition-colors"
-                                title={item.title}
-                              >
-                                {item.title}
-                              </h4>
-                              {item.description && (
-                                <p 
-                                  className="text-[11px] text-stone-500 truncate"
-                                  title={item.description}
-                                >
-                                  {item.description}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="p-2.5 sm:p-3 pt-0 space-y-1.5">
-                            <div className="font-extrabold text-xs sm:text-sm text-orange-600 truncate">
-                              {item.price}
-                            </div>
-
-                            {/* Boutons Commander et Ajouter au panier sur la même ligne */}
-                            <div className="flex items-center gap-1.5 w-full">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOrderProduct(item);
-                                }}
-                                className="flex-1 py-1.5 sm:py-2 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-extrabold text-xs rounded-xl shadow-xs transition-all cursor-pointer text-center active:scale-[0.98] truncate"
-                                title="Commander"
-                              >
-                                Commander
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleCartItem(item.id, item.title);
-                                }}
-                                className={`py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 border ${
-                                  cartItemIds.includes(item.id)
-                                    ? 'bg-amber-100 text-amber-900 border-amber-300 font-extrabold hover:bg-amber-200'
-                                    : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
-                                }`}
-                                title={cartItemIds.includes(item.id) ? "Retirer du panier" : "Ajouter au panier"}
-                              >
-                                <ShoppingCart className={`w-3.5 h-3.5 ${cartItemIds.includes(item.id) ? 'text-amber-800 fill-amber-700' : 'text-stone-700'}`} />
-                                <span className="text-[11px]">
-                                  {cartItemIds.includes(item.id) ? 'Ajouté' : 'Ajouter'}
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Sentinelle pour chargement continu & défilement infini des produits */}
-                  <div ref={infiniteProductsSentinelRef} className="w-full py-4 flex items-center justify-center">
-                    {isLoadingMoreProducts && (
-                      <div className="flex items-center gap-2 text-stone-600 text-xs font-bold bg-white px-4 py-2 rounded-xl shadow-xs border border-stone-200">
-                        <RefreshCw className="w-4 h-4 animate-spin text-orange-600" />
-                        <span>Chargement d'autres produits...</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )
-            )}
-          </div>
+          <MarketplaceStorefront
+            productsList={productsList}
+            isLoadingProducts={isLoadingProducts}
+            isLoadingMoreProducts={isLoadingMoreProducts}
+            infiniteProductsSentinelRef={infiniteProductsSentinelRef}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            cartItemIds={cartItemIds}
+            isCartViewOpen={isCartViewOpen}
+            setIsCartViewOpen={setIsCartViewOpen}
+            followedSellerIds={followedSellerIds}
+            onToggleCartItem={toggleCartItem}
+            onOrderProduct={handleOrderProduct}
+            onSelectProduct={(item) => {
+              setSelectedDetailProduct(item as ProductItem);
+              setActiveDetailImageIndex(0);
+              setIsDescriptionExpanded(false);
+              const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
+              StudyCloudAPI.trackProductInteraction(userId, item.id, 'view').catch(() => {});
+            }}
+            onRefresh={handleGlobalRefresh}
+          />
         )}
 
         {/* ONGLET RESSOURCES (Actuel) */}
@@ -2800,7 +2585,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Product Detail Full Screen View */}
       {selectedDetailProduct && (
-        <div id="product-detail-modal" className="fixed inset-0 md:left-64 z-[100000] bg-[#FAF8F5] flex flex-col animate-fadeIn overflow-y-auto text-left">
+        <div id="product-detail-modal" className={`fixed inset-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-[100000] bg-[#FAF8F5] dark:bg-[#0b0f19] flex flex-col animate-fadeIn overflow-y-auto text-left`}>
           {/* Top Sticky Header */}
           <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#0d1323]/95 backdrop-blur-md px-4 py-3 flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 shadow-2xs">
             <button
