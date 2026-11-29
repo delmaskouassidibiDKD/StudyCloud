@@ -6,12 +6,14 @@ interface ViewerSuperExpandButtonProps {
   expandLevel: ViewerExpandLevel;
   onExpandChange: (newLevel: 1 | 2 | 3) => void;
   className?: string;
+  accent?: 'default' | 'orange';
 }
 
 export const ViewerSuperExpandButton: React.FC<ViewerSuperExpandButtonProps> = ({
   expandLevel,
   onExpandChange,
   className = '',
+  accent = 'default',
 }) => {
   // Ce bouton est STRICTEMENT réservé à la version ordinateur (desktop)
   // Sur mobile, le super-agrandissement est totalement retiré.
@@ -47,7 +49,13 @@ export const ViewerSuperExpandButton: React.FC<ViewerSuperExpandButtonProps> = (
       type="button"
       onClick={handleNextStep}
       className={`hidden md:flex h-7 sm:h-8 px-2 sm:px-2.5 rounded-full items-center gap-1.5 border transition-all cursor-pointer shadow-md active:scale-95 animate-in fade-in zoom-in-95 duration-200 select-none ${
-        isLevel2OrMore
+        accent === 'orange'
+          ? isLevel2OrMore
+            ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white border-orange-300/80 shadow-orange-500/25 ring-1 ring-orange-400/30'
+            : activeLevel === 1
+            ? 'bg-[#1C1410] hover:bg-[#2A1E18] text-orange-300 border-orange-500/60 shadow-orange-950/30'
+            : 'bg-[#1C1410] hover:bg-[#2A1E18] text-stone-300 border-white/20'
+          : isLevel2OrMore
           ? 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white border-blue-400/80 shadow-blue-500/20 ring-1 ring-blue-400/30'
           : activeLevel === 1
           ? 'bg-[#101827] hover:bg-[#1a2538] text-cyan-300 border-cyan-500/60 shadow-cyan-950/40'
@@ -59,7 +67,7 @@ export const ViewerSuperExpandButton: React.FC<ViewerSuperExpandButtonProps> = (
       {isLevel2OrMore ? (
         <Minimize2 className="w-3.5 h-3.5 stroke-[2.4] text-white shrink-0" />
       ) : (
-        <Square className="w-3.5 h-3.5 stroke-[2.2] text-cyan-400 shrink-0" />
+        <Square className={`w-3.5 h-3.5 stroke-[2.2] shrink-0 ${accent === 'orange' ? 'text-orange-400' : 'text-cyan-400'}`} />
       )}
 
       {/* Indicateur visuel à 2 points (point-point) */}
@@ -71,7 +79,9 @@ export const ViewerSuperExpandButton: React.FC<ViewerSuperExpandButtonProps> = (
         <span
           className={`w-1.5 h-1.5 rounded-full transition-all duration-300 ${
             activeLevel >= 1
-              ? 'bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.9)] scale-110'
+              ? accent === 'orange'
+                ? 'bg-orange-400 shadow-[0_0_6px_rgba(251,146,60,0.9)] scale-110'
+                : 'bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.9)] scale-110'
               : 'bg-white/30'
           }`}
         />

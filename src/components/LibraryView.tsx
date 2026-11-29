@@ -1293,16 +1293,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     <div
       className={`flex flex-col animate-fadeIn w-full min-h-screen transition-colors ${
         activeSubTab === 'librairie'
-          ? 'bg-[#FFFFFF] dark:bg-[#0b0f19] p-0'
+          ? 'bg-[#FDF6EE] dark:bg-[#0b0f19] p-0'
           : 'space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]'
       }`}
     >
-      {/* Bande d'en-tête Bibliothèque fixe (collée à top-0, hauteur exacte 48px mobile / 52px desktop en mode Marketplace) */}
+      {/* Bande d'en-tête Bibliothèque fixe (collée à top-0, tons chauds orange en mode Marketplace, hauteur exacte 48px mobile / 52px desktop) */}
       <div
-        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 backdrop-blur-xl border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all ${
+        className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all ${
           activeSubTab === 'librairie'
-            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6'
-            : 'px-3 sm:px-5 md:px-8 py-2.5'
+            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6 bg-gradient-to-r from-[#FFF5EB]/95 via-[#FFF9F2]/95 to-[#FFF1E3]/95 dark:from-[#0f131f]/95 dark:via-[#141a29]/95 dark:to-[#0f131f]/95 border-b border-orange-200/85 dark:border-slate-800 shadow-[0_6px_20px_-14px_rgba(124,45,18,0.16)]'
+            : 'px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]'
         }`}
       >
         <div
@@ -1492,6 +1492,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <ViewerSuperExpandButton
                 expandLevel={isSidebarHidden ? 2 : 1}
                 onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
+                accent={activeSubTab === 'librairie' ? 'orange' : 'default'}
                 className={activeSubTab === 'librairie' ? 'h-8 px-3 rounded-xl' : 'h-9 px-3 rounded-xl'}
               />
             </div>
@@ -2816,8 +2817,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           onClick={handleToggleFollow}
                           className={`flex-1 py-2.5 font-extrabold text-xs sm:text-sm rounded-2xl border-2 transition-all cursor-pointer ${
                             isCurrentSellerSubscribed
-                              ? 'bg-stone-100 text-stone-800 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]'
-                              : 'bg-blue-600 text-white border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] hover:bg-blue-700'
+                              ? 'bg-orange-50 text-[#C2410C] border-orange-300 shadow-xs'
+                              : 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white border-orange-500 shadow-md hover:from-[#EA580C] hover:to-[#C2410C]'
                           }`}
                         >
                           {isCurrentSellerSubscribed ? "Abonné ✓" : "S'abonner"}
