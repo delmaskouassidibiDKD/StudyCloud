@@ -791,17 +791,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 onClick={() => navigateSection('accueil')}
                 className="flex items-center gap-2 text-left cursor-pointer group min-w-0"
               >
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#261710] via-[#1C120C] to-[#0F0B08] border border-orange-500/45 shadow-[0_6px_16px_-4px_rgba(234,88,12,0.5)] flex items-center justify-center shrink-0 relative overflow-hidden">
-                  <DnaLogo className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" glow={true} />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm sm:text-lg font-black tracking-tight leading-none truncate">
-                    <span className="text-[#EA580C]">Study</span>
-                    <span className="text-stone-900 dark:text-white">Market</span>
-                  </div>
-                  <div className="hidden sm:block text-[10px] font-semibold text-stone-400 dark:text-slate-400 mt-0.5 truncate">
-                    Achetez malin, étudiez mieux
-                  </div>
+                <DnaLogo
+                  className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] group-hover:scale-105 transition-transform"
+                  glow={true}
+                />
+                <div className="text-base sm:text-xl font-black tracking-tight leading-none truncate">
+                  <span className="text-[#EA580C]">Study</span>
+                  <span className="text-stone-900 dark:text-white">Market</span>
                 </div>
               </button>
             </div>
@@ -848,13 +844,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })}
             </nav>
 
-            {/* Droite : Bouton Loupe « Recherche » (Image 1) + Bouton « ClipTok » violet (Image 4/5) + Boutiques / Favoris / Panier */}
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {/* Bouton Loupe avec « Recherche » écrit en bas (Image 1) — déplie/replie la barre de recherche */}
+            {/* Droite : Bouton Loupe « Recherche » + Bouton « ClipTok » (agrandi sur PC) + Panier */}
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {/* Bouton Loupe avec « Recherche » écrit en bas — déplie/replie la barre de recherche */}
               <button
                 type="button"
                 onClick={toggleSearchBar}
-                className={`px-2 py-1 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[54px] border active:scale-95 ${
+                className={`px-2 py-1 md:px-2.5 md:py-1.5 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[54px] border active:scale-95 ${
                   isSearchBarOpen || searchQuery.trim()
                     ? 'bg-gradient-to-b from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/25 dark:to-orange-600/15 text-[#EA580C] dark:text-orange-400 border-orange-300 dark:border-orange-500/50 shadow-xs'
                     : 'bg-[#FFFBF7] dark:bg-[#192235] text-stone-700 dark:text-slate-200 border-orange-200/80 dark:border-slate-700 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C] hover:border-orange-300'
@@ -873,61 +869,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </span>
               </button>
 
-              {/* Bouton ClipTok (Discussion clients style WhatsApp aux couleurs violet/rose Image 5 — emplacement Image 4) */}
+              {/* Bouton ClipTok — Agrandi & mis en valeur sur ordinateur (Image 4) */}
               <button
                 type="button"
                 onClick={() => onOpenClipTok && onOpenClipTok()}
-                className="px-2 py-1 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[52px] hover:bg-purple-50 dark:hover:bg-purple-950/40 active:scale-95 group"
+                className="px-2 py-1 md:px-3.5 md:py-2 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 min-w-[48px] md:min-w-0 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#A855F7] md:via-[#C026D3] md:to-[#EC4899] md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(192,38,211,0.65)] active:scale-95 group"
                 title="Ouvrir ClipTok — Discuter avec les clients et boutiques"
               >
-                <div className="relative w-6 h-6 sm:w-[25px] sm:h-[25px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white flex items-center justify-center shadow-[0_4px_14px_-2px_rgba(192,38,211,0.65)] group-hover:scale-105 transition-transform">
-                  <MessageCircle className="w-3.5 h-3.5 stroke-[2.4] fill-white/15" />
+                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] md:bg-none md:bg-black/20 text-white flex items-center justify-center shadow-[0_4px_14px_-2px_rgba(192,38,211,0.65)] md:shadow-none group-hover:scale-105 transition-transform">
+                  <MessageCircle className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[2.4] fill-white/15" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#EC4899] border border-white dark:border-[#101624] text-white text-[9px] font-black flex items-center justify-center shadow-sm">
+                    <span className="absolute -top-1.5 -right-2 min-w-[17px] h-[17px] px-1 rounded-full bg-[#EC4899] md:bg-amber-300 border border-white md:border-[#C026D3] text-white md:text-stone-950 text-[9px] font-black flex items-center justify-center shadow-sm">
                       {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
                     </span>
                   )}
                 </div>
-                <span className="text-[9px] sm:text-[9.5px] font-black leading-none mt-1 tracking-tight text-[#9333EA] dark:text-[#E879F9]">
+                <span className="text-[9px] md:text-[13px] font-black leading-none mt-1 md:mt-0 tracking-tight text-[#9333EA] dark:text-[#E879F9] md:text-white md:dark:text-white">
                   ClipTok
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => navigateSection('boutiques')}
-                className={`p-2 rounded-xl transition cursor-pointer relative ${
-                  activeSection === 'boutiques'
-                    ? 'bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400'
-                    : 'text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C]'
-                }`}
-                title="Boutiques vérifiées"
-              >
-                <User className="w-5 h-5 stroke-[2]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateSection(activeSection === 'favoris' ? 'accueil' : 'favoris')}
-                className={`p-2 rounded-xl transition cursor-pointer relative ${
-                  activeSection === 'favoris'
-                    ? 'bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400'
-                    : 'text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C]'
-                }`}
-                title="Mes favoris"
-              >
-                <Heart className={`w-5 h-5 stroke-[2] ${activeSection === 'favoris' ? 'fill-[#EA580C] text-[#EA580C]' : ''}`} />
-                {wishlistIds.length > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#EA580C] text-white text-[9.5px] font-black flex items-center justify-center shadow-xs">
-                    {wishlistIds.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
                 onClick={() => navigateSection(activeSection === 'panier' ? 'accueil' : 'panier')}
-                className={`p-2 rounded-xl transition cursor-pointer relative ${
+                className={`p-2 md:p-2.5 rounded-xl transition cursor-pointer relative ${
                   activeSection === 'panier'
                     ? 'bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400'
                     : 'text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C]'
@@ -1000,8 +965,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       <div
         className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto ${
           isSearchBarOpen
-            ? 'pt-[152px] sm:pt-[158px] md:pt-[160px]'
-            : 'pt-[102px] sm:pt-[108px] md:pt-[110px]'
+            ? 'pt-[170px] sm:pt-[176px] md:pt-[180px]'
+            : 'pt-[122px] sm:pt-[126px] md:pt-[132px]'
         } px-3 sm:px-5 lg:px-8 pb-24 md:pb-12 transition-[padding] duration-200`}
       >
         {/* Barre de navigation rapide mobile (5 menus dédiés sur mobile) */}
@@ -1047,8 +1012,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn">
-            {/* Bandeau rapide de 7 catégories (clic ouvre directement le menu dédié Catégories) */}
-            <div className="flex overflow-x-auto no-scrollbar gap-2.5 pb-1 sm:grid sm:grid-cols-7 sm:gap-3.5 sm:overflow-visible">
+            {/* Bandeau rapide de 7 catégories — espacement rapproché, équilibré et bien détaché de l'en-tête (Image 1) */}
+            <div className="flex items-center justify-start sm:justify-center overflow-x-auto no-scrollbar gap-2.5 sm:gap-4 md:gap-5 pt-1 pb-1.5">
               {MARKET_CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
@@ -1057,10 +1022,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     setActiveCategory(cat.id);
                     navigateSection('categories');
                   }}
-                  className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] shrink-0 sm:w-auto"
+                  className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
                 >
-                  <div className="w-[64px] h-[64px] sm:w-full sm:h-auto sm:aspect-square sm:max-w-[78px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/80 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:shadow-[0_10px_22px_-6px_rgba(234,88,12,0.22)] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                    <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-12 sm:h-12 group-hover:scale-105 transition-transform" />
+                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/85 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:shadow-[0_10px_22px_-6px_rgba(234,88,12,0.22)] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                    <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
                   </div>
                   <span className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 group-hover:text-[#EA580C] truncate max-w-full transition-colors">
                     {cat.shortLabel}
@@ -1074,9 +1039,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   setActiveCategory('all');
                   navigateSection('categories');
                 }}
-                className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] shrink-0 sm:w-auto"
+                className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
               >
-                <div className="w-[64px] h-[64px] sm:w-full sm:h-auto sm:aspect-square sm:max-w-[78px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/80 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/85 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
                   <MoreHorizontal className="w-6 h-6 text-[#EA580C]" />
                 </div>
                 <span className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 group-hover:text-[#EA580C]">
@@ -1317,8 +1282,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </button>
               </div>
 
-              {renderSortFilterBar(homeProducts.length)}
-
               {isLoadingProducts && productsList.length === 0 ? (
                 <div className="py-16 flex flex-col items-center justify-center gap-3">
                   <RefreshCw className="w-8 h-8 animate-spin text-[#EA580C]" />
@@ -1347,87 +1310,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )}
               </div>
             </section>
-
-            {/* Bannière Offre Flash compacte placée après les produits */}
-            {!searchQuery.trim() && (
-              <div className="relative rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border border-orange-400/30 p-4 sm:p-5 shadow-[0_16px_38px_-12px_rgba(234,88,12,0.45)] text-white">
-                <div
-                  className="pointer-events-none absolute -top-24 right-1/4 w-96 h-96 rounded-full opacity-25 blur-3xl"
-                  style={{ background: 'radial-gradient(circle, #FBBF24 0%, transparent 70%)' }}
-                />
-
-                <div className="relative z-10 flex flex-col md:flex-row items-center justify-between gap-4 sm:gap-5">
-                  <div className="flex items-center gap-3.5 sm:gap-5 w-full md:w-auto min-w-0">
-                    <div
-                      onClick={() => flashDealProduct && onSelectProduct(flashDealProduct)}
-                      className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#FFFFFF] border-2 border-orange-200 p-2 shadow-lg flex items-center justify-center shrink-0 cursor-pointer hover:scale-105 transition-transform overflow-hidden"
-                    >
-                      {flashDealProduct && getProductImage(flashDealProduct) ? (
-                        <img src={getProductImage(flashDealProduct)} alt={flashDealProduct.title} className="w-full h-full object-contain" />
-                      ) : (
-                        <CategoryStudioArt id="fournitures" className="w-14 h-14 sm:w-18 sm:h-18" />
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 text-sm sm:text-lg font-black tracking-tight">
-                        <Zap className="w-4 h-4 sm:w-5 sm:h-5 text-[#FDE047] fill-[#FDE047] shrink-0" />
-                        <span>Offre Flash</span>
-                      </div>
-                      <p className="text-xs sm:text-sm text-orange-100 font-medium truncate">
-                        {flashDealProduct ? flashDealProduct.title : 'Offre à durée limitée'}
-                      </p>
-                      <div className="flex items-baseline gap-2 pt-0.5 flex-wrap">
-                        <span className="text-[10px] sm:text-[11px] uppercase tracking-wider text-amber-200 font-bold">Prix Spécial</span>
-                        <span className="text-lg sm:text-2xl font-black text-white">
-                          {flashDealProduct ? flashDealProduct.price : 'Meilleur prix'}
-                        </span>
-                        {flashDealProduct && formatOldPrice(flashDealProduct.price) && (
-                          <span className="text-[11px] sm:text-sm text-orange-200/80 line-through font-semibold">
-                            {formatOldPrice(flashDealProduct.price)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="pt-1 flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => (flashDealProduct ? onSelectProduct(flashDealProduct) : navigateSection('offres'))}
-                          className="px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-r from-[#FDE047] to-[#F59E0B] hover:from-[#FEF08A] hover:to-[#FBBF24] text-stone-950 font-extrabold text-xs shadow-md hover:-translate-y-0.5 transition-all cursor-pointer"
-                        >
-                          Profiter de l'offre
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => navigateSection('offres')}
-                          className="px-3 py-1.5 sm:py-2 rounded-xl border border-white/30 hover:bg-black/20 text-white font-bold text-xs transition cursor-pointer"
-                        >
-                          Toutes les offres →
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Compte à rebours 4 blocs */}
-                  <div className="grid grid-cols-4 gap-2 sm:gap-3 w-full max-w-[270px] sm:max-w-none sm:w-auto shrink-0">
-                    {[
-                      { value: pad2(countdown.days), label: 'JOURS' },
-                      { value: pad2(countdown.hours), label: 'HRS' },
-                      { value: pad2(countdown.mins), label: 'MINS' },
-                      { value: pad2(countdown.secs), label: 'SECS' },
-                    ].map((unit) => (
-                      <div
-                        key={unit.label}
-                        className="h-14 sm:w-16 sm:h-[70px] rounded-xl border border-white/25 flex flex-col items-center justify-center shadow-inner"
-                        style={{ backgroundColor: 'rgba(0, 0, 0, 0.25)' }}
-                      >
-                        <span className="text-base sm:text-2xl font-black tracking-tight leading-none">{unit.value}</span>
-                        <span className="text-[8.5px] sm:text-[10px] font-bold tracking-widest text-amber-200 mt-1">{unit.label}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* Catégories Populaires */}
             {!searchQuery.trim() && (
