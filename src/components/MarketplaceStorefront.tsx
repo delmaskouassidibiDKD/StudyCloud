@@ -347,6 +347,102 @@ const WarmEssentialsStudioScene: React.FC = () => (
   </svg>
 );
 
+/**
+ * Image produit à chargement progressif façon grandes plateformes (shimmer doux -> fondu net)
+ */
+const ProgressiveProductImage: React.FC<{ src: string; alt: string; className?: string }> = ({
+  src,
+  alt,
+  className = '',
+}) => {
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setLoaded(false);
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src]);
+
+  return (
+    <div className="relative w-full h-full flex items-center justify-center">
+      {!loaded && (
+        <div className="absolute inset-2 rounded-lg skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+      )}
+      <img
+        ref={imgRef}
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(true)}
+        className={`${className} transition-all duration-300 ease-out ${
+          loaded ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.97]'
+        }`}
+      />
+    </div>
+  );
+};
+
+/**
+ * Carte squelette Shimmer fidèle aux cartes produits (style Amazon / Jumia / Nike — zéro spinner)
+ */
+const ProductCardSkeleton: React.FC<{ idx?: number }> = ({ idx = 0 }) => (
+  <div
+    style={{ animationDelay: `${Math.min(idx, 10) * 45}ms` }}
+    className="market-card-reveal bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 overflow-hidden flex flex-col justify-between"
+  >
+    <div>
+      <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 p-3 flex items-center justify-center overflow-hidden">
+        <div className="absolute top-1.5 left-1.5 w-11 h-4 rounded skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+        <div className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+      </div>
+
+      <div className="p-2.5 sm:p-3 space-y-2">
+        <div className="space-y-1.5">
+          <div className="h-3.5 w-11/12 rounded skeleton-wave-box">
+            <div className="skeleton-wave-shimmer" />
+          </div>
+          <div className="h-3.5 w-7/12 rounded skeleton-wave-box">
+            <div className="skeleton-wave-shimmer" />
+          </div>
+        </div>
+        <div className="h-3 w-1/3 rounded skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+        <div className="h-2.5 w-20 rounded skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+      </div>
+    </div>
+
+    <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
+      <div className="h-4 w-24 rounded skeleton-wave-box">
+        <div className="skeleton-wave-shimmer" />
+      </div>
+      <div className="flex items-center gap-1.5">
+        <div className="h-8 w-[42%] rounded-lg skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+        <div className="h-8 flex-1 rounded-lg skeleton-wave-box">
+          <div className="skeleton-wave-shimmer" />
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
 export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   productsList,
   isLoadingProducts,
@@ -595,8 +691,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     } catch {}
   }, [wishlistIds]);
 
+  // Synchronisation temps réel avec les favoris ajoutés depuis la fiche produit / produits similaires
+  useEffect(() => {
+    const syncWishlist = () => {
+      try {
+        const saved = localStorage.getItem('studycloud_market_wishlist');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) setWishlistIds(parsed);
+        }
+      } catch {}
+    };
+    window.addEventListener('studycloud-wishlist-updated', syncWishlist);
+    return () => window.removeEventListener('studycloud-wishlist-updated', syncWishlist);
+  }, []);
+
   const toggleWishlist = (productId: string) => {
-    setWishlistIds((prev) => (prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]));
+    setWishlistIds((prev) => {
+      const next = prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId];
+      try {
+        localStorage.setItem('studycloud_market_wishlist', JSON.stringify(next));
+        window.dispatchEvent(new Event('studycloud-wishlist-updated'));
+      } catch {}
+      return next;
+    });
   };
 
   // Compte à rebours Offre Flash en direct
@@ -772,15 +890,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       <div
         key={item.id}
         onClick={() => onSelectProduct(item)}
-        className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
+        style={{ animationDelay: `${Math.min(idx % 12, 10) * 50}ms` }}
+        className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
       >
         <div>
-          {/* Zone image studio neutre avec mini logo ADN + pourcentage + cœur favoris + panier discret */}
-          <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-center overflow-hidden">
-            {/* Badge miniature logo ADN StudyCloud net & contrasté + pourcentage */}
-            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
-              <DnaLogo variant="badge" className="w-4 h-4 shrink-0" glow={false} />
-              <span className="text-[9.5px] sm:text-[10px] font-black text-stone-950 leading-none pr-0.5">
+          {/* Zone image studio neutre avec mini logo ADN calé tout à gauche + cœur favoris + panier */}
+          <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 flex items-center justify-center overflow-hidden">
+            {/* Badge miniature logo ADN compact calé tout au coin haut-gauche sans masquer le produit */}
+            <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1 py-[2px] rounded bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
+              <DnaLogo variant="badge" className="w-3 h-3 shrink-0" glow={false} />
+              <span className="text-[8.5px] sm:text-[9px] font-black text-stone-950 leading-none">
                 {discountText}
               </span>
             </div>
@@ -792,19 +911,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 e.stopPropagation();
                 toggleWishlist(item.id);
               }}
-              className="absolute top-2 right-2 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#FFFFFF]/95 dark:bg-[#232d42] border border-stone-200/80 dark:border-slate-700 shadow-2xs flex items-center justify-center text-stone-500 hover:text-stone-950 transition cursor-pointer"
+              className="absolute top-1.5 right-1.5 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#FFFFFF]/95 dark:bg-[#232d42] border border-stone-200/80 dark:border-slate-700 shadow-2xs flex items-center justify-center text-stone-500 hover:text-stone-950 transition cursor-pointer"
               title={isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
             >
               <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
             </button>
 
-            {/* Photo produit */}
+            {/* Photo produit à apparition progressive */}
             {imgUrl ? (
-              <img
+              <ProgressiveProductImage
                 src={imgUrl}
                 alt={item.title}
-                loading="lazy"
-                decoding="async"
                 className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
               />
             ) : (
@@ -1132,6 +1249,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </form>
           )}
         </div>
+
+        {/* Barre de progression ultra-fine façon grandes plateformes (remplace tout spinner) */}
+        {(isLoadingProducts || isLoadingMoreProducts) && (
+          <div className="absolute bottom-0 left-0 right-0 h-[2.5px] overflow-hidden bg-stone-200/60 dark:bg-slate-800/80 pointer-events-none">
+            <div className="h-full w-1/2 bg-gradient-to-r from-transparent via-[#EA580C] to-transparent market-top-loader-bar" />
+          </div>
+        )}
       </header>
 
       {/* =================================================================== */}
@@ -1150,9 +1274,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn">
-            {/* Bandeau catégories — bouton "Tout" (...) FIXE au bord droit (Mobile + PC), les autres passent dessous */}
+            {/* Bandeau catégories — rapprochées à gauche (Mobile + PC), bouton "Tout" (...) FIXE au bord droit */}
             <div className="relative w-full">
-              <div className="flex items-center justify-start xl:justify-between overflow-x-auto no-scrollbar gap-3 sm:gap-4 md:gap-5 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5">
+              <div className="flex items-center justify-start overflow-x-auto no-scrollbar gap-2.5 sm:gap-3.5 md:gap-4 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5">
                 {MARKET_CATEGORIES.map((cat) => (
                   <button
                     key={cat.id}
@@ -1439,9 +1563,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
 
               {isLoadingProducts && productsList.length === 0 ? (
-                <div className="py-16 flex flex-col items-center justify-center gap-3">
-                  <RefreshCw className="w-8 h-8 animate-spin text-[#EA580C]" />
-                  <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement des produits...</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                  {Array.from({ length: 12 }).map((_, sIdx) => (
+                    <ProductCardSkeleton key={`home-skel-${sIdx}`} idx={sIdx} />
+                  ))}
                 </div>
               ) : homeProducts.length === 0 ? (
                 <div className="py-14 px-4 text-center space-y-2.5">
@@ -1454,17 +1579,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                   {homeProducts.map((item, idx) => renderProductCard(item, idx, idx < 4))}
+                  {isLoadingMoreProducts &&
+                    Array.from({ length: 4 }).map((_, mIdx) => (
+                      <ProductCardSkeleton key={`more-skel-${mIdx}`} idx={mIdx} />
+                    ))}
                 </div>
               )}
 
-              <div ref={infiniteProductsSentinelRef} className="w-full py-2 flex items-center justify-center">
-                {isLoadingMoreProducts && (
-                  <div className="flex items-center gap-2 text-stone-700 dark:text-slate-300 text-xs font-bold bg-[#FFFFFF] dark:bg-[#131926] px-4 py-2 rounded-lg border border-stone-200 dark:border-slate-700">
-                    <RefreshCw className="w-4 h-4 animate-spin text-stone-800 dark:text-white" />
-                    <span>Chargement d'autres produits...</span>
-                  </div>
-                )}
-              </div>
+              <div ref={infiniteProductsSentinelRef} className="w-full h-4" />
             </section>
           </div>
         )}
@@ -1570,7 +1692,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
               {renderSortFilterBar(categoryProducts.length)}
 
-              {categoryProducts.length === 0 ? (
+              {isLoadingProducts && productsList.length === 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                  {Array.from({ length: 8 }).map((_, sIdx) => (
+                    <ProductCardSkeleton key={`cat-skel-${sIdx}`} idx={sIdx} />
+                  ))}
+                </div>
+              ) : categoryProducts.length === 0 ? (
                 <div className="py-14 px-4 text-center space-y-2.5">
                   <Package className="w-10 h-10 text-stone-300 mx-auto" />
                   <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucun article dans ce rayon</h3>
@@ -1665,7 +1793,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
             {renderSortFilterBar(offerProducts.length)}
 
-            {offerProducts.length === 0 ? (
+            {isLoadingProducts && productsList.length === 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                {Array.from({ length: 8 }).map((_, sIdx) => (
+                  <ProductCardSkeleton key={`offer-skel-${sIdx}`} idx={sIdx} />
+                ))}
+              </div>
+            ) : offerProducts.length === 0 ? (
               <div className="py-14 text-center">
                 <Tag className="w-10 h-10 text-stone-300 mx-auto mb-2" />
                 <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucune offre disponible</h3>

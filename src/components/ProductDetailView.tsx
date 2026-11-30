@@ -145,15 +145,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   });
   const isFavorited = wishlistIds.includes(product.id);
 
-  const handleToggleFavorite = () => {
+  const handleToggleItemFavorite = useCallback((itemId: string) => {
     setWishlistIds((prev) => {
-      const next = prev.includes(product.id) ? prev.filter((id) => id !== product.id) : [...prev, product.id];
+      const exists = prev.includes(itemId);
+      const next = exists ? prev.filter((id) => id !== itemId) : [...prev, itemId];
       try {
         localStorage.setItem('studycloud_market_wishlist', JSON.stringify(next));
+        window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
-      triggerToast(prev.includes(product.id) ? 'Retiré des favoris' : 'Ajouté aux favoris');
+      triggerToast(exists ? 'Retiré des favoris' : 'Ajouté aux favoris');
       return next;
     });
+  }, [triggerToast]);
+
+  const handleToggleFavorite = () => {
+    handleToggleItemFavorite(product.id);
   };
 
   // Avis & Commentaires (Cloudflare D1 en direct)
@@ -659,6 +665,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         : [];
     const isSelected = highlightSelected && item.id === product.id;
     const inCart = cartItemIds.includes(item.id);
+    const isTileFav = wishlistIds.includes(item.id);
     const percents = ['-24 %', '-18 %', '-20 %', '-15 %', '-22 %'];
     const disc = percents[idx % percents.length];
 
@@ -666,24 +673,39 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       <article
         key={`${item.id}-tile-${idx}`}
         onClick={() => onClickItem(item)}
-        className={`group flex flex-col justify-between text-left cursor-pointer rounded-xl overflow-hidden bg-[#FFFFFF] dark:bg-[#131926] transition-all duration-200 ${
+        style={{ animationDelay: `${Math.min(idx % 10, 8) * 45}ms` }}
+        className={`market-card-reveal group flex flex-col justify-between text-left cursor-pointer rounded-xl overflow-hidden bg-[#FFFFFF] dark:bg-[#131926] transition-all duration-200 ${
           isSelected
             ? 'ring-2 ring-stone-900 dark:ring-orange-400 shadow-md'
             : 'border border-stone-200/70 dark:border-slate-800 hover:border-stone-300 dark:hover:border-slate-600 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-md'
         }`}
       >
         <div>
-          <div className="relative w-full h-36 sm:h-44 bg-[#F3F2F0] dark:bg-[#192131] flex items-center justify-center p-2.5 overflow-hidden">
-            {/* Mini logo ADN net & contrasté + pourcentage */}
-            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
-              <DnaLogo variant="badge" className="w-4 h-4 shrink-0" glow={false} />
-              <span className="text-[9.5px] font-black text-stone-950 leading-none">
+          <div className="relative w-full h-36 sm:h-44 bg-[#F3F2F0] dark:bg-[#192131] flex items-center justify-center pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 overflow-hidden">
+            {/* Mini logo ADN compact calé tout au coin haut-gauche sans masquer l'aperçu produit */}
+            <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1 py-[2px] rounded bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
+              <DnaLogo variant="badge" className="w-3 h-3 shrink-0" glow={false} />
+              <span className="text-[8.5px] sm:text-[9px] font-black text-stone-950 leading-none">
                 {disc}
               </span>
             </div>
 
+            {/* Bouton Cœur Favoris synchronisé (présent sur toutes les cartes similaires et boutique) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleItemFavorite(item.id);
+              }}
+              className="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-lg bg-[#FFFFFF]/95 dark:bg-[#232d42] border border-stone-200/80 dark:border-slate-700 shadow-2xs flex items-center justify-center text-stone-500 hover:text-stone-950 transition cursor-pointer active:scale-90"
+              title={isTileFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+              aria-label={isTileFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+            >
+              <Heart className={`w-3.5 h-3.5 ${isTileFav ? 'fill-rose-500 text-rose-500' : ''}`} />
+            </button>
+
             {isSelected && (
-              <span className="absolute top-2 right-2 z-10 px-2 py-0.5 rounded-md bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-[9px] font-black uppercase tracking-wide">
+              <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-[8.5px] font-black uppercase tracking-wide">
                 Actuel
               </span>
             )}
@@ -1279,9 +1301,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             )}
           </button>
 
-          {/* Fil d'Ariane discret sur PC */}
+          {/* Fil d'Ariane discret sur PC (sans logo ADN devant StudyMarket) */}
           <div className="hidden lg:flex items-center gap-2 min-w-0 pl-2 border-l border-stone-200 dark:border-slate-800">
-            <DnaLogo variant="badge" className="w-5 h-5 shrink-0" glow={false} />
             <span className="text-xs font-extrabold text-stone-900 dark:text-white shrink-0">
               StudyMarket
             </span>

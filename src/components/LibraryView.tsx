@@ -1344,7 +1344,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               }
               className={`${activeSubTab === 'librairie' ? 'h-8 px-2 sm:px-3' : 'h-9 px-2.5 sm:px-3.5'} text-xs font-bold rounded-xl bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-white/90 dark:border-slate-600/40 shadow-[0_5px_14px_-4px_rgba(15,23,42,0.11),0_2px_4px_-1px_rgba(15,23,42,0.06)] hover:-translate-y-[1px] active:translate-y-0 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  activeSubTab === 'librairie'
+                    ? `text-stone-700 dark:text-slate-200 transition-opacity ${isGlobalRefreshing ? 'opacity-45' : ''}`
+                    : `text-[#EF4B34] dark:text-orange-400 ${isGlobalRefreshing ? 'animate-spin' : ''}`
+                }`}
+              />
               <span className="hidden sm:inline">Actualiser</span>
             </button>
 
