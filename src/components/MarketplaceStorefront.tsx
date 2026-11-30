@@ -27,9 +27,21 @@ import {
   Flame,
   TrendingUp,
   MessageCircle,
+  Calculator,
+  Headphones,
+  BookOpen,
+  GraduationCap,
+  Briefcase,
+  Laptop,
+  Smartphone,
+  ShoppingBag,
+  Shirt,
+  Armchair,
+  Dumbbell,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
+import { useBackHandler } from '../services/backNavigation';
 
 export interface MarketplaceProductItem {
   id: string;
@@ -90,7 +102,21 @@ interface MarketplaceStorefrontProps {
 }
 
 type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier';
-type MarketCategoryId = 'all' | 'fournitures' | 'electronique' | 'livres' | 'formations' | 'services' | 'accessoires';
+type MarketCategoryId =
+  | 'all'
+  | 'fournitures'
+  | 'electronique'
+  | 'livres'
+  | 'formations'
+  | 'services'
+  | 'accessoires'
+  | 'informatique'
+  | 'telephones'
+  | 'bagages'
+  | 'mode'
+  | 'maison'
+  | 'sport';
+type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
 type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
 type OfferTab = 'all' | 'boosted' | 'budget' | 'recent';
 
@@ -114,7 +140,7 @@ const MARKET_CATEGORIES: MarketCategoryConfig[] = [
     id: 'electronique',
     label: 'Électronique & Tech',
     shortLabel: 'Électronique',
-    subtitle: 'PC, casques, écouteurs, accessoires tech',
+    subtitle: 'Casques, écouteurs, gadgets, accessoires tech',
     keywords: ['électronique', 'electronique', 'calculatrice', 'ordinateur', 'pc', 'laptop', 'téléphone', 'phone', 'casque', 'écouteur', 'montre', 'tablette', 'chargeur', 'clé usb', 'tech'],
   },
   {
@@ -142,10 +168,87 @@ const MARKET_CATEGORIES: MarketCategoryConfig[] = [
     id: 'accessoires',
     label: 'Accessoires & Campus',
     shortLabel: 'Accessoires',
-    subtitle: 'Sacs, tenues, gadgets & autres articles',
-    keywords: ['autre', 'mode', 'sac', 'tenue', 'blouse', 'accessoire', 'beauté', 'sport', 'maison', 'chaussure', 'vêtement'],
+    subtitle: 'Blouses, gadgets, essentiels étudiants',
+    keywords: ['autre', 'blouse', 'accessoire', 'beauté', 'campus', 'gadget', 'porte-clé', 'gourde'],
+  },
+  {
+    id: 'informatique',
+    label: 'Informatique & PC',
+    shortLabel: 'Informatique',
+    subtitle: 'Ordinateurs portables, souris, claviers, SSD',
+    keywords: ['ordinateur', 'pc', 'laptop', 'macbook', 'souris', 'clavier', 'disque', 'ssd', 'ram', 'imprimante', 'écran', 'informatique'],
+  },
+  {
+    id: 'telephones',
+    label: 'Téléphones & Audio',
+    shortLabel: 'Téléphones',
+    subtitle: 'Smartphones, écouteurs Bluetooth, chargeurs',
+    keywords: ['téléphone', 'smartphone', 'iphone', 'samsung', 'tecno', 'infinix', 'airpods', 'écouteur', 'chargeur', 'powerbank', 'coque', 'audio'],
+  },
+  {
+    id: 'bagages',
+    label: 'Sacs, Bagages & Étuis',
+    shortLabel: 'Sacs & Étuis',
+    subtitle: 'Sacs à dos, sacoches PC, trousses, pochettes',
+    keywords: ['sac', 'bagage', 'étui', 'sacoche', 'valise', 'pochette', 'cartable', 'trousse'],
+  },
+  {
+    id: 'mode',
+    label: 'Mode & Chaussures',
+    shortLabel: 'Mode',
+    subtitle: 'Vêtements, baskets, chemises, tenues campus',
+    keywords: ['mode', 'vêtement', 'chaussure', 'basket', 'sneaker', 't-shirt', 'chemise', 'robe', 'pantalon', 'veste', 'tenue'],
+  },
+  {
+    id: 'maison',
+    label: 'Maison & Bureau',
+    shortLabel: 'Maison & Bureau',
+    subtitle: 'Lampes de bureau, chaises, rangement, cuisine',
+    keywords: ['maison', 'bureau', 'lampe', 'chaise', 'table', 'rangement', 'ventilateur', 'cuisine', 'électroménager'],
+  },
+  {
+    id: 'sport',
+    label: 'Sport & Bien-être',
+    shortLabel: 'Sport & Santé',
+    subtitle: 'Équipements sport, fitness, soins, hygiène',
+    keywords: ['sport', 'fitness', 'football', 'maillot', 'santé', 'hygiène', 'soin', 'parfum', 'crème'],
   },
 ];
+
+/**
+ * Petite icône vectorielle compacte devant chaque nom de catégorie (sidebar gauche)
+ */
+const CategoryMiniIcon: React.FC<{ id: MarketCategoryId; className?: string }> = ({ id, className = 'w-3.5 h-3.5' }) => {
+  switch (id) {
+    case 'all':
+      return <Sparkles className={className} />;
+    case 'fournitures':
+      return <Calculator className={className} />;
+    case 'electronique':
+      return <Headphones className={className} />;
+    case 'livres':
+      return <BookOpen className={className} />;
+    case 'formations':
+      return <GraduationCap className={className} />;
+    case 'services':
+      return <Briefcase className={className} />;
+    case 'informatique':
+      return <Laptop className={className} />;
+    case 'telephones':
+      return <Smartphone className={className} />;
+    case 'bagages':
+      return <ShoppingBag className={className} />;
+    case 'mode':
+      return <Shirt className={className} />;
+    case 'maison':
+      return <Armchair className={className} />;
+    case 'sport':
+      return <Dumbbell className={className} />;
+    case 'accessoires':
+    default:
+      return <Package className={className} />;
+  }
+};
 
 const matchesCategory = (item: MarketplaceProductItem, catId: MarketCategoryId): boolean => {
   if (catId === 'all') return true;
@@ -281,6 +384,42 @@ const CategoryStudioArt: React.FC<{ id: Exclude<MarketCategoryId, 'all'>; classN
           <path d="M11 31H53" stroke="#92400E" strokeWidth="2" />
           <rect x="27" y="28" width="10" height="7" rx="2" fill="#FEF3C7" stroke="#92400E" strokeWidth="1.5" />
         </svg>
+      );
+    case 'informatique':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-stone-800 to-stone-950 text-orange-400 flex items-center justify-center shadow-xs`}>
+          <Laptop className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
+      );
+    case 'telephones':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-amber-100 to-orange-200 text-stone-900 flex items-center justify-center shadow-xs`}>
+          <Smartphone className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
+      );
+    case 'bagages':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-orange-100 to-amber-200 text-amber-900 flex items-center justify-center shadow-xs`}>
+          <ShoppingBag className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
+      );
+    case 'mode':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-rose-100 to-orange-100 text-stone-900 flex items-center justify-center shadow-xs`}>
+          <Shirt className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
+      );
+    case 'maison':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-stone-100 to-amber-100 text-amber-900 flex items-center justify-center shadow-xs`}>
+          <Armchair className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
+      );
+    case 'sport':
+      return (
+        <div className={`${className} rounded-xl bg-gradient-to-br from-emerald-100 to-teal-100 text-emerald-800 flex items-center justify-center shadow-xs`}>
+          <Dumbbell className="w-[56%] h-[56%] stroke-[2]" />
+        </div>
       );
     case 'accessoires':
     default:
@@ -465,6 +604,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   // Menus dédiés indépendants : Accueil, Catégories, Offres, Favoris, Boutiques, Panier
   const [activeSection, setActiveSection] = useState<MarketSection>(isCartViewOpen ? 'panier' : 'accueil');
   const [activeCategory, setActiveCategory] = useState<MarketCategoryId>('all');
+  // Modes du menu Catégories : 'split' (Alibaba gauche/droite), 'expanded_categories' (plein écran catégories), 'category_feed' (produits du rayon style accueil)
+  const [catViewMode, setCatViewMode] = useState<CategoryViewMode>('split');
+  const [catFeedOrigin, setCatFeedOrigin] = useState<'split' | 'expanded_categories'>('expanded_categories');
+  const [isCatSearchOpen, setIsCatSearchOpen] = useState(false);
+  const [catSearchQuery, setCatSearchQuery] = useState('');
+  const catSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [isCatFeedSearchOpen, setIsCatFeedSearchOpen] = useState(false);
+  const [catFeedSearchQuery, setCatFeedSearchQuery] = useState('');
+  const catFeedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
   const [shopFilterTab, setShopFilterTab] = useState<'all' | 'followed'>('all');
   const [shopSearch, setShopSearch] = useState('');
@@ -474,7 +622,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(() => Boolean(searchQuery.trim()));
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const mobileMarketNavRef = useRef<HTMLElement | null>(null);
   const [mainBottomNavHeight, setMainBottomNavHeight] = useState<number>(59);
+  const [splitHeaderBottomPx, setSplitHeaderBottomPx] = useState<number>(98);
+  const [splitMobileBottomPx, setSplitMobileBottomPx] = useState<number>(104);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  // Mini carte publicitaire rotative 1-par-1 toutes les 2 secondes (colonne droite du mode Split Catégories)
+  const [miniAdIndex, setMiniAdIndex] = useState<number>(0);
+  const miniAdPausedRef = useRef<boolean>(false);
 
   // Carrousel publicitaire interactif : défilement fluide auto + pause au toucher/glisser + reprise rapide exacte
   const promoViewportRef = useRef<HTMLDivElement | null>(null);
@@ -489,8 +648,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     didDrag: boolean;
   }>({ active: false, startX: 0, startScrollLeft: 0, didDrag: false });
 
+  const isHorizontalPromoCarouselVisible =
+    (activeSection === 'accueil' && !searchQuery.trim()) ||
+    (activeSection === 'categories' && (catViewMode === 'expanded_categories' || catViewMode === 'category_feed'));
+
   useEffect(() => {
-    if (activeSection !== 'accueil' || searchQuery.trim()) return;
+    if (!isHorizontalPromoCarouselVisible) return;
     let rafId = 0;
     let lastTime = performance.now();
 
@@ -524,7 +687,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [activeSection, searchQuery]);
+  }, [isHorizontalPromoCarouselVisible]);
 
   const handlePromoTouchStart = () => {
     promoUserActiveRef.current = true;
@@ -624,27 +787,66 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     }
   };
 
-  // Mesure exacte en temps réel de la barre mobile principale StudyCloud (.bottom-nav)
-  // afin de coller la barre de navigation StudyMarket juste au-dessus sans aucun espace ni chevauchement
+  // Mesure exacte en temps réel des barres fixes (en-tête StudyMarket + barre mobile StudyCloud + barre StudyMarket mobile)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const measure = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobileViewport(mobile);
+
+      let bottomNavH = 59;
       const el = document.querySelector('.bottom-nav') as HTMLElement | null;
       if (el) {
         const rect = el.getBoundingClientRect();
         if (rect.height > 20) {
-          setMainBottomNavHeight(Math.round(rect.height));
+          bottomNavH = Math.round(rect.height);
+          setMainBottomNavHeight(bottomNavH);
         }
       }
+
+      if (headerRef.current) {
+        const hRect = headerRef.current.getBoundingClientRect();
+        if (hRect.bottom > 40) {
+          setSplitHeaderBottomPx(Math.round(hRect.bottom));
+        }
+      }
+
+      let marketNavH = 44;
+      if (mobileMarketNavRef.current) {
+        const mRect = mobileMarketNavRef.current.getBoundingClientRect();
+        if (mRect.height > 20) {
+          marketNavH = Math.round(mRect.height);
+        }
+      }
+      setSplitMobileBottomPx(mobile ? bottomNavH + marketNavH : 0);
     };
     measure();
     window.addEventListener('resize', measure);
-    const timer = window.setTimeout(measure, 300);
+    const timer = window.setTimeout(measure, 180);
+    const timer2 = window.setTimeout(measure, 450);
     return () => {
       window.removeEventListener('resize', measure);
       window.clearTimeout(timer);
+      window.clearTimeout(timer2);
     };
-  }, []);
+  }, [isSearchBarOpen, activeSection, catViewMode]);
+
+  // Gestion bouton retour mobile / navigateur pour les sous-vues du menu Catégories
+  useBackHandler(
+    activeSection === 'categories' && catViewMode !== 'split',
+    () => {
+      if (catViewMode === 'category_feed') {
+        setCatViewMode(catFeedOrigin);
+        setCatFeedSearchQuery('');
+        setIsCatFeedSearchOpen(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (catViewMode === 'expanded_categories') {
+        setCatViewMode('split');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    'studymarket-categories-nav'
+  );
 
   const toggleSearchBar = () => {
     setIsSearchBarOpen((prev) => {
@@ -665,10 +867,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     }
   }, [isCartViewOpen]);
 
-  const navigateSection = (section: MarketSection) => {
+  const navigateSection = (section: MarketSection, presetCategory?: MarketCategoryId) => {
     setActiveSection(section);
     setIsCartViewOpen(section === 'panier');
     setIsUtilityDrawerOpen(false);
+    if (section === 'categories') {
+      setCatViewMode('split');
+      setActiveCategory(presetCategory ?? 'all');
+      setCatSearchQuery('');
+      setIsCatSearchOpen(false);
+      setCatFeedSearchQuery('');
+      setIsCatFeedSearchOpen(false);
+    }
     if (section !== 'boutiques') {
       setSelectedShop(null);
     }
@@ -1034,6 +1244,352 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
   };
 
+  // Liste partagée des cartes publicitaires (Accueil + Catégories Plein Écran + Produits du rayon + Mini-bannière 2s)
+  const promoCards = useMemo(() => {
+    const boostedAds = productsList
+      .filter((p) => (p.isBoosted || p.is_boosted) && getProductImage(p))
+      .slice(0, 3)
+      .map((p) => ({
+        id: `ad-boost-${p.id}`,
+        badge: 'SPONSORISÉ',
+        title: p.title,
+        subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
+        cta: 'Voir le produit',
+        image: getProductImage(p),
+        variant: 'boosted' as const,
+        onClick: () => onSelectProduct(p),
+      }));
+
+    const cards: Array<{
+      id: string;
+      badge: string;
+      title: string;
+      subtitle: string;
+      cta: string;
+      image?: string;
+      variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
+      onClick: () => void;
+    }> = [
+      ...boostedAds,
+      {
+        id: 'ad-promo-60',
+        badge: 'JUSQU’À -60%',
+        title: 'Qualité Premium, Prix Étudiant',
+        subtitle: 'Tout ce dont vous avez besoin en un seul endroit.',
+        cta: 'Explorer',
+        image: '/marketplace/hero-banner.jpg',
+        variant: 'hero',
+        onClick: () => navigateSection('offres'),
+      },
+      {
+        id: 'ad-campus-50',
+        badge: 'COLLECTION -50%',
+        title: 'Fournitures & Accessoires Campus',
+        subtitle: 'Calculatrices, géométrie et essentiels de cours.',
+        cta: 'Découvrir',
+        image: '/marketplace/promo-amber.jpg',
+        variant: 'amber',
+        onClick: () => navigateSection('categories', 'fournitures'),
+      },
+      {
+        id: 'ad-flash-deal',
+        badge: `FLASH ${pad2(countdown.hours)}h:${pad2(countdown.mins)}m`,
+        title: flashDealProduct ? flashDealProduct.title : 'Offres Flash du Jour',
+        subtitle: flashDealProduct ? `Prix spécial ${flashDealProduct.price}` : 'Promotions limitées des boutiques',
+        cta: 'Profiter',
+        image: flashDealProduct ? getProductImage(flashDealProduct) : undefined,
+        variant: 'flash',
+        onClick: () => (flashDealProduct ? onSelectProduct(flashDealProduct) : navigateSection('offres')),
+      },
+      {
+        id: 'ad-tech-40',
+        badge: 'HIGH-TECH -40%',
+        title: 'Essentiels Études & Électronique',
+        subtitle: 'Écouteurs, PC, accessoires et outils numériques.',
+        cta: 'Voir le rayon',
+        variant: 'terracotta',
+        onClick: () => navigateSection('categories', 'electronique'),
+      },
+      {
+        id: 'ad-boutiques',
+        badge: 'VÉRIFIÉES',
+        title: 'Boutiques Étudiantes & Vendeurs',
+        subtitle: 'Discutez en direct sur ClipTok avec vos vendeurs.',
+        cta: 'Voir boutiques',
+        variant: 'dark',
+        onClick: () => navigateSection('boutiques'),
+      },
+    ];
+    return cards;
+  }, [productsList, countdown.hours, countdown.mins, flashDealProduct]);
+
+  // Rotation automatique 1-par-1 toutes les 2 secondes pour la mini-carte publicitaire du mode Split Catégories
+  useEffect(() => {
+    if (activeSection !== 'categories' || catViewMode !== 'split' || promoCards.length <= 1) return;
+    const timer = window.setInterval(() => {
+      if (!miniAdPausedRef.current) {
+        setMiniAdIndex((prev) => (prev + 1) % promoCards.length);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeSection, catViewMode, promoCards.length]);
+
+  // Carrousel publicitaire horizontal interactif partagé (Accueil + Catégories Plein Écran + Produits du rayon)
+  const renderInteractivePromoCarousel = () => {
+    const marqueeItems = [...promoCards, ...promoCards];
+    return (
+      <div
+        ref={promoViewportRef}
+        onTouchStart={handlePromoTouchStart}
+        onTouchEnd={handlePromoTouchEnd}
+        onTouchCancel={handlePromoTouchEnd}
+        onMouseDown={handlePromoMouseDown}
+        onMouseMove={handlePromoMouseMove}
+        onMouseUp={handlePromoMouseUpOrLeave}
+        onMouseLeave={handlePromoMouseUpOrLeave}
+        onWheel={handlePromoWheel}
+        onScroll={handlePromoScroll}
+        className="studymarket-promo-viewport rounded-2xl select-none"
+      >
+        <div className="studymarket-promo-track">
+          {marqueeItems.map((ad, idx) => (
+            <div key={`${ad.id}-${idx}`} className="studymarket-promo-slot">
+              <div
+                onClick={() => {
+                  if (promoDragStateRef.current.didDrag) return;
+                  ad.onClick();
+                }}
+                className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
+                  ad.variant === 'hero'
+                    ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
+                    : ad.variant === 'amber'
+                    ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] border-amber-300'
+                    : ad.variant === 'flash'
+                    ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border-orange-400/50 text-white'
+                    : ad.variant === 'terracotta'
+                    ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] border-orange-300'
+                    : ad.variant === 'boosted'
+                    ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] border-orange-400/60 text-white'
+                    : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] border-orange-500/40 text-white'
+                }`}
+              >
+                {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
+                  <>
+                    <img
+                      src={ad.image}
+                      alt={ad.title}
+                      className="absolute inset-0 w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500 pointer-events-none select-none"
+                    />
+                    <div
+                      className="absolute inset-0 pointer-events-none"
+                      style={{
+                        background:
+                          ad.variant === 'hero'
+                            ? 'linear-gradient(90deg, rgba(255,247,238,0.98) 0%, rgba(255,247,238,0.92) 55%, rgba(255,247,238,0.18) 88%, transparent 100%)'
+                            : 'linear-gradient(90deg, rgba(251,191,36,0.97) 0%, rgba(251,191,36,0.86) 56%, rgba(251,191,36,0.15) 86%, transparent 100%)',
+                      }}
+                    />
+                  </>
+                )}
+
+                <div className="relative z-10 h-full p-2.5 sm:p-4 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+                    <div className="space-y-1">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[8.5px] sm:text-[9.5px] font-black uppercase tracking-wider ${
+                          ad.variant === 'hero' || ad.variant === 'terracotta'
+                            ? 'bg-[#EA580C] text-white'
+                            : ad.variant === 'amber'
+                            ? 'bg-stone-950 text-amber-300'
+                            : 'bg-[#FDE047] text-stone-950'
+                        }`}
+                      >
+                        <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
+                        <span className="truncate">{ad.badge}</span>
+                      </span>
+
+                      <h3
+                        className={`text-[11.5px] sm:text-sm lg:text-[15px] font-black leading-tight line-clamp-2 ${
+                          ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                            ? 'text-stone-950'
+                            : 'text-white'
+                        }`}
+                      >
+                        {ad.title}
+                      </h3>
+
+                      <p
+                        className={`hidden sm:block text-[10.5px] lg:text-[11px] font-semibold line-clamp-1 ${
+                          ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                            ? 'text-stone-700'
+                            : 'text-orange-100/90'
+                        }`}
+                      >
+                        {ad.subtitle}
+                      </p>
+                    </div>
+
+                    <div className="pt-1">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-extrabold shadow-xs ${
+                          ad.variant === 'hero' || ad.variant === 'terracotta'
+                            ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white'
+                            : ad.variant === 'amber'
+                            ? 'bg-stone-950 text-white'
+                            : 'bg-[#FFFFFF] text-[#C2410C]'
+                        }`}
+                      >
+                        <span>{ad.cta}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </span>
+                    </div>
+                  </div>
+
+                  {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl bg-[#FFFFFF] p-1.5 shadow-md shrink-0 flex items-center justify-center overflow-hidden">
+                      <img
+                        src={ad.image}
+                        alt={ad.title}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+                  )}
+
+                  {ad.variant === 'terracotta' && (
+                    <div className="hidden sm:flex w-20 lg:w-24 h-24 shrink-0 items-end justify-end">
+                      <WarmEssentialsStudioScene />
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  // Petite carte publicitaire fixe en haut de la colonne droite Catégories (1 par 1, 2 secondes, glisse vers la suivante)
+  const renderMiniRotatingAdBanner = () => {
+    const safeIdx = promoCards.length > 0 ? miniAdIndex % promoCards.length : 0;
+    return (
+      <div
+        className="relative w-full overflow-hidden rounded-xl shadow-xs select-none"
+        onMouseEnter={() => {
+          miniAdPausedRef.current = true;
+        }}
+        onMouseLeave={() => {
+          miniAdPausedRef.current = false;
+        }}
+        onTouchStart={() => {
+          miniAdPausedRef.current = true;
+        }}
+        onTouchEnd={() => {
+          window.setTimeout(() => {
+            miniAdPausedRef.current = false;
+          }, 900);
+        }}
+      >
+        <div
+          className="flex transition-transform duration-500 ease-out"
+          style={{ transform: `translate3d(-${safeIdx * 100}%, 0, 0)` }}
+        >
+          {promoCards.map((ad) => (
+            <div
+              key={`mini-ad-${ad.id}`}
+              onClick={ad.onClick}
+              className={`w-full shrink-0 relative h-[74px] sm:h-[86px] md:h-[94px] overflow-hidden cursor-pointer flex items-center justify-between gap-2.5 px-3 sm:px-4 ${
+                ad.variant === 'hero'
+                  ? 'bg-[#FFF5E8] dark:bg-[#171D2C] text-stone-950 dark:text-white'
+                  : ad.variant === 'amber'
+                  ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] text-stone-950'
+                  : ad.variant === 'flash'
+                  ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] text-white'
+                  : ad.variant === 'terracotta'
+                  ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] text-stone-950'
+                  : ad.variant === 'boosted'
+                  ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] text-white'
+                  : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] text-white'
+              }`}
+            >
+              {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
+                <>
+                  <img
+                    src={ad.image}
+                    alt={ad.title}
+                    className="absolute inset-0 w-full h-full object-cover object-right pointer-events-none select-none"
+                  />
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background:
+                        ad.variant === 'hero'
+                          ? 'linear-gradient(90deg, rgba(255,245,232,0.97) 0%, rgba(255,245,232,0.90) 58%, rgba(255,245,232,0.18) 90%, transparent 100%)'
+                          : 'linear-gradient(90deg, rgba(251,191,36,0.96) 0%, rgba(251,191,36,0.85) 58%, rgba(251,191,36,0.15) 90%, transparent 100%)',
+                    }}
+                  />
+                </>
+              )}
+
+              <div className="relative z-10 min-w-0 flex-1 space-y-0.5">
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
+                    ad.variant === 'hero' || ad.variant === 'terracotta'
+                      ? 'bg-[#EA580C] text-white'
+                      : ad.variant === 'amber'
+                      ? 'bg-stone-950 text-amber-300'
+                      : 'bg-[#FDE047] text-stone-950'
+                  }`}
+                >
+                  <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
+                  <span className="truncate">{ad.badge}</span>
+                </span>
+                <div className="text-[11.5px] sm:text-sm font-black leading-tight line-clamp-1">
+                  {ad.title}
+                </div>
+                <div
+                  className={`text-[9.5px] sm:text-[11px] font-medium line-clamp-1 ${
+                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                      ? 'text-stone-700'
+                      : 'text-orange-100/90'
+                  }`}
+                >
+                  {ad.subtitle}
+                </div>
+              </div>
+
+              {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
+                <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-[#FFFFFF] p-1 shadow-sm shrink-0 flex items-center justify-center overflow-hidden">
+                  <img src={ad.image} alt={ad.title} className="w-full h-full object-contain" />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Indicateurs discrets de position */}
+        {promoCards.length > 1 && (
+          <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-black/25 backdrop-blur-xs">
+            {promoCards.map((ad, dotIdx) => (
+              <button
+                key={`mini-dot-${ad.id}`}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMiniAdIndex(dotIdx);
+                }}
+                aria-label={`Publicité ${dotIdx + 1}`}
+                className={`h-1 rounded-full transition-all cursor-pointer ${
+                  dotIdx === safeIdx ? 'w-3.5 bg-white' : 'w-1 bg-white/50'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   // Barre de tri / filtre compacte (sans compteur global d'articles, design épuré)
   const renderSortFilterBar = (_count?: number) => (
     <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800">
@@ -1064,6 +1620,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       {/* EN-TÊTE FIXE COMPACTE STUDYMARKET COLLÉE SOUS L'EN-TÊTE BIBLIOTHÈQUE */}
       {/* =================================================================== */}
       <header
+        ref={headerRef}
         className={`fixed top-[48px] md:top-[52px] left-0 right-0 ${
           isSidebarHidden ? 'md:left-0' : 'md:left-64'
         } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
@@ -1281,10 +1838,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => {
-                      setActiveCategory(cat.id);
-                      navigateSection('categories');
-                    }}
+                    onClick={() => navigateSection('categories', cat.id)}
                     className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
                   >
                     <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
@@ -1301,10 +1855,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center pl-5 sm:pl-7 bg-gradient-to-l from-[#FAF8F6] via-[#FAF8F6] via-80% to-transparent dark:from-[#0b0f19] dark:via-[#0b0f19]">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveCategory('all');
-                    navigateSection('categories');
-                  }}
+                  onClick={() => navigateSection('categories', 'all')}
                   className="pointer-events-auto group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0 pt-1 pb-1.5"
                   title="Toutes les catégories"
                 >
@@ -1318,231 +1869,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
             </div>
 
-            {/* ================================================================= */}
-            {/* CARROUSEL PUBLICITAIRE COMPACT AUTO-DÉFILANT (IMAGE 2)            */}
-            {/* 3 cartes/ligne sur ordinateur • 2 cartes compactes sur téléphone  */}
-            {/* Défilement horizontal fluide & continu de droite à gauche         */}
-            {/* (Sans les 3 badges garanties retirés — Image 3)                   */}
-            {/* ================================================================= */}
-            {!searchQuery.trim() && (() => {
-              // Cartes sponsorisées dynamiques issues des produits boostés réels + campagnes StudyMarket
-              const boostedAds = productsList
-                .filter((p) => (p.isBoosted || p.is_boosted) && getProductImage(p))
-                .slice(0, 3)
-                .map((p) => ({
-                  id: `ad-boost-${p.id}`,
-                  badge: 'SPONSORISÉ',
-                  title: p.title,
-                  subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
-                  cta: 'Voir le produit',
-                  image: getProductImage(p),
-                  variant: 'boosted' as const,
-                  onClick: () => onSelectProduct(p),
-                }));
-
-              const promoCards: Array<{
-                id: string;
-                badge: string;
-                title: string;
-                subtitle: string;
-                cta: string;
-                image?: string;
-                variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
-                onClick: () => void;
-              }> = [
-                ...boostedAds,
-                {
-                  id: 'ad-promo-60',
-                  badge: 'JUSQU’À -60%',
-                  title: 'Qualité Premium, Prix Étudiant',
-                  subtitle: 'Tout ce dont vous avez besoin en un seul endroit.',
-                  cta: 'Explorer',
-                  image: '/marketplace/hero-banner.jpg',
-                  variant: 'hero',
-                  onClick: () => navigateSection('offres'),
-                },
-                {
-                  id: 'ad-campus-50',
-                  badge: 'COLLECTION -50%',
-                  title: 'Fournitures & Accessoires Campus',
-                  subtitle: 'Calculatrices, géométrie et essentiels de cours.',
-                  cta: 'Découvrir',
-                  image: '/marketplace/promo-amber.jpg',
-                  variant: 'amber',
-                  onClick: () => {
-                    setActiveCategory('fournitures');
-                    navigateSection('categories');
-                  },
-                },
-                {
-                  id: 'ad-flash-deal',
-                  badge: `FLASH ${pad2(countdown.hours)}h:${pad2(countdown.mins)}m`,
-                  title: flashDealProduct ? flashDealProduct.title : 'Offres Flash du Jour',
-                  subtitle: flashDealProduct ? `Prix spécial ${flashDealProduct.price}` : 'Promotions limitées des boutiques',
-                  cta: 'Profiter',
-                  image: flashDealProduct ? getProductImage(flashDealProduct) : undefined,
-                  variant: 'flash',
-                  onClick: () => (flashDealProduct ? onSelectProduct(flashDealProduct) : navigateSection('offres')),
-                },
-                {
-                  id: 'ad-tech-40',
-                  badge: 'HIGH-TECH -40%',
-                  title: 'Essentiels Études & Électronique',
-                  subtitle: 'Écouteurs, PC, accessoires et outils numériques.',
-                  cta: 'Voir le rayon',
-                  variant: 'terracotta',
-                  onClick: () => {
-                    setActiveCategory('electronique');
-                    navigateSection('categories');
-                  },
-                },
-                {
-                  id: 'ad-boutiques',
-                  badge: 'VÉRIFIÉES',
-                  title: 'Boutiques Étudiantes & Vendeurs',
-                  subtitle: 'Discutez en direct sur ClipTok avec vos vendeurs.',
-                  cta: 'Voir boutiques',
-                  variant: 'dark',
-                  onClick: () => navigateSection('boutiques'),
-                },
-              ];
-
-              const marqueeItems = [...promoCards, ...promoCards];
-
-              return (
-                <div
-                  ref={promoViewportRef}
-                  onTouchStart={handlePromoTouchStart}
-                  onTouchEnd={handlePromoTouchEnd}
-                  onTouchCancel={handlePromoTouchEnd}
-                  onMouseDown={handlePromoMouseDown}
-                  onMouseMove={handlePromoMouseMove}
-                  onMouseUp={handlePromoMouseUpOrLeave}
-                  onMouseLeave={handlePromoMouseUpOrLeave}
-                  onWheel={handlePromoWheel}
-                  onScroll={handlePromoScroll}
-                  className="studymarket-promo-viewport rounded-2xl select-none"
-                >
-                  <div className="studymarket-promo-track">
-                    {marqueeItems.map((ad, idx) => (
-                      <div key={`${ad.id}-${idx}`} className="studymarket-promo-slot">
-                        <div
-                          onClick={() => {
-                            if (promoDragStateRef.current.didDrag) return;
-                            ad.onClick();
-                          }}
-                          className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
-                            ad.variant === 'hero'
-                              ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
-                              : ad.variant === 'amber'
-                              ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] border-amber-300'
-                              : ad.variant === 'flash'
-                              ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border-orange-400/50 text-white'
-                              : ad.variant === 'terracotta'
-                              ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] border-orange-300'
-                              : ad.variant === 'boosted'
-                              ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] border-orange-400/60 text-white'
-                              : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] border-orange-500/40 text-white'
-                          }`}
-                        >
-                          {/* Image de fond pour les bannières photo */}
-                          {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
-                            <>
-                              <img
-                                src={ad.image}
-                                alt={ad.title}
-                                className="absolute inset-0 w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500 pointer-events-none select-none"
-                              />
-                              <div
-                                className="absolute inset-0 pointer-events-none"
-                                style={{
-                                  background:
-                                    ad.variant === 'hero'
-                                      ? 'linear-gradient(90deg, rgba(255,247,238,0.98) 0%, rgba(255,247,238,0.92) 55%, rgba(255,247,238,0.18) 88%, transparent 100%)'
-                                      : 'linear-gradient(90deg, rgba(251,191,36,0.97) 0%, rgba(251,191,36,0.86) 56%, rgba(251,191,36,0.15) 86%, transparent 100%)',
-                                }}
-                              />
-                            </>
-                          )}
-
-                          {/* Contenu compact de la carte publicitaire */}
-                          <div className="relative z-10 h-full p-2.5 sm:p-4 flex items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
-                              <div className="space-y-1">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[8.5px] sm:text-[9.5px] font-black uppercase tracking-wider ${
-                                    ad.variant === 'hero' || ad.variant === 'terracotta'
-                                      ? 'bg-[#EA580C] text-white'
-                                      : ad.variant === 'amber'
-                                      ? 'bg-stone-950 text-amber-300'
-                                      : 'bg-[#FDE047] text-stone-950'
-                                  }`}
-                                >
-                                  <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
-                                  <span className="truncate">{ad.badge}</span>
-                                </span>
-
-                                <h3
-                                  className={`text-[11.5px] sm:text-sm lg:text-[15px] font-black leading-tight line-clamp-2 ${
-                                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                                      ? 'text-stone-950'
-                                      : 'text-white'
-                                  }`}
-                                >
-                                  {ad.title}
-                                </h3>
-
-                                <p
-                                  className={`hidden sm:block text-[10.5px] lg:text-[11px] font-semibold line-clamp-1 ${
-                                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                                      ? 'text-stone-700'
-                                      : 'text-orange-100/90'
-                                  }`}
-                                >
-                                  {ad.subtitle}
-                                </p>
-                              </div>
-
-                              <div className="pt-1">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-extrabold shadow-xs ${
-                                    ad.variant === 'hero' || ad.variant === 'terracotta'
-                                      ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white'
-                                      : ad.variant === 'amber'
-                                      ? 'bg-stone-950 text-white'
-                                      : 'bg-[#FFFFFF] text-[#C2410C]'
-                                  }`}
-                                >
-                                  <span>{ad.cta}</span>
-                                  <ArrowRight className="w-3 h-3" />
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Vignette produit pour Offre Flash ou Produit Sponsorisé */}
-                            {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
-                              <div className="w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl bg-[#FFFFFF] p-1.5 shadow-md shrink-0 flex items-center justify-center overflow-hidden">
-                                <img
-                                  src={ad.image}
-                                  alt={ad.title}
-                                  className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-                                />
-                              </div>
-                            )}
-
-                            {ad.variant === 'terracotta' && (
-                              <div className="hidden sm:flex w-20 lg:w-24 h-24 shrink-0 items-end justify-end">
-                                <WarmEssentialsStudioScene />
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
+            {/* Carrousel publicitaire interactif partagé (3 cartes PC / 2 cartes mobile) */}
+            {!searchQuery.trim() && renderInteractivePromoCarousel()}
 
             {/* ================================================================= */}
             {/* PRODUITS IMMÉDIATEMENT APRÈS LES PUBLICITÉS (EXACT DEMANDE USER)  */}
@@ -1592,133 +1920,604 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         )}
 
         {/* ================================================================= */}
-        {/* MENU 2 : CATÉGORIES (Page dédiée complète)                        */}
+        {/* MENU 2 : CATÉGORIES — 3 VUES PRO (SPLIT ALIBABA / PLEIN ÉCRAN / RAYON) */}
         {/* ================================================================= */}
-        {activeSection === 'categories' && (
-          <div className="space-y-5 animate-fadeIn">
-            {/* En-tête épuré du menu Catégories (sans bloc lourd) */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-200/80 dark:border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
-                  <LayoutGrid className="w-5 h-5" />
+        {activeSection === 'categories' && (() => {
+          const normalizedCatQ = catSearchQuery.trim().toLowerCase();
+          const filteredCategories = normalizedCatQ
+            ? MARKET_CATEGORIES.filter((c) =>
+                `${c.label} ${c.shortLabel} ${c.subtitle} ${c.keywords.join(' ')}`.toLowerCase().includes(normalizedCatQ)
+              )
+            : MARKET_CATEGORIES;
+
+          const activeCatObj = activeCategory === 'all' ? null : MARKET_CATEGORIES.find((c) => c.id === activeCategory) || null;
+          const splitRightProducts = activeCategory === 'all' ? homeProducts : categoryProducts;
+
+          // ===============================================================
+          // MODE 1 : VUE SPLIT (Par défaut — exact style Image 1, Mobile + PC)
+          // Gauche : Catégories avec mini-icônes + bouton flèche → en haut
+          // Droite : Fond doux orangé (#FCF3E9) + mini-pub 2s fixe en haut +
+          //          petits produits carrés (photo + nom uniquement)
+          // ===============================================================
+          if (catViewMode === 'split') {
+            return (
+              <div
+                style={{
+                  top: `${splitHeaderBottomPx}px`,
+                  bottom: isMobileViewport ? `${splitMobileBottomPx}px` : '0px',
+                }}
+                className={`fixed left-0 right-0 ${
+                  isSidebarHidden ? 'md:left-0' : 'md:left-64'
+                } z-20 flex flex-col bg-[#FAF8F6] dark:bg-[#0b0f19] animate-fadeIn transition-[left,top] duration-200`}
+              >
+                {/* En-tête compact Catégories + bouton Loupe juste derrière l'écriture "Catégories" */}
+                <div className="shrink-0 px-3 sm:px-4 md:px-5 py-2 bg-[#FFFFFF] dark:bg-[#101624] border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <h1 className="text-base sm:text-lg font-black text-stone-950 dark:text-white tracking-tight shrink-0">
+                      Catégories
+                    </h1>
+
+                    {/* Bouton Loupe juste derrière "Catégories" pour rechercher vite une catégorie */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCatSearchOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            window.setTimeout(() => catSearchInputRef.current?.focus(), 60);
+                          } else {
+                            setCatSearchQuery('');
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
+                        isCatSearchOpen || catSearchQuery
+                          ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950'
+                          : 'bg-stone-100 dark:bg-slate-800 text-stone-700 dark:text-slate-200 hover:bg-stone-200 dark:hover:bg-slate-700'
+                      }`}
+                      title="Rechercher une catégorie"
+                      aria-label="Rechercher une catégorie"
+                    >
+                      <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.2]" />
+                    </button>
+
+                    {/* Champ de recherche rapide de catégorie déplié à côté de la loupe */}
+                    {isCatSearchOpen && (
+                      <div className="flex-1 max-w-xs flex items-center bg-[#FAF8F6] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 rounded-lg px-2.5 py-1 animate-fadeIn">
+                        <input
+                          ref={catSearchInputRef}
+                          type="text"
+                          value={catSearchQuery}
+                          onChange={(e) => setCatSearchQuery(e.target.value)}
+                          placeholder="Trouver une catégorie..."
+                          className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                        />
+                        {catSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setCatSearchQuery('')}
+                            className="p-0.5 text-stone-400 hover:text-stone-800 dark:hover:text-white cursor-pointer shrink-0"
+                            aria-label="Effacer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Raccourci discret vers la vue produits complète du rayon choisi */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatFeedOrigin('split');
+                      setCatFeedSearchQuery('');
+                      setIsCatFeedSearchOpen(false);
+                      setCatViewMode('category_feed');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FCF3E9] dark:bg-[#192131] hover:bg-orange-100/70 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-orange-200/60 dark:border-slate-700 text-[11px] font-bold transition cursor-pointer shrink-0"
+                  >
+                    <span>{activeCatObj ? `Ouvrir ${activeCatObj.shortLabel}` : 'Voir tout en détail'}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
                 </div>
-                <div>
-                  <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white tracking-tight">
-                    Catégories StudyMarket
-                  </h1>
-                  <p className="text-xs text-stone-500 dark:text-slate-400 font-medium">
-                    Explorez nos rayons par univers pour trouver rapidement vos fournitures et services.
-                  </p>
+
+                {/* Corps Split 2 colonnes indépendantes (Mobile + Ordinateur) */}
+                <div className="flex-1 min-h-0 flex w-full overflow-hidden">
+                  {/* COLONNE GAUCHE : Bouton flèche → en haut + Liste des catégories (mini-icônes compactes) */}
+                  <aside className="w-[118px] sm:w-[164px] md:w-[228px] lg:w-[258px] shrink-0 h-full flex flex-col bg-[#FAF8F6] dark:bg-[#0D1320] border-r border-stone-200/80 dark:border-slate-800">
+                    {/* En haut de la colonne gauche : bouton flèche → pour étendre les catégories sur tout l'écran */}
+                    <div className="shrink-0 p-1.5 sm:p-2 border-b border-stone-200/75 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatViewMode('expanded_categories');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="w-full py-1.5 px-2 sm:px-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161E2E] hover:bg-stone-100 dark:hover:bg-slate-800 border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white text-[10px] sm:text-xs font-extrabold flex items-center justify-between gap-1 transition cursor-pointer active:scale-95 shadow-2xs"
+                        title="Afficher toutes les catégories sur tout l'écran"
+                      >
+                        <span className="truncate">Tout voir</span>
+                        <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#EA580C] shrink-0 stroke-[2.4]" />
+                      </button>
+                    </div>
+
+                    {/* Liste défilable indépendamment à gauche */}
+                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-1">
+                      {/* Recommandés (par défaut quand aucune catégorie précise n'est sélectionnée) */}
+                      {!normalizedCatQ && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveCategory('all')}
+                          className={`relative w-full px-2 sm:px-3 py-2.5 sm:py-3 text-left flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
+                            activeCategory === 'all'
+                              ? 'bg-[#FCF3E9] dark:bg-[#141A29] text-stone-950 dark:text-white font-black'
+                              : 'text-stone-600 dark:text-slate-400 hover:bg-stone-200/45 dark:hover:bg-white/5 font-semibold'
+                          }`}
+                        >
+                          {activeCategory === 'all' && (
+                            <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EA580C]" />
+                          )}
+                          <CategoryMiniIcon
+                            id="all"
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              activeCategory === 'all' ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
+                            }`}
+                          />
+                          <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
+                            Recommandés
+                          </span>
+                        </button>
+                      )}
+
+                      {filteredCategories.length === 0 ? (
+                        <div className="px-2.5 py-6 text-center text-[11px] text-stone-400 font-medium">
+                          Aucune catégorie trouvée
+                        </div>
+                      ) : (
+                        filteredCategories.map((cat) => {
+                          const isSelected = activeCategory === cat.id;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => setActiveCategory(cat.id)}
+                              className={`relative w-full px-2 sm:px-3 py-2.5 sm:py-3 text-left flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#FCF3E9] dark:bg-[#141A29] text-stone-950 dark:text-white font-black'
+                                  : 'text-stone-600 dark:text-slate-400 hover:bg-stone-200/45 dark:hover:bg-white/5 font-semibold'
+                              }`}
+                            >
+                              {isSelected && (
+                                <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EA580C]" />
+                              )}
+                              <CategoryMiniIcon
+                                id={cat.id}
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSelected ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
+                                }`}
+                              />
+                              <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
+                                {cat.shortLabel}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </aside>
+
+                  {/* COLONNE DROITE : Fond légèrement orangé (#FCF3E9) + Mini-pub fixe 2s + Produits carrés (nom seul) */}
+                  <main className="flex-1 min-w-0 h-full flex flex-col bg-[#FCF3E9] dark:bg-[#10141F] overflow-hidden">
+                    {/* Mini carte publicitaire rotative 1-par-1 (2s) — TOUJOURS FIXE EN HAUT, les produits défilent dessous */}
+                    <div className="shrink-0 px-2.5 sm:px-4 pt-2.5 pb-2 border-b border-orange-200/40 dark:border-slate-800/80 bg-[#FCF3E9] dark:bg-[#10141F]">
+                      {renderMiniRotatingAdBanner()}
+                    </div>
+
+                    {/* Zone produits défilable indépendamment sous la bannière publicitaire */}
+                    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-2.5 sm:px-4 pt-3 pb-6 space-y-4">
+                      {/* Titre de la section droite */}
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="text-xs sm:text-[15px] font-black text-stone-950 dark:text-white tracking-tight truncate">
+                          {activeCatObj ? activeCatObj.label : 'Recommandations'}
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatFeedOrigin('split');
+                            setCatFeedSearchQuery('');
+                            setIsCatFeedSearchOpen(false);
+                            setCatViewMode('category_feed');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 hover:text-[#EA580C] inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
+                        >
+                          <span>Tout voir</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Grille de petits carrés produits avec leur nom SEULEMENT (3/ligne mobile, jusqu'à 7/ligne PC) */}
+                      {isLoadingProducts && productsList.length === 0 ? (
+                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-2.5 sm:gap-3">
+                          {Array.from({ length: 12 }).map((_, skIdx) => (
+                            <div key={`sq-skel-${skIdx}`} className="space-y-1.5">
+                              <div className="aspect-square rounded-xl skeleton-wave-box">
+                                <div className="skeleton-wave-shimmer" />
+                              </div>
+                              <div className="h-2.5 w-4/5 mx-auto rounded skeleton-wave-box">
+                                <div className="skeleton-wave-shimmer" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : splitRightProducts.length === 0 ? (
+                        <div className="space-y-5">
+                          <div className="py-6 px-3 text-center space-y-1.5 rounded-xl bg-[#FFFFFF]/65 dark:bg-[#151C2B]/65 border border-orange-200/45 dark:border-slate-800">
+                            <Package className="w-7 h-7 text-stone-400 mx-auto" />
+                            <p className="text-xs font-bold text-stone-800 dark:text-slate-200">
+                              Aucun article dans « {activeCatObj?.shortLabel} » pour le moment
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setActiveCategory('all')}
+                              className="text-[11px] font-extrabold text-[#EA580C] hover:underline cursor-pointer"
+                            >
+                              Voir les recommandations
+                            </button>
+                          </div>
+
+                          {/* Recommandations complémentaires pour ne jamais laisser la vue vide */}
+                          {homeProducts.length > 0 && (
+                            <div className="space-y-2.5">
+                              <h3 className="text-xs sm:text-sm font-black text-stone-900 dark:text-white">
+                                Recommandations pour vous
+                              </h3>
+                              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-2.5 sm:gap-3">
+                                {homeProducts.map((item, idx) => {
+                                  const imgUrl = getProductImage(item);
+                                  return (
+                                    <button
+                                      key={`rec-sq-${item.id}`}
+                                      type="button"
+                                      onClick={() => onSelectProduct(item)}
+                                      style={{ animationDelay: `${Math.min(idx % 12, 10) * 35}ms` }}
+                                      className="market-card-reveal group flex flex-col items-center text-center cursor-pointer focus:outline-none"
+                                    >
+                                      <div className="relative w-full aspect-square rounded-xl bg-[#FFFFFF] dark:bg-[#161E2E] border border-stone-200/75 dark:border-slate-800 p-1.5 sm:p-2 flex items-center justify-center overflow-hidden shadow-[0_2px_8px_-4px_rgba(0,0,0,0.06)] group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
+                                        {imgUrl ? (
+                                          <ProgressiveProductImage
+                                            src={imgUrl}
+                                            alt={item.title}
+                                            className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                          />
+                                        ) : (
+                                          <Package className="w-6 h-6 text-stone-300 dark:text-slate-600" />
+                                        )}
+                                      </div>
+                                      <span className="mt-1.5 text-[10px] sm:text-[11.5px] font-semibold text-stone-900 dark:text-slate-200 line-clamp-2 leading-tight w-full px-0.5">
+                                        {item.title}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-2.5 sm:gap-3">
+                          {splitRightProducts.map((item, idx) => {
+                            const imgUrl = getProductImage(item);
+                            return (
+                              <button
+                                key={`sq-${item.id}`}
+                                type="button"
+                                onClick={() => onSelectProduct(item)}
+                                style={{ animationDelay: `${Math.min(idx % 14, 10) * 35}ms` }}
+                                className="market-card-reveal group flex flex-col items-center text-center cursor-pointer focus:outline-none"
+                              >
+                                <div className="relative w-full aspect-square rounded-xl bg-[#FFFFFF] dark:bg-[#161E2E] border border-stone-200/75 dark:border-slate-800 p-1.5 sm:p-2 flex items-center justify-center overflow-hidden shadow-[0_2px_8px_-4px_rgba(0,0,0,0.06)] group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
+                                  {(item.isBoosted || item.is_boosted) && (
+                                    <span className="absolute top-1 right-1 z-10 w-4 h-4 rounded-full bg-[#EA580C] text-white flex items-center justify-center shadow-2xs">
+                                      <Flame className="w-2.5 h-2.5 fill-white" />
+                                    </span>
+                                  )}
+                                  {imgUrl ? (
+                                    <ProgressiveProductImage
+                                      src={imgUrl}
+                                      alt={item.title}
+                                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  ) : (
+                                    <Package className="w-6 h-6 text-stone-300 dark:text-slate-600" />
+                                  )}
+                                </div>
+                                <span className="mt-1.5 text-[10px] sm:text-[11.5px] font-semibold text-stone-900 dark:text-slate-200 line-clamp-2 leading-tight w-full px-0.5">
+                                  {item.title}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </main>
                 </div>
               </div>
+            );
+          }
 
-              <button
-                type="button"
-                onClick={() => navigateSection('accueil')}
-                className="self-start sm:self-auto px-3.5 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-800 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Accueil</span>
-              </button>
-            </div>
+          // ===============================================================
+          // MODE 2 : PLEIN ÉCRAN CATÉGORIES UNIQUEMENT (après clic sur flèche →)
+          // En haut : Retour + Recherche catégorie + Carrousel pub comme à l'accueil
+          // Contenu : Uniquement toutes les catégories sur tout l'écran
+          // ===============================================================
+          if (catViewMode === 'expanded_categories') {
+            return (
+              <div className="space-y-5 animate-fadeIn">
+                {/* Barre supérieure : Retour + Titre + Recherche rapide de catégorie */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatViewMode('split');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Retour</span>
+                    </button>
+                    <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight truncate">
+                      Toutes les catégories
+                    </h1>
+                  </div>
 
-            {/* Grille interactive de toutes les catégories */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-              <button
-                type="button"
-                onClick={() => setActiveCategory('all')}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
-                  activeCategory === 'all'
-                    ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white shadow-sm'
-                    : 'bg-[#FFFFFF] dark:bg-[#131926] border-stone-200/80 dark:border-slate-800 hover:border-stone-400'
-                }`}
-              >
-                <div className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 ${
-                  activeCategory === 'all' ? 'bg-white/15 text-white dark:bg-stone-900/10 dark:text-stone-950' : 'bg-stone-100 dark:bg-[#1c2436] text-stone-800 dark:text-white'
-                }`}>
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className={`text-xs sm:text-sm font-black truncate ${activeCategory === 'all' ? 'text-white dark:text-stone-950' : 'text-stone-950 dark:text-white'}`}>Tout le catalogue</div>
-                  <div className={`text-[11px] font-medium mt-0.5 ${activeCategory === 'all' ? 'text-stone-300 dark:text-stone-600' : 'text-stone-500 dark:text-slate-400'}`}>
-                    Explorer tous les rayons
+                  {/* Champ de recherche rapide pour trouver et cliquer une catégorie */}
+                  <div className="w-full sm:w-72 flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-3 py-1.5 transition-colors">
+                    <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-2" />
+                    <input
+                      type="text"
+                      value={catSearchQuery}
+                      onChange={(e) => setCatSearchQuery(e.target.value)}
+                      placeholder="Rechercher une catégorie..."
+                      className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                    />
+                    {catSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setCatSearchQuery('')}
+                        className="p-0.5 text-stone-400 hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
-              </button>
 
-              {MARKET_CATEGORIES.map((cat) => {
-                const isSelected = activeCategory === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setActiveCategory(cat.id)}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
-                      isSelected
-                        ? 'bg-[#FFFFFF] dark:bg-[#161e2e] border-stone-900 dark:border-white ring-1 ring-stone-900 dark:ring-white shadow-sm'
-                        : 'bg-[#FFFFFF] dark:bg-[#131926] border-stone-200/80 dark:border-slate-800 hover:border-stone-400'
-                    }`}
-                  >
-                    <div className="w-11 h-11 rounded-lg bg-[#F5F4F2] dark:bg-[#1c2436] flex items-center justify-center p-1.5 shrink-0">
-                      <CategoryStudioArt id={cat.id} className="w-8 h-8" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">{cat.shortLabel}</div>
-                      <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">{cat.subtitle}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                {/* Carrousel publicitaire défilant en haut (identique à l'accueil) */}
+                {renderInteractivePromoCarousel()}
 
-            {/* Produits du rayon sélectionné */}
-            <div className="space-y-3.5 pt-2">
-              <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-2">
-                <h2 className="text-base sm:text-lg font-black text-stone-950 dark:text-white">
-                  {activeCategory === 'all'
-                    ? 'Tous les articles'
-                    : MARKET_CATEGORIES.find((c) => c.id === activeCategory)?.label}
-                </h2>
-                {activeCategory !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveCategory('all')}
-                    className="text-xs font-bold text-stone-700 dark:text-slate-300 hover:text-stone-950 hover:underline cursor-pointer"
-                  >
-                    Réinitialiser
-                  </button>
+                {/* Grille plein écran des CATÉGORIES SEULEMENT */}
+                {filteredCategories.length === 0 ? (
+                  <div className="py-14 text-center space-y-2">
+                    <LayoutGrid className="w-9 h-9 text-stone-300 mx-auto" />
+                    <h3 className="text-sm font-extrabold text-stone-950 dark:text-white">
+                      Aucune catégorie pour « {catSearchQuery} »
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setCatSearchQuery('')}
+                      className="px-4 py-1.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
+                    >
+                      Afficher toutes les catégories
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    {/* Carte Recommandations / Tout le catalogue */}
+                    {!normalizedCatQ && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveCategory('all');
+                          setCatFeedOrigin('expanded_categories');
+                          setCatFeedSearchQuery('');
+                          setIsCatFeedSearchOpen(false);
+                          setCatViewMode('category_feed');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
+                      >
+                        <div className="w-14 h-14 rounded-xl bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center group-hover:scale-105 transition-transform">
+                          <Sparkles className="w-7 h-7" />
+                        </div>
+                        <div className="text-center space-y-0.5 w-full">
+                          <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">
+                            Recommandations
+                          </div>
+                          <div className="text-[10.5px] text-stone-500 dark:text-slate-400 line-clamp-1">
+                            Tous les rayons
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
+                    {filteredCategories.map((cat, idx) => (
+                      <button
+                        key={`full-cat-${cat.id}`}
+                        type="button"
+                        onClick={() => {
+                          setActiveCategory(cat.id);
+                          setCatFeedOrigin('expanded_categories');
+                          setCatFeedSearchQuery('');
+                          setIsCatFeedSearchOpen(false);
+                          setCatViewMode('category_feed');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        style={{ animationDelay: `${Math.min(idx, 12) * 35}ms` }}
+                        className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
+                      >
+                        <div className="w-14 h-14 rounded-xl bg-[#F5F4F2] dark:bg-[#1c2436] flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
+                          <CategoryStudioArt id={cat.id} className="w-10 h-10" />
+                        </div>
+                        <div className="text-center space-y-0.5 w-full">
+                          <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">
+                            {cat.shortLabel}
+                          </div>
+                          <div className="text-[10.5px] text-stone-500 dark:text-slate-400 line-clamp-1">
+                            {cat.subtitle}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
+            );
+          }
 
-              {renderSortFilterBar(categoryProducts.length)}
+          // ===============================================================
+          // MODE 3 : PRODUITS DU RAYON (style Accueil + Carrousel + Recherche + Retour)
+          // ===============================================================
+          const feedQuery = catFeedSearchQuery.trim().toLowerCase();
+          const baseFeedList = activeCategory === 'all' ? homeProducts : categoryProducts;
+          const displayedFeedProducts = feedQuery
+            ? baseFeedList.filter((p) =>
+                `${p.title} ${p.description} ${p.sellerName || p.seller_name || ''} ${p.category}`
+                  .toLowerCase()
+                  .includes(feedQuery)
+              )
+            : baseFeedList;
 
-              {isLoadingProducts && productsList.length === 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
-                  {Array.from({ length: 8 }).map((_, sIdx) => (
-                    <ProductCardSkeleton key={`cat-skel-${sIdx}`} idx={sIdx} />
-                  ))}
-                </div>
-              ) : categoryProducts.length === 0 ? (
-                <div className="py-14 px-4 text-center space-y-2.5">
-                  <Package className="w-10 h-10 text-stone-300 mx-auto" />
-                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucun article dans ce rayon</h3>
-                  <p className="text-xs text-stone-500 dark:text-slate-400">Découvrez les autres catégories ou affichez tout le catalogue.</p>
+          return (
+            <div className="space-y-5 animate-fadeIn">
+              {/* Barre supérieure : Retour au menu précédent + Titre du rayon + Bouton recherche */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
-                    onClick={() => setActiveCategory('all')}
-                    className="mt-2 px-4 py-2 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
+                    onClick={() => {
+                      setCatViewMode(catFeedOrigin);
+                      setCatFeedSearchQuery('');
+                      setIsCatFeedSearchOpen(false);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
                   >
-                    Voir tous les produits
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Retour</span>
                   </button>
+
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CategoryMiniIcon id={activeCategory} className="w-4 h-4 text-[#EA580C] shrink-0" />
+                    <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight truncate">
+                      {activeCatObj ? activeCatObj.label : 'Recommandations StudyMarket'}
+                    </h1>
+                  </div>
+                </div>
+
+                {/* Bouton / champ recherche dans ce rayon */}
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                  {isCatFeedSearchOpen ? (
+                    <div className="flex-1 sm:w-64 flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-2.5 py-1.5 animate-fadeIn">
+                      <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-2" />
+                      <input
+                        ref={catFeedSearchInputRef}
+                        type="text"
+                        value={catFeedSearchQuery}
+                        onChange={(e) => setCatFeedSearchQuery(e.target.value)}
+                        placeholder={`Rechercher dans ${activeCatObj ? activeCatObj.shortLabel : 'ce rayon'}...`}
+                        className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatFeedSearchQuery('');
+                          setIsCatFeedSearchOpen(false);
+                        }}
+                        className="p-0.5 text-stone-400 hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                        aria-label="Fermer la recherche"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCatFeedSearchOpen(true);
+                        window.setTimeout(() => catFeedSearchInputRef.current?.focus(), 60);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 hover:border-stone-900 text-stone-800 dark:text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>Rechercher</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Carrousel publicitaire défilant en haut (exactement comme à l'accueil) */}
+              {renderInteractivePromoCarousel()}
+
+              {/* Produits du rayon affichés comme à l'accueil */}
+              {isLoadingProducts && productsList.length === 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                  {Array.from({ length: 12 }).map((_, sIdx) => (
+                    <ProductCardSkeleton key={`cat-feed-skel-${sIdx}`} idx={sIdx} />
+                  ))}
+                </div>
+              ) : displayedFeedProducts.length === 0 ? (
+                <div className="space-y-6">
+                  <div className="py-10 px-4 text-center space-y-2.5">
+                    <Package className="w-9 h-9 text-stone-300 mx-auto" />
+                    <h3 className="text-base font-extrabold text-stone-950 dark:text-white">
+                      {feedQuery ? `Aucun résultat pour « ${catFeedSearchQuery} »` : 'Aucun produit dans ce rayon pour le moment'}
+                    </h3>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      {feedQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setCatFeedSearchQuery('')}
+                          className="px-4 py-2 rounded-lg bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white text-xs font-bold cursor-pointer"
+                        >
+                          Effacer la recherche
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveCategory('all')}
+                        className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
+                      >
+                        Voir tout le catalogue
+                      </button>
+                    </div>
+                  </div>
+
+                  {!feedQuery && homeProducts.length > 0 && (
+                    <section className="space-y-3 pt-4 border-t border-stone-200/80 dark:border-slate-800">
+                      <h2 className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
+                        Produits recommandés sur StudyMarket
+                      </h2>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                        {homeProducts.map((item, idx) => renderProductCard(item, idx, true))}
+                      </div>
+                    </section>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
-                  {categoryProducts.map((item, idx) => renderProductCard(item, idx, true))}
+                  {displayedFeedProducts.map((item, idx) => renderProductCard(item, idx, true))}
                 </div>
               )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================================================================= */}
         {/* MENU 3 : OFFRES FLASH & BONS PLANS (Page dédiée complète)         */}
@@ -2394,6 +3193,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       {/* Boutons compacts, sans entourement orange (bouton coloré direct)    */}
       {/* =================================================================== */}
       <nav
+        ref={mobileMarketNavRef}
         aria-label="Navigation StudyMarket mobile"
         style={{ bottom: `${mainBottomNavHeight}px` }}
         className="flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(0,0,0,0.08)]"
