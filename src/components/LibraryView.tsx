@@ -897,19 +897,52 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleOrderProduct = async (product: { id: string; title: string }) => {
-    triggerToast("Ouverture de la discussion WhatsApp...");
+    triggerToast("Enregistrement de la commande...");
     try {
+      const uId = localStorage.getItem('unifolder_user_id') || '';
+      if (uId && uId !== 'default-user') {
+        StudyCloudAPI.createMarketplaceOrders([{ productId: product.id, quantity: 1 }])
+          .then(() => {
+            window.dispatchEvent(new Event('studycloud-orders-updated'));
+          })
+          .catch(() => {});
+      }
       const res = await StudyCloudAPI.orderProductViaWhatsApp(product.id);
       if (res.success && res.whatsappUrl) {
-        const uId = localStorage.getItem('unifolder_user_id') || 'anonymous';
-        StudyCloudAPI.trackProductInteraction(uId, product.id, 'order').catch(() => {});
+        StudyCloudAPI.trackProductInteraction(uId || 'anonymous', product.id, 'order').catch(() => {});
         window.open(res.whatsappUrl, '_blank');
       } else {
-        triggerToast("Le vendeur n'a pas encore configuré son numéro WhatsApp.");
+        triggerToast("Commande enregistrée dans Mes commandes.");
       }
     } catch (e) {
-      console.warn("Erreur commande WhatsApp:", e);
-      triggerToast("Erreur lors de la prise de contact WhatsApp.");
+      console.warn("Erreur commande:", e);
+      triggerToast("Erreur lors de la prise de contact.");
+    }
+  };
+
+  const handleOrderCartProducts = async (items: Array<{ id: string; title: string }>): Promise<{ success: boolean; count: number; error?: string }> => {
+    if (!items || items.length === 0) return { success: false, count: 0, error: 'Panier vide' };
+    const uId = localStorage.getItem('unifolder_user_id') || '';
+    if (!uId || uId === 'default-user') {
+      return { success: false, count: 0, error: 'Veuillez vous connecter pour valider votre commande.' };
+    }
+    try {
+      const res = await StudyCloudAPI.createMarketplaceOrders(
+        items.map((p) => ({ productId: p.id, quantity: 1 })),
+        { clearCart: true }
+      );
+      if (res && res.success) {
+        const orderedIds = new Set(items.map((p) => p.id));
+        setCartItemIds((prev) => prev.filter((id) => !orderedIds.has(id)));
+        items.forEach((p) => {
+          StudyCloudAPI.trackProductInteraction(uId, p.id, 'order').catch(() => {});
+        });
+        window.dispatchEvent(new Event('studycloud-orders-updated'));
+        return { success: true, count: res.orders?.length || items.length };
+      }
+      return { success: false, count: 0, error: 'Impossible de créer la commande.' };
+    } catch (err: any) {
+      return { success: false, count: 0, error: err?.message || 'Erreur lors de la commande.' };
     }
   };
 
@@ -1739,6 +1772,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onOpenClipTok={handleOpenClipTok}
             onToggleCartItem={toggleCartItem}
             onOrderProduct={handleOrderProduct}
+            onOrderCartProducts={handleOrderCartProducts}
             onSelectProduct={(item) => {
               setSelectedDetailProduct(item as ProductItem);
               setActiveDetailImageIndex(0);

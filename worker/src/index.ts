@@ -16751,6 +16751,279 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
+      // ----------------------------------------------------------------------
+      // Commandes StudyMarket (Création simple & panier complet, liste & statuts D1)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/orders' || path.match(/^\/api\/marketplace\/orders\/[^/]+\/status$/)) {
+        await ensureShopAndProductTables(env.DB);
+        await env.DB.prepare(`
+          CREATE TABLE IF NOT EXISTS marketplace_orders (
+            id TEXT PRIMARY KEY,
+            order_ref TEXT NOT NULL,
+            buyer_id TEXT NOT NULL,
+            buyer_name TEXT,
+            seller_id TEXT NOT NULL,
+            seller_name TEXT,
+            seller_avatar TEXT,
+            seller_phone TEXT,
+            product_id TEXT NOT NULL,
+            product_title TEXT NOT NULL,
+            product_price TEXT NOT NULL,
+            product_image TEXT,
+            quantity INTEGER DEFAULT 1,
+            total_amount REAL DEFAULT 0,
+            status TEXT DEFAULT 'pending',
+            cancelled_by TEXT,
+            note TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run();
+        await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_mp_orders_buyer ON marketplace_orders(buyer_id, created_at DESC)').run().catch(() => {});
+        await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_mp_orders_seller ON marketplace_orders(seller_id, created_at DESC)').run().catch(() => {});
+
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || reqUserId === 'default-user') {
+          return errorResponse('Connexion requise pour accéder à vos commandes.', 401, origin);
+        }
+
+        // 1. Lister les commandes (acheteur par défaut, ou vendeur si ?role=seller)
+        if (path === '/api/marketplace/orders' && method === 'GET') {
+          const role = url.searchParams.get('role') === 'seller' ? 'seller' : 'buyer';
+          const col = role === 'seller' ? 'seller_id' : 'buyer_id';
+          const { results } = await env.DB.prepare(`
+            SELECT o.*,
+              p.image_urls_json AS live_product_images,
+              p.title AS live_product_title,
+              p.price AS live_product_price,
+              sp.shop_name AS live_shop_name,
+              sp.shop_avatar_url AS live_shop_avatar,
+              sp.shop_phone AS live_shop_phone
+            FROM marketplace_orders o
+            LEFT JOIN products p ON p.id = o.product_id
+            LEFT JOIN shop_profiles sp ON sp.user_id = o.seller_id
+            WHERE o.${col} = ?
+            ORDER BY datetime(o.created_at) DESC
+            LIMIT 200
+          `).bind(reqUserId).all();
+
+          const orders = (results || []).map((row: any) => {
+            let img = row.product_image || '';
+            if (!img && row.live_product_images) {
+              try {
+                const parsed = JSON.parse(row.live_product_images);
+                if (Array.isArray(parsed) && parsed[0]) img = parsed[0];
+              } catch {}
+            }
+            return {
+              id: String(row.id),
+              order_ref: String(row.order_ref || ''),
+              buyer_id: String(row.buyer_id),
+              buyer_name: row.buyer_name || 'Client',
+              seller_id: String(row.seller_id),
+              seller_name: row.live_shop_name || row.seller_name || 'Boutique StudyCloud',
+              seller_avatar: row.live_shop_avatar || row.seller_avatar || '',
+              seller_phone: row.live_shop_phone || row.seller_phone || '',
+              product_id: String(row.product_id),
+              product_title: row.live_product_title || row.product_title || 'Produit',
+              product_price: row.product_price || row.live_product_price || '0 FCFA',
+              product_image: img,
+              quantity: Math.max(1, Number(row.quantity || 1)),
+              total_amount: Number(row.total_amount || 0),
+              status: String(row.status || 'pending'),
+              cancelled_by: row.cancelled_by || null,
+              note: row.note || '',
+              created_at: row.created_at,
+              updated_at: row.updated_at,
+            };
+          });
+
+          return jsonResponse({ success: true, orders }, 200, origin);
+        }
+
+        // 2. Créer une ou plusieurs commandes (produit unique ou tout le panier)
+        if (path === '/api/marketplace/orders' && method === 'POST') {
+          const body: any = await request.json().catch(() => ({}));
+          const rawItems: Array<{ productId: string; quantity?: number }> = Array.isArray(body.items) && body.items.length > 0
+            ? body.items
+            : body.productId
+            ? [{ productId: String(body.productId), quantity: Number(body.quantity || 1) }]
+            : [];
+
+          if (rawItems.length === 0) {
+            return errorResponse('Aucun produit fourni pour la commande.', 400, origin);
+          }
+
+          const buyerRow: any = await env.DB.prepare('SELECT name FROM users WHERE id = ? LIMIT 1')
+            .bind(reqUserId)
+            .first()
+            .catch(() => null);
+          const buyerName = String(buyerRow?.name || body.buyerName || 'Étudiant StudyCloud').trim();
+          const orderNote = String(body.note || '').trim().slice(0, 400);
+          const clearCart = Boolean(body.clearCart);
+          const nowIso = new Date().toISOString();
+          const createdOrders: any[] = [];
+
+          const parsePriceNum = (priceStr?: string): number => {
+            if (!priceStr) return 0;
+            const cleaned = String(priceStr).replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
+            const num = parseFloat(cleaned);
+            return isNaN(num) || num <= 0 ? 0 : num;
+          };
+
+          for (const entry of rawItems.slice(0, 40)) {
+            const pId = String(entry.productId || '').trim();
+            if (!pId) continue;
+            const qty = Math.max(1, Math.min(99, Math.round(Number(entry.quantity || 1))));
+            const prod: any = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1')
+              .bind(pId)
+              .first()
+              .catch(() => null);
+            if (!prod) continue;
+
+            const sellerId = String(prod.seller_id || 'default-seller');
+            const shopRow: any = await env.DB.prepare(
+              'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id = ? LIMIT 1'
+            )
+              .bind(sellerId)
+              .first()
+              .catch(() => null);
+
+            let firstImg = '';
+            try {
+              const parsedImgs = JSON.parse(prod.image_urls_json || '[]');
+              if (Array.isArray(parsedImgs) && parsedImgs[0]) firstImg = String(parsedImgs[0]);
+            } catch {}
+
+            const unitNum = parsePriceNum(prod.price);
+            const totalAmount = unitNum * qty;
+            const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const orderRef = `CMD-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+            const sellerName = String(shopRow?.shop_name || prod.seller_name || 'Boutique StudyCloud');
+            const sellerAvatar = String(shopRow?.shop_avatar_url || prod.seller_avatar_url || '');
+            const sellerPhone = String(shopRow?.shop_whatsapp || shopRow?.shop_phone || prod.seller_whatsapp || prod.seller_phone || '');
+
+            await env.DB.prepare(`
+              INSERT INTO marketplace_orders (
+                id, order_ref, buyer_id, buyer_name, seller_id, seller_name, seller_avatar, seller_phone,
+                product_id, product_title, product_price, product_image, quantity, total_amount,
+                status, note, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            `).bind(
+              orderId,
+              orderRef,
+              reqUserId,
+              buyerName,
+              sellerId,
+              sellerName,
+              sellerAvatar,
+              sellerPhone,
+              String(prod.id),
+              String(prod.title || 'Produit'),
+              String(prod.price || '0 FCFA'),
+              firstImg,
+              qty,
+              totalAmount,
+              orderNote,
+              nowIso,
+              nowIso
+            ).run();
+
+            await env.DB.prepare('UPDATE products SET sales = COALESCE(sales, 0) + ? WHERE id = ?')
+              .bind(qty, prod.id)
+              .run()
+              .catch(() => {});
+
+            if (clearCart) {
+              await env.DB.prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?')
+                .bind(reqUserId, prod.id)
+                .run()
+                .catch(() => {});
+            }
+
+            createdOrders.push({
+              id: orderId,
+              order_ref: orderRef,
+              buyer_id: reqUserId,
+              buyer_name: buyerName,
+              seller_id: sellerId,
+              seller_name: sellerName,
+              seller_avatar: sellerAvatar,
+              seller_phone: sellerPhone,
+              product_id: String(prod.id),
+              product_title: String(prod.title || 'Produit'),
+              product_price: String(prod.price || '0 FCFA'),
+              product_image: firstImg,
+              quantity: qty,
+              total_amount: totalAmount,
+              status: 'pending',
+              cancelled_by: null,
+              note: orderNote,
+              created_at: nowIso,
+              updated_at: nowIso,
+            });
+          }
+
+          if (createdOrders.length === 0) {
+            return errorResponse('Aucun produit valide trouvé pour créer la commande.', 404, origin);
+          }
+
+          return jsonResponse({ success: true, orders: createdOrders }, 201, origin);
+        }
+
+        // 3. Mettre à jour le statut d'une commande (annuler côté acheteur ou confirmer/livrer/annuler côté vendeur)
+        const statusMatch = path.match(/^\/api\/marketplace\/orders\/([^/]+)\/status$/);
+        if (statusMatch && (method === 'PATCH' || method === 'POST')) {
+          const orderId = decodeURIComponent(statusMatch[1]);
+          const body: any = await request.json().catch(() => ({}));
+          const nextStatus = String(body.status || '').trim().toLowerCase();
+          if (!['pending', 'confirmed', 'delivered', 'cancelled'].includes(nextStatus)) {
+            return errorResponse('Statut de commande invalide.', 400, origin);
+          }
+
+          const existing: any = await env.DB.prepare('SELECT * FROM marketplace_orders WHERE id = ? LIMIT 1')
+            .bind(orderId)
+            .first()
+            .catch(() => null);
+          if (!existing) {
+            return errorResponse('Commande introuvable.', 404, origin);
+          }
+
+          const isBuyer = String(existing.buyer_id) === reqUserId;
+          const isSeller = String(existing.seller_id) === reqUserId;
+          if (!isBuyer && !isSeller) {
+            return errorResponse('Action non autorisée sur cette commande.', 403, origin);
+          }
+
+          // Un acheteur peut uniquement annuler sa commande (tant qu'elle n'est pas déjà livrée)
+          if (isBuyer && !isSeller) {
+            if (nextStatus !== 'cancelled') {
+              return errorResponse('Seul le vendeur peut confirmer ou marquer la commande livrée.', 403, origin);
+            }
+            if (String(existing.status) === 'delivered') {
+              return errorResponse('Impossible d’annuler une commande déjà livrée.', 400, origin);
+            }
+          }
+
+          const cancelledBy = nextStatus === 'cancelled' ? (isSeller && !isBuyer ? 'seller' : 'buyer') : null;
+          const nowIso = new Date().toISOString();
+
+          await env.DB.prepare(
+            'UPDATE marketplace_orders SET status = ?, cancelled_by = ?, updated_at = ? WHERE id = ?'
+          ).bind(nextStatus, cancelledBy, nowIso, orderId).run();
+
+          return jsonResponse({
+            success: true,
+            order: {
+              ...existing,
+              status: nextStatus,
+              cancelled_by: cancelledBy,
+              updated_at: nowIso,
+            },
+          }, 200, origin);
+        }
+      }
+
       if (path.startsWith('/api/products/') && method === 'DELETE') {
         const id = path.split('/')[3];
         await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();

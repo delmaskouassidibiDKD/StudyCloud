@@ -2326,6 +2326,57 @@ export const StudyCloudAPI = {
     });
   },
 
+  async getMarketplaceOrders(role: 'buyer' | 'seller' = 'buyer') {
+    return request<{
+      success: boolean;
+      orders: Array<{
+        id: string;
+        order_ref: string;
+        buyer_id: string;
+        buyer_name: string;
+        seller_id: string;
+        seller_name: string;
+        seller_avatar?: string;
+        seller_phone?: string;
+        product_id: string;
+        product_title: string;
+        product_price: string;
+        product_image?: string;
+        quantity: number;
+        total_amount: number;
+        status: 'pending' | 'confirmed' | 'delivered' | 'cancelled' | string;
+        cancelled_by?: 'buyer' | 'seller' | null;
+        note?: string;
+        created_at: string;
+        updated_at: string;
+      }>;
+    }>(`/api/marketplace/orders?role=${encodeURIComponent(role)}`);
+  },
+
+  async createMarketplaceOrders(
+    items: Array<{ productId: string; quantity?: number }>,
+    options?: { note?: string; clearCart?: boolean }
+  ) {
+    return request<{ success: boolean; orders: any[] }>('/api/marketplace/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        items,
+        note: options?.note || '',
+        clearCart: Boolean(options?.clearCart),
+      }),
+    });
+  },
+
+  async updateMarketplaceOrderStatus(orderId: string, status: 'confirmed' | 'delivered' | 'cancelled') {
+    return request<{ success: boolean; order: any }>(
+      `/api/marketplace/orders/${encodeURIComponent(orderId)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      }
+    );
+  },
+
   async getCart(userId: string) {
     return request<{ success: boolean; data: any[] }>(`/api/cart?userId=${encodeURIComponent(userId)}`);
   },

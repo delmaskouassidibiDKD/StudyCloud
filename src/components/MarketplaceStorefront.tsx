@@ -38,10 +38,16 @@ import {
   Shirt,
   Armchair,
   Dumbbell,
+  ClipboardList,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  Truck,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
+import { StudyCloudAPI } from '../services/api';
 
 export interface MarketplaceProductItem {
   id: string;
@@ -81,6 +87,28 @@ export interface MarketplaceProductItem {
   _relevance_score?: number;
 }
 
+interface MarketplaceOrderItem {
+  id: string;
+  order_ref: string;
+  buyer_id: string;
+  buyer_name: string;
+  seller_id: string;
+  seller_name: string;
+  seller_avatar?: string;
+  seller_phone?: string;
+  product_id: string;
+  product_title: string;
+  product_price: string;
+  product_image?: string;
+  quantity: number;
+  total_amount: number;
+  status: 'pending' | 'confirmed' | 'delivered' | 'cancelled' | string;
+  cancelled_by?: 'buyer' | 'seller' | null;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 interface MarketplaceStorefrontProps {
   productsList: MarketplaceProductItem[];
   isLoadingProducts: boolean;
@@ -97,11 +125,13 @@ interface MarketplaceStorefrontProps {
   onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
   onToggleCartItem: (productId: string, productTitle: string) => void;
   onOrderProduct: (product: { id: string; title: string }) => void;
+  onOrderCartProducts?: (items: MarketplaceProductItem[]) => Promise<{ success: boolean; count: number; error?: string }>;
   onSelectProduct: (item: MarketplaceProductItem) => void;
   onRefresh: () => void;
 }
 
-type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier';
+type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes';
+type OrderStatusFilter = 'all' | 'pending' | 'confirmed' | 'delivered' | 'cancelled';
 type MarketCategoryId =
   | 'all'
   | 'fournitures'
@@ -598,6 +628,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   onOpenClipTok,
   onToggleCartItem,
   onOrderProduct,
+  onOrderCartProducts,
   onSelectProduct,
   onRefresh,
 }) => {
@@ -619,6 +650,77 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [offerTab, setOfferTab] = useState<OfferTab>('all');
   const [sortMode, setSortMode] = useState<SortMode>('recommended');
   const [showSortFilterSheet, setShowSortFilterSheet] = useState(false);
+
+  // États du menu "Mes Commandes" (D1 cloud en direct) & commande globale du panier
+  const [ordersList, setOrdersList] = useState<MarketplaceOrderItem[]>([]);
+  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
+  const [orderSortDir, setOrderSortDir] = useState<'newest' | 'oldest'>('newest');
+  const [openOrderMenuId, setOpenOrderMenuId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [isOrderingAllCart, setIsOrderingAllCart] = useState(false);
+  const [orderFeedbackBanner, setOrderFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const loadBuyerOrders = async () => {
+    const uId = typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '';
+    if (!uId || uId === 'default-user') {
+      setOrdersList([]);
+      return;
+    }
+    setIsLoadingOrders(true);
+    try {
+      const res = await StudyCloudAPI.getMarketplaceOrders('buyer');
+      if (res && res.success && Array.isArray(res.orders)) {
+        setOrdersList(res.orders);
+      }
+    } catch (err) {
+      console.warn('Erreur chargement commandes:', err);
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'commandes' || activeSection === 'panier') {
+      loadBuyerOrders();
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    const onUpdated = () => {
+      loadBuyerOrders();
+    };
+    window.addEventListener('studycloud-orders-updated', onUpdated);
+    return () => window.removeEventListener('studycloud-orders-updated', onUpdated);
+  }, []);
+
+  useEffect(() => {
+    if (!openOrderMenuId) return;
+    const handleOutside = () => setOpenOrderMenuId(null);
+    window.addEventListener('click', handleOutside);
+    return () => window.removeEventListener('click', handleOutside);
+  }, [openOrderMenuId]);
+
+  const handleCancelOrder = async (orderId: string) => {
+    setOpenOrderMenuId(null);
+    setCancellingOrderId(orderId);
+    try {
+      const res = await StudyCloudAPI.updateMarketplaceOrderStatus(orderId, 'cancelled');
+      if (res && res.success) {
+        setOrdersList((prev) =>
+          prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled', cancelled_by: 'buyer' } : o))
+        );
+        setOrderFeedbackBanner({ type: 'success', text: 'Commande annulée avec succès.' });
+        window.setTimeout(() => setOrderFeedbackBanner(null), 3200);
+      }
+    } catch (err: any) {
+      setOrderFeedbackBanner({ type: 'error', text: err?.message || "Impossible d'annuler cette commande." });
+      window.setTimeout(() => setOrderFeedbackBanner(null), 3500);
+    } finally {
+      setCancellingOrderId(null);
+    }
+  };
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(() => Boolean(searchQuery.trim()));
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -851,11 +953,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, [isSearchBarOpen, activeSection, catViewMode]);
 
-  // Gestion bouton retour mobile / navigateur pour les sous-vues du menu Catégories
+  // Gestion bouton retour mobile / navigateur pour les sous-vues du menu Catégories et Mes Commandes
   useBackHandler(
-    activeSection === 'categories' && catViewMode !== 'split',
+    (activeSection === 'categories' && catViewMode !== 'split') || activeSection === 'commandes',
     () => {
-      if (catViewMode === 'category_feed') {
+      if (activeSection === 'commandes') {
+        navigateSection('panier');
+      } else if (catViewMode === 'category_feed') {
         setCatViewMode(catFeedOrigin);
         setCatFeedSearchQuery('');
         setIsCatFeedSearchOpen(false);
@@ -1090,6 +1194,32 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const cartEstimatedTotal = useMemo(() => {
     return cartProducts.reduce((acc, item) => acc + (parseNumericPrice(item.price) || 0), 0);
   }, [cartProducts]);
+
+  const handleOrderAllCartItems = async () => {
+    if (cartProducts.length === 0 || isOrderingAllCart) return;
+    setIsOrderingAllCart(true);
+    setOrderFeedbackBanner(null);
+    try {
+      if (onOrderCartProducts) {
+        const res = await onOrderCartProducts(cartProducts);
+        if (res.success) {
+          setOrderFeedbackBanner({
+            type: 'success',
+            text: `${res.count} commande${res.count > 1 ? 's' : ''} enregistrée${res.count > 1 ? 's' : ''} ! Suivez leur confirmation ici.`,
+          });
+          navigateSection('commandes');
+          window.setTimeout(() => setOrderFeedbackBanner(null), 4500);
+        } else {
+          setOrderFeedbackBanner({ type: 'error', text: res.error || 'Connexion requise pour commander.' });
+          window.setTimeout(() => setOrderFeedbackBanner(null), 4000);
+        }
+      } else {
+        onOrderProduct(cartProducts[0]);
+      }
+    } finally {
+      setIsOrderingAllCart(false);
+    }
+  };
 
   const flashDealProduct = useMemo(() => {
     const withImage = productsList.filter((p) => getProductImage(p));
@@ -2671,23 +2801,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         })()}
 
         {/* ================================================================= */}
-        {/* MENU 3 : OFFRES FLASH & BONS PLANS (Page dédiée complète)         */}
+        {/* MENU 3 : OFFRES FLASH & BONS PLANS (Carte compacte sur mobile)    */}
         {/* ================================================================= */}
         {activeSection === 'offres' && (
-          <div className="space-y-5 animate-fadeIn">
-            {/* Hero dédié Offres Flash (100 % Orange / Bordeaux / Charbon) */}
-            <div className="relative rounded-[24px] overflow-hidden bg-gradient-to-r from-[#1C100B] via-[#9A3412] to-[#EA580C] border border-orange-400/40 p-5 sm:p-7 shadow-[0_16px_40px_-14px_rgba(234,88,12,0.5)] text-white">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
-                <div className="space-y-2 max-w-xl">
-                  <h1 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight">
+          <div className="space-y-4 sm:space-y-5 animate-fadeIn">
+            {/* Hero dédié Offres Flash — compact sur téléphone (Image 3), équilibré sur ordinateur */}
+            <div className="relative rounded-2xl sm:rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1C100B] via-[#9A3412] to-[#EA580C] border border-orange-400/35 p-3 sm:p-5 md:p-6 shadow-[0_12px_30px_-14px_rgba(234,88,12,0.45)] text-white">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-5">
+                <div className="space-y-1 max-w-xl">
+                  <h1 className="text-[15px] sm:text-2xl md:text-[26px] font-black tracking-tight leading-snug">
                     Profitez des meilleures offres étudiantes du moment
                   </h1>
-                  <p className="text-xs sm:text-sm text-orange-100/90 font-medium">
+                  <p className="hidden sm:block text-xs sm:text-sm text-orange-100/90 font-medium">
                     Sélection des produits vedettes, petits prix et nouveautés publiés par nos boutiques vérifiées.
                   </p>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2 sm:gap-3 w-full max-w-[270px] sm:max-w-none sm:w-auto shrink-0">
+                <div className="grid grid-cols-4 gap-1.5 sm:gap-2.5 w-full max-w-[232px] sm:max-w-none sm:w-auto shrink-0">
                   {[
                     { value: pad2(countdown.days), label: 'JOURS' },
                     { value: pad2(countdown.hours), label: 'HRS' },
@@ -2696,11 +2826,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   ].map((unit) => (
                     <div
                       key={unit.label}
-                      className="h-14 sm:w-16 sm:h-[74px] rounded-xl border border-white/25 flex flex-col items-center justify-center"
+                      className="h-10 sm:w-14 sm:h-[62px] md:w-16 md:h-[68px] rounded-lg sm:rounded-xl border border-white/25 flex flex-col items-center justify-center"
                       style={{ backgroundColor: 'rgba(0, 0, 0, 0.28)' }}
                     >
-                      <span className="text-base sm:text-2xl font-black leading-none">{unit.value}</span>
-                      <span className="text-[8.5px] sm:text-[10px] font-bold tracking-widest text-amber-200 mt-1">{unit.label}</span>
+                      <span className="text-sm sm:text-xl md:text-2xl font-black leading-none">{unit.value}</span>
+                      <span className="text-[7px] sm:text-[9px] font-bold tracking-widest text-amber-200 mt-0.5">{unit.label}</span>
                     </div>
                   ))}
                 </div>
@@ -2994,30 +3124,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         })()}
 
         {/* ================================================================= */}
-        {/* MENU 5 : FAVORIS (Page dédiée complète)                           */}
+        {/* MENU 5 : FAVORIS (En-tête ultra-compact sur mobile — Image 2)     */}
         {/* ================================================================= */}
         {activeSection === 'favoris' && (
-          <div className="space-y-5 animate-fadeIn">
-            <div className="pb-3 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
-                  <Heart className="w-5 h-5" />
-                </div>
-                <div>
-                  <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white tracking-tight">
-                    Mes Favoris ({wishlistProducts.length})
-                  </h1>
-                  <p className="text-xs text-stone-500 dark:text-slate-400 font-medium">
-                    Retrouvez tous les articles que vous avez enregistrés.
-                  </p>
-                </div>
+          <div className="space-y-3.5 sm:space-y-5 animate-fadeIn">
+            <div className="pb-2 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Heart className="w-4 h-4 sm:w-5 sm:h-5 text-rose-500 fill-rose-500 shrink-0" />
+                <h1 className="text-sm sm:text-xl font-black text-stone-950 dark:text-white tracking-tight truncate">
+                  Mes Favoris ({wishlistProducts.length})
+                </h1>
               </div>
 
               {wishlistIds.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setWishlistIds([])}
-                  className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-slate-800 border border-stone-300 dark:border-slate-700 hover:bg-stone-100 text-stone-800 dark:text-slate-200 text-xs font-bold transition cursor-pointer shrink-0"
+                  className="px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-slate-800 border border-stone-300 dark:border-slate-700 hover:bg-stone-100 text-stone-800 dark:text-slate-200 text-[11px] sm:text-xs font-bold transition cursor-pointer shrink-0"
                 >
                   Vider
                 </button>
@@ -3050,36 +3173,64 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         )}
 
         {/* ================================================================= */}
-        {/* MENU 6 : MON PANIER (Page dédiée complète)                        */}
+        {/* MENU 6 : MON PANIER (Bande haute compacte + Mes commandes + Total fixe en bas) */}
         {/* ================================================================= */}
         {activeSection === 'panier' && (
-          <div className="space-y-5 animate-fadeIn">
-            <div className="pb-3 border-b border-stone-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+          <div className={`space-y-3.5 sm:space-y-5 animate-fadeIn ${cartProducts.length > 0 ? 'pb-20 sm:pb-24' : ''}`}>
+            {/* Bande haute réduite verticalement + bouton "Voir mes commandes" à droite */}
+            <div className="pb-2 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={() => navigateSection('accueil')}
-                  className="px-3 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 text-stone-800 dark:text-white border border-stone-300 dark:border-slate-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 font-bold text-xs flex items-center gap-1 transition cursor-pointer shrink-0 active:scale-95"
+                  title="Retour à l'accueil"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>Retour</span>
+                  <span className="hidden sm:inline">Retour</span>
                 </button>
-                <div>
-                  <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white flex items-center gap-2">
-                    <ShoppingCart className="w-5 h-5 text-stone-900 dark:text-white" />
-                    <span>Mon Panier ({cartProducts.length})</span>
-                  </h1>
-                  {cartEstimatedTotal > 0 && (
-                    <p className="text-xs font-black text-stone-950 dark:text-white">
-                      Total estimé : {cartEstimatedTotal.toLocaleString('fr-FR')} FCFA
-                    </p>
-                  )}
-                </div>
+                <h1 className="text-sm sm:text-lg font-black text-stone-950 dark:text-white flex items-center gap-1.5 truncate">
+                  <ShoppingCart className="w-4 h-4 text-stone-900 dark:text-white shrink-0" />
+                  <span className="truncate">Mon Panier ({cartProducts.length})</span>
+                </h1>
               </div>
+
+              <button
+                type="button"
+                onClick={() => navigateSection('commandes')}
+                className="px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-stone-900 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 font-bold text-[11px] sm:text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
+              >
+                <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                <span>Mes commandes</span>
+                {ordersList.filter((o) => o.status === 'pending' || o.status === 'confirmed').length > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded bg-[#EA580C] text-white text-[9.5px] font-black flex items-center justify-center">
+                    {ordersList.filter((o) => o.status === 'pending' || o.status === 'confirmed').length}
+                  </span>
+                )}
+              </button>
             </div>
 
+            {orderFeedbackBanner && (
+              <div
+                className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 animate-fadeIn ${
+                  orderFeedbackBanner.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                <span>{orderFeedbackBanner.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setOrderFeedbackBanner(null)}
+                  className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {cartProducts.length === 0 ? (
-              <div className="p-12 text-center space-y-3">
+              <div className="p-10 text-center space-y-3">
                 <div className="w-12 h-12 rounded-xl bg-stone-200/60 dark:bg-slate-800 text-stone-700 dark:text-slate-300 flex items-center justify-center mx-auto">
                   <ShoppingCart className="w-6 h-6" />
                 </div>
@@ -3087,13 +3238,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
                   Ajoutez des articles depuis StudyMarket pour préparer vos commandes rapidement !
                 </p>
-                <button
-                  type="button"
-                  onClick={() => navigateSection('accueil')}
-                  className="px-5 py-2.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-xs transition cursor-pointer"
-                >
-                  Découvrir la Marketplace
-                </button>
+                <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigateSection('accueil')}
+                    className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-xs transition cursor-pointer"
+                  >
+                    Découvrir la Marketplace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateSection('commandes')}
+                    className="px-4 py-2 rounded-lg bg-[#FFFFFF] dark:bg-slate-800 border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>Voir mes commandes</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
@@ -3108,7 +3269,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       <div>
                         <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] p-2.5 flex items-center justify-center">
                           {imgUrl ? (
-                            <img src={imgUrl} alt={item.title} className="w-full h-full object-contain group-hover:scale-105 transition-transform" />
+                            <ProgressiveProductImage
+                              src={imgUrl}
+                              alt={item.title}
+                              className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                            />
                           ) : (
                             <Package className="w-9 h-9 text-stone-300" />
                           )}
@@ -3154,8 +3319,469 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 })}
               </div>
             )}
+
+            {/* BARRE FIXE EN BAS DU PANIER : Prix total de tout le panier + Bouton Commander tout */}
+            {cartProducts.length > 0 && (
+              <div
+                style={{ bottom: isMobileViewport ? `${splitMobileBottomPx}px` : '0px' }}
+                className={`fixed left-0 right-0 ${
+                  isSidebarHidden ? 'md:left-0' : 'md:left-64'
+                } z-[99997] bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/90 dark:border-slate-800 px-3 sm:px-5 py-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.09)] flex items-center justify-between gap-3 transition-[left] duration-200`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 leading-tight">
+                    Total panier ({cartProducts.length} {cartProducts.length > 1 ? 'articles' : 'article'})
+                  </div>
+                  <div className="text-base sm:text-lg font-black text-stone-950 dark:text-white leading-tight truncate">
+                    {cartEstimatedTotal.toLocaleString('fr-FR')} FCFA
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isOrderingAllCart}
+                  onClick={handleOrderAllCartItems}
+                  className="px-4 sm:px-6 py-2 sm:py-2.5 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm transition cursor-pointer active:scale-[0.98] shrink-0 flex items-center gap-1.5 shadow-xs"
+                >
+                  <span>{isOrderingAllCart ? 'Validation...' : 'Commander tout'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         )}
+
+        {/* ================================================================= */}
+        {/* MENU 7 : MES COMMANDES (Bandes listées, statuts, ClipTok, Boutique, Tri, Annuler) */}
+        {/* ================================================================= */}
+        {activeSection === 'commandes' && (() => {
+          const q = orderSearchQuery.trim().toLowerCase();
+          const filteredOrders = ordersList
+            .filter((ord) => {
+              if (orderStatusFilter !== 'all' && ord.status !== orderStatusFilter) return false;
+              if (q) {
+                const hay = `${ord.product_title} ${ord.seller_name} ${ord.order_ref} ${ord.product_price}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return true;
+            })
+            .sort((a, b) => {
+              const ta = new Date(a.created_at || 0).getTime();
+              const tb = new Date(b.created_at || 0).getTime();
+              return orderSortDir === 'newest' ? tb - ta : ta - tb;
+            });
+
+          const formatOrderDate = (raw?: string) => {
+            if (!raw) return '';
+            try {
+              const iso = raw.includes('T') ? raw : raw.replace(' ', 'T') + (raw.endsWith('Z') ? '' : 'Z');
+              const dt = new Date(iso);
+              if (isNaN(dt.getTime())) return '';
+              return dt.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+            } catch {
+              return '';
+            }
+          };
+
+          const getStatusVisual = (ord: MarketplaceOrderItem) => {
+            switch (ord.status) {
+              case 'confirmed':
+                return {
+                  label: 'Confirmée par le vendeur',
+                  shortLabel: 'Confirmée',
+                  cls: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-500/35',
+                  Icon: CheckCircle2,
+                };
+              case 'delivered':
+                return {
+                  label: 'Livrée',
+                  shortLabel: 'Livrée',
+                  cls: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300/80 dark:border-blue-500/35',
+                  Icon: Truck,
+                };
+              case 'cancelled':
+                return {
+                  label: ord.cancelled_by === 'seller' ? 'Annulée par le vendeur' : 'Annulée',
+                  shortLabel: 'Annulée',
+                  cls: 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-300/80 dark:border-rose-500/35',
+                  Icon: XCircle,
+                };
+              case 'pending':
+              default:
+                return {
+                  label: 'En attente de confirmation',
+                  shortLabel: 'En attente',
+                  cls: 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/35',
+                  Icon: Clock,
+                };
+            }
+          };
+
+          const openOrderProductDetail = (ord: MarketplaceOrderItem) => {
+            const matched = productsList.find((p) => p.id === ord.product_id);
+            if (matched) {
+              onSelectProduct(matched);
+            } else {
+              onSelectProduct({
+                id: ord.product_id,
+                sellerId: ord.seller_id,
+                seller_id: ord.seller_id,
+                sellerName: ord.seller_name,
+                seller_name: ord.seller_name,
+                sellerAvatarUrl: ord.seller_avatar,
+                sellerPhone: ord.seller_phone,
+                title: ord.product_title,
+                description: '',
+                price: ord.product_price,
+                category: 'Marketplace',
+                date: formatOrderDate(ord.created_at),
+                imageUrl: ord.product_image,
+                imageUrls: ord.product_image ? [ord.product_image] : [],
+              });
+            }
+          };
+
+          return (
+            <div className="space-y-4 animate-fadeIn">
+              {/* En-tête compact Mes Commandes */}
+              <div className="pb-2.5 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => navigateSection('panier')}
+                    className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 font-bold text-xs flex items-center gap-1 transition cursor-pointer shrink-0 active:scale-95"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span className="hidden sm:inline">Panier</span>
+                  </button>
+                  <h1 className="text-sm sm:text-xl font-black text-stone-950 dark:text-white flex items-center gap-2 truncate">
+                    <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5 text-stone-900 dark:text-white shrink-0" />
+                    <span className="truncate">Mes Commandes</span>
+                  </h1>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={loadBuyerOrders}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 hover:border-stone-900 text-stone-800 dark:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Actualiser</span>
+                </button>
+              </div>
+
+              {orderFeedbackBanner && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 animate-fadeIn ${
+                    orderFeedbackBanner.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <span>{orderFeedbackBanner.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setOrderFeedbackBanner(null)}
+                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Barre de recherche + bouton de tri + filtres par statut */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-3 py-1.5 transition-colors">
+                    <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-2" />
+                    <input
+                      type="text"
+                      value={orderSearchQuery}
+                      onChange={(e) => setOrderSearchQuery(e.target.value)}
+                      placeholder="Rechercher une commande, un produit, une boutique..."
+                      className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                    />
+                    {orderSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setOrderSearchQuery('')}
+                        className="p-0.5 text-stone-400 hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setOrderSortDir((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
+                    className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 hover:border-stone-900 text-stone-800 dark:text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                    title="Changer l'ordre d'affichage"
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    <span>{orderSortDir === 'newest' ? 'Récentes' : 'Anciennes'}</span>
+                  </button>
+                </div>
+
+                {/* Onglets de filtre statuts : Toutes / En attente / Confirmées / Livrées / Annulées */}
+                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {(
+                    [
+                      { id: 'all', label: 'Toutes' },
+                      { id: 'pending', label: 'En attente' },
+                      { id: 'confirmed', label: 'Confirmées' },
+                      { id: 'delivered', label: 'Livrées' },
+                      { id: 'cancelled', label: 'Annulées' },
+                    ] as const
+                  ).map((st) => {
+                    const active = orderStatusFilter === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setOrderStatusFilter(st.id)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                            : 'bg-[#FFFFFF] dark:bg-[#131926] text-stone-700 dark:text-slate-300 border-stone-200/90 dark:border-slate-800 hover:border-stone-400'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Liste verticale sous forme de bandes épurées (zéro spinner, shimmer progressif) */}
+              {isLoadingOrders && ordersList.length === 0 ? (
+                <div className="space-y-2.5">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={`ord-skel-${idx}`}
+                      className="bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 p-3 flex items-center gap-3"
+                    >
+                      <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg skeleton-wave-box shrink-0">
+                        <div className="skeleton-wave-shimmer" />
+                      </div>
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3.5 w-2/3 rounded skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                        <div className="h-3 w-1/3 rounded skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                        <div className="flex gap-2">
+                          <div className="h-7 w-20 rounded-lg skeleton-wave-box">
+                            <div className="skeleton-wave-shimmer" />
+                          </div>
+                          <div className="h-7 w-28 rounded-lg skeleton-wave-box">
+                            <div className="skeleton-wave-shimmer" />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : filteredOrders.length === 0 ? (
+                <div className="py-12 px-4 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-xl bg-stone-200/60 dark:bg-slate-800 text-stone-700 dark:text-slate-300 flex items-center justify-center mx-auto">
+                    <ClipboardList className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">
+                    {orderSearchQuery || orderStatusFilter !== 'all'
+                      ? 'Aucune commande correspondante'
+                      : 'Aucune commande pour le moment'}
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
+                    {orderSearchQuery || orderStatusFilter !== 'all'
+                      ? 'Essayez un autre filtre ou mot-clé.'
+                      : 'Vos commandes passées sur StudyMarket apparaîtront ici avec le suivi de confirmation du vendeur.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (orderSearchQuery || orderStatusFilter !== 'all') {
+                        setOrderSearchQuery('');
+                        setOrderStatusFilter('all');
+                      } else {
+                        navigateSection('accueil');
+                      }
+                    }}
+                    className="px-4 py-2 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-xs cursor-pointer"
+                  >
+                    {orderSearchQuery || orderStatusFilter !== 'all' ? 'Réinitialiser les filtres' : 'Explorer StudyMarket'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredOrders.map((ord, idx) => {
+                    const statusMeta = getStatusVisual(ord);
+                    const StatusIcon = statusMeta.Icon;
+                    const canCancel = ord.status === 'pending' || ord.status === 'confirmed';
+                    const isMenuOpen = openOrderMenuId === ord.id;
+
+                    return (
+                      <div
+                        key={ord.id}
+                        onClick={() => openOrderProductDetail(ord)}
+                        style={{ animationDelay: `${Math.min(idx, 10) * 40}ms` }}
+                        className="market-card-reveal relative bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 p-2.5 sm:p-3.5 transition-all cursor-pointer flex items-start gap-2.5 sm:gap-4"
+                      >
+                        {/* Gauche : Photo réduite du produit */}
+                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-[#F5F4F2] dark:bg-[#1a2233] border border-stone-200/60 dark:border-slate-800 p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                          {ord.product_image ? (
+                            <ProgressiveProductImage
+                              src={ord.product_image}
+                              alt={ord.product_title}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <Package className="w-7 h-7 text-stone-300 dark:text-slate-600" />
+                          )}
+                        </div>
+
+                        {/* Milieu : Informations produit + Prix en noir + Statut vendeur + Boutons ClipTok & Boutique */}
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h3 className="text-xs sm:text-sm font-extrabold text-stone-950 dark:text-white line-clamp-1 leading-snug">
+                                {ord.product_title}
+                              </h3>
+                              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10.5px] sm:text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+                                <span className="inline-flex items-center gap-1 truncate max-w-[160px] sm:max-w-[240px]">
+                                  <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                                  <span className="truncate font-medium">{ord.seller_name}</span>
+                                </span>
+                                {ord.order_ref && (
+                                  <span className="text-[10px] font-mono text-stone-400">#{ord.order_ref}</span>
+                                )}
+                                {ord.created_at && (
+                                  <span className="text-[10px] text-stone-400">{formatOrderDate(ord.created_at)}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Bouton 3 traits à droite ouvrant le petit menu latéral (Annuler la commande, etc.) */}
+                            <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenOrderMenuId((prev) => (prev === ord.id ? null : ord.id));
+                                }}
+                                className="w-8 h-8 rounded-lg hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer active:scale-95"
+                                title="Options de la commande"
+                                aria-label="Options de la commande"
+                              >
+                                <Menu className="w-4 h-4 stroke-[2.2]" />
+                              </button>
+
+                              {isMenuOpen && (
+                                <div className="absolute right-0 top-full mt-1 w-48 bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-200 dark:border-slate-700 rounded-xl shadow-xl py-1 z-40 animate-fadeIn">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenOrderMenuId(null);
+                                      openOrderProductDetail(ord);
+                                    }}
+                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Package className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+                                    <span>Voir le produit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenOrderMenuId(null);
+                                      setSelectedShop({ id: ord.seller_id, name: ord.seller_name });
+                                      navigateSection('boutiques');
+                                    }}
+                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                    <span>Voir la boutique</span>
+                                  </button>
+                                  {canCancel && (
+                                    <>
+                                      <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
+                                      <button
+                                        type="button"
+                                        disabled={cancellingOrderId === ord.id}
+                                        onClick={() => handleCancelOrder(ord.id)}
+                                        className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                                      >
+                                        <XCircle className="w-3.5 h-3.5 shrink-0" />
+                                        <span>{cancellingOrderId === ord.id ? 'Annulation...' : 'Annuler la commande'}</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Prix en NOIR franc + Badge état vendeur */}
+                          <div className="flex items-center flex-wrap gap-2">
+                            <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
+                              {ord.product_price}
+                              {ord.quantity > 1 && (
+                                <span className="text-xs font-bold text-stone-500 ml-1">×{ord.quantity}</span>
+                              )}
+                            </span>
+
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] sm:text-[11px] font-bold ${statusMeta.cls}`}
+                            >
+                              <StatusIcon className="w-3 h-3 shrink-0" />
+                              <span className="hidden sm:inline">{statusMeta.label}</span>
+                              <span className="sm:hidden">{statusMeta.shortLabel}</span>
+                            </span>
+                          </div>
+
+                          {/* Boutons d'action rapides : Discuter ClipTok + Voir la boutique */}
+                          <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                            {onOpenClipTok && ord.seller_id && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenClipTok({
+                                    targetUserId: ord.seller_id,
+                                    targetName: ord.seller_name,
+                                    targetAvatar: ord.seller_avatar,
+                                    targetPhone: ord.seller_phone,
+                                    targetRole: 'boutique',
+                                    product: productsList.find((p) => p.id === ord.product_id),
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                                <span>Discuter ClipTok</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedShop({ id: ord.seller_id, name: ord.seller_name });
+                                navigateSection('boutiques');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FAF8F6] dark:bg-[#192233] hover:border-stone-900 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
+                            >
+                              <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span>Voir la boutique</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* =================================================================== */}
@@ -3200,6 +3826,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     { id: 'boutiques', label: 'Boutiques Vérifiées', Icon: Store },
                     { id: 'favoris', label: `Mes Favoris (${wishlistIds.length})`, Icon: Heart },
                     { id: 'panier', label: `Mon Panier (${cartItemIds.length})`, Icon: ShoppingCart },
+                    { id: 'commandes', label: `Mes Commandes (${ordersList.length})`, Icon: ClipboardList },
                   ] as const
                 ).map((item) => {
                   const Icon = item.Icon;
