@@ -672,10 +672,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       >
         <div>
           <div className="relative w-full h-36 sm:h-44 bg-[#F3F2F0] dark:bg-[#192131] flex items-center justify-center p-2.5 overflow-hidden">
-            {/* Mini logo ADN + pourcentage discret */}
-            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 dark:bg-[#111725]/95 shadow-2xs">
-              <DnaLogo className="w-3.5 h-3.5 shrink-0" glow={false} />
-              <span className="text-[9.5px] font-black text-stone-900 dark:text-white leading-none">
+            {/* Mini logo ADN net & contrasté + pourcentage */}
+            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
+              <DnaLogo variant="badge" className="w-4 h-4 shrink-0" glow={false} />
+              <span className="text-[9.5px] font-black text-stone-950 leading-none">
                 {disc}
               </span>
             </div>
@@ -694,13 +694,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               }}
               className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95 ${
                 inCart
-                  ? 'bg-stone-900 text-white'
-                  : 'bg-[#FFFFFF]/95 dark:bg-[#111725] text-stone-900 dark:text-white hover:bg-stone-900 hover:text-white border border-stone-200/80 dark:border-slate-700'
+                  ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
+                  : 'bg-[#FFFFFF]/95 dark:bg-[#111725] text-stone-900 dark:text-white hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 border border-stone-200/80 dark:border-slate-700'
               }`}
               title={inCart ? 'Retirer du panier' : 'Ajouter au panier'}
               aria-label={inCart ? 'Retirer du panier' : 'Ajouter au panier'}
             >
-              {inCart ? <Check className="w-4 h-4 stroke-[2.5]" /> : <ShoppingCart className="w-3.5 h-3.5" />}
+              {inCart ? <Check className="w-4 h-4 stroke-[2.6]" /> : <ShoppingCart className="w-3.5 h-3.5" />}
             </button>
 
             {imgs.length > 0 ? (
@@ -724,27 +724,53 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               {item.title}
             </h4>
             {(item.sellerName || item.seller_name) && (
-              <p className="text-[10.5px] font-medium text-stone-500 dark:text-slate-400 truncate">
-                {item.sellerName || item.seller_name}
+              <p className="inline-flex items-center gap-1 max-w-full text-[10.5px] font-medium text-stone-500 dark:text-slate-400 truncate">
+                <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span className="truncate">{item.sellerName || item.seller_name}</span>
               </p>
             )}
           </div>
         </div>
 
-        <div className="px-2.5 pb-2.5 pt-1 space-y-2">
+        <div className="px-2 sm:px-2.5 pb-2.5 pt-1 space-y-2">
           <div className="font-black text-sm sm:text-[15px] text-stone-950 dark:text-white truncate">
             {item.price}
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOrderProduct(item);
-            }}
-            className="w-full py-2 px-2.5 bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-[11px] sm:text-xs rounded-lg transition-colors cursor-pointer text-center active:scale-[0.98]"
-          >
-            Commander
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenClipTok && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const tileSellerId = String(item.sellerId || item.seller_id || currentSellerId || '');
+                  const tileSellerName = item.sellerName || item.seller_name || currentSellerName;
+                  onOpenClipTok({
+                    targetUserId: tileSellerId,
+                    targetName: tileSellerName,
+                    targetAvatar: item.sellerAvatarUrl || item.seller_avatar_url,
+                    targetPhone: item.sellerPhone || item.seller_phone,
+                    targetRole: 'boutique',
+                    product: item,
+                  });
+                }}
+                className="py-2 px-1.5 sm:px-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 dark:hover:border-purple-500 text-stone-900 dark:text-white font-bold text-[10px] sm:text-[11px] transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
+                title={`Discuter avec ${item.sellerName || item.seller_name || 'la boutique'} sur ClipTok`}
+              >
+                <MessageCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                <span>Discuter</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOrderProduct(item);
+              }}
+              className="flex-1 min-w-0 py-2 px-2 bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-[10.5px] sm:text-xs rounded-lg transition-colors cursor-pointer text-center active:scale-[0.98] truncate"
+            >
+              Commander
+            </button>
+          </div>
         </div>
       </article>
     );
@@ -1032,14 +1058,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </span>
         </button>
 
-        {/* Petit bouton Abonné / S'abonner rectangulaire sobre */}
+        {/* Petit bouton S'abonner rouge vif (comme image 2) -> sobre gris une fois abonné */}
         <button
           type="button"
           onClick={handleToggleFollow}
           className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer active:scale-95 ${
             isCurrentSellerSubscribed
               ? 'bg-stone-200/90 dark:bg-slate-800 text-stone-900 dark:text-white'
-              : 'bg-stone-950 dark:bg-white text-white dark:text-stone-950 hover:bg-stone-800 dark:hover:bg-stone-200'
+              : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
           }`}
         >
           {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}
@@ -1056,7 +1082,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F2F1EF] dark:bg-[#151C2B] hover:bg-stone-200/80 dark:hover:bg-slate-800 text-stone-900 dark:text-white text-xs font-bold transition cursor-pointer active:scale-95"
           >
-            <Store className="w-3.5 h-3.5 text-stone-700 dark:text-slate-300 shrink-0" />
+            <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
             <span className="truncate max-w-[140px]">Voir la boutique</span>
             <ArrowRight className="w-3 h-3 text-stone-500 shrink-0" />
           </button>
@@ -1064,54 +1090,55 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
         {mode === 'desktop' && (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-stone-600 dark:text-slate-300 truncate">
-            <Store className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+            <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
             <span className="truncate max-w-[180px]">{currentSellerName}</span>
             <BadgeCheck className="w-3.5 h-3.5 text-stone-800 dark:text-slate-200 shrink-0" />
           </span>
         )}
       </div>
 
-      {/* Boutons d'action rectangulaires sur Ordinateur (sur Mobile ils sont fixés en bas) */}
+      {/* Boutons d'action rectangulaires sur Ordinateur : Panier (vert léger si ajouté) + Discuter devant Commander */}
       {mode === 'desktop' && (
-        <div className="mt-5 flex items-center gap-2.5">
+        <div className="mt-5 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onToggleCart(product.id, product.title)}
+            className={`h-11 px-3.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 active:scale-[0.98] ${
+              isProductInCart
+                ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
+                : 'border border-stone-300 dark:border-slate-700 bg-transparent hover:border-stone-900 dark:hover:border-slate-400 text-stone-950 dark:text-white'
+            }`}
+            title={isProductInCart ? 'Retirer du panier' : 'Ajouter au panier'}
+          >
+            {isProductInCart ? (
+              <>
+                <Check className="w-4 h-4 stroke-[2.6]" />
+                <span>Ajouté</span>
+              </>
+            ) : (
+              <>
+                <ShoppingCart className="w-4 h-4 stroke-[2]" />
+                <span>Panier</span>
+              </>
+            )}
+          </button>
+
           {onOpenClipTok && currentSellerId && (
             <button
               type="button"
               onClick={openClipTokForSeller}
-              className="h-11 w-11 rounded-lg border border-stone-300 dark:border-slate-700 hover:border-stone-900 dark:hover:border-slate-400 bg-transparent text-stone-900 dark:text-white flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0"
+              className="h-11 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 hover:border-purple-400 dark:hover:border-purple-500 bg-[#FFFFFF] dark:bg-[#192233] text-stone-950 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
               title={`Discuter avec ${currentSellerName} sur ClipTok`}
-              aria-label="Discuter sur ClipTok"
             >
-              <MessageCircle className="w-5 h-5 stroke-[1.9]" />
+              <MessageCircle className="w-4 h-4 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+              <span>Discuter</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => onToggleCart(product.id, product.title)}
-            className={`h-11 px-4 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-2 shrink-0 active:scale-[0.98] ${
-              isProductInCart
-                ? 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
-                : 'border border-stone-900 dark:border-slate-300 bg-transparent hover:bg-stone-950 hover:text-white dark:hover:bg-white dark:hover:text-stone-950 text-stone-950 dark:text-white'
-            }`}
-          >
-            {isProductInCart ? (
-              <>
-                <Check className="w-4 h-4 stroke-[2.5]" />
-                <span>Dans le panier</span>
-              </>
-            ) : (
-              <>
-                <ShoppingCart className="w-4 h-4 stroke-[2]" />
-                <span>Ajouter au panier</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => onOrderProduct(product)}
-            className="flex-1 h-11 px-5 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
+            className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
           >
             Commander
           </button>
@@ -1252,7 +1279,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
           {/* Fil d'Ariane discret sur PC */}
           <div className="hidden lg:flex items-center gap-2 min-w-0 pl-2 border-l border-stone-200 dark:border-slate-800">
-            <DnaLogo className="w-5 h-5 shrink-0" glow={false} />
+            <DnaLogo variant="badge" className="w-5 h-5 shrink-0" glow={false} />
             <span className="text-xs font-extrabold text-stone-900 dark:text-white shrink-0">
               StudyMarket
             </span>
@@ -1325,41 +1352,37 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               )}
             </div>
 
-            {/* Barre fixe d'achat en bas sur téléphone (exact style maquette : Chat + Panier + Commander orange) */}
+            {/* Barre fixe d'achat en bas sur téléphone : Panier (vert léger si ajouté) + Discuter devant Commander orange */}
             <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#FAF8F6]/98 dark:bg-[#0B0F17]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-3.5 py-2.5 flex items-center gap-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.08)]">
+              <button
+                type="button"
+                onClick={() => onToggleCart(product.id, product.title)}
+                className={`h-11 w-11 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 ${
+                  isProductInCart
+                    ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
+                    : 'border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] text-stone-950 dark:text-white'
+                }`}
+                title={isProductInCart ? 'Retirer du panier' : 'Ajouter au panier'}
+                aria-label={isProductInCart ? 'Retirer du panier' : 'Ajouter au panier'}
+              >
+                {isProductInCart ? (
+                  <Check className="w-5 h-5 stroke-[2.6]" />
+                ) : (
+                  <ShoppingCart className="w-5 h-5 stroke-[2]" />
+                )}
+              </button>
+
               {onOpenClipTok && currentSellerId && (
                 <button
                   type="button"
                   onClick={openClipTokForSeller}
-                  className="h-11 w-11 rounded-lg border border-stone-300 dark:border-slate-700 bg-transparent text-stone-900 dark:text-white hover:bg-stone-200/60 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95"
+                  className="h-11 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] text-stone-950 dark:text-white hover:border-purple-400 font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95"
                   title={`Discuter avec ${currentSellerName} sur ClipTok`}
-                  aria-label="Discuter sur ClipTok"
                 >
-                  <MessageCircle className="w-5 h-5 stroke-[1.9]" />
+                  <MessageCircle className="w-4 h-4 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                  <span>Discuter</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => onToggleCart(product.id, product.title)}
-                className={`h-11 px-3.5 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95 ${
-                  isProductInCart
-                    ? 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
-                    : 'border border-stone-900 dark:border-slate-300 bg-transparent text-stone-950 dark:text-white'
-                }`}
-              >
-                {isProductInCart ? (
-                  <>
-                    <Check className="w-4 h-4 stroke-[2.5]" />
-                    <span>Ajouté</span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingCart className="w-4 h-4 stroke-[2]" />
-                    <span>Panier</span>
-                  </>
-                )}
-              </button>
 
               <button
                 type="button"
@@ -1415,7 +1438,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   className={`flex-1 h-9 px-3 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
                     isCurrentSellerSubscribed
                       ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
-                      : 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
+                      : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
                   }`}
                 >
                   {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}
@@ -1535,7 +1558,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   className={`h-9 px-4 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
                     isCurrentSellerSubscribed
                       ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
-                      : 'bg-stone-950 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950'
+                      : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
                   }`}
                 >
                   {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}

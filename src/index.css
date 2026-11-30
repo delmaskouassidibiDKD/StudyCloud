@@ -1351,26 +1351,33 @@ body.dark {
 
 /* ============================================================================
    CARROUSEL PUBLICITAIRE FLUIDE STUDYMARKET (3 cartes/ligne PC, 2 cartes mobile)
-   Défilement horizontal continu et direct de droite à gauche sans coupure
+   Défilement horizontal continu piloté par JS + glisser/toucher manuel natif
    ============================================================================ */
 .studymarket-promo-viewport {
   container-type: inline-size;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   width: 100%;
   position: relative;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  cursor: grab;
+  touch-action: pan-x pan-y;
+}
+
+.studymarket-promo-viewport:active {
+  cursor: grabbing;
+}
+
+.studymarket-promo-viewport::-webkit-scrollbar {
+  display: none;
 }
 
 .studymarket-promo-track {
   display: flex;
   align-items: stretch;
   width: max-content;
-  will-change: transform;
-  animation: studyMarketPromoMarquee 32s linear infinite;
-}
-
-.studymarket-promo-viewport:hover .studymarket-promo-track,
-.studymarket-promo-viewport:focus-within .studymarket-promo-track {
-  animation-play-state: paused;
 }
 
 .studymarket-promo-slot {
@@ -1381,21 +1388,9 @@ body.dark {
 }
 
 @media (min-width: 768px) {
-  .studymarket-promo-track {
-    animation-duration: 38s;
-  }
   .studymarket-promo-slot {
     flex: 0 0 33.333333cqw;
     width: 33.333333cqw;
     padding-right: 12px;
-  }
-}
-
-@keyframes studyMarketPromoMarquee {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  100% {
-    transform: translate3d(-50%, 0, 0);
   }
 }

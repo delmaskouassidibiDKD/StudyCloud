@@ -380,6 +380,154 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [mainBottomNavHeight, setMainBottomNavHeight] = useState<number>(59);
 
+  // Carrousel publicitaire interactif : défilement fluide auto + pause au toucher/glisser + reprise rapide exacte
+  const promoViewportRef = useRef<HTMLDivElement | null>(null);
+  const promoUserActiveRef = useRef<boolean>(false);
+  const promoResumeAtRef = useRef<number>(0);
+  const promoSubPixelRef = useRef<number>(0);
+  const promoLastAutoLeftRef = useRef<number>(0);
+  const promoDragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    didDrag: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, didDrag: false });
+
+  useEffect(() => {
+    if (activeSection !== 'accueil' || searchQuery.trim()) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const stepFrame = (now: number) => {
+      const dt = Math.min(48, Math.max(0, now - lastTime)) / 1000;
+      lastTime = now;
+
+      const el = promoViewportRef.current;
+      if (el) {
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > 10 && !promoUserActiveRef.current && now >= promoResumeAtRef.current) {
+          const speedPxPerSec = window.innerWidth < 768 ? 36 : 44;
+          promoSubPixelRef.current += speedPxPerSec * dt;
+          if (promoSubPixelRef.current >= 1) {
+            const delta = Math.floor(promoSubPixelRef.current);
+            promoSubPixelRef.current -= delta;
+            let nextLeft = el.scrollLeft + delta;
+            if (nextLeft >= halfWidth) {
+              nextLeft -= halfWidth;
+            }
+            promoLastAutoLeftRef.current = nextLeft;
+            el.scrollLeft = nextLeft;
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(stepFrame);
+    };
+
+    rafId = window.requestAnimationFrame(stepFrame);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeSection, searchQuery]);
+
+  const handlePromoTouchStart = () => {
+    promoUserActiveRef.current = true;
+    promoSubPixelRef.current = 0;
+    const el = promoViewportRef.current;
+    if (el) {
+      const halfWidth = el.scrollWidth / 2;
+      if (halfWidth > 10 && el.scrollLeft <= 2) {
+        el.scrollLeft = halfWidth;
+        promoLastAutoLeftRef.current = halfWidth;
+      }
+    }
+  };
+
+  const handlePromoTouchEnd = () => {
+    promoUserActiveRef.current = false;
+    // Reprise rapide (~750 ms) exactement à l'endroit où l'utilisateur s'est arrêté
+    promoResumeAtRef.current = performance.now() + 750;
+  };
+
+  const handlePromoMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = promoViewportRef.current;
+    if (!el) return;
+    promoUserActiveRef.current = true;
+    promoSubPixelRef.current = 0;
+    const halfWidth = el.scrollWidth / 2;
+    if (halfWidth > 10 && el.scrollLeft <= 2) {
+      el.scrollLeft = halfWidth;
+      promoLastAutoLeftRef.current = halfWidth;
+    }
+    promoDragStateRef.current = {
+      active: true,
+      startX: e.pageX,
+      startScrollLeft: el.scrollLeft,
+      didDrag: false,
+    };
+  };
+
+  const handlePromoMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = promoDragStateRef.current;
+    const el = promoViewportRef.current;
+    if (!drag.active || !el) return;
+    const dx = e.pageX - drag.startX;
+    if (Math.abs(dx) > 5) {
+      drag.didDrag = true;
+    }
+    const halfWidth = el.scrollWidth / 2;
+    let target = drag.startScrollLeft - dx;
+    if (halfWidth > 10) {
+      if (target < 0) {
+        target += halfWidth;
+        drag.startScrollLeft += halfWidth;
+      } else if (target >= halfWidth) {
+        target -= halfWidth;
+        drag.startScrollLeft -= halfWidth;
+      }
+    }
+    el.scrollLeft = target;
+    promoLastAutoLeftRef.current = target;
+  };
+
+  const handlePromoMouseUpOrLeave = () => {
+    if (promoDragStateRef.current.active) {
+      promoDragStateRef.current.active = false;
+      promoUserActiveRef.current = false;
+      promoResumeAtRef.current = performance.now() + 750;
+      window.setTimeout(() => {
+        promoDragStateRef.current.didDrag = false;
+      }, 60);
+    }
+  };
+
+  const handlePromoWheel = () => {
+    promoSubPixelRef.current = 0;
+    promoResumeAtRef.current = performance.now() + 850;
+  };
+
+  const handlePromoScroll = () => {
+    const el = promoViewportRef.current;
+    if (!el) return;
+    const diff = Math.abs(el.scrollLeft - promoLastAutoLeftRef.current);
+    if (diff > 3) {
+      // Défilement manuel ou inertie tactile : boucler proprement et reprendre juste après l'arrêt
+      const halfWidth = el.scrollWidth / 2;
+      if (halfWidth > 10) {
+        if (el.scrollLeft >= halfWidth) {
+          el.scrollLeft -= halfWidth;
+        } else if (el.scrollLeft <= 0) {
+          el.scrollLeft += halfWidth;
+        }
+      }
+      promoLastAutoLeftRef.current = el.scrollLeft;
+      promoSubPixelRef.current = 0;
+      if (!promoUserActiveRef.current) {
+        promoResumeAtRef.current = performance.now() + 750;
+      }
+    }
+  };
+
   // Mesure exacte en temps réel de la barre mobile principale StudyCloud (.bottom-nav)
   // afin de coller la barre de navigation StudyMarket juste au-dessus sans aucun espace ni chevauchement
   useEffect(() => {
@@ -629,10 +777,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         <div>
           {/* Zone image studio neutre avec mini logo ADN + pourcentage + cœur favoris + panier discret */}
           <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-center overflow-hidden">
-            {/* Badge miniature logo ADN StudyCloud + pourcentage sobre en noir */}
-            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 dark:bg-[#131926]/95 border border-stone-200/80 dark:border-slate-700 shadow-2xs">
-              <DnaLogo className="w-3.5 h-3.5 shrink-0" glow={false} />
-              <span className="text-[9.5px] sm:text-[10px] font-black text-stone-900 dark:text-white leading-none pr-0.5">
+            {/* Badge miniature logo ADN StudyCloud net & contrasté + pourcentage */}
+            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
+              <DnaLogo variant="badge" className="w-4 h-4 shrink-0" glow={false} />
+              <span className="text-[9.5px] sm:text-[10px] font-black text-stone-950 leading-none pr-0.5">
                 {discountText}
               </span>
             </div>
@@ -663,7 +811,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <Package className="w-10 h-10 text-stone-300 dark:text-slate-600" />
             )}
 
-            {/* Bouton Panier compact sobre */}
+            {/* Bouton Panier compact — vert léger lorsqu'ajouté au panier */}
             <button
               type="button"
               onClick={(e) => {
@@ -672,16 +820,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               }}
               className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-90 ${
                 isInCart
-                  ? 'bg-stone-950 text-white'
-                  : 'bg-[#FFFFFF]/95 dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white hover:bg-stone-950 hover:text-white'
+                  ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
+                  : 'bg-[#FFFFFF]/95 dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300'
               }`}
               title={isInCart ? 'Retirer du panier' : 'Ajouter au panier'}
             >
-              {isInCart ? <Check className="w-4 h-4 stroke-[2.5]" /> : <ShoppingCart className="w-3.5 h-3.5 stroke-[2.1]" />}
+              {isInCart ? <Check className="w-4 h-4 stroke-[2.6]" /> : <ShoppingCart className="w-3.5 h-3.5 stroke-[2.1]" />}
             </button>
           </div>
 
-          {/* Détails texte sobres en noir/gris professionnel */}
+          {/* Détails texte sobres en noir/gris professionnel (lignes logo boutique en bleu uniquement) */}
           <div className="p-2.5 sm:p-3 space-y-1">
             <h3
               className="text-xs sm:text-[13.5px] font-bold text-stone-950 dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[38px]"
@@ -700,7 +848,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-medium text-stone-500 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white truncate max-w-full text-left cursor-pointer"
               title={`Visiter la boutique ${sellerName}`}
             >
-              <Store className="w-3 h-3 text-stone-400 shrink-0" />
+              <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
               <span className="truncate">{sellerName}</span>
             </button>
 
@@ -717,8 +865,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           </div>
         </div>
 
-        {/* Prix en NOIR franc + Bouton Commander rectangulaire ORANGE */}
-        <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
+        {/* Prix en NOIR franc + Bouton Discuter (ClipTok) devant le bouton Commander orange */}
+        <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
               {item.price}
@@ -730,17 +878,40 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOrderProduct(item);
-            }}
-            className="w-full py-2 px-3 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-xs active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-          >
-            <span>Commander</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenClipTok && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenClipTok({
+                    targetUserId: sellerId,
+                    targetName: sellerName,
+                    targetAvatar: item.sellerAvatarUrl || item.seller_avatar_url,
+                    targetPhone: item.sellerPhone || item.seller_phone,
+                    targetRole: 'boutique',
+                    product: item,
+                  });
+                }}
+                className="py-2 px-1.5 sm:px-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 dark:hover:border-purple-500 text-stone-900 dark:text-white font-bold text-[10px] sm:text-[11.5px] active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0"
+                title={`Discuter avec ${sellerName} sur ClipTok`}
+              >
+                <MessageCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                <span>Discuter</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOrderProduct(item);
+              }}
+              className="flex-1 min-w-0 py-2 px-2 sm:px-3 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-[10.5px] sm:text-xs active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1"
+            >
+              <span className="truncate">Commander</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1109,12 +1280,27 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               const marqueeItems = [...promoCards, ...promoCards];
 
               return (
-                <div className="studymarket-promo-viewport rounded-2xl">
+                <div
+                  ref={promoViewportRef}
+                  onTouchStart={handlePromoTouchStart}
+                  onTouchEnd={handlePromoTouchEnd}
+                  onTouchCancel={handlePromoTouchEnd}
+                  onMouseDown={handlePromoMouseDown}
+                  onMouseMove={handlePromoMouseMove}
+                  onMouseUp={handlePromoMouseUpOrLeave}
+                  onMouseLeave={handlePromoMouseUpOrLeave}
+                  onWheel={handlePromoWheel}
+                  onScroll={handlePromoScroll}
+                  className="studymarket-promo-viewport rounded-2xl select-none"
+                >
                   <div className="studymarket-promo-track">
                     {marqueeItems.map((ad, idx) => (
                       <div key={`${ad.id}-${idx}`} className="studymarket-promo-slot">
                         <div
-                          onClick={ad.onClick}
+                          onClick={() => {
+                            if (promoDragStateRef.current.didDrag) return;
+                            ad.onClick();
+                          }}
                           className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
                             ad.variant === 'hero'
                               ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
@@ -1845,8 +2031,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <h4 className="font-bold text-xs sm:text-sm text-stone-950 dark:text-white line-clamp-2">
                             {item.title}
                           </h4>
-                          <p className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">
-                            {item.sellerName || item.seller_name || 'Boutique StudyCloud'}
+                          <p className="text-[10.5px] text-stone-500 dark:text-slate-400 inline-flex items-center gap-1 max-w-full truncate">
+                            <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span className="truncate">{item.sellerName || item.seller_name || 'Boutique StudyCloud'}</span>
                           </p>
                         </div>
                       </div>
