@@ -1395,6 +1395,34 @@ body.dark {
   }
 }
 
+/* Carrousel mini-pub dans Catégories Split : 2 cartes côte à côte sur PC, défilement doux infini sans retour */
+.studymarket-split-ad-viewport {
+  container-type: inline-size;
+  overflow-x: auto;
+  overflow-y: hidden;
+  width: 100%;
+  position: relative;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  cursor: grab;
+}
+
+.studymarket-split-ad-viewport:active {
+  cursor: grabbing;
+}
+
+.studymarket-split-ad-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.studymarket-split-ad-slot {
+  flex: 0 0 50cqw;
+  width: 50cqw;
+  padding-right: 10px;
+  box-sizing: border-box;
+}
+
 /* Apparition progressive fluide des cartes produits (style grandes plateformes e-commerce) */
 @keyframes marketCardReveal {
   0% {

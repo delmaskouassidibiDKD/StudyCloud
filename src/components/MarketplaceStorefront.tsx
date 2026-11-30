@@ -631,9 +631,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
 
-  // Mini carte publicitaire rotative 1-par-1 toutes les 2 secondes (colonne droite du mode Split Catégories)
+  // Mini carte publicitaire Split Catégories :
+  // - Mobile : 1 carte toutes les 2s, boucle infinie en avant sans jamais repartir en arrière
+  // - PC : 2 cartes côte à côte en même temps, défilement doux continu infini sans jamais revenir en arrière
   const [miniAdIndex, setMiniAdIndex] = useState<number>(0);
+  const [miniAdInstantReset, setMiniAdInstantReset] = useState<boolean>(false);
   const miniAdPausedRef = useRef<boolean>(false);
+  const splitDesktopAdRef = useRef<HTMLDivElement | null>(null);
+  const splitDesktopAdPausedRef = useRef<boolean>(false);
+  const splitDesktopAdResumeAtRef = useRef<number>(0);
+  const splitDesktopAdSubPxRef = useRef<number>(0);
+  const splitDesktopAdLastLeftRef = useRef<number>(0);
+  const splitDesktopAdDragRef = useRef<{ active: boolean; startX: number; startScrollLeft: number; didDrag: boolean }>({
+    active: false,
+    startX: 0,
+    startScrollLeft: 0,
+    didDrag: false,
+  });
 
   // Carrousel publicitaire interactif : défilement fluide auto + pause au toucher/glisser + reprise rapide exacte
   const promoViewportRef = useRef<HTMLDivElement | null>(null);
@@ -807,7 +821,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       if (headerRef.current) {
         const hRect = headerRef.current.getBoundingClientRect();
         if (hRect.bottom > 40) {
-          setSplitHeaderBottomPx(Math.round(hRect.bottom));
+          setSplitHeaderBottomPx(Math.ceil(hRect.bottom));
         }
       }
 
@@ -822,10 +836,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
     measure();
     window.addEventListener('resize', measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && headerRef.current) {
+      ro = new ResizeObserver(() => measure());
+      ro.observe(headerRef.current);
+    }
     const timer = window.setTimeout(measure, 180);
     const timer2 = window.setTimeout(measure, 450);
     return () => {
       window.removeEventListener('resize', measure);
+      if (ro) ro.disconnect();
       window.clearTimeout(timer);
       window.clearTimeout(timer2);
     };
@@ -1323,16 +1343,65 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return cards;
   }, [productsList, countdown.hours, countdown.mins, flashDealProduct]);
 
-  // Rotation automatique 1-par-1 toutes les 2 secondes pour la mini-carte publicitaire du mode Split Catégories
+  // Rotation automatique 1-par-1 toutes les 2 secondes sur mobile (boucle infinie en avant sans jamais revenir en arrière)
   useEffect(() => {
-    if (activeSection !== 'categories' || catViewMode !== 'split' || promoCards.length <= 1) return;
+    if (activeSection !== 'categories' || catViewMode !== 'split' || !isMobileViewport || promoCards.length <= 1) return;
     const timer = window.setInterval(() => {
       if (!miniAdPausedRef.current) {
-        setMiniAdIndex((prev) => (prev + 1) % promoCards.length);
+        setMiniAdInstantReset(false);
+        setMiniAdIndex((prev) => (prev >= promoCards.length ? 1 : prev + 1));
       }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [activeSection, catViewMode, promoCards.length]);
+  }, [activeSection, catViewMode, isMobileViewport, promoCards.length]);
+
+  // Réinitialisation silencieuse à 0 dès que la carte clonée (fin de boucle) termine sa glissade en avant
+  useEffect(() => {
+    if (miniAdIndex !== promoCards.length || promoCards.length <= 1) return;
+    const resetTimer = window.setTimeout(() => {
+      setMiniAdInstantReset(true);
+      setMiniAdIndex(0);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => setMiniAdInstantReset(false));
+      });
+    }, 520);
+    return () => window.clearTimeout(resetTimer);
+  }, [miniAdIndex, promoCards.length]);
+
+  // Défilement doux et continu infini sur Ordinateur (2 cartes côte à côte sans jamais revenir en arrière)
+  useEffect(() => {
+    if (activeSection !== 'categories' || catViewMode !== 'split' || isMobileViewport || promoCards.length <= 1) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const stepSplitAd = (now: number) => {
+      const dt = Math.min(48, Math.max(0, now - lastTime)) / 1000;
+      lastTime = now;
+      const el = splitDesktopAdRef.current;
+      if (el) {
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > 10 && !splitDesktopAdPausedRef.current && now >= splitDesktopAdResumeAtRef.current) {
+          splitDesktopAdSubPxRef.current += 28 * dt;
+          if (splitDesktopAdSubPxRef.current >= 1) {
+            const delta = Math.floor(splitDesktopAdSubPxRef.current);
+            splitDesktopAdSubPxRef.current -= delta;
+            let nextLeft = el.scrollLeft + delta;
+            if (nextLeft >= halfWidth) {
+              nextLeft -= halfWidth;
+            }
+            splitDesktopAdLastLeftRef.current = nextLeft;
+            el.scrollLeft = nextLeft;
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(stepSplitAd);
+    };
+
+    rafId = window.requestAnimationFrame(stepSplitAd);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeSection, catViewMode, isMobileViewport, promoCards.length]);
 
   // Carrousel publicitaire horizontal interactif partagé (Accueil + Catégories Plein Écran + Produits du rayon)
   const renderInteractivePromoCarousel = () => {
@@ -1469,123 +1538,205 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
   };
 
-  // Petite carte publicitaire fixe en haut de la colonne droite Catégories (1 par 1, 2 secondes, glisse vers la suivante)
+  // Petite carte publicitaire fixe en haut de la colonne droite Catégories :
+  // - Mobile : 1 carte compacte toutes les 2s en boucle infinie avant (sans retour arrière, sans points)
+  // - Ordinateur : 2 cartes côte à côte qui défilent doucement en boucle infinie sans jamais revenir en arrière (sans points)
   const renderMiniRotatingAdBanner = () => {
-    const safeIdx = promoCards.length > 0 ? miniAdIndex % promoCards.length : 0;
+    const renderMiniCardContent = (ad: (typeof promoCards)[number], keyStr: string, onCardClick: () => void) => (
+      <div
+        key={keyStr}
+        onClick={onCardClick}
+        className={`w-full relative h-[74px] sm:h-[86px] md:h-[92px] rounded-xl overflow-hidden cursor-pointer flex items-center justify-between gap-2.5 px-3 sm:px-4 shadow-xs ${
+          ad.variant === 'hero'
+            ? 'bg-[#FFF5E8] dark:bg-[#171D2C] text-stone-950 dark:text-white border border-orange-200/70 dark:border-slate-700'
+            : ad.variant === 'amber'
+            ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] text-stone-950'
+            : ad.variant === 'flash'
+            ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] text-white'
+            : ad.variant === 'terracotta'
+            ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] text-stone-950'
+            : ad.variant === 'boosted'
+            ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] text-white'
+            : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] text-white'
+        }`}
+      >
+        {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
+          <>
+            <img
+              src={ad.image}
+              alt={ad.title}
+              className="absolute inset-0 w-full h-full object-cover object-right pointer-events-none select-none"
+            />
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  ad.variant === 'hero'
+                    ? 'linear-gradient(90deg, rgba(255,245,232,0.97) 0%, rgba(255,245,232,0.90) 58%, rgba(255,245,232,0.18) 90%, transparent 100%)'
+                    : 'linear-gradient(90deg, rgba(251,191,36,0.96) 0%, rgba(251,191,36,0.85) 58%, rgba(251,191,36,0.15) 90%, transparent 100%)',
+              }}
+            />
+          </>
+        )}
+
+        <div className="relative z-10 min-w-0 flex-1 space-y-0.5">
+          <span
+            className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
+              ad.variant === 'hero' || ad.variant === 'terracotta'
+                ? 'bg-[#EA580C] text-white'
+                : ad.variant === 'amber'
+                ? 'bg-stone-950 text-amber-300'
+                : 'bg-[#FDE047] text-stone-950'
+            }`}
+          >
+            <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
+            <span className="truncate">{ad.badge}</span>
+          </span>
+          <div className="text-[11.5px] sm:text-[13px] font-black leading-tight line-clamp-1">
+            {ad.title}
+          </div>
+          <div
+            className={`text-[9.5px] sm:text-[11px] font-medium line-clamp-1 ${
+              ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
+                ? 'text-stone-700'
+                : 'text-orange-100/90'
+            }`}
+          >
+            {ad.subtitle}
+          </div>
+        </div>
+
+        {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
+          <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-[#FFFFFF] p-1 shadow-sm shrink-0 flex items-center justify-center overflow-hidden">
+            <img src={ad.image} alt={ad.title} className="w-full h-full object-contain" />
+          </div>
+        )}
+      </div>
+    );
+
+    // VERSION ORDINATEUR : 2 cartes côte à côte qui défilent doucement en boucle infinie sans retour en arrière
+    if (!isMobileViewport) {
+      const loopItems = [...promoCards, ...promoCards];
+      return (
+        <div
+          ref={splitDesktopAdRef}
+          onMouseDown={(e) => {
+            const el = splitDesktopAdRef.current;
+            if (!el) return;
+            splitDesktopAdPausedRef.current = true;
+            splitDesktopAdSubPxRef.current = 0;
+            const halfWidth = el.scrollWidth / 2;
+            if (halfWidth > 10 && el.scrollLeft <= 2) {
+              el.scrollLeft = halfWidth;
+              splitDesktopAdLastLeftRef.current = halfWidth;
+            }
+            splitDesktopAdDragRef.current = {
+              active: true,
+              startX: e.pageX,
+              startScrollLeft: el.scrollLeft,
+              didDrag: false,
+            };
+          }}
+          onMouseMove={(e) => {
+            const drag = splitDesktopAdDragRef.current;
+            const el = splitDesktopAdRef.current;
+            if (!drag.active || !el) return;
+            const dx = e.pageX - drag.startX;
+            if (Math.abs(dx) > 5) drag.didDrag = true;
+            const halfWidth = el.scrollWidth / 2;
+            let target = drag.startScrollLeft - dx;
+            if (halfWidth > 10) {
+              if (target < 0) {
+                target += halfWidth;
+                drag.startScrollLeft += halfWidth;
+              } else if (target >= halfWidth) {
+                target -= halfWidth;
+                drag.startScrollLeft -= halfWidth;
+              }
+            }
+            el.scrollLeft = target;
+            splitDesktopAdLastLeftRef.current = target;
+          }}
+          onMouseUp={() => {
+            if (splitDesktopAdDragRef.current.active) {
+              splitDesktopAdDragRef.current.active = false;
+              splitDesktopAdPausedRef.current = false;
+              splitDesktopAdResumeAtRef.current = performance.now() + 750;
+              window.setTimeout(() => {
+                splitDesktopAdDragRef.current.didDrag = false;
+              }, 60);
+            }
+          }}
+          onMouseLeave={() => {
+            if (splitDesktopAdDragRef.current.active) {
+              splitDesktopAdDragRef.current.active = false;
+              splitDesktopAdPausedRef.current = false;
+              splitDesktopAdResumeAtRef.current = performance.now() + 750;
+              window.setTimeout(() => {
+                splitDesktopAdDragRef.current.didDrag = false;
+              }, 60);
+            }
+          }}
+          onWheel={() => {
+            splitDesktopAdSubPxRef.current = 0;
+            splitDesktopAdResumeAtRef.current = performance.now() + 800;
+          }}
+          onScroll={() => {
+            const el = splitDesktopAdRef.current;
+            if (!el) return;
+            if (Math.abs(el.scrollLeft - splitDesktopAdLastLeftRef.current) > 3) {
+              const halfWidth = el.scrollWidth / 2;
+              if (halfWidth > 10) {
+                if (el.scrollLeft >= halfWidth) el.scrollLeft -= halfWidth;
+                else if (el.scrollLeft <= 0) el.scrollLeft += halfWidth;
+              }
+              splitDesktopAdLastLeftRef.current = el.scrollLeft;
+              splitDesktopAdSubPxRef.current = 0;
+              if (!splitDesktopAdPausedRef.current) {
+                splitDesktopAdResumeAtRef.current = performance.now() + 750;
+              }
+            }
+          }}
+          className="studymarket-split-ad-viewport rounded-xl select-none"
+        >
+          <div className="studymarket-promo-track">
+            {loopItems.map((ad, idx) => (
+              <div key={`split-pc-ad-${ad.id}-${idx}`} className="studymarket-split-ad-slot">
+                {renderMiniCardContent(ad, `split-pc-card-${ad.id}-${idx}`, () => {
+                  if (splitDesktopAdDragRef.current.didDrag) return;
+                  ad.onClick();
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // VERSION TÉLÉPHONE : 1 carte compacte toutes les 2 secondes en boucle infinie avant (sans retour arrière ni points)
+    const mobileLoopCards = promoCards.length > 1 ? [...promoCards, promoCards[0]] : promoCards;
     return (
       <div
-        className="relative w-full overflow-hidden rounded-xl shadow-xs select-none"
-        onMouseEnter={() => {
-          miniAdPausedRef.current = true;
-        }}
-        onMouseLeave={() => {
-          miniAdPausedRef.current = false;
-        }}
+        className="relative w-full overflow-hidden rounded-xl select-none"
         onTouchStart={() => {
           miniAdPausedRef.current = true;
         }}
         onTouchEnd={() => {
           window.setTimeout(() => {
             miniAdPausedRef.current = false;
-          }, 900);
+          }, 800);
         }}
       >
         <div
-          className="flex transition-transform duration-500 ease-out"
-          style={{ transform: `translate3d(-${safeIdx * 100}%, 0, 0)` }}
+          className={`flex ${miniAdInstantReset ? 'transition-none' : 'transition-transform duration-500 ease-out'}`}
+          style={{ transform: `translate3d(-${miniAdIndex * 100}%, 0, 0)` }}
         >
-          {promoCards.map((ad) => (
-            <div
-              key={`mini-ad-${ad.id}`}
-              onClick={ad.onClick}
-              className={`w-full shrink-0 relative h-[74px] sm:h-[86px] md:h-[94px] overflow-hidden cursor-pointer flex items-center justify-between gap-2.5 px-3 sm:px-4 ${
-                ad.variant === 'hero'
-                  ? 'bg-[#FFF5E8] dark:bg-[#171D2C] text-stone-950 dark:text-white'
-                  : ad.variant === 'amber'
-                  ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] text-stone-950'
-                  : ad.variant === 'flash'
-                  ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] text-white'
-                  : ad.variant === 'terracotta'
-                  ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] text-stone-950'
-                  : ad.variant === 'boosted'
-                  ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] text-white'
-                  : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] text-white'
-              }`}
-            >
-              {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
-                <>
-                  <img
-                    src={ad.image}
-                    alt={ad.title}
-                    className="absolute inset-0 w-full h-full object-cover object-right pointer-events-none select-none"
-                  />
-                  <div
-                    className="absolute inset-0 pointer-events-none"
-                    style={{
-                      background:
-                        ad.variant === 'hero'
-                          ? 'linear-gradient(90deg, rgba(255,245,232,0.97) 0%, rgba(255,245,232,0.90) 58%, rgba(255,245,232,0.18) 90%, transparent 100%)'
-                          : 'linear-gradient(90deg, rgba(251,191,36,0.96) 0%, rgba(251,191,36,0.85) 58%, rgba(251,191,36,0.15) 90%, transparent 100%)',
-                    }}
-                  />
-                </>
-              )}
-
-              <div className="relative z-10 min-w-0 flex-1 space-y-0.5">
-                <span
-                  className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
-                    ad.variant === 'hero' || ad.variant === 'terracotta'
-                      ? 'bg-[#EA580C] text-white'
-                      : ad.variant === 'amber'
-                      ? 'bg-stone-950 text-amber-300'
-                      : 'bg-[#FDE047] text-stone-950'
-                  }`}
-                >
-                  <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
-                  <span className="truncate">{ad.badge}</span>
-                </span>
-                <div className="text-[11.5px] sm:text-sm font-black leading-tight line-clamp-1">
-                  {ad.title}
-                </div>
-                <div
-                  className={`text-[9.5px] sm:text-[11px] font-medium line-clamp-1 ${
-                    ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                      ? 'text-stone-700'
-                      : 'text-orange-100/90'
-                  }`}
-                >
-                  {ad.subtitle}
-                </div>
-              </div>
-
-              {(ad.variant === 'flash' || ad.variant === 'boosted') && ad.image && (
-                <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-[#FFFFFF] p-1 shadow-sm shrink-0 flex items-center justify-center overflow-hidden">
-                  <img src={ad.image} alt={ad.title} className="w-full h-full object-contain" />
-                </div>
-              )}
+          {mobileLoopCards.map((ad, idx) => (
+            <div key={`mini-mob-ad-${ad.id}-${idx}`} className="w-full shrink-0">
+              {renderMiniCardContent(ad, `mini-mob-card-${ad.id}-${idx}`, ad.onClick)}
             </div>
           ))}
         </div>
-
-        {/* Indicateurs discrets de position */}
-        {promoCards.length > 1 && (
-          <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-black/25 backdrop-blur-xs">
-            {promoCards.map((ad, dotIdx) => (
-              <button
-                key={`mini-dot-${ad.id}`}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMiniAdIndex(dotIdx);
-                }}
-                aria-label={`Publicité ${dotIdx + 1}`}
-                className={`h-1 rounded-full transition-all cursor-pointer ${
-                  dotIdx === safeIdx ? 'w-3.5 bg-white' : 'w-1 bg-white/50'
-                }`}
-              />
-            ))}
-          </div>
-        )}
       </div>
     );
   };
@@ -2528,10 +2679,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             <div className="relative rounded-[24px] overflow-hidden bg-gradient-to-r from-[#1C100B] via-[#9A3412] to-[#EA580C] border border-orange-400/40 p-5 sm:p-7 shadow-[0_16px_40px_-14px_rgba(234,88,12,0.5)] text-white">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
                 <div className="space-y-2 max-w-xl">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-amber-200 text-[11px] font-black uppercase tracking-wider">
-                    <Flame className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                    <span>Ventes Flash &amp; Bons Plans StudyMarket</span>
-                  </div>
                   <h1 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight">
                     Profitez des meilleures offres étudiantes du moment
                   </h1>
