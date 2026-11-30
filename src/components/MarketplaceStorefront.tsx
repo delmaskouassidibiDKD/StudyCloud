@@ -378,6 +378,29 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(() => Boolean(searchQuery.trim()));
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [mainBottomNavHeight, setMainBottomNavHeight] = useState<number>(59);
+
+  // Mesure exacte en temps réel de la barre mobile principale StudyCloud (.bottom-nav)
+  // afin de coller la barre de navigation StudyMarket juste au-dessus sans aucun espace ni chevauchement
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const measure = () => {
+      const el = document.querySelector('.bottom-nav') as HTMLElement | null;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 20) {
+          setMainBottomNavHeight(Math.round(rect.height));
+        }
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    const timer = window.setTimeout(measure, 300);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const toggleSearchBar = () => {
     setIsSearchBarOpen((prev) => {
@@ -604,24 +627,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700/80 shadow-[0_4px_16px_-6px_rgba(124,45,18,0.10)] hover:shadow-[0_14px_30px_-10px_rgba(234,88,12,0.22)] hover:border-orange-300 dark:hover:border-orange-500/50 hover:-translate-y-1 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
       >
         <div>
-          {/* Zone image propre avec badge FLASH + cœur favoris + bouton panier rond orange */}
+          {/* Zone image propre avec mini logo ADN + pourcentage + cœur favoris + bouton panier rond orange */}
           <div className="relative h-36 sm:h-44 bg-[#FFFBF7] dark:bg-[#1a2233] border-b border-orange-100/90 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-center overflow-hidden">
-            {/* Badge FLASH bordeaux + blanc style Loportunité */}
-            {showFlashSplit || item.isBoosted ? (
-              <div className="absolute top-2 left-2 z-10 inline-flex items-center rounded-full overflow-hidden shadow-sm border border-[#9F1239]/25">
-                <span className="px-2 py-0.5 bg-gradient-to-r from-[#9F1239] to-[#BE123C] text-white text-[9px] sm:text-[10px] font-black tracking-wide flex items-center gap-0.5">
-                  <Zap className="w-2.5 h-2.5 text-amber-300 fill-amber-300" />
-                  <span>{item.isBoosted ? 'VEDETTE' : 'FLASH'}</span>
-                </span>
-                <span className="px-1.5 py-0.5 bg-[#FFFFFF] text-[#9F1239] text-[9px] sm:text-[10px] font-black">
-                  {discountText}
-                </span>
-              </div>
-            ) : (
-              <span className="absolute top-2 left-2 z-10 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] text-white text-[9.5px] sm:text-[10px] font-black shadow-xs">
+            {/* Badge miniature logo ADN StudyCloud + pourcentage de réduction (Image 2) */}
+            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FFFFFF]/95 dark:bg-[#131926]/95 border border-orange-200/85 dark:border-orange-500/40 shadow-xs">
+              <DnaLogo className="w-4 h-4 shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.3)]" glow={false} />
+              <span className="text-[9.5px] sm:text-[10px] font-black text-[#EA580C] dark:text-orange-400 leading-none pr-0.5">
                 {discountText}
               </span>
-            )}
+            </div>
 
             {/* Bouton Cœur Favoris */}
             <button
@@ -735,14 +749,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
   };
 
-  // Barre de tri / filtre compacte style Loportunité
-  const renderSortFilterBar = (count: number) => (
+  // Barre de tri / filtre compacte (sans compteur global d'articles)
+  const renderSortFilterBar = (_count?: number) => (
     <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-orange-200/80 dark:border-slate-700/80 shadow-2xs">
       <div className="flex items-center gap-2 text-xs font-bold text-stone-700 dark:text-slate-200">
         <span className="w-2 h-2 rounded-full bg-[#EA580C]" />
-        <span>
-          {count} article{count > 1 ? 's' : ''} disponible{count > 1 ? 's' : ''}
-        </span>
+        <span>Sélection StudyMarket</span>
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2">
@@ -762,25 +774,24 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   );
 
   return (
-    <div className="w-full min-h-screen bg-[#FDF6EE] dark:bg-[#0b0f19] text-stone-900 dark:text-white transition-colors">
+    <div className="w-full min-h-dvh bg-[#FDF6EE] dark:bg-[#0b0f19] text-stone-900 dark:text-white transition-colors">
       {/* =================================================================== */}
-      {/* EN-TÊTE FIXE STUDYMARKET COLLÉ SOUS L'EN-TÊTE BIBLIOTHÈQUE / ZOOM   */}
-      {/* Logo ADN StudyCloud + 5 Menus dédiés + 3 Icônes + Recherche pilule  */}
+      {/* EN-TÊTE FIXE COMPACTE STUDYMARKET COLLÉE SOUS L'EN-TÊTE BIBLIOTHÈQUE */}
       {/* =================================================================== */}
       <header
         className={`fixed top-[48px] md:top-[52px] left-0 right-0 ${
           isSidebarHidden ? 'md:left-0' : 'md:left-64'
-        } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-orange-200/85 dark:border-slate-800 shadow-[0_8px_24px_-12px_rgba(124,45,18,0.14)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
+        } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-orange-200/85 dark:border-slate-800 shadow-[0_6px_18px_-12px_rgba(124,45,18,0.14)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
       >
-        <div className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto px-3 sm:px-5 lg:px-8 py-2 sm:py-2.5 space-y-2`}>
-          {/* Ligne 1 : ☰ + Logo ADN StudyMarket | 5 Menus dédiés (Desktop) | Profil / Favoris / Panier */}
-          <div className="flex items-center justify-between gap-2 sm:gap-4">
-            {/* Gauche : Bouton 3 traits (outils/tri, sans catégories) + Logo ADN + StudyMarket */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
+        <div className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto px-2.5 sm:px-5 lg:px-8 py-1 sm:py-1.5`}>
+          {/* Ligne 1 ultra-compacte : ☰ + Logo ADN StudyMarket | 5 Menus (Desktop) | Loupe simple + ClipTok + Panier */}
+          <div className="flex items-center justify-between gap-1.5 sm:gap-4">
+            {/* Gauche : Bouton 3 traits + Logo ADN + StudyMarket */}
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsUtilityDrawerOpen(true)}
-                className="p-1.5 sm:p-2 rounded-xl text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C] transition cursor-pointer shrink-0 border border-transparent hover:border-orange-200/70"
+                className="p-1 sm:p-1.5 rounded-xl text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C] transition cursor-pointer shrink-0"
                 title="Menu & Options StudyMarket"
               >
                 <Menu className="w-5 h-5 stroke-[2.2]" />
@@ -789,13 +800,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <button
                 type="button"
                 onClick={() => navigateSection('accueil')}
-                className="flex items-center gap-2 text-left cursor-pointer group min-w-0"
+                className="flex items-center gap-1.5 sm:gap-2 text-left cursor-pointer group min-w-0"
               >
                 <DnaLogo
-                  className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] group-hover:scale-105 transition-transform"
+                  className="w-7 h-7 sm:w-8 sm:h-8 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] group-hover:scale-105 transition-transform"
                   glow={true}
                 />
-                <div className="text-base sm:text-xl font-black tracking-tight leading-none truncate">
+                <div className="text-[15px] sm:text-xl font-black tracking-tight leading-none truncate">
                   <span className="text-[#EA580C]">Study</span>
                   <span className="text-stone-900 dark:text-white">Market</span>
                 </div>
@@ -810,7 +821,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   { id: 'categories', label: 'Catégories', Icon: LayoutGrid },
                   { id: 'offres', label: 'Offres', Icon: Tag },
                   { id: 'favoris', label: 'Favoris', Icon: Heart, badge: wishlistIds.length },
-                  { id: 'boutiques', label: 'Boutiques', Icon: Store, badge: shopsList.length },
+                  { id: 'boutiques', label: 'Boutiques', Icon: Store },
                 ] as const
               ).map((nav) => {
                 const Icon = nav.Icon;
@@ -820,10 +831,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     key={nav.id}
                     type="button"
                     onClick={() => navigateSection(nav.id)}
-                    className={`px-2.5 lg:px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap border ${
+                    className={`px-2.5 lg:px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                       isActive
-                        ? 'bg-gradient-to-r from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/20 dark:to-orange-600/15 text-[#EA580C] dark:text-orange-400 border-orange-300/80 dark:border-orange-500/40 shadow-2xs'
-                        : 'text-stone-600 dark:text-slate-300 border-transparent hover:bg-orange-50/70 dark:hover:bg-white/10 hover:text-[#EA580C] dark:hover:text-orange-400'
+                        ? 'text-[#EA580C] dark:text-orange-400'
+                        : 'text-stone-600 dark:text-slate-300 hover:text-[#EA580C] dark:hover:text-orange-400'
                     }`}
                   >
                     <Icon className={`w-3.5 h-3.5 shrink-0 ${nav.id === 'favoris' && isActive ? 'fill-[#EA580C]' : ''}`} />
@@ -844,47 +855,43 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })}
             </nav>
 
-            {/* Droite : Bouton Loupe « Recherche » + Bouton « ClipTok » (agrandi sur PC) + Panier */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {/* Bouton Loupe avec « Recherche » écrit en bas — déplie/replie la barre de recherche */}
+            {/* Droite : Bouton Loupe simple (sans entourement coloré) + ClipTok compact + Panier */}
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              {/* Bouton Loupe simple sans bordure ni fond coloré (Image 1) */}
               <button
                 type="button"
                 onClick={toggleSearchBar}
-                className={`px-2 py-1 md:px-2.5 md:py-1.5 rounded-xl transition-all cursor-pointer relative flex flex-col items-center justify-center min-w-[48px] sm:min-w-[54px] border active:scale-95 ${
+                className={`p-1.5 rounded-full transition-colors cursor-pointer relative flex items-center justify-center active:scale-95 ${
                   isSearchBarOpen || searchQuery.trim()
-                    ? 'bg-gradient-to-b from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/25 dark:to-orange-600/15 text-[#EA580C] dark:text-orange-400 border-orange-300 dark:border-orange-500/50 shadow-xs'
-                    : 'bg-[#FFFBF7] dark:bg-[#192235] text-stone-700 dark:text-slate-200 border-orange-200/80 dark:border-slate-700 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C] hover:border-orange-300'
+                    ? 'text-[#EA580C] dark:text-orange-400'
+                    : 'text-stone-700 dark:text-slate-200 hover:text-[#EA580C]'
                 }`}
                 title={isSearchBarOpen ? 'Masquer la recherche' : 'Rechercher un produit ou une boutique'}
+                aria-label="Rechercher"
                 aria-expanded={isSearchBarOpen}
               >
-                <div className="relative">
-                  <Search className="w-4 h-4 sm:w-[17px] sm:h-[17px] stroke-[2.4]" />
-                  {searchQuery.trim() && (
-                    <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-[#EA580C] ring-2 ring-[#FFFFFF] dark:ring-[#101624]" />
-                  )}
-                </div>
-                <span className="text-[9px] sm:text-[9.5px] font-extrabold leading-none mt-1 tracking-tight">
-                  Recherche
-                </span>
+                <Search className="w-[19px] h-[19px] stroke-[2.2]" />
+                {searchQuery.trim() && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#EA580C] ring-2 ring-[#FFFFFF] dark:ring-[#101624]" />
+                )}
               </button>
 
-              {/* Bouton ClipTok — Agrandi & mis en valeur sur ordinateur (Image 4) */}
+              {/* Bouton ClipTok — Compact en hauteur sur mobile, mis en valeur sur ordinateur */}
               <button
                 type="button"
                 onClick={() => onOpenClipTok && onOpenClipTok()}
-                className="px-2 py-1 md:px-3.5 md:py-2 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 min-w-[48px] md:min-w-0 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#A855F7] md:via-[#C026D3] md:to-[#EC4899] md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(192,38,211,0.65)] active:scale-95 group"
+                className="px-1 py-0.5 md:px-3.5 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#A855F7] md:via-[#C026D3] md:to-[#EC4899] md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(192,38,211,0.65)] active:scale-95 group"
                 title="Ouvrir ClipTok — Discuter avec les clients et boutiques"
               >
-                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] md:bg-none md:bg-black/20 text-white flex items-center justify-center shadow-[0_4px_14px_-2px_rgba(192,38,211,0.65)] md:shadow-none group-hover:scale-105 transition-transform">
+                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] md:bg-none md:bg-black/20 text-white flex items-center justify-center shadow-[0_3px_10px_-2px_rgba(192,38,211,0.6)] md:shadow-none group-hover:scale-105 transition-transform">
                   <MessageCircle className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[2.4] fill-white/15" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1.5 -right-2 min-w-[17px] h-[17px] px-1 rounded-full bg-[#EC4899] md:bg-amber-300 border border-white md:border-[#C026D3] text-white md:text-stone-950 text-[9px] font-black flex items-center justify-center shadow-sm">
+                    <span className="absolute -top-1 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#EC4899] md:bg-amber-300 border border-white md:border-[#C026D3] text-white md:text-stone-950 text-[8.5px] font-black flex items-center justify-center shadow-sm">
                       {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
                     </span>
                   )}
                 </div>
-                <span className="text-[9px] md:text-[13px] font-black leading-none mt-1 md:mt-0 tracking-tight text-[#9333EA] dark:text-[#E879F9] md:text-white md:dark:text-white">
+                <span className="text-[8.5px] md:text-[13px] font-black leading-none mt-0.5 md:mt-0 tracking-tight text-[#9333EA] dark:text-[#E879F9] md:text-white md:dark:text-white">
                   ClipTok
                 </span>
               </button>
@@ -892,16 +899,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <button
                 type="button"
                 onClick={() => navigateSection(activeSection === 'panier' ? 'accueil' : 'panier')}
-                className={`p-2 md:p-2.5 rounded-xl transition cursor-pointer relative ${
+                className={`p-1.5 md:p-2 rounded-full transition cursor-pointer relative ${
                   activeSection === 'panier'
-                    ? 'bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400'
-                    : 'text-stone-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-white/10 hover:text-[#EA580C]'
+                    ? 'text-[#EA580C] dark:text-orange-400'
+                    : 'text-stone-700 dark:text-slate-200 hover:text-[#EA580C]'
                 }`}
                 title="Mon panier"
               >
                 <ShoppingCart className="w-5 h-5 stroke-[2]" />
                 {cartItemIds.length > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#EA580C] text-white text-[9.5px] font-black flex items-center justify-center shadow-xs">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#EA580C] text-white text-[9px] font-black flex items-center justify-center shadow-xs">
                     {cartItemIds.length}
                   </span>
                 )}
@@ -909,14 +916,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
           </div>
 
-          {/* Ligne 2 (Dépliable à la demande via le bouton loupe « Recherche » pour garder l'en-tête ultra-compact) */}
+          {/* Ligne 2 (Dépliable à la demande via le bouton loupe) */}
           {isSearchBarOpen && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (activeSection === 'panier') navigateSection('accueil');
               }}
-              className="w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFBF7] dark:bg-[#171f32] border border-orange-300 dark:border-slate-600 rounded-full p-1 pl-3.5 shadow-[0_6px_18px_-4px_rgba(234,88,12,0.18)] focus-within:bg-[#FFFFFF] dark:focus-within:bg-[#1a243a] focus-within:ring-2 focus-within:ring-orange-400/40 focus-within:border-[#EA580C] transition-all animate-fadeIn"
+              className="mt-1.5 w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFBF7] dark:bg-[#171f32] border border-orange-300 dark:border-slate-600 rounded-full p-1 pl-3.5 shadow-[0_6px_18px_-4px_rgba(234,88,12,0.18)] focus-within:bg-[#FFFFFF] dark:focus-within:bg-[#1a243a] focus-within:ring-2 focus-within:ring-orange-400/40 focus-within:border-[#EA580C] transition-all animate-fadeIn"
             >
               <Search className="w-4 h-4 text-[#EA580C] shrink-0" />
               <input
@@ -960,52 +967,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       </header>
 
       {/* =================================================================== */}
-      {/* CONTENU DÉFILANT PLEINE PAGE (FOND LÉGÈREMENT ORANGÉ #FDF6EE)       */}
+      {/* CONTENU DÉFILANT PLEINE PAGE (FOND UNIFORME #FDF6EE JUSQU'EN BAS)   */}
       {/* =================================================================== */}
       <div
         className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto ${
           isSearchBarOpen
-            ? 'pt-[170px] sm:pt-[176px] md:pt-[180px]'
-            : 'pt-[122px] sm:pt-[126px] md:pt-[132px]'
-        } px-3 sm:px-5 lg:px-8 pb-24 md:pb-12 transition-[padding] duration-200`}
+            ? 'pt-[144px] sm:pt-[152px] md:pt-[158px]'
+            : 'pt-[96px] sm:pt-[102px] md:pt-[112px]'
+        } px-3 sm:px-5 lg:px-8 pb-[132px] md:pb-12 transition-[padding] duration-200`}
       >
-        {/* Barre de navigation rapide mobile (5 menus dédiés sur mobile) */}
-        <div className="flex md:hidden items-center justify-between gap-1 bg-[#FFFFFF] dark:bg-[#131926] border border-orange-200/80 dark:border-slate-800 rounded-2xl p-1 mb-4 shadow-2xs">
-          {(
-            [
-              { id: 'accueil', label: 'Accueil', Icon: Home },
-              { id: 'categories', label: 'Catégories', Icon: LayoutGrid },
-              { id: 'offres', label: 'Offres', Icon: Tag },
-              { id: 'favoris', label: 'Favoris', Icon: Heart, badge: wishlistIds.length },
-              { id: 'boutiques', label: 'Boutiques', Icon: Store },
-            ] as const
-          ).map((nav) => {
-            const Icon = nav.Icon;
-            const isActive = activeSection === nav.id;
-            return (
-              <button
-                key={nav.id}
-                type="button"
-                onClick={() => navigateSection(nav.id)}
-                className={`flex-1 py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition cursor-pointer ${
-                  isActive
-                    ? 'bg-gradient-to-b from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/20 dark:to-orange-600/15 text-[#EA580C] dark:text-orange-400 border border-orange-300/70 dark:border-orange-500/40 shadow-2xs'
-                    : 'text-stone-500 dark:text-slate-400 border border-transparent'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className={`w-3.5 h-3.5 ${nav.id === 'favoris' && isActive ? 'fill-[#EA580C]' : ''}`} />
-                  {'badge' in nav && nav.badge > 0 && (
-                    <span className="absolute -top-1 -right-2 min-w-[13px] h-[13px] px-0.5 rounded-full bg-[#EA580C] text-white text-[8px] font-black flex items-center justify-center">
-                      {nav.badge}
-                    </span>
-                  )}
-                </div>
-                <span className="truncate">{nav.label}</span>
-              </button>
-            );
-          })}
-        </div>
 
         {/* ================================================================= */}
         {/* MENU 1 : ACCUEIL                                                  */}
@@ -1268,9 +1238,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
                 <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight flex items-center gap-2">
                   <span>{searchQuery.trim() ? `Résultats pour « ${searchQuery.trim()} »` : 'Produits populaires'}</span>
-                  <span className="px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400 text-[11px] font-black">
-                    {homeProducts.length}
-                  </span>
                 </h2>
                 <button
                   type="button"
@@ -1310,57 +1277,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )}
               </div>
             </section>
-
-            {/* Catégories Populaires */}
-            {!searchQuery.trim() && (
-              <section className="space-y-3">
-                <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                  <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight">
-                    Catégories Populaires
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveCategory('all');
-                      navigateSection('categories');
-                    }}
-                    className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Voir tout</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-                  {MARKET_CATEGORIES.slice(0, 4).map((cat) => {
-                    const count = categoryCounts[cat.id] || 0;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveCategory(cat.id);
-                          navigateSection('categories');
-                        }}
-                        className="group flex items-center gap-2.5 sm:gap-3 p-2.5 sm:p-3.5 rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-orange-200/80 dark:border-slate-700/80 shadow-xs hover:shadow-md hover:border-[#EA580C] hover:-translate-y-0.5 transition-all text-left cursor-pointer min-w-0"
-                      >
-                        <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-xl bg-[#FFF7ED] dark:bg-[#1c2436] border border-orange-100 dark:border-slate-700 flex items-center justify-center p-1.5 shrink-0">
-                          <CategoryStudioArt id={cat.id} className="w-9 h-9 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-extrabold text-stone-900 dark:text-white group-hover:text-[#EA580C] transition-colors truncate">
-                            {cat.shortLabel}
-                          </div>
-                          <div className="text-[10.5px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 mt-0.5 truncate">
-                            {count > 0 ? `${count} article${count > 1 ? 's' : ''}` : 'Découvrir'}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
           </div>
         )}
 
@@ -1412,14 +1328,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-black text-stone-900 dark:text-white truncate">Tout le catalogue</div>
                   <div className="text-[11px] font-bold text-[#EA580C] dark:text-orange-400 mt-0.5">
-                    {productsList.length} articles
+                    Explorer tous les rayons
                   </div>
                 </div>
               </button>
 
               {MARKET_CATEGORIES.map((cat) => {
                 const isSelected = activeCategory === cat.id;
-                const count = categoryCounts[cat.id] || 0;
                 return (
                   <button
                     key={cat.id}
@@ -1437,9 +1352,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-black text-stone-900 dark:text-white truncate">{cat.shortLabel}</div>
                       <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">{cat.subtitle}</div>
-                      <div className="text-[10.5px] font-extrabold text-[#EA580C] dark:text-orange-400 mt-0.5">
-                        {count} article{count > 1 ? 's' : ''}
-                      </div>
                     </div>
                   </button>
                 );
@@ -1631,9 +1543,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         </span>
                       </p>
                       <div className="flex items-center gap-2.5 flex-wrap pt-1">
-                        <span className="text-xs font-extrabold text-[#EA580C] dark:text-orange-400">
-                          {shopProducts.length} produit{shopProducts.length > 1 ? 's' : ''} en vente
-                        </span>
                         {onOpenClipTok && selectedShop.id && (
                           <button
                             type="button"
@@ -1686,7 +1595,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </div>
                   <div>
                     <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white tracking-tight">
-                      Boutiques Vérifiées ({shopsList.length})
+                      Boutiques Vérifiées
                     </h1>
                     <p className="text-xs text-stone-500 dark:text-slate-400 font-medium">
                       Visitez les boutiques étudiantes et commandez directement auprès des vendeurs.
@@ -1769,16 +1678,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               {[shop.school, shop.country].filter(Boolean).join(' • ') || 'StudyCloud'}
                             </span>
                           </p>
-                          <div className="flex items-center gap-2 mt-1.5">
-                            <span className="px-2 py-0.5 rounded-full bg-orange-50 dark:bg-orange-500/15 text-[#C2410C] dark:text-orange-300 text-[10px] font-extrabold">
-                              {shop.count} produit{shop.count > 1 ? 's' : ''}
-                            </span>
-                            {shop.isFollowed && (
+                          {shop.isFollowed && (
+                            <div className="flex items-center gap-2 mt-1.5">
                               <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
                                 Abonné ✓
                               </span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -2021,7 +1927,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   [
                     { id: 'accueil', label: 'Accueil', Icon: Home },
                     { id: 'offres', label: 'Offres Flash & Bons Plans', Icon: Zap },
-                    { id: 'boutiques', label: `Boutiques Vérifiées (${shopsList.length})`, Icon: Store },
+                    { id: 'boutiques', label: 'Boutiques Vérifiées', Icon: Store },
                     { id: 'favoris', label: `Mes Favoris (${wishlistIds.length})`, Icon: Heart },
                     { id: 'panier', label: `Mon Panier (${cartItemIds.length})`, Icon: ShoppingCart },
                   ] as const
@@ -2158,6 +2064,55 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           </div>
         </div>
       )}
+      {/* =================================================================== */}
+      {/* BARRE DE NAVIGATION FIXE EN BAS SUR TÉLÉPHONE (IMAGE 1)             */}
+      {/* Collée juste au-dessus de la barre noire principale StudyCloud      */}
+      {/* Boutons compacts, sans entourement orange (bouton coloré direct)    */}
+      {/* =================================================================== */}
+      <nav
+        aria-label="Navigation StudyMarket mobile"
+        style={{ bottom: `${mainBottomNavHeight}px` }}
+        className="flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-orange-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(124,45,18,0.14)]"
+      >
+        {(
+          [
+            { id: 'accueil', label: 'Accueil', Icon: Home },
+            { id: 'categories', label: 'Catégories', Icon: LayoutGrid },
+            { id: 'offres', label: 'Offres', Icon: Tag },
+            { id: 'favoris', label: 'Favoris', Icon: Heart, badge: wishlistIds.length },
+            { id: 'boutiques', label: 'Boutiques', Icon: Store },
+          ] as const
+        ).map((nav) => {
+          const Icon = nav.Icon;
+          const isActive = activeSection === nav.id;
+          return (
+            <button
+              key={nav.id}
+              type="button"
+              onClick={() => navigateSection(nav.id)}
+              className={`flex-1 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer active:scale-95 ${
+                isActive
+                  ? 'text-[#EA580C] dark:text-orange-400 font-black'
+                  : 'text-stone-500 dark:text-slate-400 font-semibold'
+              }`}
+            >
+              <div className="relative flex items-center justify-center">
+                <Icon
+                  className={`w-[15px] h-[15px] ${
+                    isActive ? 'stroke-[2.5]' : 'stroke-[1.9]'
+                  } ${nav.id === 'favoris' && isActive ? 'fill-[#EA580C] dark:fill-orange-400' : ''}`}
+                />
+                {'badge' in nav && nav.badge > 0 && (
+                  <span className="absolute -top-1 -right-2 min-w-[12px] h-[12px] px-0.5 rounded-full bg-[#EA580C] text-white text-[7.5px] font-black flex items-center justify-center leading-none">
+                    {nav.badge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[9px] leading-tight truncate">{nav.label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 };

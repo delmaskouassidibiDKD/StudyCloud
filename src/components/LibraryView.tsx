@@ -1307,7 +1307,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div
-      className={`flex flex-col animate-fadeIn w-full min-h-screen transition-colors ${
+      className={`flex flex-col animate-fadeIn w-full min-h-dvh transition-colors ${
         activeSubTab === 'librairie'
           ? 'bg-[#FDF6EE] dark:bg-[#0b0f19] p-0'
           : 'space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]'
