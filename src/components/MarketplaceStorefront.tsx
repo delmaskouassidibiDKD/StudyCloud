@@ -624,15 +624,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       <div
         key={item.id}
         onClick={() => onSelectProduct(item)}
-        className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700/80 shadow-[0_4px_16px_-6px_rgba(124,45,18,0.10)] hover:shadow-[0_14px_30px_-10px_rgba(234,88,12,0.22)] hover:border-orange-300 dark:hover:border-orange-500/50 hover:-translate-y-1 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
+        className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
       >
         <div>
-          {/* Zone image propre avec mini logo ADN + pourcentage + cœur favoris + bouton panier rond orange */}
-          <div className="relative h-36 sm:h-44 bg-[#FFFBF7] dark:bg-[#1a2233] border-b border-orange-100/90 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-center overflow-hidden">
-            {/* Badge miniature logo ADN StudyCloud + pourcentage de réduction (Image 2) */}
-            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FFFFFF]/95 dark:bg-[#131926]/95 border border-orange-200/85 dark:border-orange-500/40 shadow-xs">
-              <DnaLogo className="w-4 h-4 shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.3)]" glow={false} />
-              <span className="text-[9.5px] sm:text-[10px] font-black text-[#EA580C] dark:text-orange-400 leading-none pr-0.5">
+          {/* Zone image studio neutre avec mini logo ADN + pourcentage + cœur favoris + panier discret */}
+          <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 p-2.5 sm:p-3 flex items-center justify-center overflow-hidden">
+            {/* Badge miniature logo ADN StudyCloud + pourcentage sobre en noir */}
+            <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFFFFF]/95 dark:bg-[#131926]/95 border border-stone-200/80 dark:border-slate-700 shadow-2xs">
+              <DnaLogo className="w-3.5 h-3.5 shrink-0" glow={false} />
+              <span className="text-[9.5px] sm:text-[10px] font-black text-stone-900 dark:text-white leading-none pr-0.5">
                 {discountText}
               </span>
             </div>
@@ -644,7 +644,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 e.stopPropagation();
                 toggleWishlist(item.id);
               }}
-              className="absolute top-2 right-2 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#FFFFFF] dark:bg-[#232d42] border border-orange-100 dark:border-slate-700 shadow-sm flex items-center justify-center text-stone-400 hover:text-rose-500 transition cursor-pointer"
+              className="absolute top-2 right-2 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#FFFFFF]/95 dark:bg-[#232d42] border border-stone-200/80 dark:border-slate-700 shadow-2xs flex items-center justify-center text-stone-500 hover:text-stone-950 transition cursor-pointer"
               title={isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
             >
               <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
@@ -660,31 +660,31 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
               />
             ) : (
-              <Package className="w-10 h-10 text-orange-200 dark:text-slate-600" />
+              <Package className="w-10 h-10 text-stone-300 dark:text-slate-600" />
             )}
 
-            {/* Bouton Panier circulaire orange (signature image Loportunité) */}
+            {/* Bouton Panier compact sobre */}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleCartItem(item.id, item.title);
               }}
-              className={`absolute bottom-2 right-2 z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shadow-[0_6px_16px_-3px_rgba(234,88,12,0.55)] transition-all cursor-pointer active:scale-90 ${
+              className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-90 ${
                 isInCart
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  : 'bg-gradient-to-br from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white'
+                  ? 'bg-stone-950 text-white'
+                  : 'bg-[#FFFFFF]/95 dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white hover:bg-stone-950 hover:text-white'
               }`}
               title={isInCart ? 'Retirer du panier' : 'Ajouter au panier'}
             >
-              {isInCart ? <Check className="w-4 h-4 stroke-[2.8]" /> : <ShoppingCart className="w-4 h-4 stroke-[2.2]" />}
+              {isInCart ? <Check className="w-4 h-4 stroke-[2.5]" /> : <ShoppingCart className="w-3.5 h-3.5 stroke-[2.1]" />}
             </button>
           </div>
 
-          {/* Détails texte bien lisibles */}
-          <div className="p-2.5 sm:p-3.5 space-y-1">
+          {/* Détails texte sobres en noir/gris professionnel */}
+          <div className="p-2.5 sm:p-3 space-y-1">
             <h3
-              className="text-xs sm:text-[14px] font-extrabold text-stone-900 dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[40px] group-hover:text-[#EA580C] dark:group-hover:text-orange-400 transition-colors"
+              className="text-xs sm:text-[13.5px] font-bold text-stone-950 dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[38px]"
               title={item.title}
             >
               {item.title}
@@ -697,10 +697,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 setSelectedShop({ id: sellerId, name: sellerName });
                 navigateSection('boutiques');
               }}
-              className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-semibold text-stone-500 dark:text-slate-400 hover:text-[#EA580C] dark:hover:text-orange-400 truncate max-w-full text-left cursor-pointer"
+              className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-medium text-stone-500 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white truncate max-w-full text-left cursor-pointer"
               title={`Visiter la boutique ${sellerName}`}
             >
-              <Store className="w-3 h-3 text-[#EA580C] shrink-0" />
+              <Store className="w-3 h-3 text-stone-400 shrink-0" />
               <span className="truncate">{sellerName}</span>
             </button>
 
@@ -710,15 +710,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <Star key={s} className="w-3 h-3 fill-amber-400 text-amber-400" />
                 ))}
               </div>
-              <span className="text-[10px] font-semibold text-stone-400">
+              <span className="text-[10px] font-medium text-stone-400">
                 ({Math.max(8, item.views || 0)})
               </span>
             </div>
           </div>
         </div>
 
-        {/* Prix + Bouton Commander en ORANGE vif */}
-        <div className="px-2.5 sm:px-3.5 pb-3 pt-0 space-y-2">
+        {/* Prix en NOIR franc + Bouton Commander rectangulaire ORANGE */}
+        <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
               {item.price}
@@ -728,9 +728,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 {oldPrice}
               </span>
             )}
-            <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
-              {discountText}
-            </span>
           </div>
 
           <button
@@ -739,7 +736,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               e.stopPropagation();
               onOrderProduct(item);
             }}
-            className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-xs shadow-[0_6px_16px_-4px_rgba(234,88,12,0.48)] hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-1.5"
+            className="w-full py-2 px-3 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-xs active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
           >
             <span>Commander</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -749,11 +746,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
   };
 
-  // Barre de tri / filtre compacte (sans compteur global d'articles)
+  // Barre de tri / filtre compacte (sans compteur global d'articles, design épuré)
   const renderSortFilterBar = (_count?: number) => (
-    <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-orange-200/80 dark:border-slate-700/80 shadow-2xs">
-      <div className="flex items-center gap-2 text-xs font-bold text-stone-700 dark:text-slate-200">
-        <span className="w-2 h-2 rounded-full bg-[#EA580C]" />
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800">
+      <div className="flex items-center gap-2 text-xs font-bold text-stone-800 dark:text-slate-200">
+        <span className="w-1.5 h-1.5 rounded-full bg-stone-900 dark:bg-white" />
         <span>Sélection StudyMarket</span>
       </div>
 
@@ -761,12 +758,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         <button
           type="button"
           onClick={() => setShowSortFilterSheet(true)}
-          className="px-3 py-1.5 rounded-full bg-stone-900 dark:bg-[#232b3e] hover:bg-stone-800 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+          className="px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-[#232b3e] hover:bg-stone-800 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-orange-400" />
+          <SlidersHorizontal className="w-3.5 h-3.5 text-stone-300" />
           <span>Filtrer</span>
-          <span className="text-white/30">|</span>
-          <ArrowUpDown className="w-3.5 h-3.5 text-orange-400" />
+          <span className="text-white/25">|</span>
+          <ArrowUpDown className="w-3.5 h-3.5 text-stone-300" />
           <span>Trier</span>
         </button>
       </div>
@@ -774,14 +771,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   );
 
   return (
-    <div className="w-full min-h-dvh bg-[#FDF6EE] dark:bg-[#0b0f19] text-stone-900 dark:text-white transition-colors">
+    <div className="w-full min-h-dvh bg-[#FAF8F6] dark:bg-[#0b0f19] text-stone-950 dark:text-white transition-colors">
       {/* =================================================================== */}
       {/* EN-TÊTE FIXE COMPACTE STUDYMARKET COLLÉE SOUS L'EN-TÊTE BIBLIOTHÈQUE */}
       {/* =================================================================== */}
       <header
         className={`fixed top-[48px] md:top-[52px] left-0 right-0 ${
           isSidebarHidden ? 'md:left-0' : 'md:left-64'
-        } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-orange-200/85 dark:border-slate-800 shadow-[0_6px_18px_-12px_rgba(124,45,18,0.14)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
+        } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
       >
         <div className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto px-2.5 sm:px-5 lg:px-8 py-1 sm:py-1.5`}>
           {/* Ligne 1 ultra-compacte : ☰ + Logo ADN StudyMarket | 5 Menus (Desktop) | Loupe simple + ClipTok + Panier */}
@@ -923,9 +920,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 e.preventDefault();
                 if (activeSection === 'panier') navigateSection('accueil');
               }}
-              className="mt-1.5 w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFBF7] dark:bg-[#171f32] border border-orange-300 dark:border-slate-600 rounded-full p-1 pl-3.5 shadow-[0_6px_18px_-4px_rgba(234,88,12,0.18)] focus-within:bg-[#FFFFFF] dark:focus-within:bg-[#1a243a] focus-within:ring-2 focus-within:ring-orange-400/40 focus-within:border-[#EA580C] transition-all animate-fadeIn"
+              className="mt-1.5 w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-300 dark:border-slate-600 rounded-lg p-1 pl-3 shadow-xs focus-within:border-stone-900 dark:focus-within:border-white transition-all animate-fadeIn"
             >
-              <Search className="w-4 h-4 text-[#EA580C] shrink-0" />
+              <Search className="w-4 h-4 text-stone-500 shrink-0" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -935,13 +932,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   if (activeSection === 'panier') setIsCartViewOpen(false);
                 }}
                 placeholder="Rechercher un produit, une boutique..."
-                className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-800 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="p-1 mr-1 text-stone-400 hover:text-stone-700 dark:hover:text-white rounded-full cursor-pointer shrink-0"
+                  className="p-1 mr-1 text-stone-400 hover:text-stone-800 dark:hover:text-white rounded-md cursor-pointer shrink-0"
                   title="Effacer la recherche"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -949,14 +946,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               )}
               <button
                 type="submit"
-                className="px-3.5 sm:px-5 py-1.5 rounded-full bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white text-xs font-extrabold shadow-sm transition cursor-pointer shrink-0"
+                className="px-3.5 sm:px-4 py-1.5 rounded-md bg-stone-900 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 text-xs font-bold transition cursor-pointer shrink-0"
               >
                 Rechercher
               </button>
               <button
                 type="button"
                 onClick={() => setIsSearchBarOpen(false)}
-                className="ml-1 p-1.5 rounded-full text-stone-400 hover:text-stone-800 dark:hover:text-white hover:bg-orange-100/70 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                className="ml-1 p-1.5 rounded-md text-stone-400 hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
                 title="Fermer la barre de recherche"
               >
                 <X className="w-3.5 h-3.5" />
@@ -994,10 +991,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   }}
                   className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
                 >
-                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/85 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:shadow-[0_10px_22px_-6px_rgba(234,88,12,0.22)] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
                     <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
                   </div>
-                  <span className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 group-hover:text-[#EA580C] truncate max-w-full transition-colors">
+                  <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
                     {cat.shortLabel}
                   </span>
                 </button>
@@ -1011,10 +1008,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 }}
                 className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
               >
-                <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-orange-200/85 dark:border-slate-700/80 shadow-[0_4px_14px_-4px_rgba(124,45,18,0.10)] group-hover:border-[#EA580C] group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                  <MoreHorizontal className="w-6 h-6 text-[#EA580C]" />
+                <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                  <MoreHorizontal className="w-6 h-6 text-stone-700 dark:text-slate-200" />
                 </div>
-                <span className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 group-hover:text-[#EA580C]">
+                <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white">
                   Tout
                 </span>
               </button>
@@ -1235,14 +1232,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             {/* PRODUITS IMMÉDIATEMENT APRÈS LES PUBLICITÉS (EXACT DEMANDE USER)  */}
             {/* ================================================================= */}
             <section className="space-y-3">
-              <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                <h2 className="text-base sm:text-xl font-black text-stone-900 dark:text-white tracking-tight flex items-center gap-2">
+              <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-2">
+                <h2 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight flex items-center gap-2">
                   <span>{searchQuery.trim() ? `Résultats pour « ${searchQuery.trim()} »` : 'Produits populaires'}</span>
                 </h2>
                 <button
                   type="button"
                   onClick={onRefresh}
-                  className="text-xs sm:text-sm font-extrabold text-[#EA580C] dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300 hover:text-stone-950 dark:hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>Actualiser</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -1255,11 +1252,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <p className="text-xs font-bold text-stone-500 dark:text-slate-400">Chargement des produits...</p>
                 </div>
               ) : homeProducts.length === 0 ? (
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 px-4 text-center space-y-2.5">
-                  <div className="w-14 h-14 rounded-2xl bg-orange-50 dark:bg-orange-500/15 text-[#EA580C] flex items-center justify-center mx-auto">
-                    <Package className="w-7 h-7" />
+                <div className="py-14 px-4 text-center space-y-2.5">
+                  <div className="w-12 h-12 rounded-xl bg-stone-200/70 dark:bg-slate-800 text-stone-700 dark:text-slate-300 flex items-center justify-center mx-auto">
+                    <Package className="w-6 h-6" />
                   </div>
-                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun produit trouvé</h3>
+                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucun produit trouvé</h3>
                   <p className="text-xs text-stone-500 dark:text-slate-400">Essayez un autre mot-clé ou actualisez.</p>
                 </div>
               ) : (
@@ -1270,8 +1267,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
               <div ref={infiniteProductsSentinelRef} className="w-full py-2 flex items-center justify-center">
                 {isLoadingMoreProducts && (
-                  <div className="flex items-center gap-2 text-stone-600 dark:text-slate-300 text-xs font-bold bg-[#FFFFFF] dark:bg-[#131926] px-4 py-2 rounded-xl shadow-xs border border-orange-200 dark:border-slate-700">
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#EA580C]" />
+                  <div className="flex items-center gap-2 text-stone-700 dark:text-slate-300 text-xs font-bold bg-[#FFFFFF] dark:bg-[#131926] px-4 py-2 rounded-lg border border-stone-200 dark:border-slate-700">
+                    <RefreshCw className="w-4 h-4 animate-spin text-stone-800 dark:text-white" />
                     <span>Chargement d'autres produits...</span>
                   </div>
                 )}
@@ -1285,10 +1282,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'categories' && (
           <div className="space-y-5 animate-fadeIn">
-            {/* En-tête du menu Catégories */}
-            <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {/* En-tête épuré du menu Catégories (sans bloc lourd) */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-200/80 dark:border-slate-800">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#F97316] to-[#EA580C] text-white flex items-center justify-center shadow-md shrink-0">
+                <div className="w-10 h-10 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
                   <LayoutGrid className="w-5 h-5" />
                 </div>
                 <div>
@@ -1304,7 +1301,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <button
                 type="button"
                 onClick={() => navigateSection('accueil')}
-                className="self-start sm:self-auto px-3.5 py-2 rounded-xl bg-orange-50 dark:bg-[#1e2638] hover:bg-orange-100 text-[#C2410C] dark:text-orange-400 border border-orange-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                className="self-start sm:self-auto px-3.5 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-800 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Accueil</span>
@@ -1316,18 +1313,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveCategory('all')}
-                className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
                   activeCategory === 'all'
-                    ? 'bg-gradient-to-r from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/20 dark:to-orange-600/15 border-[#EA580C] ring-2 ring-orange-400/30 shadow-md'
-                    : 'bg-[#FFFFFF] dark:bg-[#131926] border-orange-200/80 dark:border-slate-700/80 hover:border-orange-300 shadow-2xs'
+                    ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white shadow-sm'
+                    : 'bg-[#FFFFFF] dark:bg-[#131926] border-stone-200/80 dark:border-slate-800 hover:border-stone-400'
                 }`}
               >
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#F97316] to-[#EA580C] text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Sparkles className="w-6 h-6" />
+                <div className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 ${
+                  activeCategory === 'all' ? 'bg-white/15 text-white dark:bg-stone-900/10 dark:text-stone-950' : 'bg-stone-100 dark:bg-[#1c2436] text-stone-800 dark:text-white'
+                }`}>
+                  <Sparkles className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-black text-stone-900 dark:text-white truncate">Tout le catalogue</div>
-                  <div className="text-[11px] font-bold text-[#EA580C] dark:text-orange-400 mt-0.5">
+                  <div className={`text-xs sm:text-sm font-black truncate ${activeCategory === 'all' ? 'text-white dark:text-stone-950' : 'text-stone-950 dark:text-white'}`}>Tout le catalogue</div>
+                  <div className={`text-[11px] font-medium mt-0.5 ${activeCategory === 'all' ? 'text-stone-300 dark:text-stone-600' : 'text-stone-500 dark:text-slate-400'}`}>
                     Explorer tous les rayons
                   </div>
                 </div>
@@ -1340,17 +1339,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     key={cat.id}
                     type="button"
                     onClick={() => setActiveCategory(cat.id)}
-                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
                       isSelected
-                        ? 'bg-gradient-to-r from-[#FFF1E6] to-[#FFEDD5] dark:from-orange-500/20 dark:to-orange-600/15 border-[#EA580C] ring-2 ring-orange-400/30 shadow-md'
-                        : 'bg-[#FFFFFF] dark:bg-[#131926] border-orange-200/80 dark:border-slate-700/80 hover:border-orange-300 shadow-2xs'
+                        ? 'bg-[#FFFFFF] dark:bg-[#161e2e] border-stone-900 dark:border-white ring-1 ring-stone-900 dark:ring-white shadow-sm'
+                        : 'bg-[#FFFFFF] dark:bg-[#131926] border-stone-200/80 dark:border-slate-800 hover:border-stone-400'
                     }`}
                   >
-                    <div className="w-12 h-12 rounded-xl bg-[#FFF7ED] dark:bg-[#1c2436] border border-orange-100 dark:border-slate-700 flex items-center justify-center p-1.5 shrink-0">
-                      <CategoryStudioArt id={cat.id} className="w-9 h-9" />
+                    <div className="w-11 h-11 rounded-lg bg-[#F5F4F2] dark:bg-[#1c2436] flex items-center justify-center p-1.5 shrink-0">
+                      <CategoryStudioArt id={cat.id} className="w-8 h-8" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-black text-stone-900 dark:text-white truncate">{cat.shortLabel}</div>
+                      <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">{cat.shortLabel}</div>
                       <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">{cat.subtitle}</div>
                     </div>
                   </button>
@@ -1360,8 +1359,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
             {/* Produits du rayon sélectionné */}
             <div className="space-y-3.5 pt-2">
-              <div className="flex items-center justify-between border-b border-orange-200/75 dark:border-slate-800 pb-2">
-                <h2 className="text-base sm:text-lg font-black text-stone-900 dark:text-white">
+              <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-2">
+                <h2 className="text-base sm:text-lg font-black text-stone-950 dark:text-white">
                   {activeCategory === 'all'
                     ? 'Tous les articles'
                     : MARKET_CATEGORIES.find((c) => c.id === activeCategory)?.label}
@@ -1370,7 +1369,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveCategory('all')}
-                    className="text-xs font-bold text-[#EA580C] hover:underline cursor-pointer"
+                    className="text-xs font-bold text-stone-700 dark:text-slate-300 hover:text-stone-950 hover:underline cursor-pointer"
                   >
                     Réinitialiser
                   </button>
@@ -1380,14 +1379,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               {renderSortFilterBar(categoryProducts.length)}
 
               {categoryProducts.length === 0 ? (
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 px-4 text-center space-y-2.5">
-                  <Package className="w-10 h-10 text-orange-300 mx-auto" />
-                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun article dans ce rayon</h3>
+                <div className="py-14 px-4 text-center space-y-2.5">
+                  <Package className="w-10 h-10 text-stone-300 mx-auto" />
+                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucun article dans ce rayon</h3>
                   <p className="text-xs text-stone-500 dark:text-slate-400">Découvrez les autres catégories ou affichez tout le catalogue.</p>
                   <button
                     type="button"
                     onClick={() => setActiveCategory('all')}
-                    className="mt-2 px-4 py-2 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white text-xs font-extrabold cursor-pointer"
+                    className="mt-2 px-4 py-2 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
                   >
                     Voir tous les produits
                   </button>
@@ -1442,7 +1441,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
             </div>
 
-            {/* Onglets de filtre Offres */}
+            {/* Onglets de filtre Offres — boutons rectangulaires sobres */}
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               {(
                 [
@@ -1459,10 +1458,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setOfferTab(tab.id)}
-                    className={`px-3.5 py-2 rounded-full text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
                       active
-                        ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white border-orange-400 shadow-sm'
-                        : 'bg-[#FFFFFF] dark:bg-[#131926] text-stone-700 dark:text-slate-200 border-orange-200/80 dark:border-slate-700 hover:border-orange-300'
+                        ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                        : 'bg-[#FFFFFF] dark:bg-[#131926] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700 hover:border-stone-400'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -1475,9 +1474,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             {renderSortFilterBar(offerProducts.length)}
 
             {offerProducts.length === 0 ? (
-              <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 text-center">
-                <Tag className="w-10 h-10 text-orange-300 mx-auto mb-2" />
-                <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucune offre disponible</h3>
+              <div className="py-14 text-center">
+                <Tag className="w-10 h-10 text-stone-300 mx-auto mb-2" />
+                <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucune offre disponible</h3>
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
@@ -1500,25 +1499,25 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             );
             return (
               <div className="space-y-5 animate-fadeIn">
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 sm:p-6 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-orange-100 dark:border-slate-800">
+                <div className="pb-4 border-b border-stone-200/80 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <button
                       type="button"
                       onClick={() => setSelectedShop(null)}
-                      className="px-3.5 py-2 rounded-xl bg-orange-50 dark:bg-[#1e2638] hover:bg-orange-100 text-[#C2410C] dark:text-orange-400 border border-orange-200 dark:border-slate-700 text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-3.5 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-800 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <ArrowLeft className="w-4 h-4" />
                       <span>Toutes les boutiques</span>
                     </button>
                     {activeShopObj?.isFollowed && (
-                      <span className="px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold">
+                      <span className="px-2.5 py-1 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold">
                         Abonné ✓
                       </span>
                     )}
                   </div>
 
                   <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-[#F97316] to-[#C2410C] text-white font-black text-xl flex items-center justify-center overflow-hidden shadow-md shrink-0 border-2 border-orange-200">
+                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-stone-900 dark:bg-stone-800 text-white font-black text-xl flex items-center justify-center overflow-hidden shrink-0">
                       {activeShopObj?.avatar ? (
                         <img src={activeShopObj.avatar} alt={selectedShop.name} className="w-full h-full object-cover" />
                       ) : (
@@ -1530,19 +1529,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         <h1 className="text-xl sm:text-2xl font-black text-stone-950 dark:text-white truncate">
                           {selectedShop.name}
                         </h1>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-500/20 text-[#C2410C] dark:text-orange-300 text-[10px] font-black">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-200/80 dark:bg-slate-800 text-stone-800 dark:text-slate-200 text-[10px] font-bold">
                           <BadgeCheck className="w-3.5 h-3.5" />
                           <span>Vérifiée</span>
                         </span>
                       </div>
                       <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                        <MapPin className="w-3.5 h-3.5 text-[#EA580C]" />
+                        <MapPin className="w-3.5 h-3.5 text-stone-400" />
                         <span>
                           {[activeShopObj?.school, activeShopObj?.filiere, activeShopObj?.country].filter(Boolean).join(' • ') ||
                             'Boutique StudyCloud'}
                         </span>
                       </p>
-                      <div className="flex items-center gap-2.5 flex-wrap pt-1">
+                      <div className="flex items-center gap-2.5 flex-wrap pt-1.5">
                         {onOpenClipTok && selectedShop.id && (
                           <button
                             type="button"
@@ -1555,7 +1554,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 product: shopProducts[0],
                               })
                             }
-                            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer transition active:scale-95"
+                            className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"
                           >
                             <MessageCircle className="w-3.5 h-3.5 fill-white/15" />
                             <span>Discuter sur ClipTok</span>
@@ -1588,9 +1587,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
           return (
             <div className="space-y-5 animate-fadeIn">
-              <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="pb-3 border-b border-stone-200/80 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#F97316] to-[#EA580C] text-white flex items-center justify-center shadow-md shrink-0">
+                  <div className="w-10 h-10 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
                     <Store className="w-5 h-5" />
                   </div>
                   <div>
@@ -1611,16 +1610,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       value={shopSearch}
                       onChange={(e) => setShopSearch(e.target.value)}
                       placeholder="Filtrer une boutique..."
-                      className="w-full sm:w-48 pl-8 pr-3 py-1.5 rounded-full bg-[#FFFBF7] dark:bg-[#1a2233] border border-orange-200 dark:border-slate-700 text-xs font-semibold outline-none focus:border-[#EA580C]"
+                      className="w-full sm:w-48 pl-8 pr-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1a2233] border border-stone-300 dark:border-slate-700 text-xs font-semibold outline-none focus:border-stone-900 dark:focus:border-white"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() => setShopFilterTab('all')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       shopFilterTab === 'all'
-                        ? 'bg-[#EA580C] text-white border-[#EA580C]'
-                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-orange-200 dark:border-slate-700'
+                        ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700'
                     }`}
                   >
                     Toutes
@@ -1628,10 +1627,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <button
                     type="button"
                     onClick={() => setShopFilterTab('followed')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
                       shopFilterTab === 'followed'
-                        ? 'bg-[#EA580C] text-white border-[#EA580C]'
-                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-orange-200 dark:border-slate-700'
+                        ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700'
                     }`}
                   >
                     Abonnements ({followedSellerIds.length})
@@ -1640,9 +1639,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
 
               {displayedShops.length === 0 ? (
-                <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 text-center space-y-2">
-                  <Store className="w-10 h-10 text-orange-300 mx-auto" />
-                  <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucune boutique trouvée</h3>
+                <div className="py-14 text-center space-y-2">
+                  <Store className="w-10 h-10 text-stone-300 mx-auto" />
+                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucune boutique trouvée</h3>
                   <p className="text-xs text-stone-500 dark:text-slate-400">
                     {shopFilterTab === 'followed'
                       ? "Vous n'êtes encore abonné à aucune boutique."
@@ -1655,10 +1654,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     <div
                       key={shop.id}
                       onClick={() => setSelectedShop({ id: shop.id, name: shop.name })}
-                      className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 shadow-xs hover:shadow-lg hover:border-[#EA580C] hover:-translate-y-0.5 transition-all cursor-pointer flex flex-col justify-between gap-4"
+                      className="group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 p-4 hover:border-stone-400 dark:hover:border-slate-600 transition-all cursor-pointer flex flex-col justify-between gap-4"
                     >
                       <div className="flex items-start gap-3">
-                        <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-[#F97316] to-[#C2410C] text-white font-black text-sm flex items-center justify-center overflow-hidden shadow-sm shrink-0">
+                        <div className="w-12 h-12 rounded-xl bg-stone-900 dark:bg-stone-800 text-white font-black text-sm flex items-center justify-center overflow-hidden shrink-0">
                           {shop.avatar ? (
                             <img src={shop.avatar} alt={shop.name} className="w-full h-full object-cover" />
                           ) : (
@@ -1667,20 +1666,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <h3 className="text-sm sm:text-base font-black text-stone-900 dark:text-white group-hover:text-[#EA580C] truncate">
+                            <h3 className="text-sm sm:text-base font-black text-stone-950 dark:text-white truncate">
                               {shop.name}
                             </h3>
-                            <BadgeCheck className="w-4 h-4 text-[#EA580C] shrink-0" />
+                            <BadgeCheck className="w-4 h-4 text-stone-700 dark:text-slate-300 shrink-0" />
                           </div>
                           <p className="text-[11px] text-stone-500 dark:text-slate-400 flex items-center gap-1 truncate mt-0.5">
-                            <MapPin className="w-3 h-3 text-[#EA580C] shrink-0" />
+                            <MapPin className="w-3 h-3 text-stone-400 shrink-0" />
                             <span className="truncate">
                               {[shop.school, shop.country].filter(Boolean).join(' • ') || 'StudyCloud'}
                             </span>
                           </p>
                           {shop.isFollowed && (
                             <div className="flex items-center gap-2 mt-1.5">
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                              <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-stone-800 dark:text-slate-200 text-[10px] font-bold">
                                 Abonné ✓
                               </span>
                             </div>
@@ -1695,12 +1694,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           return (
                             <div
                               key={p.id}
-                              className="aspect-square rounded-xl bg-[#FFFBF7] dark:bg-[#1a2233] border border-orange-100 dark:border-slate-800 p-1.5 flex items-center justify-center overflow-hidden"
+                              className="aspect-square rounded-lg bg-[#F5F4F2] dark:bg-[#1a2233] p-1.5 flex items-center justify-center overflow-hidden"
                             >
                               {pImg ? (
                                 <img src={pImg} alt={p.title} className="w-full h-full object-contain" loading="lazy" />
                               ) : (
-                                <Package className="w-6 h-6 text-orange-200" />
+                                <Package className="w-6 h-6 text-stone-300" />
                               )}
                             </div>
                           );
@@ -1709,7 +1708,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                       <button
                         type="button"
-                        className="w-full py-2 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] group-hover:from-[#EA580C] group-hover:to-[#C2410C] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition"
+                        className="w-full py-2 rounded-lg bg-stone-900 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 text-xs font-bold flex items-center justify-center gap-1.5 transition"
                       >
                         <span>Visiter la boutique</span>
                         <ArrowRight className="w-3.5 h-3.5" />
@@ -1727,10 +1726,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'favoris' && (
           <div className="space-y-5 animate-fadeIn">
-            <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs flex items-center justify-between gap-3">
+            <div className="pb-3 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-rose-500 to-[#EA580C] text-white flex items-center justify-center shadow-md shrink-0">
-                  <Heart className="w-5 h-5 fill-white" />
+                <div className="w-10 h-10 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
+                  <Heart className="w-5 h-5" />
                 </div>
                 <div>
                   <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white tracking-tight">
@@ -1746,7 +1745,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 <button
                   type="button"
                   onClick={() => setWishlistIds([])}
-                  className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-bold transition cursor-pointer shrink-0"
+                  className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-slate-800 border border-stone-300 dark:border-slate-700 hover:bg-stone-100 text-stone-800 dark:text-slate-200 text-xs font-bold transition cursor-pointer shrink-0"
                 >
                   Vider
                 </button>
@@ -1754,18 +1753,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
 
             {wishlistProducts.length === 0 ? (
-              <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 py-14 px-4 text-center space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-orange-50 dark:bg-orange-500/15 text-[#EA580C] flex items-center justify-center mx-auto">
-                  <Heart className="w-7 h-7" />
+              <div className="py-14 px-4 text-center space-y-3">
+                <div className="w-12 h-12 rounded-xl bg-stone-200/60 dark:bg-slate-800 text-stone-700 dark:text-slate-300 flex items-center justify-center mx-auto">
+                  <Heart className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-extrabold text-stone-900 dark:text-white">Aucun produit favori</h3>
+                <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucun produit favori</h3>
                 <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
                   Appuyez sur le cœur d'un produit pour l'ajouter à votre sélection personnelle.
                 </p>
                 <button
                   type="button"
                   onClick={() => navigateSection('accueil')}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white font-extrabold text-xs shadow-md cursor-pointer"
+                  className="px-5 py-2.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-xs cursor-pointer"
                 >
                   Explorer StudyMarket
                 </button>
@@ -1783,23 +1782,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'panier' && (
           <div className="space-y-5 animate-fadeIn">
-            <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/85 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="pb-3 border-b border-stone-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => navigateSection('accueil')}
-                  className="px-3 py-2 rounded-xl bg-orange-50 dark:bg-[#1e2638] hover:bg-orange-100 text-[#C2410C] dark:text-orange-400 border border-orange-200 dark:border-slate-700 font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  className="px-3 py-2 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 text-stone-800 dark:text-white border border-stone-300 dark:border-slate-700 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>Retour</span>
                 </button>
                 <div>
                   <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white flex items-center gap-2">
-                    <ShoppingCart className="w-5 h-5 text-[#EA580C]" />
+                    <ShoppingCart className="w-5 h-5 text-stone-900 dark:text-white" />
                     <span>Mon Panier ({cartProducts.length})</span>
                   </h1>
                   {cartEstimatedTotal > 0 && (
-                    <p className="text-xs font-extrabold text-[#EA580C] dark:text-orange-400">
+                    <p className="text-xs font-black text-stone-950 dark:text-white">
                       Total estimé : {cartEstimatedTotal.toLocaleString('fr-FR')} FCFA
                     </p>
                   )}
@@ -1808,18 +1807,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
 
             {cartProducts.length === 0 ? (
-              <div className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700 p-12 text-center space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-orange-50 dark:bg-orange-500/15 text-[#EA580C] flex items-center justify-center mx-auto">
-                  <ShoppingCart className="w-7 h-7" />
+              <div className="p-12 text-center space-y-3">
+                <div className="w-12 h-12 rounded-xl bg-stone-200/60 dark:bg-slate-800 text-stone-700 dark:text-slate-300 flex items-center justify-center mx-auto">
+                  <ShoppingCart className="w-6 h-6" />
                 </div>
-                <h3 className="text-base sm:text-lg font-extrabold text-stone-900 dark:text-white">Votre panier est vide</h3>
+                <h3 className="text-base sm:text-lg font-extrabold text-stone-950 dark:text-white">Votre panier est vide</h3>
                 <p className="text-xs sm:text-sm text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
                   Ajoutez des articles depuis StudyMarket pour préparer vos commandes rapidement !
                 </p>
                 <button
                   type="button"
                   onClick={() => navigateSection('accueil')}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white font-extrabold text-xs shadow-md transition cursor-pointer"
+                  className="px-5 py-2.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-xs transition cursor-pointer"
                 >
                   Découvrir la Marketplace
                 </button>
@@ -1832,18 +1831,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     <div
                       key={item.id}
                       onClick={() => onSelectProduct(item)}
-                      className="bg-[#FFFFFF] dark:bg-[#131926] rounded-2xl border border-orange-200/80 dark:border-slate-700/80 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between cursor-pointer group"
+                      className="bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 overflow-hidden hover:border-stone-400 transition-all flex flex-col justify-between cursor-pointer group"
                     >
                       <div>
-                        <div className="relative h-36 sm:h-44 bg-[#FFFBF7] dark:bg-[#1a2233] border-b border-orange-100 dark:border-slate-800 p-2.5 flex items-center justify-center">
+                        <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] p-2.5 flex items-center justify-center">
                           {imgUrl ? (
                             <img src={imgUrl} alt={item.title} className="w-full h-full object-contain group-hover:scale-105 transition-transform" />
                           ) : (
-                            <Package className="w-9 h-9 text-orange-200" />
+                            <Package className="w-9 h-9 text-stone-300" />
                           )}
                         </div>
                         <div className="p-2.5 sm:p-3 space-y-1">
-                          <h4 className="font-extrabold text-xs sm:text-sm text-stone-900 dark:text-white line-clamp-2 group-hover:text-[#EA580C]">
+                          <h4 className="font-bold text-xs sm:text-sm text-stone-950 dark:text-white line-clamp-2">
                             {item.title}
                           </h4>
                           <p className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">
@@ -1861,7 +1860,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               e.stopPropagation();
                               onOrderProduct(item);
                             }}
-                            className="flex-1 py-2 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white font-extrabold text-[11px] sm:text-xs shadow-xs transition cursor-pointer truncate"
+                            className="flex-1 py-2 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-[11px] sm:text-xs transition cursor-pointer truncate"
                           >
                             Commander
                           </button>
@@ -1871,7 +1870,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               e.stopPropagation();
                               onToggleCartItem(item.id, item.title);
                             }}
-                            className="px-2.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 text-rose-600 dark:text-rose-400 font-bold text-[11px] sm:text-xs transition cursor-pointer shrink-0"
+                            className="px-2.5 py-2 rounded-lg bg-stone-100 dark:bg-slate-800 hover:bg-stone-200 text-stone-700 dark:text-slate-300 font-bold text-[11px] sm:text-xs transition cursor-pointer shrink-0"
                           >
                             Retirer
                           </button>
@@ -1896,22 +1895,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-80 max-w-[88vw] h-full bg-[#FFFFFF] dark:bg-[#121826] shadow-2xl border-r border-orange-200 dark:border-slate-800 flex flex-col"
+            className="w-80 max-w-[88vw] h-full bg-[#FAF8F6] dark:bg-[#121826] shadow-2xl border-r border-stone-200/80 dark:border-slate-800 flex flex-col"
           >
-            <div className="px-5 py-4 border-b border-orange-100 dark:border-slate-800 flex items-center justify-between bg-[#FFF8F1] dark:bg-[#171e2e]">
+            <div className="px-5 py-4 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between bg-[#FFFFFF] dark:bg-[#171e2e]">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-[#1C120C] border border-orange-500/40 flex items-center justify-center">
-                  <DnaLogo className="w-5 h-5" glow={true} />
-                </div>
+                <DnaLogo className="w-7 h-7 shrink-0" glow={true} />
                 <span className="font-black text-base tracking-tight">
                   <span className="text-[#EA580C]">Study</span>
-                  <span className="text-stone-900 dark:text-white">Market</span>
+                  <span className="text-stone-950 dark:text-white">Market</span>
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setIsUtilityDrawerOpen(false)}
-                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-white hover:bg-orange-100/60 dark:hover:bg-white/10 cursor-pointer"
+                className="p-1.5 rounded-lg text-stone-500 hover:text-stone-950 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1939,14 +1936,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => navigateSection(item.id)}
-                      className={`w-full px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-extrabold transition cursor-pointer ${
+                      className={`w-full px-3.5 py-2.5 rounded-lg flex items-center justify-between text-xs font-bold transition cursor-pointer ${
                         active
-                          ? 'bg-orange-50 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400 border border-orange-200 dark:border-orange-500/40'
-                          : 'text-stone-700 dark:text-slate-200 hover:bg-orange-50/60 dark:hover:bg-white/5'
+                          ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950'
+                          : 'text-stone-800 dark:text-slate-200 hover:bg-stone-200/60 dark:hover:bg-white/5'
                       }`}
                     >
                       <span className="flex items-center gap-2.5">
-                        <Icon className="w-4 h-4 text-[#EA580C]" />
+                        <Icon className="w-4 h-4" />
                         <span>{item.label}</span>
                       </span>
                       <ChevronRight className="w-4 h-4 opacity-50" />
@@ -1956,7 +1953,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
 
               {/* Options de tri */}
-              <div className="space-y-1.5 pt-3 border-t border-orange-100 dark:border-slate-800">
+              <div className="space-y-1.5 pt-3 border-t border-stone-200/80 dark:border-slate-800">
                 <div className="text-[10.5px] font-black uppercase tracking-wider text-stone-400 px-2 mb-2">
                   Trier les produits
                 </div>
@@ -1975,26 +1972,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       setSortMode(opt.id);
                       setIsUtilityDrawerOpen(false);
                     }}
-                    className={`w-full px-3.5 py-2 rounded-xl flex items-center justify-between text-xs font-bold transition cursor-pointer ${
+                    className={`w-full px-3.5 py-2 rounded-lg flex items-center justify-between text-xs font-bold transition cursor-pointer ${
                       sortMode === opt.id
-                        ? 'bg-orange-50 dark:bg-orange-500/20 text-[#EA580C] dark:text-orange-400'
-                        : 'text-stone-600 dark:text-slate-300 hover:bg-stone-50 dark:hover:bg-white/5'
+                        ? 'bg-stone-200/80 dark:bg-slate-800 text-stone-950 dark:text-white'
+                        : 'text-stone-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/5'
                     }`}
                   >
                     <span>{opt.label}</span>
-                    {sortMode === opt.id && <Check className="w-4 h-4 text-[#EA580C]" />}
+                    {sortMode === opt.id && <Check className="w-4 h-4 text-stone-950 dark:text-white" />}
                   </button>
                 ))}
               </div>
 
-              <div className="pt-3 border-t border-orange-100 dark:border-slate-800">
+              <div className="pt-3 border-t border-stone-200/80 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => {
                     onRefresh();
                     setIsUtilityDrawerOpen(false);
                   }}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  className="w-full py-2.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Actualiser le catalogue</span>
@@ -2015,17 +2012,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FFFFFF] dark:bg-[#131926] rounded-t-3xl sm:rounded-3xl border border-orange-200 dark:border-slate-700 p-5 shadow-2xl space-y-4"
+            className="w-full sm:max-w-md bg-[#FFFFFF] dark:bg-[#131926] rounded-t-2xl sm:rounded-2xl border border-stone-200 dark:border-slate-700 p-5 shadow-2xl space-y-4"
           >
-            <div className="flex items-center justify-between border-b border-orange-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2 font-black text-sm text-stone-900 dark:text-white">
-                <SlidersHorizontal className="w-4 h-4 text-[#EA580C]" />
+            <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2 font-black text-sm text-stone-950 dark:text-white">
+                <SlidersHorizontal className="w-4 h-4 text-stone-800 dark:text-white" />
                 <span>Trier &amp; Affiner les résultats</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSortFilterSheet(false)}
-                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-950 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2049,14 +2046,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       setSortMode(opt.id);
                       setShowSortFilterSheet(false);
                     }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-left text-xs font-extrabold flex items-center justify-between transition cursor-pointer ${
+                    className={`w-full px-3.5 py-2.5 rounded-lg border text-left text-xs font-bold flex items-center justify-between transition cursor-pointer ${
                       sortMode === opt.id
-                        ? 'bg-orange-50 dark:bg-orange-500/20 border-[#EA580C] text-[#EA580C] dark:text-orange-400'
-                        : 'bg-[#FFFBF7] dark:bg-[#1a2233] border-orange-100 dark:border-slate-700 text-stone-700 dark:text-slate-200 hover:border-orange-300'
+                        ? 'bg-stone-900 dark:bg-white border-stone-900 dark:border-white text-white dark:text-stone-950'
+                        : 'bg-[#FAF8F6] dark:bg-[#1a2233] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-stone-400'
                     }`}
                   >
                     <span>{opt.label}</span>
-                    {sortMode === opt.id && <Check className="w-4 h-4 text-[#EA580C]" />}
+                    {sortMode === opt.id && <Check className="w-4 h-4" />}
                   </button>
                 ))}
               </div>
@@ -2072,7 +2069,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       <nav
         aria-label="Navigation StudyMarket mobile"
         style={{ bottom: `${mainBottomNavHeight}px` }}
-        className="flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-orange-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(124,45,18,0.14)]"
+        className="flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(0,0,0,0.08)]"
       >
         {(
           [

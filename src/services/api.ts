@@ -2289,6 +2289,43 @@ export const StudyCloudAPI = {
     });
   },
 
+  async getProductReviews(productId: string) {
+    return request<{
+      success: boolean;
+      reviews: Array<{
+        id: string;
+        product_id: string;
+        user_id: string;
+        user_name: string;
+        user_avatar?: string;
+        rating: number;
+        comment: string;
+        created_at: string;
+      }>;
+      averageRating: number;
+      totalReviews: number;
+    }>(`/api/products/${encodeURIComponent(productId)}/reviews`);
+  },
+
+  async postProductReview(productId: string, payload: { rating: number; comment: string; userName?: string }) {
+    return request<{
+      success: boolean;
+      review?: any;
+      reviews?: any[];
+      averageRating?: number;
+      totalReviews?: number;
+    }>(`/api/products/${encodeURIComponent(productId)}/reviews`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteProductReview(productId: string, reviewId: string) {
+    return request<{ success: boolean }>(`/api/products/${encodeURIComponent(productId)}/reviews/${encodeURIComponent(reviewId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   async getCart(userId: string) {
     return request<{ success: boolean; data: any[] }>(`/api/cart?userId=${encodeURIComponent(userId)}`);
   },

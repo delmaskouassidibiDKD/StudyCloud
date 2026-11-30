@@ -16645,6 +16645,112 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
+      // ----------------------------------------------------------------------
+      // Avis & Commentaires Produits (Étoiles 1-5 + Commentaires D1 en direct)
+      // ----------------------------------------------------------------------
+      const productReviewMatch = path.match(/^\/api\/products\/([^/]+)\/reviews(?:\/([^/]+))?$/);
+      if (productReviewMatch) {
+        const productId = decodeURIComponent(productReviewMatch[1]);
+        const reviewIdParam = productReviewMatch[2] ? decodeURIComponent(productReviewMatch[2]) : null;
+
+        await env.DB.prepare(`
+          CREATE TABLE IF NOT EXISTS product_reviews (
+            id TEXT PRIMARY KEY,
+            product_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            user_name TEXT NOT NULL,
+            user_avatar TEXT,
+            rating INTEGER NOT NULL DEFAULT 5,
+            comment TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )
+        `).run().catch(() => {});
+        await env.DB.prepare(
+          'CREATE INDEX IF NOT EXISTS idx_product_reviews_product ON product_reviews(product_id, created_at DESC)'
+        ).run().catch(() => {});
+
+        if (method === 'GET' && !reviewIdParam) {
+          const { results } = await env.DB.prepare(
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+          ).bind(productId).all<any>().catch(() => ({ results: [] }));
+          const list = results || [];
+          const totalReviews = list.length;
+          const averageRating = totalReviews > 0
+            ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
+            : 0;
+          return jsonResponse({ success: true, reviews: list, averageRating, totalReviews }, 200, origin);
+        }
+
+        if (method === 'POST' && !reviewIdParam) {
+          const reqUserId = await extractRequestUserId();
+          if (!reqUserId || reqUserId === 'default-user') {
+            return errorResponse('Connexion requise pour publier un avis', 401, origin);
+          }
+          const body: any = await request.json().catch(() => ({}));
+          const rawRating = Math.round(Number(body.rating) || 5);
+          const rating = Math.max(1, Math.min(5, rawRating));
+          const comment = String(body.comment || '').trim();
+          if (comment.length < 2) {
+            return errorResponse('Veuillez écrire un commentaire (au moins 2 caractères).', 400, origin);
+          }
+          const safeComment = comment.slice(0, 1000);
+
+          const userRow: any = await env.DB.prepare(
+            'SELECT name, avatar_url FROM users WHERE id = ? LIMIT 1'
+          ).bind(reqUserId).first().catch(() => null);
+          const userName = String(userRow?.name || body.userName || 'Client StudyCloud').trim();
+          const userAvatar = userRow?.avatar_url ? String(userRow.avatar_url) : '';
+
+          const reviewId = `rev_${crypto.randomUUID().slice(0, 16)}`;
+          await env.DB.prepare(`
+            INSERT INTO product_reviews (id, product_id, user_id, user_name, user_avatar, rating, comment, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          `).bind(reviewId, productId, reqUserId, userName, userAvatar, rating, safeComment).run();
+
+          const { results } = await env.DB.prepare(
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+          ).bind(productId).all<any>().catch(() => ({ results: [] }));
+          const list = results || [];
+          const totalReviews = list.length;
+          const averageRating = totalReviews > 0
+            ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
+            : rating;
+
+          return jsonResponse({
+            success: true,
+            review: list.find((r: any) => r.id === reviewId) || {
+              id: reviewId,
+              product_id: productId,
+              user_id: reqUserId,
+              user_name: userName,
+              user_avatar: userAvatar,
+              rating,
+              comment: safeComment,
+              created_at: new Date().toISOString(),
+            },
+            reviews: list,
+            averageRating,
+            totalReviews,
+          }, 201, origin);
+        }
+
+        if (method === 'DELETE' && reviewIdParam) {
+          const reqUserId = await extractRequestUserId();
+          if (!reqUserId || reqUserId === 'default-user') {
+            return errorResponse('Connexion requise', 401, origin);
+          }
+          const existing: any = await env.DB.prepare(
+            'SELECT user_id FROM product_reviews WHERE id = ? AND product_id = ? LIMIT 1'
+          ).bind(reviewIdParam, productId).first().catch(() => null);
+          if (!existing) return errorResponse('Avis introuvable', 404, origin);
+          if (existing.user_id !== reqUserId) return errorResponse('Non autorisé', 403, origin);
+
+          await env.DB.prepare('DELETE FROM product_reviews WHERE id = ? AND user_id = ?').bind(reviewIdParam, reqUserId).run();
+          return jsonResponse({ success: true, deleted: true }, 200, origin);
+        }
+      }
+
       if (path.startsWith('/api/products/') && method === 'DELETE') {
         const id = path.split('/')[3];
         await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();

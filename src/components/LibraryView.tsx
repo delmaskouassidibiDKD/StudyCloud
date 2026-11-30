@@ -1309,15 +1309,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     <div
       className={`flex flex-col animate-fadeIn w-full min-h-dvh transition-colors ${
         activeSubTab === 'librairie'
-          ? 'bg-[#FDF6EE] dark:bg-[#0b0f19] p-0'
+          ? 'bg-[#FAF8F6] dark:bg-[#0b0f19] p-0'
           : 'space-y-4 pb-24 pt-[104px] sm:pt-[110px] md:pt-[76px] px-3 sm:px-5 md:px-8 bg-[#F0F4FA] dark:bg-[#0b0f19]'
       }`}
     >
-      {/* Bande d'en-tête Bibliothèque fixe (collée à top-0, tons chauds orange en mode Marketplace, hauteur exacte 48px mobile / 52px desktop) */}
+      {/* Bande d'en-tête Bibliothèque fixe (sobre et raffinée en mode Marketplace, hauteur exacte 48px mobile / 52px desktop) */}
       <div
         className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all ${
           activeSubTab === 'librairie'
-            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6 bg-gradient-to-r from-[#FFF5EB]/95 via-[#FFF9F2]/95 to-[#FFF1E3]/95 dark:from-[#0f131f]/95 dark:via-[#141a29]/95 dark:to-[#0f131f]/95 border-b border-orange-200/85 dark:border-slate-800 shadow-[0_6px_20px_-14px_rgba(124,45,18,0.16)]'
+            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6 bg-[#FAF8F6]/96 dark:bg-[#0f131f]/95 border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)]'
             : 'px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]'
         }`}
       >
