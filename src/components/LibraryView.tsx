@@ -1317,16 +1317,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <div
         className={`fixed top-0 left-0 right-0 ${isSidebarHidden ? 'md:left-0' : 'md:left-64'} z-40 backdrop-blur-xl transition-all ${
           activeSubTab === 'librairie'
-            ? 'h-[48px] md:h-[52px] flex items-center px-2.5 sm:px-5 md:px-6 bg-[#FAF8F6]/96 dark:bg-[#0f131f]/95 border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)]'
+            ? 'h-[48px] md:h-[52px] flex items-center px-3 sm:px-4 md:px-5 bg-[#FAF8F6]/96 dark:bg-[#0f131f]/95 border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)]'
             : 'px-3 sm:px-5 md:px-8 py-2.5 bg-gradient-to-r from-[#EBF0F8]/95 via-[#F4F7FC]/95 to-[#E8EEF7]/95 dark:from-[#0B1222]/95 dark:via-[#111B33]/95 dark:to-[#0B1222]/95 border-b border-slate-200/90 dark:border-slate-700/60 shadow-[0_8px_24px_-14px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)]'
         }`}
       >
         <div
           className={`flex ${
             activeSubTab === 'librairie'
-              ? 'flex-row items-center justify-between gap-2'
-              : 'flex-col md:flex-row md:items-center md:justify-between gap-2.5'
-          } w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-7xl'} mx-auto`}
+              ? 'flex-row items-center justify-between gap-2 w-full'
+              : `flex-col md:flex-row md:items-center md:justify-between gap-2.5 w-full ${isSidebarHidden ? 'max-w-none' : 'max-w-7xl mx-auto'}`
+          }`}
         >
           {/* Gauche : Actualiser + (Recherche & boutons contextuels uniquement pour Ressources / Liens publics) */}
           <div className={`flex items-center gap-2 sm:gap-2.5 ${activeSubTab === 'librairie' ? 'shrink-0' : 'w-full md:w-auto md:flex-1 min-w-0'}`}>

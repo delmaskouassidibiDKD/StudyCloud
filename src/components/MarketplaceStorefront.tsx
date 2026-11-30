@@ -951,7 +951,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           isSidebarHidden ? 'md:left-0' : 'md:left-64'
         } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
       >
-        <div className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto px-2.5 sm:px-5 lg:px-8 py-1 sm:py-1.5`}>
+        <div className="w-full px-3 sm:px-4 md:px-5 py-1 sm:py-1.5">
           {/* Ligne 1 ultra-compacte : ☰ + Logo ADN StudyMarket | 5 Menus (Desktop) | Loupe simple + ClipTok + Panier */}
           <div className="flex items-center justify-between gap-1.5 sm:gap-4">
             {/* Gauche : Bouton 3 traits + Logo ADN + StudyMarket */}
@@ -1135,14 +1135,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       </header>
 
       {/* =================================================================== */}
-      {/* CONTENU DÉFILANT PLEINE PAGE (FOND UNIFORME #FDF6EE JUSQU'EN BAS)   */}
+      {/* CONTENU DÉFILANT PLEINE LARGEUR (ZÉRO MARGE VIDE SUR LES CÔTÉS)     */}
       {/* =================================================================== */}
       <div
-        className={`w-full ${isSidebarHidden ? 'max-w-[1440px]' : 'max-w-[1360px]'} mx-auto ${
+        className={`w-full ${
           isSearchBarOpen
-            ? 'pt-[144px] sm:pt-[152px] md:pt-[158px]'
-            : 'pt-[96px] sm:pt-[102px] md:pt-[112px]'
-        } px-3 sm:px-5 lg:px-8 pb-[132px] md:pb-12 transition-[padding] duration-200`}
+            ? 'pt-[156px] sm:pt-[164px] md:pt-[172px]'
+            : 'pt-[108px] sm:pt-[114px] md:pt-[122px]'
+        } px-3 sm:px-4 md:px-5 pb-[132px] md:pb-12 transition-[padding] duration-200`}
       >
 
         {/* ================================================================= */}
@@ -1150,42 +1150,48 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn">
-            {/* Bandeau rapide de 7 catégories — espacement rapproché, équilibré et bien détaché de l'en-tête (Image 1) */}
-            <div className="flex items-center justify-start sm:justify-center overflow-x-auto no-scrollbar gap-2.5 sm:gap-4 md:gap-5 pt-1 pb-1.5">
-              {MARKET_CATEGORIES.map((cat) => (
+            {/* Bandeau catégories — bouton "Tout" (...) FIXE au bord droit (Mobile + PC), les autres passent dessous */}
+            <div className="relative w-full">
+              <div className="flex items-center justify-start xl:justify-between overflow-x-auto no-scrollbar gap-3 sm:gap-4 md:gap-5 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5">
+                {MARKET_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveCategory(cat.id);
+                      navigateSection('categories');
+                    }}
+                    className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
+                  >
+                    <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                      <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
+                    </div>
+                    <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
+                      {cat.shortLabel}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Bouton Tout (...) épinglé au bord droit — ne bouge jamais */}
+              <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center pl-5 sm:pl-7 bg-gradient-to-l from-[#FAF8F6] via-[#FAF8F6] via-80% to-transparent dark:from-[#0b0f19] dark:via-[#0b0f19]">
                 <button
-                  key={cat.id}
                   type="button"
                   onClick={() => {
-                    setActiveCategory(cat.id);
+                    setActiveCategory('all');
                     navigateSection('categories');
                   }}
-                  className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
+                  className="pointer-events-auto group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0 pt-1 pb-1.5"
+                  title="Toutes les catégories"
                 >
-                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                    <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
+                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/90 dark:border-slate-700/90 shadow-[0_4px_14px_-4px_rgba(0,0,0,0.10)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                    <MoreHorizontal className="w-6 h-6 text-stone-800 dark:text-slate-100" />
                   </div>
-                  <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
-                    {cat.shortLabel}
+                  <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white">
+                    Tout
                   </span>
                 </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveCategory('all');
-                  navigateSection('categories');
-                }}
-                className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
-              >
-                <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                  <MoreHorizontal className="w-6 h-6 text-stone-700 dark:text-slate-200" />
-                </div>
-                <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white">
-                  Tout
-                </span>
-              </button>
+              </div>
             </div>
 
             {/* ================================================================= */}
@@ -1446,7 +1452,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <p className="text-xs text-stone-500 dark:text-slate-400">Essayez un autre mot-clé ou actualisez.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                   {homeProducts.map((item, idx) => renderProductCard(item, idx, idx < 4))}
                 </div>
               )}
@@ -1578,7 +1584,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                   {categoryProducts.map((item, idx) => renderProductCard(item, idx, true))}
                 </div>
               )}
@@ -1665,7 +1671,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 <h3 className="text-base font-extrabold text-stone-950 dark:text-white">Aucune offre disponible</h3>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                 {offerProducts.map((item, idx) => renderProductCard(item, idx, true))}
               </div>
             )}
@@ -1753,7 +1759,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                 {renderSortFilterBar(shopProducts.length)}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                   {shopProducts.map((item, idx) => renderProductCard(item, idx, true))}
                 </div>
               </div>
@@ -1956,7 +1962,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                 {wishlistProducts.map((item, idx) => renderProductCard(item, idx, true))}
               </div>
             )}
@@ -2010,7 +2016,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                 {cartProducts.map((item) => {
                   const imgUrl = getProductImage(item);
                   return (
