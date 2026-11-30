@@ -11,6 +11,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
 import { StudyCloudAPI, getWorkerApiUrl, fetchClipTokConversations } from '../services/api';
+import { invalidateCloudQueries } from '../services/queryClient';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
 import { importFilesToMesFichiers } from '../services/userSync';
 import { storeFileBlob } from '../services/localFileStorage';
@@ -564,55 +565,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setDownloadMenuTarget(null);
     triggerToast('Téléchargement en cours dans StudyCloud espace mes fichiers...');
     try {
-      const res = await fetch(doc.file_url);
-      const blob = await res.blob();
+      const res = await fetch(doc.file_url, { method: 'HEAD' });
+      if (!res.ok) {
+        triggerToast('Ce document est indisponible sur le serveur R2.');
+        loadPublishedDocs();
+        return;
+      }
       const uid = localStorage.getItem('unifolder_user_id') || 'default-user';
       const now = Date.now();
       const id = `file-${now}-${Math.random().toString(36).substring(2, 7)}`;
-      
-      const file = new File([blob], doc.file_name || doc.title || 'Document', { type: doc.file_type || blob.type || 'application/octet-stream' });
-      await storeFileBlob(id, file);
-      
-      const extVal = file.name.includes('.') ? file.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER';
-      
-      const localKey = 'unifolder_files_menu_items';
-      const saved = localStorage.getItem(localKey);
-      let localItems = saved ? JSON.parse(saved) : [];
-      const itemObj = {
-        id,
-        matiere: '',
-        name: file.name,
-        size: file.size,
-        type: file.type,
-        extension: extVal,
-        url: URL.createObjectURL(file),
-        r2Key: doc.r2_key || null,
-        importedAt: now,
-        createdAt: now,
-        timestamp: now,
-        isFavorite: false
-      };
-      localItems = [itemObj, ...localItems];
-      localStorage.setItem(localKey, JSON.stringify(localItems));
-      
-      StudyCloudAPI.registerFileMetadata({
+      const fileName = doc.file_name || doc.title || 'Document';
+      const fileSize = Number(doc.file_size || res.headers.get('content-length') || 0);
+      const fileType = doc.file_type || res.headers.get('content-type') || 'application/octet-stream';
+      const extVal = fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER';
+
+      await StudyCloudAPI.registerFileMetadata({
         id,
         userId: uid,
         matiereId: '',
-        name: file.name,
-        size: file.size,
-        type: file.type,
+        name: fileName,
+        size: fileSize,
+        type: fileType,
         extension: extVal,
         r2Key: doc.r2_key || null,
         fileUrl: doc.file_url,
         isFavorite: false,
         isImported: true,
         lastImported: now
-      }).catch(() => {});
-      
+      });
+
+      invalidateCloudQueries.filesMenu();
       setPublishedDocs(prev => prev.map(d => d.id === doc.id ? { ...d, downloads_count: (d.downloads_count || 0) + 1 } : d));
       StudyCloudAPI.trackDocumentInteraction(doc.id, uid, 'download').catch(() => {});
-      
+
       triggerToast('Le fichier a été bien téléchargé dans votre espace mes fichiers avec succès');
     } catch (err) {
       console.error(err);
@@ -2342,29 +2327,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
 
-        {/* ONGLET LIENS PUBLICS */}
+        {/* ONGLET LIENS PUBLICS (100 % en direct depuis Cloudflare D1/R2, aucun lien local fantôme) */}
         {activeSubTab === 'liens' && (() => {
-          // Fusionner les dossiers locaux marqués explicitement publics et les liens distants D1
-          const localFolderMap = new Map(folders.map((f) => [f.id, f]));
-          const combinedPublicMap = new Map<string, SharedFolder>();
-
-          // 1. Dossiers de l'utilisateur qui sont publics
-          folders.forEach((f) => {
-            if (Boolean(f.isPublic)) {
-              combinedPublicMap.set(f.id, f);
-            }
-          });
-
-          // 2. Dossiers publics distants D1 (sauf si l'utilisateur local l'a explicitement repassé en privé)
-          remotePublicFolders.forEach((rf) => {
-            const localMatch = localFolderMap.get(rf.id);
-            if (localMatch && !(localMatch as any).isPublic) return; // Repassé en privé localement
-            if (Boolean(rf.isPublic) && !combinedPublicMap.has(rf.id)) {
-              combinedPublicMap.set(rf.id, rf);
-            }
-          });
-
-          const allPublicFolders = Array.from(combinedPublicMap.values());
+          const allPublicFolders = remotePublicFolders.filter((rf) => Boolean(rf.isPublic));
 
           const filteredPublicFolders = allPublicFolders.filter((folder) => {
             if (!Boolean(folder.isPublic)) return false;

@@ -2909,6 +2909,344 @@ async function hasObjectInAnyBucket(rawEnv: any, key?: string | null): Promise<b
 }
 
 /**
+ * Vérification stricte de niveau entreprise (Source de Vérité R2) :
+ * - 'exists' : objet confirmé dans au moins un bucket R2 via HEAD.
+ * - 'definitely_missing' : TOUS les buckets configurés ont répondu sans erreur que la clé n'existe pas.
+ * - 'unknown' : au moins une erreur transitoire/réseau est survenue -> NE JAMAIS supprimer dans D1 (fail-safe).
+ */
+async function strictCheckR2Presence(
+  rawEnv: any,
+  key?: string | null,
+  preferredCategory = 'documents'
+): Promise<'exists' | 'definitely_missing' | 'unknown'> {
+  if (!rawEnv || !key || typeof key !== 'string' || !key.trim()) return 'definitely_missing';
+  let decodedKey = key.trim();
+  try {
+    while (decodedKey.includes('%')) {
+      const next = decodeURIComponent(decodedKey);
+      if (next === decodedKey) break;
+      decodedKey = next;
+    }
+  } catch {}
+
+  const primaryKeys = Array.from(new Set([
+    key.trim(),
+    decodedKey,
+    decodedKey.replace(/ /g, '_'),
+    decodedKey.replace(/%20/g, '_'),
+  ].filter(Boolean)));
+
+  const bucketsToTry: any[] = [];
+  const prefBucket = getBucketForCategory(rawEnv, preferredCategory);
+  if (prefBucket && typeof prefBucket.head === 'function') bucketsToTry.push(prefBucket);
+  const mainBucket = rawEnv.BUCKET || rawEnv.MON_R2_STUDYCLOUD || rawEnv['MON_R2-STUDYCLOUD'];
+  if (mainBucket && typeof mainBucket.head === 'function' && !bucketsToTry.includes(mainBucket)) {
+    bucketsToTry.push(mainBucket);
+  }
+  for (const b of getAllBuckets(rawEnv)) {
+    if (b && typeof b.head === 'function' && !bucketsToTry.includes(b)) {
+      bucketsToTry.push(b);
+    }
+  }
+  if (bucketsToTry.length === 0) return 'unknown';
+
+  let hadError = false;
+  for (const b of bucketsToTry) {
+    for (const k of primaryKeys) {
+      try {
+        const meta = await b.head(k);
+        if (meta) return 'exists';
+      } catch {
+        hadError = true;
+      }
+    }
+  }
+
+  // Vérification par échange de catégorie pour les clés média standards (jamais published/ ni shared-links/)
+  const isSpecialPrefix = decodedKey.startsWith('published/') || decodedKey.startsWith('shared-links/') || decodedKey.includes('/thumbnails/');
+  if (!isSpecialPrefix) {
+    const knownCats = ['study', 'documents', 'mes-fichiers', 'classeur', 'images', 'videos', 'audio', 'secure'];
+    const matchedCatInKey = knownCats.find(c => decodedKey.includes(`/${c}/`));
+    if (matchedCatInKey) {
+      for (const targetCat of knownCats) {
+        if (targetCat === matchedCatInKey) continue;
+        const swappedKey = decodedKey.replace(`/${matchedCatInKey}/`, `/${targetCat}/`);
+        const targetBucket = getBucketForCategory(rawEnv, targetCat) || mainBucket;
+        if (targetBucket && typeof targetBucket.head === 'function') {
+          try {
+            const meta = await targetBucket.head(swappedKey);
+            if (meta) return 'exists';
+          } catch {
+            hadError = true;
+          }
+        }
+      }
+    }
+  }
+
+  return hadError ? 'unknown' : 'definitely_missing';
+}
+
+function extractEffectiveR2KeyFromRow(row: any): { r2Key: string | null; isExternalHttp: boolean } {
+  if (!row || typeof row !== 'object') return { r2Key: null, isExternalHttp: false };
+  const rawR2 = typeof row.r2_key === 'string' ? row.r2_key.trim() : '';
+  if (rawR2) return { r2Key: rawR2, isExternalHttp: false };
+
+  const urlCandidates = [row.file_url, row.image_url, row.video_url, row.audio_url, row.url];
+  for (const raw of urlCandidates) {
+    if (typeof raw !== 'string') continue;
+    const u = raw.trim();
+    if (!u) continue;
+    if (u.includes('/api/storage/file/')) {
+      try {
+        const extracted = decodeURIComponent(u.split('/api/storage/file/')[1].split('?')[0]).trim();
+        if (extracted) return { r2Key: extracted, isExternalHttp: false };
+      } catch {}
+    } else if (u.includes('/api/cloud/file/')) {
+      try {
+        const after = u.split('/api/cloud/file/')[1].split('?')[0];
+        const slashIdx = after.indexOf('/');
+        if (slashIdx !== -1) {
+          const extracted = decodeURIComponent(after.slice(slashIdx + 1)).trim();
+          if (extracted) return { r2Key: extracted, isExternalHttp: false };
+        }
+      } catch {}
+    } else if (/^https?:\/\//i.test(u) && !u.includes('/api/cloud/stream/') && !u.includes('localhost') && !u.includes('127.0.0.1')) {
+      return { r2Key: null, isExternalHttp: true };
+    }
+  }
+  return { r2Key: null, isExternalHttp: false };
+}
+
+function isRowOlderThanGrace(row: any, graceMs: number): boolean {
+  if (graceMs <= 0) return true;
+  const rawDate = row?.updated_at || row?.created_at || row?.last_imported || row?.imported_at || row?.downloaded_at;
+  if (!rawDate) return true;
+  let ts = NaN;
+  if (typeof rawDate === 'number') {
+    ts = rawDate > 1e12 ? rawDate : rawDate * 1000;
+  } else if (typeof rawDate === 'string') {
+    const trimmed = rawDate.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      ts = n > 1e12 ? n : n * 1000;
+    } else {
+      const iso = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T') + (trimmed.endsWith('Z') ? '' : 'Z');
+      ts = Date.parse(iso);
+    }
+  }
+  if (!Number.isFinite(ts)) return true;
+  return Date.now() - ts >= graceMs;
+}
+
+function isVirtualNonR2Row(row: any): boolean {
+  if (!row) return true;
+  if (row.is_folder || row.isFolder || row.is_notepad || row.isNotepad) return true;
+  const cat = String(row.category || '').toLowerCase();
+  if (cat === 'folder' || cat === 'classeur_folder' || cat === 'notes') return true;
+  const idStr = String(row.id || '');
+  if (idStr.startsWith('folder_') || idStr.startsWith('cf_folder_') || idStr.startsWith('cf-folder-')) return true;
+  if (!row.r2_key && typeof row.notepad_content === 'string' && row.notepad_content.length > 0) return true;
+  if (!row.r2_key && typeof row.content === 'string' && row.content.length > 0 && String(row.extension || '').toLowerCase() === 'txt') return true;
+  return false;
+}
+
+/**
+ * Moteur de réconciliation temps réel R2 -> D1 (Architecture Source de Vérité R2) :
+ * - Vérifie en parallèle (lots de 12) l'existence physique de chaque fichier dans R2.
+ * - Tout enregistrement dont le fichier est confirmé absent de TOUS les buckets R2
+ *   est exclu instantanément de la réponse ET purgé automatiquement de D1 (+ miniatures orphelines).
+ */
+async function reconcileD1RowsWithR2(
+  env: any,
+  rawEnv: any,
+  opts: {
+    table: string;
+    rows: any[];
+    category: string;
+    userId?: string;
+    requireR2?: boolean;
+    graceMs?: number;
+  }
+): Promise<{ validRows: any[]; purgedCount: number }> {
+  const { table, rows, category, userId, requireR2 = false, graceMs = 90000 } = opts;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { validRows: [], purgedCount: 0 };
+  }
+
+  const ALLOWED_TABLES = new Set([
+    'published_documents',
+    'shared_folder_files',
+    'files',
+    'document_files',
+    'image_files',
+    'video_files',
+    'audio_files',
+    'classeur_files',
+    'download_files',
+    'secure_files',
+    'trash_files',
+    'study_imported_files',
+  ]);
+  if (!ALLOWED_TABLES.has(table)) {
+    return { validRows: rows, purgedCount: 0 };
+  }
+
+  const validRows: any[] = [];
+  const orphanedRows: any[] = [];
+  const BATCH_SIZE = 12;
+
+  for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+    const chunk = rows.slice(i, i + BATCH_SIZE);
+    const verdicts = await Promise.all(
+      chunk.map(async (row: any) => {
+        if (table !== 'published_documents' && table !== 'shared_folder_files' && isVirtualNonR2Row(row)) {
+          return { row, status: 'keep' as const };
+        }
+        if (!isRowOlderThanGrace(row, graceMs)) {
+          return { row, status: 'keep' as const };
+        }
+
+        const { r2Key, isExternalHttp } = extractEffectiveR2KeyFromRow(row);
+        if (!r2Key) {
+          if (isExternalHttp) return { row, status: 'keep' as const };
+          const rawUrl = String(row.file_url || row.image_url || row.video_url || row.audio_url || row.url || '').trim();
+          const isDeadLocalUrl = !rawUrl || rawUrl.startsWith('blob:') || rawUrl.includes('localhost') || rawUrl.includes('127.0.0.1');
+          if (requireR2 || isDeadLocalUrl) {
+            return { row, status: 'orphan' as const, r2Key: null };
+          }
+          return { row, status: 'keep' as const };
+        }
+
+        const presence = await strictCheckR2Presence(rawEnv, r2Key, category);
+        if (presence === 'definitely_missing') {
+          return { row, status: 'orphan' as const, r2Key };
+        }
+        return { row, status: 'keep' as const };
+      })
+    );
+
+    for (const v of verdicts) {
+      if (v.status === 'orphan') {
+        orphanedRows.push({ row: v.row, r2Key: v.r2Key });
+      } else {
+        validRows.push(v.row);
+      }
+    }
+  }
+
+  if (orphanedRows.length > 0 && env.DB) {
+    for (const { row, r2Key } of orphanedRows) {
+      const rowId = row?.id;
+      if (!rowId) continue;
+      try {
+        if (table === 'published_documents') {
+          await env.DB.prepare('DELETE FROM published_documents WHERE id = ?').bind(rowId).run().catch(() => {});
+          await env.DB.prepare('DELETE FROM user_document_interactions WHERE document_id = ?').bind(rowId).run().catch(() => {});
+          await env.DB.prepare('DELETE FROM published_document_downloads WHERE document_id = ?').bind(rowId).run().catch(() => {});
+          // Purger également la miniature orpheline _thumb.png dans R2 si le document principal n'existe plus
+          if (r2Key && env.BUCKET) {
+            await env.BUCKET.delete(`${r2Key}_thumb.png`).catch(() => {});
+          }
+        } else if (table === 'shared_folder_files') {
+          await env.DB.prepare('DELETE FROM shared_folder_files WHERE id = ?').bind(rowId).run().catch(() => {});
+        } else {
+          if (userId) {
+            await env.DB.prepare(`DELETE FROM ${table} WHERE id = ? AND user_id = ?`).bind(rowId, userId).run().catch(() => {});
+            await env.DB.prepare('DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?').bind(rowId, userId).run().catch(() => {});
+            await env.DB.prepare('DELETE FROM user_favorites WHERE item_id = ? AND user_id = ?').bind(rowId, userId).run().catch(() => {});
+            await env.DB.prepare('DELETE FROM pinned_items WHERE item_id = ? AND user_id = ?').bind(rowId, userId).run().catch(() => {});
+          } else {
+            await env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(rowId).run().catch(() => {});
+          }
+        }
+        console.log(`[R2-D1 Reconcile] Entrée orpheline purgée (${table} / id=${rowId} / r2=${r2Key || 'none'})`);
+      } catch (e) {
+        console.warn(`[R2-D1 Reconcile] Erreur suppression ${table} id=${rowId}:`, e);
+      }
+    }
+
+    if (userId && table !== 'published_documents' && table !== 'shared_folder_files') {
+      recalculateAndSaveUserStorage(env.DB, userId, rawEnv).catch(() => {});
+    }
+  }
+
+  return { validRows, purgedCount: orphanedRows.length };
+}
+
+/**
+ * Réconcilie un dossier partagé et ses fichiers contre R2 :
+ * - Retire et purge de D1 tout fichier absent de R2.
+ * - Si le lien n'a plus aucun fichier valide dans R2, purge définitivement le lien mort de D1 et retourne null.
+ */
+async function reconcileSharedFolderWithR2(
+  env: any,
+  rawEnv: any,
+  folder: any,
+  files: any[]
+): Promise<{ folder: any; files: any[] } | null> {
+  if (!folder || !folder.id) return null;
+  const { validRows } = await reconcileD1RowsWithR2(env, rawEnv, {
+    table: 'shared_folder_files',
+    rows: files || [],
+    category: 'documents',
+    requireR2: true,
+    graceMs: 0,
+  });
+
+  if (validRows.length === 0 && !String(folder.id).startsWith('staging_')) {
+    try {
+      await env.DB.prepare('DELETE FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).run().catch(() => {});
+      await env.DB.prepare('DELETE FROM shared_folder_downloads WHERE shared_folder_id = ?').bind(folder.id).run().catch(() => {});
+      await env.DB.prepare('DELETE FROM shared_folders WHERE id = ?').bind(folder.id).run().catch(() => {});
+      console.log(`[R2-D1 Reconcile] Lien de partage vide/orphelin purgé de D1 : ${folder.id} (${folder.title || ''})`);
+    } catch {}
+    return null;
+  }
+
+  return { folder, files: validRows };
+}
+
+/**
+ * Passe de réconciliation planifiée (Cron Horaire) :
+ * Maintient D1 strictement synchronisé avec R2 pour les ressources publiées et les liens partagés.
+ */
+async function runScheduledR2D1Reconciliation(env: any, rawEnv: any): Promise<{ purgedPublished: number; purgedShareFiles: number; purgedShares: number }> {
+  let purgedPublished = 0;
+  let purgedShareFiles = 0;
+  let purgedShares = 0;
+  if (!env?.DB) return { purgedPublished, purgedShareFiles, purgedShares };
+
+  try {
+    const pubRes = await env.DB.prepare('SELECT * FROM published_documents LIMIT 250').all<any>().catch(() => ({ results: [] }));
+    const pubCheck = await reconcileD1RowsWithR2(env, rawEnv, {
+      table: 'published_documents',
+      rows: pubRes?.results || [],
+      category: 'documents',
+      requireR2: true,
+      graceMs: 0,
+    });
+    purgedPublished = pubCheck.purgedCount;
+
+    const shareRes = await env.DB.prepare("SELECT * FROM shared_folders WHERE id NOT LIKE 'staging_%' LIMIT 250").all<any>().catch(() => ({ results: [] }));
+    for (const folder of (shareRes?.results || [])) {
+      const fRes = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).all<any>().catch(() => ({ results: [] }));
+      const origCount = (fRes?.results || []).length;
+      const checked = await reconcileSharedFolderWithR2(env, rawEnv, folder, fRes?.results || []);
+      if (!checked) {
+        purgedShares++;
+        purgedShareFiles += origCount;
+      } else {
+        purgedShareFiles += Math.max(0, origCount - checked.files.length);
+      }
+    }
+  } catch (e) {
+    console.warn('[R2-D1 Cron Reconcile] Erreur:', e);
+  }
+  return { purgedPublished, purgedShareFiles, purgedShares };
+}
+
+/**
  * Normalise un nom de fichier ou une clé R2 en jeton comparable (core + extension)
  * en supprimant les préfixes techniques aléatoires (ug1dg8u-, doc-1793..., shf_..., item-...)
  * et les marqueurs de doublons ((1), _1_, __1__) pour la récupération intelligente.
@@ -4803,12 +5141,23 @@ a:hover{transform:translateY(-2px)}
           ).bind(cleanCode, cleanCode).first();
 
           if (folder) {
-            await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
-            const { results: files } = await env.DB.prepare(
+            const { results: rawFiles } = await env.DB.prepare(
               'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
             ).bind(folder.id).all();
+            const reconciled = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
+            if (!reconciled) {
+              const notFoundHtml = renderShareNotFoundHtml(cleanCode, url.origin);
+              return new Response(notFoundHtml, {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/html; charset=utf-8',
+                  ...corsHeaders(origin),
+                },
+              });
+            }
+            await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
 
-            const html = renderShareLandingHtml(folder, files || [], url.origin);
+            const html = renderShareLandingHtml(reconciled.folder, reconciled.files, url.origin);
             return new Response(html, {
               status: 200,
               headers: {
@@ -4847,19 +5196,21 @@ a:hover{transform:translateY(-2px)}
           ).bind(savedCode, savedCode).first();
 
           if (folder) {
-            const { results: files } = await env.DB.prepare(
+            const { results: rawFiles } = await env.DB.prepare(
               'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
             ).bind(folder.id).all();
-
-            const html = renderShareLandingHtml(folder, files || [], url.origin);
-            return new Response(html, {
-              status: 200,
-              headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-cache',
-                ...corsHeaders(origin),
-              },
-            });
+            const reconciled = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
+            if (reconciled) {
+              const html = renderShareLandingHtml(reconciled.folder, reconciled.files, url.origin);
+              return new Response(html, {
+                status: 200,
+                headers: {
+                  'Content-Type': 'text/html; charset=utf-8',
+                  'Cache-Control': 'no-cache',
+                  ...corsHeaders(origin),
+                },
+              });
+            }
           }
         }
         return Response.redirect('https://studycloud.dkd-technologies.com', 302);
@@ -8019,7 +8370,13 @@ a:hover{transform:translateY(-2px)}
 
           query += ' ORDER BY last_imported DESC, updated_at DESC, created_at DESC';
 
-          const { results } = await env.DB.prepare(query).bind(...params).all();
+          const { results: rawFileRows } = await env.DB.prepare(query).bind(...params).all();
+          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'files',
+            rows: rawFileRows || [],
+            category: 'mes-fichiers',
+            userId,
+          });
           const formatted = (results || []).map((row: any) => {
             const isImgRow = Boolean(
               (row.type && String(row.type).toLowerCase().startsWith('image/')) ||
@@ -8186,11 +8543,17 @@ a:hover{transform:translateY(-2px)}
           const reqUserId = url.searchParams.get('userId') || (await extractRequestUserId());
           if (!reqUserId || reqUserId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
 
-          const { results } = await env.DB.prepare(`
+          const { results: rawStudyRows } = await env.DB.prepare(`
             SELECT * FROM study_imported_files 
             WHERE user_id = ?
             ORDER BY imported_at DESC, created_at DESC
           `).bind(reqUserId).all();
+          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'study_imported_files',
+            rows: rawStudyRows || [],
+            category: 'study',
+            userId: reqUserId,
+          });
 
           const formatted = (results || []).map((row: any) => {
             let finalUrl = row.file_url || '';
@@ -10823,7 +11186,13 @@ a:hover{transform:translateY(-2px)}
             } catch (cleanupErr) {}
           }
 
-          const uniqueList = Array.from(seenFilesByName.values());
+          const rawUniqueList = Array.from(seenFilesByName.values());
+          const { validRows: uniqueList } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'classeur_files',
+            rows: rawUniqueList,
+            category: 'classeur',
+            userId: reqUserId,
+          });
 
           const formatted = uniqueList.map((f: any) => ({
             id: f.id,
@@ -11164,7 +11533,7 @@ a:hover{transform:translateY(-2px)}
             });
           } catch (e) {}
 
-          const { results: auds } = await env.DB.prepare(`
+          const { results: rawAuds } = await env.DB.prepare(`
             SELECT * FROM audio_files 
             WHERE user_id = ? 
               AND (r2_key NOT LIKE '%/study/%' OR r2_key IS NULL)
@@ -11177,6 +11546,12 @@ a:hover{transform:translateY(-2px)}
               AND id NOT IN (SELECT id FROM trash_files WHERE user_id = ?)
             ORDER BY is_pinned DESC, created_at DESC
           `).bind(reqUserId, reqUserId, reqUserId).all<any>();
+          const { validRows: auds } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'audio_files',
+            rows: rawAuds || [],
+            category: 'audio',
+            userId: reqUserId,
+          });
 
           // ISOLATION TOTALE : Le menu Audio ne contient JAMAIS les fichiers du menu Mes fichiers ni des matières ni du classeur
           let extraAuds: any[] = [];
@@ -11463,7 +11838,7 @@ a:hover{transform:translateY(-2px)}
             });
           } catch (e) {}
 
-          const { results: imgs } = await env.DB.prepare(`
+          const { results: rawImgs } = await env.DB.prepare(`
             SELECT * FROM image_files 
             WHERE user_id = ? 
               AND (r2_key NOT LIKE '%/study/%' OR r2_key IS NULL)
@@ -11476,6 +11851,12 @@ a:hover{transform:translateY(-2px)}
               AND id NOT IN (SELECT id FROM trash_files WHERE user_id = ?)
             ORDER BY is_pinned DESC, created_at DESC
           `).bind(reqUserId, reqUserId, reqUserId).all<any>();
+          const { validRows: imgs } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'image_files',
+            rows: rawImgs || [],
+            category: 'images',
+            userId: reqUserId,
+          });
 
           // ISOLATION TOTALE : Le menu Images ne contient JAMAIS les fichiers du menu Mes fichiers ni des matières ni du classeur
           let extraImgs: any[] = [];
@@ -11732,7 +12113,7 @@ a:hover{transform:translateY(-2px)}
             });
           } catch (e) {}
 
-          const { results: vids } = await env.DB.prepare(`
+          const { results: rawVids } = await env.DB.prepare(`
             SELECT * FROM video_files 
             WHERE user_id = ? 
               AND (r2_key NOT LIKE '%/study/%' OR r2_key IS NULL)
@@ -11745,6 +12126,12 @@ a:hover{transform:translateY(-2px)}
               AND id NOT IN (SELECT id FROM trash_files WHERE user_id = ?)
             ORDER BY is_pinned DESC, created_at DESC
           `).bind(reqUserId, reqUserId, reqUserId).all<any>();
+          const { validRows: vids } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'video_files',
+            rows: rawVids || [],
+            category: 'videos',
+            userId: reqUserId,
+          });
 
           // ISOLATION TOTALE : Le menu Vidéos ne contient JAMAIS les fichiers du menu Mes fichiers ni des matières ni du classeur
           let extraVids: any[] = [];
@@ -12010,7 +12397,7 @@ a:hover{transform:translateY(-2px)}
             });
           } catch (e) {}
 
-          const { results: docs } = await env.DB.prepare(`
+          const { results: rawDocs } = await env.DB.prepare(`
             SELECT * FROM document_files 
             WHERE user_id = ? 
               AND (r2_key NOT LIKE '%/study/%' OR r2_key IS NULL)
@@ -12023,6 +12410,12 @@ a:hover{transform:translateY(-2px)}
               AND id NOT IN (SELECT id FROM trash_files WHERE user_id = ?)
             ORDER BY is_pinned DESC, created_at DESC
           `).bind(reqUserId, reqUserId, reqUserId).all<any>();
+          const { validRows: docs } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'document_files',
+            rows: rawDocs || [],
+            category: 'documents',
+            userId: reqUserId,
+          });
 
           // ISOLATION TOTALE : Le menu Documents ne contient JAMAIS les fichiers du menu Mes fichiers ni des matières ni du classeur
           let extraDocs: any[] = [];
@@ -12250,9 +12643,15 @@ a:hover{transform:translateY(-2px)}
             favDlSet = new Set((fList || []).map(f => String(f.item_id)));
           } catch (e) {}
 
-          const { results } = await env.DB.prepare(`
+          const { results: rawDl } = await env.DB.prepare(`
             SELECT * FROM download_files WHERE user_id = ? ORDER BY downloaded_at DESC
           `).bind(reqUserId).all<any>();
+          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'download_files',
+            rows: rawDl || [],
+            category: 'downloads',
+            userId: reqUserId,
+          });
 
           const formatted = (results || [])
             .filter((dl: any) => !trashedDlIdSet.has(dl.id))
@@ -12491,9 +12890,15 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'GET') {
-          const { results } = await env.DB.prepare(`
+          const { results: rawSecure } = await env.DB.prepare(`
             SELECT * FROM secure_files WHERE user_id = ? ORDER BY created_at DESC
           `).bind(reqUserId).all<any>();
+          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'secure_files',
+            rows: rawSecure || [],
+            category: 'secure',
+            userId: reqUserId,
+          });
 
           const formatted = (results || []).map((s: any) => {
             const meta = s.metadata_json ? JSON.parse(s.metadata_json) : {};
@@ -13311,9 +13716,15 @@ a:hover{transform:translateY(-2px)}
         if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
         if (method === 'GET') {
-          const { results } = await env.DB.prepare(`
+          const { results: rawTrash } = await env.DB.prepare(`
             SELECT * FROM trash_files WHERE user_id = ? ORDER BY deleted_at DESC
           `).bind(reqUserId).all<any>();
+          const { validRows: results } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'trash_files',
+            rows: rawTrash || [],
+            category: 'trash',
+            userId: reqUserId,
+          });
 
           const formatted = (results || []).map((t: any) => {
             const meta = t.metadata_json ? JSON.parse(t.metadata_json) : {};
@@ -14516,9 +14927,16 @@ a:hover{transform:translateY(-2px)}
             `).bind(`staging_${userId}`).run().catch(() => {});
           }
 
-          const { results: files } = await env.DB.prepare(
+          const { results: rawStagingFiles } = await env.DB.prepare(
             'SELECT * FROM shared_folder_files WHERE shared_folder_id = ? ORDER BY created_at ASC'
           ).bind(`staging_${userId}`).all<any>().catch(() => ({ results: [] }));
+          const { validRows: files } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'shared_folder_files',
+            rows: rawStagingFiles || [],
+            category: 'documents',
+            requireR2: true,
+            graceMs: 30000,
+          });
 
           const originUrl = url.origin;
           const mappedFiles = (files || []).map((f: any) => {
@@ -14706,19 +15124,22 @@ a:hover{transform:translateY(-2px)}
 
           query += ' ORDER BY created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all<any>();
-          const foldersWithFiles = await Promise.all(
+          const reconciledFolders = await Promise.all(
             (results || []).map(async (folder: any) => {
               const isOwner = Boolean(reqUserId && folder.user_id && folder.user_id === reqUserId);
               const { password_hash: _ph, ...safeFolder } = folder;
+              const { results: rawFiles } = await env.DB.prepare(
+                'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
+              ).bind(folder.id).all();
+              const checked = await reconcileSharedFolderWithR2(env, rawEnv, safeFolder, rawFiles || []);
+              if (!checked) return null;
               if (folder.is_password_protected && !isOwner) {
                 return { ...safeFolder, files: [], requiresPassword: true };
               }
-              const { results: files } = await env.DB.prepare(
-                'SELECT * FROM shared_folder_files WHERE shared_folder_id = ?'
-              ).bind(folder.id).all();
-              return { ...safeFolder, files: files || [] };
+              return { ...safeFolder, files: checked.files };
             })
           );
+          const foldersWithFiles = reconciledFolders.filter(Boolean);
           return jsonResponse({ success: true, data: foldersWithFiles }, 200, origin);
         }
 
@@ -14918,15 +15339,18 @@ a:hover{transform:translateY(-2px)}
         const folder = await env.DB.prepare('SELECT * FROM shared_folders WHERE share_code = ?').bind(code).first<any>();
         if (!folder) return errorResponse('Code de partage introuvable', 404, origin);
 
+        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).all();
+        const checked = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
+        if (!checked) return errorResponse('Code de partage introuvable', 404, origin);
+
         await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(folder.id).run();
-        const { results: files } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(folder.id).all();
         const { password_hash: _ph, ...safeFolder } = folder;
 
         return jsonResponse({
           success: true,
           data: {
             ...safeFolder,
-            files: folder.is_password_protected ? [] : files,
+            files: folder.is_password_protected ? [] : checked.files,
             requiresPassword: !!folder.is_password_protected,
           },
         }, 200, origin);
@@ -15046,18 +15470,20 @@ a:hover{transform:translateY(-2px)}
         const folder = await env.DB.prepare('SELECT * FROM shared_folders WHERE id = ?').bind(shareId).first<any>();
         if (!folder) return errorResponse('Partage introuvable', 404, origin);
 
+        // Récupérer et réconcilier les fichiers liés contre R2
+        const { results: rawFiles } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
+        const checked = await reconcileSharedFolderWithR2(env, rawEnv, folder, rawFiles || []);
+        if (!checked) return errorResponse('Partage introuvable', 404, origin);
+
         // Incrémenter le compteur de vues
         await env.DB.prepare('UPDATE shared_folders SET views_count = views_count + 1 WHERE id = ?').bind(shareId).run();
-
-        // Récupérer les fichiers liés
-        const { results: files } = await env.DB.prepare('SELECT * FROM shared_folder_files WHERE shared_folder_id = ?').bind(shareId).all();
         const { password_hash: _ph, ...safeFolder } = folder;
 
         return jsonResponse({
           success: true,
           data: {
             ...safeFolder,
-            files: folder.is_password_protected ? [] : files, // Masquer les fichiers si mot de passe requis
+            files: folder.is_password_protected ? [] : checked.files, // Masquer les fichiers si mot de passe requis
             requiresPassword: !!folder.is_password_protected,
           },
         }, 200, origin);
@@ -16877,7 +17303,16 @@ a:hover{transform:translateY(-2px)}
 
           query += ' ORDER BY created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();
-          let docsList: any[] = results || [];
+          // Réconciliation stricte en direct R2 -> D1 : exclure et purger immédiatement de D1
+          // toute ressource publiée dont le fichier physique n'existe pas dans R2
+          const { validRows: reconciledDocs } = await reconcileD1RowsWithR2(env, rawEnv, {
+            table: 'published_documents',
+            rows: results || [],
+            category: 'documents',
+            requireR2: true,
+            graceMs: 0,
+          });
+          let docsList: any[] = reconciledDocs;
 
           // ALGORITHME DE RECOMMANDATION INTELLIGENT PERSONNALISÉ & ROTATION DYNAMIQUE
           // Si sort === 'recent', on conserve strictement le tri chronologique pur
@@ -19989,6 +20424,10 @@ a:hover{transform:translateY(-2px)}
         // ÉTAPE 7 : Moteur Cron Abonnements (pré-alertes, prélèvements auto Visa, relances impayés, blocage)
         const billingSummary = await executeBillingCronJob(env.DB, env);
         console.log('[StudyCloud Billing Cron]', JSON.stringify(billingSummary));
+
+        // ÉTAPE 8 : Réconciliation stricte R2 -> D1 (purge automatique des entrées orphelines sans fichier R2)
+        const reconcileSummary = await runScheduledR2D1Reconciliation(env, env);
+        console.log('[StudyCloud R2-D1 Reconcile Cron]', JSON.stringify(reconcileSummary));
       } catch (e) {
         console.error('[StudyCloud Cron Error]', e);
       }

@@ -315,7 +315,13 @@ export async function clearAllLocalCaches(): Promise<void> {
             k.startsWith('studycloud_sync_') ||
             k.startsWith('cached_media_') ||
             k.startsWith('thumb_') ||
-            k === 'studycloud_deleted_file_ids'
+            k === 'studycloud_deleted_file_ids' ||
+            k === 'unifolder_shares' ||
+            k.startsWith('unifolder_uploaded_items') ||
+            k === 'unifolder_files_menu_items' ||
+            k.startsWith('unifolder_matiere_files') ||
+            k === 'studycloud_active_folder_detail' ||
+            k === 'studycloud_active_preview_item'
           )
         ) {
           keysToRemove.push(k);

@@ -10,9 +10,11 @@ import { QueryClient } from '@tanstack/react-query';
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 1000 * 60 * 2, // 2 minutes de données fraîches en RAM
-      gcTime: 1000 * 60 * 5,    // 5 minutes avant nettoyage automatique du cache inactif
-      refetchOnWindowFocus: false,
+      // Mode 100 % en direct (Source de vérité Cloudflare D1/R2) : aucun fichier fantôme gardé en cache obsolète
+      staleTime: 0,
+      gcTime: 1000 * 60 * 3,
+      refetchOnMount: 'always',
+      refetchOnWindowFocus: true,
       refetchOnReconnect: true,
       retry: 1,
     },

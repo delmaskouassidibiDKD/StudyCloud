@@ -248,8 +248,9 @@ export function useFilesMenuList(userId?: string) {
       }
       return [];
     },
-    staleTime: 1000 * 60 * 2,
-    gcTime: 1000 * 60 * 5,
+    staleTime: 0,
+    gcTime: 1000 * 60 * 3,
+    refetchOnMount: 'always',
   });
 }
 
@@ -294,8 +295,9 @@ export function useMatiereFilesList(matiereName: string, userId?: string) {
       return [];
     },
     enabled: Boolean(matiereName),
-    staleTime: 1000 * 60 * 2,
-    gcTime: 1000 * 60 * 5,
+    staleTime: 0,
+    gcTime: 1000 * 60 * 3,
+    refetchOnMount: 'always',
   });
 }
 
@@ -555,30 +557,17 @@ export function useUserShares(userId?: string) {
           allowDownload: row.allow_download !== undefined ? Boolean(row.allow_download) : true,
         }));
 
-        // Mettre à jour le cache local pour l'hydratation instantanée lors des prochaines ouvertures
+        // Mode 100 % en direct : purger tout ancien cache local de partages pour éviter tout lien fantôme
         try {
-          const sanitized = sanitizeFoldersForStorage(mapped);
-          localStorage.setItem('unifolder_shares', JSON.stringify(sanitized));
-        } catch (e) {
-          console.warn('Erreur mise en cache locale unifolder_shares:', e);
-        }
+          localStorage.removeItem('unifolder_shares');
+        } catch {}
 
         return mapped;
       }
       return [];
     },
-    // Hydratation 0ms depuis le stockage local si disponible
-    initialData: () => {
-      try {
-        const saved = localStorage.getItem('unifolder_shares');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-      return undefined;
-    },
-    staleTime: 1000 * 20, // 20s de fraîcheur en RAM
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: true, // Se synchronise dès qu'on change d'onglet, revient sur l'application ou l'appareil
     refetchOnReconnect: true,
   });
@@ -700,7 +689,8 @@ export function useStagingShareFiles(userId?: string) {
       return [];
     },
     enabled: Boolean(currentUid && currentUid !== 'default-user' && currentUid !== 'user_anonymous'),
-    staleTime: 1000 * 20, // 20s de fraîcheur en RAM
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: true, // Se synchronise dès qu'on change d'appareil ou d'onglet
     refetchOnReconnect: true,
   });

@@ -199,17 +199,8 @@ export default function App() {
     }
   }, [isAuthenticated, loginWithToken]);
 
-  // Tous les useState ci-dessous (nécessaires avant tout return conditionnel)
-  const [folders, setFolders] = useState<SharedFolder[]>(() => {
-    const saved = localStorage.getItem('unifolder_shares');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) { }
-    }
-    return [];
-  });
+  // Tous les useState ci-dessous (100 % en direct depuis Cloudflare D1/R2, aucun cache local fantôme)
+  const [folders, setFolders] = useState<SharedFolder[]>([]);
   const [isLoadingShares, setIsLoadingShares] = useState(false);
 
   const [subscriptionsInitialSection, setSubscriptionsInitialSection] = useState<'all' | 'downgrades' | 'cancellations' | undefined>(() => {
@@ -819,25 +810,7 @@ export default function App() {
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
-  const [activeFolderDetail, setActiveFolderDetail] = useState<SharedFolder | null>(() => {
-    try {
-      const saved = localStorage.getItem('studycloud_active_folder_detail');
-      if (saved) {
-        return JSON.parse(saved);
-      }
-    } catch (e) { }
-    return null;
-  });
-
-  useEffect(() => {
-    try {
-      if (activeFolderDetail) {
-        localStorage.setItem('studycloud_active_folder_detail', JSON.stringify(activeFolderDetail));
-      } else {
-        localStorage.removeItem('studycloud_active_folder_detail');
-      }
-    } catch (e) { }
-  }, [activeFolderDetail]);
+  const [activeFolderDetail, setActiveFolderDetail] = useState<SharedFolder | null>(null);
 
   const [activeQRCodeFolder, setActiveQRCodeFolder] = useState<SharedFolder | null>(null);
   const [itemsToDelete, setItemsToDelete] = useState<string[] | null>(null);
@@ -912,13 +885,7 @@ export default function App() {
     refetchStagingFiles();
   }, [refetchStagingFiles]);
   const docSpeech = useDocumentSpeech();
-  const [activePreviewItemState, setActivePreviewItemState] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean; folderName?: string; lockFullscreen?: boolean } | null>(() => {
-    try {
-      const raw = localStorage.getItem('studycloud_active_preview_item');
-      if (raw) return JSON.parse(raw);
-    } catch (e) { }
-    return null;
-  });
+  const [activePreviewItemState, setActivePreviewItemState] = useState<{ id: string; name: string; size: number; type: string; url?: string; isImage?: boolean; folderName?: string; lockFullscreen?: boolean } | null>(null);
   const [previewOwnerTab, setPreviewOwnerTab] = useState<NavigationTab | null>(() => {
     try {
       const saved = localStorage.getItem('studycloud_preview_owner_tab');
@@ -1793,19 +1760,10 @@ export default function App() {
   }, [shareId, folders]);
 
   useEffect(() => {
+    // Mode 100 % en direct : ne jamais persister unifolder_shares en localStorage
     try {
-      const sanitized = sanitizeFoldersForStorage(folders);
-      localStorage.setItem('unifolder_shares', JSON.stringify(sanitized));
-    } catch (e) {
-      console.warn('LocalStorage quota exceeded for unifolder_shares:', e);
-      try {
-        // En cas de saturation du quota, conserver seulement les 15 partages les plus récents
-        const trimmed = sanitizeFoldersForStorage(folders.slice(0, 15));
-        localStorage.setItem('unifolder_shares', JSON.stringify(trimmed));
-      } catch (err2) {
-        console.error('Impossible de persister unifolder_shares dans le stockage local:', err2);
-      }
-    }
+      localStorage.removeItem('unifolder_shares');
+    } catch {}
   }, [folders]);
 
   useEffect(() => {
@@ -1826,16 +1784,11 @@ export default function App() {
 
   useEffect(() => {
     const handleRestore = () => {
-      const saved = localStorage.getItem('unifolder_shares');
-      if (saved) {
-        try { setFolders(JSON.parse(saved)); } catch (e) { }
-      } else {
-        setFolders([]);
-      }
+      loadUserSharesFromD1().catch(() => {});
     };
     window.addEventListener('unifolder_data_restored', handleRestore);
     return () => window.removeEventListener('unifolder_data_restored', handleRestore);
-  }, []);
+  }, [loadUserSharesFromD1]);
 
   useEffect(() => {
     const handleStudyCloudOpenSpace = (e: any) => {
@@ -2378,8 +2331,8 @@ export default function App() {
                     setUploadedItems(remaining);
                     setSelectedItemIds((prev) => prev.filter((id) => !targetIds!.includes(id)));
                     try {
-                      localStorage.setItem(`unifolder_uploaded_items_${currentUserId}`, JSON.stringify(remaining));
-                      localStorage.setItem('unifolder_uploaded_items', JSON.stringify(remaining));
+                      localStorage.removeItem(`unifolder_uploaded_items_${currentUserId}`);
+                      localStorage.removeItem('unifolder_uploaded_items');
                     } catch (e) { }
                     setToastMessage(`✓ ${targetIds!.length} fichier(s) supprimé(s).`);
                   }
