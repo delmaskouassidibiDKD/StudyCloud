@@ -23,7 +23,9 @@ class BackNavigationManager {
    * pour que le bouton matériel / virtuel retour d'Android déclenche l'événement popstate.
    */
   public register(id: string, handler: BackHandler): () => void {
-    if (typeof window === 'undefined') return () => {};
+    if (typeof window === 'undefined' || typeof id !== 'string' || !id || typeof handler !== 'function') {
+      return () => {};
+    }
 
     // Si une entrée avec cet ID existe déjà, mettre à jour le handler sans repousser d'état
     const existingIndex = this.stack.findIndex((e) => e.id === id);
@@ -49,15 +51,17 @@ class BackNavigationManager {
    * Désenregistre lorsqu'un modal ou sous-menu est fermé via l'interface (bouton X, fermeture par clic)
    */
   public unregister(id: string) {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof id !== 'string' || !id) return;
 
     const index = this.stack.findIndex((e) => e.id === id);
     if (index === -1) return;
 
     this.stack.splice(index, 1);
 
-    // Si la fermeture n'a PAS été causée par popstate (bouton Android), consommer l'état d'historique
-    if (!this.isHandlingPopstate) {
+    // Sécurité anti-éjection : ne JAMAIS appeler window.history.back() si l'état courant
+    // de l'historique n'est pas EXACTEMENT l'état StudyCloud poussé pour cet identifiant.
+    const currentState = window.history.state as { studyCloudBackId?: string } | null;
+    if (!this.isHandlingPopstate && currentState && currentState.studyCloudBackId === id) {
       this.programmaticBackCount++;
       try {
         window.history.back();
@@ -77,7 +81,7 @@ class BackNavigationManager {
       this.isHandlingPopstate = true;
       try {
         const entry = this.stack.pop();
-        if (entry) {
+        if (entry && typeof entry.handler === 'function') {
           entry.handler();
         }
       } catch (err) {
@@ -100,9 +104,17 @@ export function useBackHandler(isActive: boolean, onBack: () => void, id: string
   onBackRef.current = onBack;
 
   useEffect(() => {
-    if (!isActive || typeof window === 'undefined') return;
+    if (
+      isActive !== true ||
+      typeof onBackRef.current !== 'function' ||
+      typeof id !== 'string' ||
+      !id ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
     const cleanup = backNavigation.register(id, () => {
-      if (onBackRef.current) {
+      if (typeof onBackRef.current === 'function') {
         onBackRef.current();
       }
     });

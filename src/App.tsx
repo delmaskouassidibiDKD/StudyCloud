@@ -34,7 +34,6 @@ import { useAuth } from './context/AuthContext';
 import { AuthPage } from './components/auth/AuthPage';
 import { OnboardingPage } from './components/auth/OnboardingPage';
 import { GoogleSecuritySetupPage } from './components/auth/GoogleSecuritySetupPage';
-import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt';
 import { StorageAlertNotificationModal } from './components/StorageAlertNotificationModal';
 import { AppAccessGate } from './components/AppAccessGate';
@@ -2979,9 +2978,6 @@ export default function App() {
 
       {/* Notification supérieure d'importation et progression des fichiers */}
       <UploadQueueWidget />
-
-      {/* Bannière et bouton d'installation PWA sur l'écran d'accueil */}
-      <PwaInstallPrompt />
 
       {/* Notification événementielle de mise à jour Cloudflare (sans boucle) */}
       <AppUpdatePrompt />

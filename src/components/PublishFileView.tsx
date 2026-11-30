@@ -1136,33 +1136,51 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
           continue;
         }
 
-        // Tenter l'upload R2
+        // Upload OBLIGATOIRE sur Cloudflare R2 : ne JAMAIS publier un document sans son fichier réel sur R2
         let r2Key: string | null = null;
         let fileUrl: string = '';
+        let uploadFailureReason: string | null = null;
         try {
           let rawFile = rawFileMap.current.get(file.id);
           if (!rawFile) {
             rawFile = (await retrieveRawFile(file.id)) || undefined;
           }
-          if (rawFile) {
+          if (!rawFile) {
+            uploadFailureReason = "Le fichier source est introuvable localement. Veuillez le réimporter avant de publier.";
+          } else {
             const key = buildPublishedFileKey(userId, file.id, file.name);
             const uploadResult = await StudyCloudAPI.uploadFileToR2(rawFile, key);
-            r2Key = uploadResult.key;
-            fileUrl = uploadResult.url;
+            if (!uploadResult?.success || !uploadResult?.key || !uploadResult?.url) {
+              uploadFailureReason = "Le serveur cloud n'a pas confirmé l'enregistrement du fichier. Veuillez réessayer.";
+            } else {
+              r2Key = uploadResult.key;
+              fileUrl = uploadResult.url;
 
-            // Upload de la miniature si elle a été générée (PDF)
-            if (file.url && file.url.startsWith('data:image')) {
-              try {
-                const res = await fetch(file.url);
-                const blob = await res.blob();
-                await StudyCloudAPI.uploadFileToR2(blob, `${key}_thumb.png`);
-              } catch (thumbErr) {
-                console.warn('Upload de la miniature R2 échoué:', thumbErr);
+              // Upload de la miniature si elle a été générée (PDF)
+              if (file.url && file.url.startsWith('data:image')) {
+                try {
+                  const res = await fetch(file.url);
+                  const blob = await res.blob();
+                  await StudyCloudAPI.uploadFileToR2(blob, `${key}_thumb.png`);
+                } catch (thumbErr) {
+                  console.warn('Upload de la miniature R2 échoué:', thumbErr);
+                }
               }
             }
           }
-        } catch (uploadErr) {
-          console.warn('Upload R2 échoué (mode local):', uploadErr);
+        } catch (uploadErr: any) {
+          console.error('Upload R2 échoué pour publication:', uploadErr);
+          uploadFailureReason = uploadErr?.message || "Échec de l'envoi du fichier sur Cloudflare R2. Vérifiez votre connexion et réessayez.";
+        }
+
+        if (uploadFailureReason || !r2Key || !fileUrl) {
+          rejectedFilesList.push(file.name);
+          setSelectedFiles(prev => prev.map(f => f.id === file.id ? {
+            ...f,
+            isRejected: true,
+            rejectReason: uploadFailureReason || "Échec de l'envoi sur le cloud R2."
+          } : f));
+          continue;
         }
 
         setUploadProgress(basePercent + Math.round(35 / filesToPublish.length));

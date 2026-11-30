@@ -178,14 +178,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   // Gestion bouton retour mobile pour la lightbox plein écran
   useBackHandler(
-    'product-image-lightbox',
     isLightboxOpen,
     () => {
       setIsLightboxOpen(false);
       setZoomScale(1);
       setPanOffset({ x: 0, y: 0 });
     },
-    105
+    'product-image-lightbox'
   );
 
   const resetZoom = useCallback(() => {

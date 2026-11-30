@@ -188,7 +188,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   // Bouton retour mobile : ferme image zoomée -> ferme modal nouveau chat -> ferme conversation active -> ferme ClipTok
   useBackHandler(
-    'cliptok-overlay',
     isOpen,
     () => {
       if (zoomedImageUrl) {
@@ -201,7 +200,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         onClose();
       }
     },
-    102
+    'cliptok-overlay'
   );
 
   // Boutiques uniques extraites de la Marketplace pour démarrer facilement des discussions

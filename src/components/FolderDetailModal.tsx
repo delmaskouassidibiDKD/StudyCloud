@@ -15,39 +15,63 @@ interface FolderDetailModalProps {
 export const FolderDetailModal: React.FC<FolderDetailModalProps> = ({ folder, onClose, setActivePreviewItem }) => {
   const [pendingFile, setPendingFile] = useState<SharedFile | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [brokenImageIds, setBrokenImageIds] = useState<Record<string, boolean>>({});
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
   };
 
-  const executeDeviceDownload = (file: { name: string; url?: string; size: number }) => {
+  const executeDeviceDownload = async (file: { name: string; url?: string; size: number }) => {
     if (file.url && (file.url.startsWith('http://') || file.url.startsWith('https://'))) {
-      const a = document.createElement('a');
-      a.href = file.url;
-      a.download = file.name;
-      a.target = '_blank';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      try {
+        const res = await fetch(file.url);
+        if (!res.ok) {
+          showToast(`Impossible de télécharger "${file.name}" : fichier indisponible sur le serveur.`);
+          return;
+        }
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+        return;
+      } catch {
+        const a = document.createElement('a');
+        a.href = file.url;
+        a.download = file.name;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return;
+      }
+    }
+
+    if (file.url && (file.url.startsWith('data:') || file.url.startsWith('blob:'))) {
+      try {
+        const res = await fetch(file.url);
+        const b = await res.blob();
+        const url = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+      } catch {
+        showToast(`Impossible de télécharger "${file.name}".`);
+      }
       return;
     }
 
-    const content = file.url || `Ceci est le fichier ${file.name} téléchargé depuis StudyCloud Share.\nDossier: ${folder.title}`;
-    const blobPromise = file.url && (file.url.startsWith('data:') || file.url.startsWith('blob:'))
-      ? fetch(file.url).then(r => r.blob()).catch(() => new Blob([content], { type: 'text/plain;charset=utf-8' }))
-      : Promise.resolve(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    
-    blobPromise.then((b) => {
-      const url = URL.createObjectURL(b);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    });
+    showToast(`Lien de téléchargement indisponible pour "${file.name}".`);
   };
 
   const handleConfirmDestination = (choice: DownloadDestinationChoice) => {
@@ -129,8 +153,16 @@ export const FolderDetailModal: React.FC<FolderDetailModalProps> = ({ folder, on
                 className="bg-[#2A2B2E] border-2 border-stone-800 rounded-xl p-2 flex flex-col justify-between shadow-sm hover:shadow-md transition-all relative group cursor-pointer select-none"
               >
                 <div className="flex-1 w-full h-full flex items-center justify-center overflow-hidden rounded-lg bg-[#1E1F22] relative mb-1.5 aspect-square">
-                  {((file as any).isImage || /\.(jpe?g|png|webp|gif|svg)$/i.test(file.name)) && file.url ? (
-                    <img src={file.url} alt={file.name} className="w-full h-full object-cover" />
+                  {((file as any).isImage || /\.(jpe?g|png|webp|gif|svg)$/i.test(file.name)) && file.url && !brokenImageIds[file.id] ? (
+                    <img
+                      src={file.url}
+                      alt={file.name}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                      onError={() => {
+                        setBrokenImageIds((prev) => ({ ...prev, [file.id]: true }));
+                      }}
+                    />
                   ) : (
                     <div className="flex flex-col items-center justify-center text-stone-300">
                       <FileIconBadge fileName={file.name} size={36} />

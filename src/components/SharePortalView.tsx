@@ -3,6 +3,7 @@ import { Folder, FileText, Download, Lock, Check, ShieldCheck, ArrowLeft, Packag
 import { SharedFolder, SharedFile } from '../types';
 import JSZip from 'jszip';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
+import { FileIconBadge } from './FileIconBadge';
 import { importFilesToMesFichiers } from '../services/userSync';
 import { StudyCloudAPI, getLegalPortalUrl } from '../services/api';
 
@@ -19,6 +20,7 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
   const [errorMsg, setErrorMsg] = useState('');
   const [zipping, setZipping] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // Modal de choix de destination
   const [pendingDownload, setPendingDownload] = useState<{
@@ -57,16 +59,40 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
     }
   };
 
-  // Exécution réelle du téléchargement sur l'appareil (ZIP complet)
+  // Exécution réelle du téléchargement sur l'appareil (ZIP complet avec les vrais octets des fichiers)
   const executeDeviceDownloadAll = async () => {
     setZipping(true);
     onIncrementDownload(folder.id);
     try {
       const zip = new JSZip();
-      unlockedFiles.forEach((file) => {
-        const content = file.url || `Contenu officiel du fichier ${file.name}\nDossier partagé: ${folder.title}\nPartagé via StudyCloud - Plateforme étudiante`;
-        zip.file(file.name, content);
-      });
+      let addedCount = 0;
+      const usedNames = new Set<string>();
+
+      for (const file of unlockedFiles) {
+        if (!file.url) continue;
+        try {
+          const resp = await fetch(file.url);
+          if (!resp.ok) continue;
+          const arrayBuf = await resp.arrayBuffer();
+          let safeName = file.name || `fichier_${addedCount + 1}`;
+          if (usedNames.has(safeName)) {
+            const dot = safeName.lastIndexOf('.');
+            safeName = dot > 0
+              ? `${safeName.slice(0, dot)}_${addedCount + 1}${safeName.slice(dot)}`
+              : `${safeName}_${addedCount + 1}`;
+          }
+          usedNames.add(safeName);
+          zip.file(safeName, arrayBuf);
+          addedCount++;
+        } catch (fileErr) {
+          console.warn('[SharePortal] Fichier ignoré dans le ZIP:', file.name, fileErr);
+        }
+      }
+
+      if (addedCount === 0) {
+        showToast('Impossible de récupérer les fichiers depuis le cloud pour le moment.');
+        return;
+      }
 
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
@@ -76,23 +102,30 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (err) {
       console.error(err);
+      showToast('Erreur lors de la création de l’archive ZIP.');
     } finally {
       setZipping(false);
     }
   };
 
-  // Exécution réelle du téléchargement sur l'appareil (fichier unique)
-  const executeDeviceDownloadSingle = (file: SharedFile) => {
+  // Exécution réelle du téléchargement sur l'appareil (fichier unique - vrais octets binaires)
+  const executeDeviceDownloadSingle = async (file: SharedFile) => {
     onIncrementDownload(folder.id);
-    const content = file.url || `Ceci est le fichier ${file.name} téléchargé depuis le dossier partagé ${folder.title}.`;
-    const blob = file.url && file.url.startsWith('data:') 
-      ? fetch(file.url).then(r => r.blob()).catch(() => new Blob([content], { type: 'text/plain;charset=utf-8' }))
-      : Promise.resolve(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    
-    blob.then((b) => {
+    if (!file.url) {
+      showToast(`Lien de téléchargement indisponible pour "${file.name}".`);
+      return;
+    }
+
+    try {
+      const resp = await fetch(file.url);
+      if (!resp.ok) {
+        showToast(`Le fichier "${file.name}" est indisponible sur le serveur.`);
+        return;
+      }
+      const b = await resp.blob();
       const url = URL.createObjectURL(b);
       const a = document.createElement('a');
       a.href = url;
@@ -100,8 +133,21 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    });
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch {
+      if (file.url.startsWith('http://') || file.url.startsWith('https://')) {
+        const a = document.createElement('a');
+        a.href = file.url;
+        a.download = file.name;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } else {
+        showToast(`Erreur lors du téléchargement de "${file.name}".`);
+      }
+    }
   };
 
   // Gestion du choix de l'utilisateur (Appareil, StudyCloud ou les deux)
@@ -258,9 +304,21 @@ export const SharePortalView: React.FC<SharePortalViewProps> = ({ folder, onBack
                     className="bg-white border-3 border-stone-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[3px_3px_0px_0px_#1c1917] hover:shadow-[4px_4px_0px_0px_#1c1917] transition-all"
                   >
                     <div className="flex items-center gap-3.5 truncate">
-                      <div className="w-10 h-10 bg-orange-100 border-2 border-stone-800 rounded-xl flex items-center justify-center text-orange-600 shrink-0">
-                        <FileText className="w-5 h-5" />
-                      </div>
+                      {/\.(jpe?g|png|webp|gif|svg)$/i.test(file.name) && file.url && !brokenImages[file.id] ? (
+                        <div className="w-11 h-11 bg-stone-100 border-2 border-stone-800 rounded-xl overflow-hidden shrink-0">
+                          <img
+                            src={file.url}
+                            alt={file.name}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                            onError={() => setBrokenImages((prev) => ({ ...prev, [file.id]: true }))}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-11 h-11 bg-orange-50 border-2 border-stone-800 rounded-xl flex items-center justify-center text-orange-600 shrink-0">
+                          <FileIconBadge fileName={file.name} size={26} />
+                        </div>
+                      )}
                       <div className="truncate">
                         <p className="text-sm font-bold text-stone-900 truncate">{file.name}</p>
                         <p className="text-xs text-stone-500 font-mono">

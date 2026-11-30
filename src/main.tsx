@@ -105,6 +105,7 @@ LocalSyncReplication.startAutoReplication();
 
 import { GlobalAudioProvider } from './context/GlobalAudioContext';
 import { initLanguageObserver } from './services/languageService';
+import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 
 initLanguageObserver();
 
@@ -115,6 +116,7 @@ createRoot(document.getElementById('root')!).render(
         <AuthProvider>
           <GlobalAudioProvider>
             <App />
+            <PwaInstallPrompt />
           </GlobalAudioProvider>
         </AuthProvider>
       </QueryClientProvider>

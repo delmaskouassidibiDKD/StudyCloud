@@ -1501,8 +1501,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     ) {
       window.dispatchEvent(new CustomEvent('studycloud_account_sanction', { detail: err }));
     }
-    // Si une anomalie survient et qu'une mise à jour est en attente, exiger l'actualisation
-    if (isUpdatePending && (response.status === 400 || response.status === 404 || response.status === 500)) {
+    // Si une anomalie serveur 500 survient alors qu'une mise à jour est en attente, proposer l'actualisation
+    // (ne jamais bloquer l'utilisateur sur un simple 404 de fichier ou ressource absente)
+    if (isUpdatePending && response.status >= 500) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('studycloud_critical_update_required', {
           detail: {

@@ -195,7 +195,7 @@ export const DocumentCardThumbnail: React.FC<{ doc: any; onClick?: () => void }>
             const loadingTask = pdfjsLib.getDocument({ url: fileUrl, isEvalSupported: false });
             const pdf = await loadingTask.promise;
             const page = await pdf.getPage(1);
-            const viewport = page.getViewport({ scale: 4.0 });
+            const viewport = page.getViewport({ scale: 1.5 });
             const canvas = document.createElement('canvas');
             const context = canvas.getContext('2d');
             if (context && isMountedLocal) {
@@ -241,6 +241,7 @@ export const DocumentCardThumbnail: React.FC<{ doc: any; onClick?: () => void }>
           alt={rawFileName}
           className="w-full h-full object-cover object-top rounded-md shadow-inner transition-transform duration-200 group-hover:scale-[1.02]"
           loading="lazy"
+          onError={() => setThumbUrl(null)}
         />
         <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors pointer-events-none" />
       </div>
