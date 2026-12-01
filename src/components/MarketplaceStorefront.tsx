@@ -777,8 +777,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
   const [shopViewMode, setShopViewMode] = useState<ShopViewMode>('split');
   const [activeShopSpecialty, setActiveShopSpecialty] = useState<ShopSpecialtyId>('all');
+  const [expandedShopSpecialty, setExpandedShopSpecialty] = useState<ShopSpecialtyId>('all');
   const [isShopSearchOpen, setIsShopSearchOpen] = useState(false);
+  const [isFullShopSearchOpen, setIsFullShopSearchOpen] = useState(false);
   const shopSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const fullShopSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [shopInsideSearch, setShopInsideSearch] = useState('');
   const [isShopInsideSearchOpen, setIsShopInsideSearchOpen] = useState(false);
   const shopInsideSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -1693,6 +1696,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         variant: 'hero',
         onClick: () => {
           setSelectedShop(null);
+          setExpandedShopSpecialty('all');
+          setIsFullShopSearchOpen(false);
           setShopViewMode('expanded_shops');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         },
@@ -1720,6 +1725,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         variant: 'dark',
         onClick: () => {
           setSelectedShop(null);
+          setExpandedShopSpecialty('all');
+          setIsFullShopSearchOpen(false);
           setShopViewMode('expanded_shops');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         },
@@ -3170,7 +3177,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           // - Étoile jaune (ajouter/retirer des boutiques favorites)
           // - 2 aperçus produits uniquement
           // - Bouton orange rectangulaire "Voir la boutique"
-          const renderShopCard = (shop: (typeof shopsList)[number], idx: number) => {
+          const renderShopCard = (
+            shop: (typeof shopsList)[number],
+            idx: number,
+            compactInSplit = false
+          ) => {
             const isFavShop = favoriteShopIds.includes(shop.id);
             const previewProducts = shop.products.slice(0, 2);
             return (
@@ -3183,12 +3194,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 style={{ animationDelay: `${Math.min(idx % 12, 10) * 35}ms` }}
-                className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 p-2.5 sm:p-3 hover:border-orange-300/90 dark:hover:border-slate-600 hover:shadow-[0_10px_24px_-12px_rgba(234,88,12,0.22)] transition-all cursor-pointer flex flex-col justify-between gap-2.5"
+                className={`market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-orange-300/90 dark:hover:border-slate-600 hover:shadow-[0_10px_24px_-12px_rgba(234,88,12,0.22)] transition-all cursor-pointer flex flex-col justify-between min-w-0 ${
+                  compactInSplit
+                    ? 'rounded-lg sm:rounded-xl p-1.5 sm:p-3 gap-1.5 sm:gap-2.5'
+                    : 'rounded-xl p-2 sm:p-3 gap-2 sm:gap-2.5'
+                }`}
               >
                 {/* En-tête boutique : avatar + nom + vérifié + bouton étoile jaune favori */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-stone-900 dark:bg-stone-800 text-white font-black text-xs flex items-center justify-center overflow-hidden shrink-0">
+                <div className={`flex items-start justify-between ${compactInSplit ? 'gap-1 sm:gap-2' : 'gap-1.5 sm:gap-2'}`}>
+                  <div className={`flex items-start min-w-0 flex-1 ${compactInSplit ? 'gap-1.5 sm:gap-2' : 'gap-1.5 sm:gap-2'}`}>
+                    <div
+                      className={`bg-stone-900 dark:bg-stone-800 text-white font-black flex items-center justify-center overflow-hidden shrink-0 ${
+                        compactInSplit
+                          ? 'w-6 h-6 sm:w-10 sm:h-10 rounded-md sm:rounded-lg text-[9px] sm:text-xs'
+                          : 'w-7 h-7 sm:w-10 sm:h-10 rounded-lg text-[10px] sm:text-xs'
+                      }`}
+                    >
                       {shop.avatar ? (
                         <img src={shop.avatar} alt={shop.name} className="w-full h-full object-cover" />
                       ) : (
@@ -3196,14 +3217,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        <h3 className="text-xs sm:text-[13px] font-black text-stone-950 dark:text-white truncate leading-tight">
+                      <div className="flex items-center gap-0.5 sm:gap-1 min-w-0">
+                        <h3
+                          className={`font-black text-stone-950 dark:text-white truncate leading-tight ${
+                            compactInSplit ? 'text-[10px] sm:text-[13px]' : 'text-[11px] sm:text-[13px]'
+                          }`}
+                        >
                           {shop.name}
                         </h3>
-                        <BadgeCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <BadgeCheck
+                          className={`text-blue-600 dark:text-blue-400 shrink-0 ${
+                            compactInSplit ? 'w-2.5 h-2.5 sm:w-3.5 sm:h-3.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5'
+                          }`}
+                        />
                       </div>
-                      <p className="text-[10px] text-stone-500 dark:text-slate-400 flex items-center gap-1 truncate mt-0.5">
-                        <MapPin className="w-2.5 h-2.5 text-stone-400 shrink-0" />
+                      <p
+                        className={`text-stone-500 dark:text-slate-400 flex items-center gap-0.5 sm:gap-1 truncate mt-0.5 ${
+                          compactInSplit ? 'text-[8.5px] sm:text-[10px]' : 'text-[9.5px] sm:text-[10px]'
+                        }`}
+                      >
+                        <MapPin className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-stone-400 shrink-0" />
                         <span className="truncate">
                           {[shop.school, shop.country].filter(Boolean).join(' • ') || 'StudyCloud'}
                         </span>
@@ -3218,7 +3251,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       e.stopPropagation();
                       toggleFavoriteShop(shop.id);
                     }}
-                    className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition cursor-pointer active:scale-90 ${
+                    className={`border flex items-center justify-center shrink-0 transition cursor-pointer active:scale-90 ${
+                      compactInSplit
+                        ? 'w-5 h-5 sm:w-7 sm:h-7 rounded-md sm:rounded-lg'
+                        : 'w-6 h-6 sm:w-7 sm:h-7 rounded-lg'
+                    } ${
                       isFavShop
                         ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/40 text-amber-500'
                         : 'bg-[#FAF8F6] dark:bg-[#1a2233] border-stone-200/80 dark:border-slate-700 text-stone-400 hover:text-amber-500 hover:border-amber-300'
@@ -3226,18 +3263,24 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     title={isFavShop ? 'Retirer des boutiques favorites' : 'Ajouter aux boutiques favorites'}
                     aria-label={isFavShop ? 'Retirer des boutiques favorites' : 'Ajouter aux boutiques favorites'}
                   >
-                    <Star className={`w-3.5 h-3.5 ${isFavShop ? 'fill-amber-400 text-amber-400' : ''}`} />
+                    <Star
+                      className={`${
+                        compactInSplit ? 'w-2.5 h-2.5 sm:w-3.5 sm:h-3.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5'
+                      } ${isFavShop ? 'fill-amber-400 text-amber-400' : ''}`}
+                    />
                   </button>
                 </div>
 
                 {/* Aperçu de 2 produits seulement */}
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className={`grid grid-cols-2 ${compactInSplit ? 'gap-1 sm:gap-1.5' : 'gap-1 sm:gap-1.5'}`}>
                   {previewProducts.map((p) => {
                     const pImg = getProductImage(p);
                     return (
                       <div
                         key={p.id}
-                        className="aspect-square rounded-lg bg-[#F5F4F2] dark:bg-[#1a2233] border border-stone-100 dark:border-slate-800 p-1.5 flex items-center justify-center overflow-hidden"
+                        className={`aspect-square bg-[#F5F4F2] dark:bg-[#1a2233] border border-stone-100 dark:border-slate-800 flex items-center justify-center overflow-hidden ${
+                          compactInSplit ? 'rounded-md sm:rounded-lg p-0.5 sm:p-1.5' : 'rounded-lg p-1 sm:p-1.5'
+                        }`}
                       >
                         {pImg ? (
                           <ProgressiveProductImage
@@ -3246,14 +3289,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                           />
                         ) : (
-                          <Package className="w-5 h-5 text-stone-300 dark:text-slate-600" />
+                          <Package className="w-4 h-4 sm:w-5 sm:h-5 text-stone-300 dark:text-slate-600" />
                         )}
                       </div>
                     );
                   })}
                   {previewProducts.length === 1 && (
-                    <div className="aspect-square rounded-lg bg-[#FAF8F6] dark:bg-[#161e2e] border border-dashed border-stone-200/80 dark:border-slate-800 flex items-center justify-center">
-                      <Store className="w-4 h-4 text-stone-300 dark:text-slate-600" />
+                    <div
+                      className={`aspect-square bg-[#FAF8F6] dark:bg-[#161e2e] border border-dashed border-stone-200/80 dark:border-slate-800 flex items-center justify-center ${
+                        compactInSplit ? 'rounded-md sm:rounded-lg' : 'rounded-lg'
+                      }`}
+                    >
+                      <Store className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-stone-300 dark:text-slate-600" />
                     </div>
                   )}
                 </div>
@@ -3268,10 +3315,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     setIsShopInsideSearchOpen(false);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className="w-full py-2 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98] shadow-2xs"
+                  className={`w-full bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold flex items-center justify-center transition cursor-pointer active:scale-[0.98] shadow-2xs ${
+                    compactInSplit
+                      ? 'py-1 sm:py-2 px-1 sm:px-2 rounded-md sm:rounded-lg text-[9.5px] sm:text-xs gap-1'
+                      : 'py-1.5 sm:py-2 px-2 rounded-lg text-[10.5px] sm:text-xs gap-1 sm:gap-1.5'
+                  }`}
                 >
-                  <span>Voir la boutique</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  {compactInSplit ? (
+                    <>
+                      <span className="sm:hidden truncate">Voir</span>
+                      <span className="hidden sm:inline truncate">Voir la boutique</span>
+                    </>
+                  ) : (
+                    <span className="truncate">Voir la boutique</span>
+                  )}
+                  <ArrowRight className={`${compactInSplit ? 'w-2.5 h-2.5 sm:w-3.5 sm:h-3.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5'} shrink-0`} />
                 </button>
               </div>
             );
@@ -3616,12 +3674,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 {/* Corps Split 2 colonnes indépendantes */}
                 <div className="flex-1 min-h-0 flex w-full overflow-hidden">
                   {/* COLONNE GAUCHE : Flèche → (Tout voir plein écran) + Spécialités */}
-                  <aside className="w-[120px] sm:w-[162px] md:w-[204px] lg:w-[224px] shrink-0 h-full flex flex-col bg-[#FAF8F6] dark:bg-[#0D1320] border-r border-stone-200/80 dark:border-slate-800">
+                  <aside className="w-[104px] sm:w-[162px] md:w-[204px] lg:w-[224px] shrink-0 h-full flex flex-col bg-[#FAF8F6] dark:bg-[#0D1320] border-r border-stone-200/80 dark:border-slate-800">
                     {/* En haut de la colonne gauche : bouton flèche → pour afficher TOUTES les boutiques sur tout l'écran */}
                     <div className="shrink-0 p-1.5 sm:p-2 border-b border-stone-200/75 dark:border-slate-800">
                       <button
                         type="button"
                         onClick={() => {
+                          setExpandedShopSpecialty('all');
+                          setIsFullShopSearchOpen(false);
                           setShopViewMode('expanded_shops');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
@@ -3705,19 +3765,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       {renderMiniRotatingAdBanner(shopPromoCards)}
                     </div>
 
-                    {/* Zone boutiques défilable indépendamment */}
-                    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-2.5 sm:px-4 pt-3 pb-6 space-y-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="text-xs sm:text-[15px] font-black text-stone-950 dark:text-white tracking-tight truncate">
+                    {/* Zone boutiques défilable indépendamment (2 boutiques/ligne sur portable, 4 sur PC) */}
+                    <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-1.5 sm:px-4 pt-2.5 sm:pt-3 pb-6 space-y-3 sm:space-y-4">
+                      <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-0.5">
+                        <h2 className="text-[11.5px] sm:text-[15px] font-black text-stone-950 dark:text-white tracking-tight truncate">
                           {activeSpecialtyObj ? activeSpecialtyObj.label : 'Boutiques recommandées'}
                         </h2>
                         <button
                           type="button"
                           onClick={() => {
+                            setExpandedShopSpecialty(activeShopSpecialty);
+                            setIsFullShopSearchOpen(false);
                             setShopViewMode('expanded_shops');
                             window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
-                          className="text-[10.5px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 hover:text-[#EA580C] inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
+                          className="text-[10px] sm:text-xs font-bold text-stone-700 dark:text-slate-300 hover:text-[#EA580C] inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
                         >
                           <span>Tout voir</span>
                           <ChevronRight className="w-3.5 h-3.5" />
@@ -3725,42 +3787,42 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       </div>
 
                       {isLoadingProducts && shopsList.length === 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3">
                           {Array.from({ length: 8 }).map((_, sIdx) => (
                             <div
                               key={`shop-skel-${sIdx}`}
-                              className="bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 p-3 space-y-2.5"
+                              className="bg-[#FFFFFF] dark:bg-[#131926] rounded-lg sm:rounded-xl border border-stone-200/80 dark:border-slate-800 p-1.5 sm:p-3 space-y-2"
                             >
-                              <div className="flex items-center gap-2">
-                                <div className="w-9 h-9 rounded-lg skeleton-wave-box shrink-0">
+                              <div className="flex items-center gap-1.5 sm:gap-2">
+                                <div className="w-6 h-6 sm:w-9 sm:h-9 rounded-md sm:rounded-lg skeleton-wave-box shrink-0">
                                   <div className="skeleton-wave-shimmer" />
                                 </div>
-                                <div className="flex-1 space-y-1.5">
-                                  <div className="h-3 w-3/4 rounded skeleton-wave-box">
+                                <div className="flex-1 space-y-1">
+                                  <div className="h-2.5 sm:h-3 w-3/4 rounded skeleton-wave-box">
                                     <div className="skeleton-wave-shimmer" />
                                   </div>
-                                  <div className="h-2.5 w-1/2 rounded skeleton-wave-box">
+                                  <div className="h-2 sm:h-2.5 w-1/2 rounded skeleton-wave-box">
                                     <div className="skeleton-wave-shimmer" />
                                   </div>
                                 </div>
                               </div>
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <div className="aspect-square rounded-lg skeleton-wave-box">
+                              <div className="grid grid-cols-2 gap-1 sm:gap-1.5">
+                                <div className="aspect-square rounded-md sm:rounded-lg skeleton-wave-box">
                                   <div className="skeleton-wave-shimmer" />
                                 </div>
-                                <div className="aspect-square rounded-lg skeleton-wave-box">
+                                <div className="aspect-square rounded-md sm:rounded-lg skeleton-wave-box">
                                   <div className="skeleton-wave-shimmer" />
                                 </div>
                               </div>
-                              <div className="h-8 rounded-lg skeleton-wave-box">
+                              <div className="h-6 sm:h-8 rounded-md sm:rounded-lg skeleton-wave-box">
                                 <div className="skeleton-wave-shimmer" />
                               </div>
                             </div>
                           ))}
                         </div>
                       ) : splitRightShops.length === 0 ? (
-                        <div className="space-y-5">
-                          <div className="py-6 px-3 text-center space-y-1.5 rounded-xl bg-[#FFFFFF]/70 dark:bg-[#151C2B]/70 border border-orange-200/45 dark:border-slate-800">
+                        <div className="space-y-4">
+                          <div className="py-5 px-3 text-center space-y-1.5 rounded-xl bg-[#FFFFFF]/70 dark:bg-[#151C2B]/70 border border-orange-200/45 dark:border-slate-800">
                             <Store className="w-7 h-7 text-stone-400 mx-auto" />
                             <p className="text-xs font-bold text-stone-800 dark:text-slate-200">
                               {activeSpecialtyObj
@@ -3780,19 +3842,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           </div>
 
                           {shopsList.length > 0 && (
-                            <div className="space-y-2.5">
-                              <h3 className="text-xs sm:text-sm font-black text-stone-900 dark:text-white">
+                            <div className="space-y-2">
+                              <h3 className="text-xs sm:text-sm font-black text-stone-900 dark:text-white px-0.5">
                                 Boutiques recommandées pour vous
                               </h3>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                                {shopsList.map((shop, idx) => renderShopCard(shop, idx))}
+                              <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3">
+                                {shopsList.map((shop, idx) => renderShopCard(shop, idx, true))}
                               </div>
                             </div>
                           )}
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                          {splitRightShops.map((shop, idx) => renderShopCard(shop, idx))}
+                        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3">
+                          {splitRightShops.map((shop, idx) => renderShopCard(shop, idx, true))}
                         </div>
                       )}
                     </div>
@@ -3803,11 +3865,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           }
 
           // ===============================================================
-          // MODE 2 & 3 : PLEIN ÉCRAN TOUTES LES BOUTIQUES OU MES FAVORITES
-          // (Après clic sur flèche → ou bouton "Mes boutiques favorites")
+          // MODE 2 & 3 : PLEIN ÉCRAN (TOUTES LES BOUTIQUES, SPÉCIALITÉ OU MES FAVORITES)
+          // Barre haut : [← Retour] | [🔍 Loupe / Champ compact] | [⭐ Favorites (N)]
+          // Ligne 2    : Titre ("Toutes les boutiques" / Spécialité / "Mes favorites") + [Toutes]
+          // Grille     : 2 boutiques/ligne sur portable, 4 sur ordinateur
           // ===============================================================
           const isFavoritesView = shopViewMode === 'favorite_shops';
-          const baseFullShops = isFavoritesView ? favoriteShops : shopsList;
+          const activeExpandedSpecialtyObj =
+            !isFavoritesView && expandedShopSpecialty !== 'all'
+              ? SHOP_SPECIALTIES.find((s) => s.id === expandedShopSpecialty) || null
+              : null;
+
+          const baseFullShops = isFavoritesView
+            ? favoriteShops
+            : activeExpandedSpecialtyObj
+            ? shopsList.filter((shop) => shopMatchesSpecialty(shop, activeExpandedSpecialtyObj.id))
+            : shopsList;
+
           const fullDisplayedShops = normalizedShopQ
             ? baseFullShops.filter((shop) => {
                 const hay = [
@@ -3823,74 +3897,127 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })
             : baseFullShops;
 
+          const fullViewHeading = isFavoritesView
+            ? 'Mes boutiques favorites'
+            : activeExpandedSpecialtyObj
+            ? activeExpandedSpecialtyObj.label
+            : 'Toutes les boutiques';
+
+          const isShowingAllShops = !isFavoritesView && !activeExpandedSpecialtyObj;
+
           return (
-            <div className="space-y-4 sm:space-y-5 animate-fadeIn">
-              {/* Barre supérieure : Retour + Titre + Bascule Toutes/Favorites + Recherche */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-3 border-b border-stone-200/80 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
+            <div className="space-y-3.5 sm:space-y-5 animate-fadeIn">
+              {/* En-tête compact à 2 niveaux (Image 2) */}
+              <div className="space-y-2.5 pb-2.5 border-b border-stone-200/80 dark:border-slate-800">
+                {/* Ligne 1 : [← Retour] | [🔍 Loupe / Champ compact au milieu] | [⭐ Favorites en haut à droite] */}
+                <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
+                      setIsFullShopSearchOpen(false);
                       setShopViewMode('split');
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
+                    className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Retour</span>
                   </button>
-                  <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight flex items-center gap-1.5 truncate">
-                    {isFavoritesView && <Star className="w-4 h-4 sm:w-5 sm:h-5 fill-amber-400 text-amber-400 shrink-0" />}
-                    <span className="truncate">{isFavoritesView ? 'Mes boutiques favorites' : 'Toutes les boutiques'}</span>
-                  </h1>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Champ de recherche rapide */}
-                  <div className="flex-1 sm:flex-initial sm:w-64 flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-3 py-1.5 transition-colors">
-                    <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-2" />
-                    <input
-                      type="text"
-                      value={shopSearch}
-                      onChange={(e) => setShopSearch(e.target.value)}
-                      placeholder="Rechercher une boutique..."
-                      className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
-                    />
-                    {shopSearch && (
+                  {/* Zone centrale : Bouton Loupe qui déploie un champ court et bien calibré juste à sa place */}
+                  <div className="flex-1 min-w-0 flex items-center justify-center">
+                    {isFullShopSearchOpen || shopSearch ? (
+                      <div className="w-full max-w-[175px] sm:max-w-[260px] flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-[#EA580C] rounded-lg px-2 py-1 transition-colors animate-fadeIn">
+                        <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-1.5" />
+                        <input
+                          ref={fullShopSearchInputRef}
+                          type="text"
+                          value={shopSearch}
+                          onChange={(e) => setShopSearch(e.target.value)}
+                          placeholder="Chercher..."
+                          className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShopSearch('');
+                            setIsFullShopSearchOpen(false);
+                          }}
+                          className="p-0.5 text-stone-400 hover:text-stone-900 dark:hover:text-white cursor-pointer shrink-0"
+                          aria-label="Fermer la recherche"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setShopSearch('')}
-                        className="p-0.5 text-stone-400 hover:text-stone-900 dark:hover:text-white cursor-pointer"
-                        aria-label="Effacer"
+                        onClick={() => {
+                          setIsFullShopSearchOpen(true);
+                          window.setTimeout(() => fullShopSearchInputRef.current?.focus(), 60);
+                        }}
+                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#FFFFFF] dark:bg-[#161e2e] hover:bg-stone-100 dark:hover:bg-slate-800 border border-stone-200/90 dark:border-slate-700 text-stone-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 shadow-2xs"
+                        title="Rechercher une boutique"
+                        aria-label="Rechercher une boutique"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <Search className="w-4 h-4 stroke-[2.2]" />
                       </button>
                     )}
                   </div>
 
-                  {/* Bascule Toutes / Mes favorites */}
+                  {/* Bouton Favorites déplacé en haut à droite */}
                   <button
                     type="button"
-                    onClick={() => setShopViewMode('expanded_shops')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                      !isFavoritesView
-                        ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
-                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700 hover:border-stone-400'
-                    }`}
-                  >
-                    Toutes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShopViewMode('favorite_shops')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                    onClick={() => {
+                      setShopViewMode('favorite_shops');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 shrink-0 active:scale-95 ${
                       isFavoritesView
                         ? 'bg-amber-400 text-stone-950 border-amber-400'
                         : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700 hover:border-amber-300'
                     }`}
                   >
-                    <Star className={`w-3.5 h-3.5 ${isFavoritesView ? 'fill-stone-950 text-stone-950' : 'fill-amber-400 text-amber-400'}`} />
+                    <Star
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isFavoritesView ? 'fill-stone-950 text-stone-950' : 'fill-amber-400 text-amber-400'
+                      }`}
+                    />
                     <span>Favorites ({favoriteShops.length})</span>
+                  </button>
+                </div>
+
+                {/* Ligne 2 : Titre déplacé vers le bas ("Toutes les boutiques" ou Spécialité choisie) + Bouton "Toutes" */}
+                <div className="flex items-center justify-between gap-2">
+                  <h1 className="text-sm sm:text-lg font-black text-stone-950 dark:text-white tracking-tight flex items-center gap-1.5 min-w-0">
+                    {isFavoritesView && (
+                      <Star className="w-4 h-4 sm:w-5 sm:h-5 fill-amber-400 text-amber-400 shrink-0" />
+                    )}
+                    {activeExpandedSpecialtyObj && (
+                      <ShopSpecialtyMiniIcon
+                        id={activeExpandedSpecialtyObj.id}
+                        className="w-4 h-4 text-[#EA580C] shrink-0"
+                      />
+                    )}
+                    <span className="truncate">{fullViewHeading}</span>
+                    <span className="text-[11px] sm:text-xs font-bold text-stone-400 dark:text-slate-500 shrink-0">
+                      ({fullDisplayedShops.length})
+                    </span>
+                  </h1>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpandedShopSpecialty('all');
+                      setShopViewMode('expanded_shops');
+                    }}
+                    className={`px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold border transition cursor-pointer shrink-0 active:scale-95 ${
+                      isShowingAllShops
+                        ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                        : 'bg-[#FFFFFF] dark:bg-[#1a2233] text-stone-700 dark:text-slate-200 border-stone-200/85 dark:border-slate-700 hover:border-stone-400'
+                    }`}
+                  >
+                    Toutes
                   </button>
                 </div>
               </div>
@@ -3898,36 +4025,45 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               {/* Cartes publicitaires des boutiques qui défilent en haut */}
               {renderInteractivePromoCarousel(shopPromoCards)}
 
-              {/* Grille 4 boutiques sur la même ligne sur Ordinateur */}
+              {/* Grille 2 boutiques sur la même ligne sur portable, 4 sur ordinateur */}
               {fullDisplayedShops.length === 0 ? (
-                <div className="py-14 text-center space-y-2.5">
+                <div className="py-12 text-center space-y-2.5">
                   {isFavoritesView ? (
                     <Star className="w-10 h-10 text-amber-300 mx-auto" />
                   ) : (
                     <Store className="w-10 h-10 text-stone-300 mx-auto" />
                   )}
-                  <h3 className="text-base font-extrabold text-stone-950 dark:text-white">
-                    {isFavoritesView ? 'Aucune boutique favorite pour le moment' : 'Aucune boutique trouvée'}
+                  <h3 className="text-sm sm:text-base font-extrabold text-stone-950 dark:text-white">
+                    {isFavoritesView
+                      ? 'Aucune boutique favorite pour le moment'
+                      : activeExpandedSpecialtyObj
+                      ? `Aucune boutique dans « ${activeExpandedSpecialtyObj.shortLabel} » pour le moment`
+                      : 'Aucune boutique trouvée'}
                   </h3>
                   <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
                     {isFavoritesView
                       ? 'Appuyez sur l’étoile sur n’importe quelle boutique pour l’ajouter ici et la retrouver rapidement.'
+                      : activeExpandedSpecialtyObj
+                      ? 'Aucune boutique vérifiée ne correspond encore à cette spécialité.'
                       : 'Aucune boutique ne correspond à votre recherche.'}
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setShopSearch('');
-                      if (isFavoritesView) setShopViewMode('expanded_shops');
+                      setExpandedShopSpecialty('all');
+                      setShopViewMode('expanded_shops');
                     }}
                     className="px-4 py-2 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white text-xs font-extrabold cursor-pointer"
                   >
-                    {isFavoritesView ? 'Découvrir toutes les boutiques' : 'Réinitialiser la recherche'}
+                    {isFavoritesView || activeExpandedSpecialtyObj
+                      ? 'Découvrir toutes les boutiques'
+                      : 'Réinitialiser la recherche'}
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                  {fullDisplayedShops.map((shop, idx) => renderShopCard(shop, idx))}
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
+                  {fullDisplayedShops.map((shop, idx) => renderShopCard(shop, idx, false))}
                 </div>
               )}
             </div>
