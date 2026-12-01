@@ -1,7 +1,5 @@
 /**
- * Mes Produits + Page « Analyse du produit » (17 métriques + Funnel + Diagnostic IA)
- * + Menu « Catalogue & Variantes » (Matrice variantes, Collections, Catalogue Digital PDF)
- * (Pages 8–10, 16–18, 39, 42, 43 du Cahier des Charges)
+ * Mes Produits + Page « Analyse du produit » (métriques réelles + Funnel + Catégories boutique)
  */
 import React, { useState, useMemo } from 'react';
 import {
@@ -31,8 +29,6 @@ import {
   ArrowLeft,
   Sparkles,
   FileDown,
-  Layers,
-  FolderPlus,
   Smartphone,
   Monitor,
   Clock,
@@ -75,7 +71,7 @@ const STATUS_FILTERS: { id: string; label: string }[] = [
 ];
 
 interface Props {
-  mode: 'products' | 'catalog_variants';
+  mode?: 'products';
   data: SellerBootstrapData;
   isDark: boolean;
   initialFilter?: string;
@@ -88,7 +84,6 @@ interface Props {
 }
 
 export const ProductsCatalogView: React.FC<Props> = ({
-  mode,
   data,
   isDark,
   initialFilter,
@@ -118,12 +113,6 @@ export const ProductsCatalogView: React.FC<Props> = ({
   const [quickPriceTarget, setQuickPriceTarget] = useState<SellerProduct | null>(null);
   const [quickPriceVal, setQuickPriceVal] = useState('');
   const [savingQuickPrice, setSavingQuickPrice] = useState(false);
-
-  // Collections state (Catalogue & Variantes)
-  const [colModalOpen, setColModalOpen] = useState(false);
-  const [colName, setColName] = useState('');
-  const [colDesc, setColDesc] = useState('');
-  const [colProductIds, setColProductIds] = useState<string[]>([]);
 
   const shopCategories = data.shopCategories || [];
 
@@ -567,192 +556,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
   }
 
   // ============================================================================
-  // SOUS-VUE 2 : CATALOGUE & VARIANTES (Collections + Matrice Variantes + Catalogue PDF)
-  // ============================================================================
-  if (mode === 'catalog_variants') {
-    const allVariants = data.products.flatMap((p) =>
-      (p.variants || []).map((v) => ({ ...v, productId: p.id, productTitle: p.title, productImg: p.imageUrl }))
-    );
-
-    const saveCollection = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!colName.trim()) return;
-      try {
-        await SellerCenterAPI.saveCollection({
-          name: colName.trim(),
-          description: colDesc.trim(),
-          product_ids: colProductIds,
-        });
-        setColModalOpen(false);
-        setColName('');
-        setColDesc('');
-        setColProductIds([]);
-        notify('Collection enregistrée !');
-        onRefresh();
-      } catch (err: any) {
-        notify(err.message);
-      }
-    };
-
-    return (
-      <div className="space-y-5 animate-fadeIn">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            <h2 className="text-base sm:text-lg font-black">Catalogue, Variantes & Collections</h2>
-            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Organisez vos variantes (couleurs, tailles, capacités), vos collections et générez votre Catalogue Digital PDF
-            </p>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => generateDigitalCatalogPdf(data.shopProfile?.shop_name || 'Ma Boutique', data.products)}
-              className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>Catalogue Digital PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setColModalOpen(true)}
-              className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                isDark ? 'bg-[#151a27] border-[#252e44]' : 'bg-white border-slate-200'
-              }`}
-            >
-              <FolderPlus className="w-4 h-4 text-orange-400" />
-              <span>Nouvelle collection</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Collections */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {data.collections.length === 0 ? (
-            <div className="sm:col-span-2 lg:col-span-3">
-              <EmptySellerState
-                icon={<Layers className="w-6 h-6" />}
-                title="Aucune collection créée"
-                description="Regroupez vos articles par collection (ex: Rentrée 2026, Meilleures Ventes, Promos Flash) pour booster les ventes croisées."
-                actionLabel="Créer ma première collection"
-                onAction={() => setColModalOpen(true)}
-                isDark={isDark}
-              />
-            </div>
-          ) : (
-            data.collections.map((c) => (
-              <SellerCard key={c.id} isDark={isDark} className="p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-black">{c.name}</span>
-                  <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-400 text-[10.5px] font-black">
-                    {c.product_ids.length} produit(s)
-                  </span>
-                </div>
-                <p className="text-xs opacity-70">{c.description || 'Collection mise en avant dans votre boutique.'}</p>
-              </SellerCard>
-            ))
-          )}
-        </div>
-
-        {/* Matrice des Variantes */}
-        <SellerCard isDark={isDark} className="p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-black">Matrice globale des variantes ({allVariants.length})</h3>
-            <button type="button" onClick={() => onOpenPublisher(null)} className="text-xs font-bold text-orange-400 hover:underline cursor-pointer">
-              + Ajouter un produit à variantes
-            </button>
-          </div>
-          {allVariants.length === 0 ? (
-            <div className="text-xs opacity-65 py-6 text-center">
-              Aucune variante configurée. Éditez n’importe quel produit (Section 4 : Variantes) pour gérer ses déclinaisons.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 text-[10px] uppercase opacity-60">
-                    <th className="py-2 pr-3">Produit</th>
-                    <th className="py-2 pr-3">Variante</th>
-                    <th className="py-2 pr-3">SKU</th>
-                    <th className="py-2 pr-3">Prix</th>
-                    <th className="py-2 pr-3">Stock</th>
-                    <th className="py-2 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {allVariants.map((v, idx) => (
-                    <tr key={idx}>
-                      <td className="py-2.5 pr-3 font-bold">{v.productTitle}</td>
-                      <td className="py-2.5 pr-3">{v.label} {v.color ? `• ${v.color}` : ''} {v.size ? `• ${v.size}` : ''}</td>
-                      <td className="py-2.5 pr-3 font-mono text-orange-400">{v.sku}</td>
-                      <td className="py-2.5 pr-3 font-bold">{formatFcfa(v.price)}</td>
-                      <td className="py-2.5 pr-3">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${v.stock <= 0 ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
-                          {v.stock} u.
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const prod = data.products.find((x) => x.id === v.productId);
-                            if (prod) onOpenPublisher(prod);
-                          }}
-                          className="text-orange-400 font-bold hover:underline cursor-pointer"
-                        >
-                          Éditer
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </SellerCard>
-
-        <SellerModal open={colModalOpen} onClose={() => setColModalOpen(false)} title="Nouvelle collection" isDark={isDark} maxWidthClass="max-w-lg">
-          <form onSubmit={saveCollection} className="space-y-3">
-            <div>
-              <label className="block text-xs font-bold mb-1">Nom de la collection *</label>
-              <input value={colName} onChange={(e) => setColName(e.target.value)} required className={sellerInputClass(isDark)} placeholder="Ex: Nouveautés Campus" />
-            </div>
-            <div>
-              <label className="block text-xs font-bold mb-1">Description</label>
-              <textarea rows={2} value={colDesc} onChange={(e) => setColDesc(e.target.value)} className={sellerInputClass(isDark)} />
-            </div>
-            <div>
-              <label className="block text-xs font-bold mb-1">Sélectionner les produits ({colProductIds.length})</label>
-              <div className="max-h-44 overflow-y-auto space-y-1.5 border border-white/10 rounded-xl p-2">
-                {data.products.map((p) => (
-                  <label key={p.id} className="flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={colProductIds.includes(p.id)}
-                      onChange={(e) =>
-                        setColProductIds((prev) =>
-                          e.target.checked ? [...prev, p.id] : prev.filter((x) => x !== p.id)
-                        )
-                      }
-                      className="accent-orange-500"
-                    />
-                    <span className="truncate">{p.title}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="flex justify-end pt-2">
-              <button type="submit" className="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-extrabold cursor-pointer">
-                Enregistrer la collection
-              </button>
-            </div>
-          </form>
-        </SellerModal>
-      </div>
-    );
-  }
-
-  // ============================================================================
-  // SOUS-VUE 3 : MENU « MES PRODUITS » (10 Filtres + 9 Actions Multiples + Mobile Cards)
+  // SOUS-VUE 2 : MENU « MES PRODUITS » (Filtres + Actions Multiples + Mobile Cards)
   // ============================================================================
   return (
     <div className="space-y-4 animate-fadeIn">

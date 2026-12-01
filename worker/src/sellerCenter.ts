@@ -423,6 +423,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE marketplace_orders ADD COLUMN events_json TEXT DEFAULT '[]'",
     "ALTER TABLE marketplace_orders ADD COLUMN store_id TEXT DEFAULT ''",
     "ALTER TABLE marketplace_orders ADD COLUMN funds_released INTEGER DEFAULT 0",
+    "ALTER TABLE marketplace_orders ADD COLUMN stock_state TEXT DEFAULT ''",
   ];
   for (const sql of orderAlters) await safeExec(db, sql);
 
@@ -797,6 +798,8 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE seller_activity_logs ADD COLUMN actor_user_id TEXT DEFAULT ''",
     "ALTER TABLE seller_activity_logs ADD COLUMN menu_id TEXT DEFAULT ''",
     "ALTER TABLE seller_activity_logs ADD COLUMN event_type TEXT DEFAULT 'action'",
+    "ALTER TABLE seller_stock_movements ADD COLUMN actor_user_id TEXT DEFAULT ''",
+    "ALTER TABLE seller_stock_movements ADD COLUMN actor_name TEXT DEFAULT ''",
     "CREATE INDEX IF NOT EXISTS idx_team_seller_emp ON seller_team_members(seller_id, employee_user_id)",
     "CREATE INDEX IF NOT EXISTS idx_team_code ON seller_team_members(invite_code)",
     "CREATE INDEX IF NOT EXISTS idx_team_sessions_member ON seller_team_sessions(member_id, login_at)",
@@ -815,7 +818,6 @@ const ALL_SELLER_MENU_PERMISSIONS = [
   'overview',
   'orders',
   'products',
-  'catalog_variants',
   'inventory',
   'statistics',
   'ads',
@@ -861,7 +863,7 @@ function resolveRequiredMenuForRoute(path: string): string | null {
   if (path.startsWith('/api/seller/reviews')) return 'reviews';
   if (path.startsWith('/api/seller/crm')) return 'messages_crm';
   if (path.startsWith('/api/seller/community')) return 'loyalty';
-  if (path.startsWith('/api/seller/collections')) return 'catalog_variants';
+  if (path.startsWith('/api/seller/collections')) return 'products';
   if (path.startsWith('/api/seller/media')) return 'videos_lives';
   if (path.startsWith('/api/seller/settings')) return 'settings';
   return null;
@@ -968,6 +970,216 @@ async function logSellerAction(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, sellerId, actorUserId || '', actorName || 'Propriétaire', action, details.slice(0, 350), menuId || '', eventType || 'action']
   );
+}
+
+/**
+ * Réserve automatiquement le stock lors de la création d'une commande client.
+ * Empêche le sur-stockage (rupture) et synchronise la variante si présente.
+ */
+export async function reserveOrderStockOnCreate(
+  db: any,
+  params: {
+    product: any;
+    orderId: string;
+    orderRef: string;
+    quantity: number;
+    variantLabel?: string;
+    buyerId?: string;
+    buyerName?: string;
+  }
+): Promise<{ ok: boolean; error?: string; stockAfter?: number }> {
+  const { product, orderId, orderRef, quantity, variantLabel = '', buyerId = '', buyerName = 'Client' } = params;
+  const qty = Math.max(1, Math.round(Number(quantity) || 1));
+  const currentAvail = Math.max(0, Number(product.stock_qty ?? 0));
+  if (currentAvail < qty) {
+    return {
+      ok: false,
+      error:
+        currentAvail === 0
+          ? `« ${product.title || 'Cet article'} » est actuellement en rupture de stock.`
+          : `Stock insuffisant pour « ${product.title || 'cet article'} » (${currentAvail} disponible(s)).`,
+    };
+  }
+
+  const nextAvail = Math.max(0, currentAvail - qty);
+  const nextReserved = Math.max(0, Number(product.stock_reserved ?? 0)) + qty;
+
+  // Déduire également la variante correspondante si renseignée
+  let updatedVariantsJson: string | null = null;
+  if (variantLabel) {
+    const vars = parseJsonSafe<any[]>(product.variants_json, []);
+    const idx = vars.findIndex(
+      (v: any) =>
+        String(v?.label || '').toLowerCase() === variantLabel.toLowerCase() ||
+        String(v?.id || '') === variantLabel
+    );
+    if (idx >= 0) {
+      vars[idx] = { ...vars[idx], stock: Math.max(0, Number(vars[idx].stock ?? 0) - qty) };
+      updatedVariantsJson = JSON.stringify(vars);
+    }
+  }
+
+  if (updatedVariantsJson !== null) {
+    await safeExec(
+      db,
+      `UPDATE products SET stock_qty = ?, stock_reserved = ?, variants_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [nextAvail, nextReserved, updatedVariantsJson, product.id]
+    );
+  } else {
+    await safeExec(
+      db,
+      `UPDATE products SET stock_qty = ?, stock_reserved = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [nextAvail, nextReserved, product.id]
+    );
+  }
+
+  await safeExec(
+    db,
+    `UPDATE marketplace_orders SET stock_state = 'reserved' WHERE id = ?`,
+    [orderId]
+  );
+
+  const mvId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  await safeExec(
+    db,
+    `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason, actor_user_id, actor_name)
+     VALUES (?, ?, ?, ?, '', '', 'order_reserved', ?, ?, ?, ?, ?)`,
+    [
+      mvId,
+      String(product.seller_id || ''),
+      String(product.id),
+      String(product.title || 'Produit'),
+      -qty,
+      nextAvail,
+      `Réservation auto — commande #${orderRef}`,
+      buyerId,
+      buyerName,
+    ]
+  );
+
+  return { ok: true, stockAfter: nextAvail };
+}
+
+/**
+ * Transitions automatiques et 100 % idempotentes du stock selon le statut d'une commande :
+ *   - shipped / in_transit : Réservé -> En transit
+ *   - delivered            : Sortie définitive du Réservé / En transit
+ *   - cancelled / refunded : Restitution auto vers Stock disponible (+ variante + retrait vente)
+ *   - returned             : Passage en Stock retourné
+ */
+export async function applyOrderStockTransition(
+  db: any,
+  order: any,
+  nextStatus: string,
+  actorName = 'Système',
+  actorUserId = ''
+): Promise<void> {
+  if (!order || !order.product_id) return;
+  const prod = await safeFirst(db, 'SELECT * FROM products WHERE id = ?', [order.product_id]);
+  if (!prod) return;
+
+  const qty = Math.max(1, Math.round(Number(order.quantity || 1)));
+  const prevState = String(order.stock_state || '');
+  const ref = String(order.order_ref || String(order.id || '').slice(-6));
+  const curAvail = Math.max(0, Number(prod.stock_qty ?? 0));
+  const curReserved = Math.max(0, Number(prod.stock_reserved ?? 0));
+  const curTransit = Math.max(0, Number(prod.stock_in_transit ?? 0));
+  const curReturned = Math.max(0, Number(prod.stock_returned ?? 0));
+
+  const recordMove = async (movementType: string, qtyDelta: number, stockAfter: number, reason: string) => {
+    const mvId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await safeExec(
+      db,
+      `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason, actor_user_id, actor_name)
+       VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
+      [mvId, String(prod.seller_id || ''), String(prod.id), String(prod.title || 'Produit'), movementType, qtyDelta, stockAfter, reason, actorUserId, actorName]
+    );
+  };
+
+  if (nextStatus === 'shipped' || nextStatus === 'in_transit') {
+    if (prevState === 'reserved') {
+      await safeExec(
+        db,
+        `UPDATE products SET stock_reserved = ?, stock_in_transit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [Math.max(0, curReserved - qty), curTransit + qty, prod.id]
+      );
+      await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'in_transit' WHERE id = ?`, [order.id]);
+      await recordMove('order_shipped', 0, curAvail, `Expédition commande #${ref} (en transit)`);
+    }
+    return;
+  }
+
+  if (nextStatus === 'delivered') {
+    if (prevState === 'reserved' || prevState === 'in_transit') {
+      const nextRes = prevState === 'reserved' ? Math.max(0, curReserved - qty) : curReserved;
+      const nextTr = prevState === 'in_transit' ? Math.max(0, curTransit - qty) : curTransit;
+      await safeExec(
+        db,
+        `UPDATE products SET stock_reserved = ?, stock_in_transit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [nextRes, nextTr, prod.id]
+      );
+      await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'delivered' WHERE id = ?`, [order.id]);
+      await recordMove('order_delivered', 0, curAvail, `Livraison confirmée — commande #${ref}`);
+    } else if (!prevState) {
+      await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'delivered' WHERE id = ?`, [order.id]);
+    }
+    return;
+  }
+
+  if (nextStatus === 'cancelled' || nextStatus === 'refunded') {
+    if (prevState === 'reserved' || prevState === 'in_transit') {
+      const nextAvail = curAvail + qty;
+      const nextRes = prevState === 'reserved' ? Math.max(0, curReserved - qty) : curReserved;
+      const nextTr = prevState === 'in_transit' ? Math.max(0, curTransit - qty) : curTransit;
+
+      // Restituer aussi le stock de la variante si applicable
+      let updatedVariantsJson: string | null = null;
+      const varLabel = String(order.variant_label || '').trim();
+      if (varLabel) {
+        const vars = parseJsonSafe<any[]>(prod.variants_json, []);
+        const idx = vars.findIndex(
+          (v: any) =>
+            String(v?.label || '').toLowerCase() === varLabel.toLowerCase() ||
+            String(v?.id || '') === varLabel
+        );
+        if (idx >= 0) {
+          vars[idx] = { ...vars[idx], stock: Math.max(0, Number(vars[idx].stock ?? 0)) + qty };
+          updatedVariantsJson = JSON.stringify(vars);
+        }
+      }
+
+      if (updatedVariantsJson !== null) {
+        await safeExec(
+          db,
+          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, variants_json = ?, sales = MAX(0, COALESCE(sales, 0) - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, nextRes, nextTr, updatedVariantsJson, qty, prod.id]
+        );
+      } else {
+        await safeExec(
+          db,
+          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, sales = MAX(0, COALESCE(sales, 0) - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, nextRes, nextTr, qty, prod.id]
+        );
+      }
+      await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'restored' WHERE id = ?`, [order.id]);
+      await recordMove('order_cancelled', qty, nextAvail, `Restitution auto — commande #${ref} annulée`);
+    }
+    return;
+  }
+
+  if (nextStatus === 'returned') {
+    if (prevState !== 'returned') {
+      const nextRes = prevState === 'reserved' ? Math.max(0, curReserved - qty) : curReserved;
+      const nextTr = prevState === 'in_transit' ? Math.max(0, curTransit - qty) : curTransit;
+      await safeExec(
+        db,
+        `UPDATE products SET stock_reserved = ?, stock_in_transit = ?, stock_returned = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [nextRes, nextTr, curReturned + qty, prod.id]
+      );
+      await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'returned' WHERE id = ?`, [order.id]);
+      await recordMove('order_returned', 0, curAvail, `Retour client — commande #${ref}`);
+    }
+  }
 }
 
 export async function handleSellerCenterRoutes(
@@ -1570,10 +1782,7 @@ export async function handleSellerCenterRoutes(
       interactionsRows,
       abandonedCartsRows,
       reviewsRaw,
-      warehousesRaw,
       stockMovementsRaw,
-      suppliersRaw,
-      purchaseOrdersRaw,
       adCampaignsRaw,
       promotionsRaw,
       walletTxRaw,
@@ -1584,7 +1793,6 @@ export async function handleSellerCenterRoutes(
       customerGroupsRaw,
       quickRepliesRaw,
       announcementsRaw,
-      collectionsRaw,
       teamMembersRaw,
       teamSessionsRaw,
       activityLogsRaw,
@@ -1633,10 +1841,7 @@ export async function handleSellerCenterRoutes(
          LIMIT 200`,
         [sellerId]
       ),
-      safeAll(db, 'SELECT * FROM seller_warehouses WHERE seller_id = ? ORDER BY is_default DESC, created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_stock_movements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 150', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_suppliers WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_purchase_orders WHERE seller_id = ? ORDER BY created_at DESC LIMIT 100', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_ad_campaigns WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_promotions WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_wallet_transactions WHERE seller_id = ? ORDER BY created_at DESC LIMIT 200', [sellerId]),
@@ -1647,7 +1852,6 @@ export async function handleSellerCenterRoutes(
       safeAll(db, 'SELECT * FROM seller_customer_groups WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_quick_replies WHERE seller_id = ? ORDER BY created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_announcements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 60', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_collections WHERE seller_id = ? ORDER BY display_order ASC, created_at DESC', [sellerId]),
       isCollaborator
         ? Promise.resolve([])
         : safeAll(
@@ -1709,19 +1913,7 @@ export async function handleSellerCenterRoutes(
       ),
     ]);
 
-    // Auto-initialiser un entrepôt par défaut & des réponses rapides si vide
-    let warehouses = warehousesRaw;
-    if (warehouses.length === 0) {
-      const defWhId = `wh_${sellerId}_main`;
-      await safeExec(
-        db,
-        `INSERT OR IGNORE INTO seller_warehouses (id, seller_id, name, location, city, capacity, is_default)
-         VALUES (?, ?, 'Entrepôt Principal', 'Boutique centrale', ?, 2000, 1)`,
-        [defWhId, sellerId, shopProfile?.city || 'Abidjan']
-      );
-      warehouses = await safeAll(db, 'SELECT * FROM seller_warehouses WHERE seller_id = ?', [sellerId]);
-    }
-
+    // Auto-initialiser des réponses rapides si vide (Multi-Entrepôts supprimé)
     let quickReplies = quickRepliesRaw;
     if (quickReplies.length === 0) {
       const defaults = [
@@ -2013,11 +2205,11 @@ export async function handleSellerCenterRoutes(
           : null,
         stores: [],
         products:
-          hasPerm('products') || hasPerm('catalog_variants') || hasPerm('inventory') || hasPerm('overview') || hasPerm('statistics') || hasPerm('ads') || hasPerm('promotions') || hasPerm('videos_lives') || hasPerm('invoices_docs')
+          hasPerm('products') || hasPerm('inventory') || hasPerm('overview') || hasPerm('statistics') || hasPerm('ads') || hasPerm('promotions') || hasPerm('videos_lives') || hasPerm('invoices_docs')
             ? products
             : [],
         orders:
-          hasPerm('orders') || hasPerm('shipping_returns') || hasPerm('overview') || hasPerm('statistics') || hasPerm('finances') || hasPerm('invoices_docs') || hasPerm('messages_crm')
+          hasPerm('orders') || hasPerm('inventory') || hasPerm('shipping_returns') || hasPerm('overview') || hasPerm('statistics') || hasPerm('finances') || hasPerm('invoices_docs') || hasPerm('messages_crm')
             ? orders
             : [],
         followers: hasPerm('loyalty') || hasPerm('overview') || hasPerm('statistics') ? followersRows : [],
@@ -2038,20 +2230,10 @@ export async function handleSellerCenterRoutes(
                 product_image: parseJsonSafe<string[]>(r.product_image_json, [])[0] || '',
               }))
             : [],
-        warehouses: hasPerm('inventory')
-          ? warehouses.map((w: any) => ({
-              ...w,
-              stocks: parseJsonSafe<Record<string, number>>(w.stocks_json, {}),
-            }))
-          : [],
+        warehouses: [],
         stockMovements: hasPerm('inventory') ? stockMovementsRaw : [],
-        suppliers: hasPerm('inventory') ? suppliersRaw : [],
-        purchaseOrders: hasPerm('inventory')
-          ? purchaseOrdersRaw.map((po: any) => ({
-              ...po,
-              items: parseJsonSafe<any[]>(po.items_json, []),
-            }))
-          : [],
+        suppliers: [],
+        purchaseOrders: [],
         adCampaigns:
           hasPerm('ads') || hasPerm('overview') || hasPerm('statistics') || hasPerm('invoices_docs')
             ? adCampaignsRaw.map((c: any) => ({
@@ -2112,15 +2294,10 @@ export async function handleSellerCenterRoutes(
           : [],
         quickReplies: hasPerm('messages_crm') ? quickReplies : [],
         announcements: hasPerm('loyalty') ? announcementsRaw : [],
-        collections: hasPerm('catalog_variants') || hasPerm('products')
-          ? collectionsRaw.map((c: any) => ({
-              ...c,
-              product_ids: parseJsonSafe<string[]>(c.product_ids_json, []),
-            }))
-          : [],
+        collections: [],
         marketplaceCategories,
         shopCategories:
-          hasPerm('products') || hasPerm('catalog_variants') || hasPerm('overview')
+          hasPerm('products') || hasPerm('inventory') || hasPerm('overview')
             ? shopCategoriesRaw.map((sc: any) => ({
                 id: String(sc.id),
                 seller_id: String(sc.seller_id),
@@ -2855,6 +3032,9 @@ export async function handleSellerCenterRoutes(
       )
       .run();
 
+    // Synchroniser automatiquement le stock selon le nouveau statut de la commande (idempotent)
+    await applyOrderStockTransition(db, order, nextStatus, actorLabel, actorUserId);
+
     // Si livrée pour la première fois : enregistrer dans le journal financier vendeur
     if (nextStatus === 'delivered' && Number(order.funds_released || 0) !== 1) {
       const total = Number(order.total_amount || 0) || (parsePriceNumber(order.product_price) * Number(order.quantity || 1));
@@ -2872,44 +3052,54 @@ export async function handleSellerCenterRoutes(
           total,
           comm,
           net,
-          order.product_title || 'Vente DKD-Market',
+          order.product_title || 'Vente StudyMarket',
         ]
       );
     }
 
-    await logSellerAction(db, sellerId, 'Vendeur', `Commande #${order.order_ref || orderId.slice(-6)} -> ${nextStatus}`, trackingNumber || '');
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Commande #${order.order_ref || orderId.slice(-6)} -> ${nextStatus}`,
+      trackingNumber || '',
+      actorUserId,
+      'orders'
+    );
     return jsonResponse({ success: true, status: nextStatus, tracking_number: trackingNumber, shipping_label_ref: shippingLabelRef, events }, 200, origin);
   }
 
   // ==========================================================================
-  // 4. INVENTAIRE, ENTREPÔTS, TRANSFERTS & FOURNISSEURS
+  // 4. INVENTAIRE, STOCKS & MATRICE RAPIDE DES VARIANTES (100 % SÉCURISÉ D1)
   // ==========================================================================
-  if (path === '/api/seller/inventory/warehouses' && method === 'POST') {
-    const id = String(body.id || `wh_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const name = String(body.name || '').trim();
-    if (!name) return errorResponse('Nom de l’entrepôt requis.', 400, origin);
-    await db
-      .prepare(
-        `INSERT INTO seller_warehouses (id, seller_id, name, location, city, capacity, is_default)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, location = excluded.location, city = excluded.city, capacity = excluded.capacity`
-      )
-      .bind(id, sellerId, name, String(body.location || ''), String(body.city || 'Abidjan'), Number(body.capacity || 1000), body.is_default ? 1 : 0)
-      .run();
-    return jsonResponse({ success: true, id }, 201, origin);
-  }
-
   if (path === '/api/seller/inventory/adjust' && method === 'POST') {
-    const productId = String(body.product_id || '').trim();
+    const productId = cleanPlainText(body.product_id, 90);
     const product = await safeFirst(db, 'SELECT * FROM products WHERE id = ? AND seller_id = ?', [productId, sellerId]);
     if (!product) return errorResponse('Produit introuvable.', 404, origin);
 
-    const delta = parseInt(body.qty_delta || 0, 10);
-    const bucketField = String(body.bucket || 'stock_qty');
+    const bucketField = String(body.bucket || 'stock_qty').trim();
     const allowedBuckets = ['stock_qty', 'stock_reserved', 'stock_in_transit', 'stock_defective', 'stock_returned'];
     const safeField = allowedBuckets.includes(bucketField) ? bucketField : 'stock_qty';
-    const currentVal = Number(product[safeField] ?? 0);
-    const nextVal = body.absolute !== undefined ? Math.max(0, parseInt(body.absolute, 10)) : Math.max(0, currentVal + delta);
+    const currentVal = Math.max(0, Number(product[safeField] ?? 0));
+
+    let nextVal = currentVal;
+    let effectiveDelta = 0;
+    if (body.absolute !== undefined && body.absolute !== null && body.absolute !== '') {
+      nextVal = Math.max(0, Math.min(999999, parseInt(String(body.absolute), 10) || 0));
+      effectiveDelta = nextVal - currentVal;
+    } else {
+      const rawDelta = parseInt(String(body.qty_delta || 0), 10) || 0;
+      nextVal = Math.max(0, Math.min(999999, currentVal + rawDelta));
+      effectiveDelta = nextVal - currentVal;
+    }
+
+    const safeReason = cleanPlainText(body.reason, 200) || 'Ajustement manuel';
+    const allowedMoveTypes = ['in', 'out', 'physical_inventory', 'adjustment'];
+    const safeMoveType = allowedMoveTypes.includes(String(body.movement_type || ''))
+      ? String(body.movement_type)
+      : effectiveDelta >= 0
+      ? 'in'
+      : 'out';
 
     await safeExec(
       db,
@@ -2917,97 +3107,124 @@ export async function handleSellerCenterRoutes(
       [nextVal, productId, sellerId]
     );
 
-    // Si entrepôt / transfert spécifié, mettre à jour stocks_json
-    const warehouseId = String(body.warehouse_id || '');
-    const targetWarehouseId = String(body.target_warehouse_id || '');
-    if (warehouseId && targetWarehouseId && warehouseId !== targetWarehouseId && Math.abs(delta) > 0) {
-      const srcWh = await safeFirst(db, 'SELECT * FROM seller_warehouses WHERE id = ? AND seller_id = ?', [warehouseId, sellerId]);
-      const dstWh = await safeFirst(db, 'SELECT * FROM seller_warehouses WHERE id = ? AND seller_id = ?', [targetWarehouseId, sellerId]);
-      if (srcWh && dstWh) {
-        const qtyMove = Math.abs(delta);
-        const srcStocks = parseJsonSafe<Record<string, number>>(srcWh.stocks_json, {});
-        const dstStocks = parseJsonSafe<Record<string, number>>(dstWh.stocks_json, {});
-        srcStocks[productId] = Math.max(0, Number(srcStocks[productId] || 0) - qtyMove);
-        dstStocks[productId] = Number(dstStocks[productId] || 0) + qtyMove;
-        await safeExec(db, 'UPDATE seller_warehouses SET stocks_json = ? WHERE id = ?', [JSON.stringify(srcStocks), warehouseId]);
-        await safeExec(db, 'UPDATE seller_warehouses SET stocks_json = ? WHERE id = ?', [JSON.stringify(dstStocks), targetWarehouseId]);
-      }
-    }
-
     const mvId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await safeExec(
       db,
-      `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason, actor_user_id, actor_name)
+       VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
       [
         mvId,
         sellerId,
         productId,
-        product.title,
-        warehouseId,
-        targetWarehouseId,
-        String(body.movement_type || (delta >= 0 ? 'in' : 'out')),
-        delta,
+        String(product.title || 'Produit'),
+        safeMoveType,
+        effectiveDelta,
         nextVal,
-        String(body.reason || 'Ajustement manuel'),
+        safeField === 'stock_qty' ? safeReason : `[${safeField.replace('stock_', '')}] ${safeReason}`,
+        actorUserId,
+        actorLabel,
       ]
+    );
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Stock ajusté (${effectiveDelta >= 0 ? `+${effectiveDelta}` : effectiveDelta})`,
+      `${product.title} • ${safeReason} → ${nextVal} u.`,
+      actorUserId,
+      'inventory'
     );
 
     return jsonResponse({ success: true, next_stock: nextVal, movement_id: mvId }, 200, origin);
   }
 
-  if (path === '/api/seller/inventory/suppliers' && method === 'POST') {
-    const id = String(body.id || `sup_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const name = String(body.name || '').trim();
-    if (!name) return errorResponse('Nom du fournisseur requis.', 400, origin);
-    await db
-      .prepare(
-        `INSERT INTO seller_suppliers (id, seller_id, name, contact_name, phone, email, city, lead_time_days, default_unit_cost, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name, contact_name = excluded.contact_name, phone = excluded.phone,
-           email = excluded.email, city = excluded.city, lead_time_days = excluded.lead_time_days,
-           default_unit_cost = excluded.default_unit_cost, notes = excluded.notes`
-      )
-      .bind(
-        id,
-        sellerId,
-        name,
-        String(body.contact_name || ''),
-        String(body.phone || ''),
-        String(body.email || ''),
-        String(body.city || ''),
-        Math.max(1, parseInt(body.lead_time_days || 5, 10)),
-        Number(body.default_unit_cost || 0),
-        String(body.notes || '')
-      )
-      .run();
-    return jsonResponse({ success: true, id }, 201, origin);
-  }
+  // Édition rapide du stock et/ou du prix d'une variante depuis Inventaire -> onglet Variantes
+  if (path === '/api/seller/inventory/variant-adjust' && method === 'POST') {
+    const productId = cleanPlainText(body.product_id, 90);
+    const variantId = cleanPlainText(body.variant_id, 80);
+    if (!productId || !variantId) {
+      return errorResponse('Produit et variante requis.', 400, origin);
+    }
 
-  if (path === '/api/seller/inventory/purchase-orders' && method === 'POST') {
-    const id = String(body.id || `po_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const ref = String(body.reference || `PO-${Date.now().toString().slice(-6)}`);
+    const product = await safeFirst(db, 'SELECT * FROM products WHERE id = ? AND seller_id = ?', [productId, sellerId]);
+    if (!product) return errorResponse('Produit introuvable.', 404, origin);
+
+    const variants = parseJsonSafe<any[]>(product.variants_json, []);
+    const idx = variants.findIndex((v: any) => String(v?.id || '') === variantId);
+    if (idx < 0) return errorResponse('Variante introuvable sur ce produit.', 404, origin);
+
+    const targetVar = variants[idx];
+    const prevVarStock = Math.max(0, Number(targetVar.stock ?? 0));
+    const nextVarStock =
+      body.stock !== undefined && body.stock !== ''
+        ? Math.max(0, Math.min(999999, parseInt(String(body.stock), 10) || 0))
+        : prevVarStock;
+    const prevVarPrice = Math.max(0, Math.round(Number(targetVar.price ?? parsePriceNumber(product.price))));
+    const nextVarPrice =
+      body.price !== undefined && body.price !== ''
+        ? Math.max(1, Math.min(500_000_000, Math.round(Number(body.price) || prevVarPrice)))
+        : prevVarPrice;
+
+    variants[idx] = {
+      ...targetVar,
+      stock: nextVarStock,
+      price: nextVarPrice,
+    };
+
+    const syncTotalStock = body.sync_total_stock !== false;
+    const totalVarStock = variants.reduce((acc: number, v: any) => acc + Math.max(0, Number(v?.stock ?? 0)), 0);
+    const nextProductStock = syncTotalStock ? totalVarStock : Math.max(0, Number(product.stock_qty ?? 0));
+
     await db
-      .prepare(
-        `INSERT INTO seller_purchase_orders (id, seller_id, supplier_id, supplier_name, reference, items_json, total_cost, status, expected_date, invoice_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET status = excluded.status, total_cost = excluded.total_cost, invoice_ref = excluded.invoice_ref`
-      )
-      .bind(
-        id,
-        sellerId,
-        String(body.supplier_id || ''),
-        String(body.supplier_name || 'Fournisseur'),
-        ref,
-        JSON.stringify(Array.isArray(body.items) ? body.items : []),
-        Number(body.total_cost || 0),
-        String(body.status || 'ordered'),
-        String(body.expected_date || ''),
-        String(body.invoice_ref || '')
-      )
+      .prepare(`UPDATE products SET variants_json = ?, stock_qty = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?`)
+      .bind(JSON.stringify(variants), nextProductStock, productId, sellerId)
       .run();
-    return jsonResponse({ success: true, id, reference: ref }, 201, origin);
+
+    const deltaVar = nextVarStock - prevVarStock;
+    const varLabel = cleanPlainText(targetVar.label || targetVar.color || targetVar.size || 'Variante', 80);
+    const reason = cleanPlainText(body.reason, 180) || `Mise à jour variante « ${varLabel} »`;
+
+    if (deltaVar !== 0) {
+      const mvId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await safeExec(
+        db,
+        `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason, actor_user_id, actor_name)
+         VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
+        [
+          mvId,
+          sellerId,
+          productId,
+          `${product.title} (${varLabel})`,
+          deltaVar >= 0 ? 'in' : 'out',
+          deltaVar,
+          nextVarStock,
+          reason,
+          actorUserId,
+          actorLabel,
+        ]
+      );
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Variante modifiée : ${varLabel}`,
+      `${product.title} • Stock: ${prevVarStock}→${nextVarStock} • Prix: ${nextVarPrice} FCFA`,
+      actorUserId,
+      'inventory'
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        variant: variants[idx],
+        total_stock: nextProductStock,
+      },
+      200,
+      origin
+    );
   }
 
   // ==========================================================================

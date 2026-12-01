@@ -549,9 +549,9 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
               />
             )}
 
-            {(activeMenu === 'products' || activeMenu === 'catalog_variants') && (
+            {activeMenu === 'products' && (
               <ProductsCatalogView
-                mode={activeMenu}
+                mode="products"
                 data={scopedData}
                 isDark={isDark}
                 initialFilter={subFilter}
@@ -580,6 +580,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
               <InventoryAndSuppliersView
                 data={scopedData}
                 isDark={isDark}
+                onOpenPublisher={handleOpenPublisher}
                 onRefresh={() => loadBootstrap(true)}
                 notify={notify}
               />

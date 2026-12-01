@@ -57,7 +57,6 @@ export const SELLER_MENUS: SellerMenuDefinition[] = [
   { id: 'overview', label: "Vue d'ensemble", group: 'Pilotage', icon: <LayoutGrid className="w-4 h-4" /> },
   { id: 'orders', label: 'Commandes', group: 'Pilotage', icon: <ShoppingBag className="w-4 h-4" /> },
   { id: 'products', label: 'Mes produits', group: 'Catalogue', icon: <Package className="w-4 h-4" /> },
-  { id: 'catalog_variants', label: 'Catalogue & variantes', group: 'Catalogue', icon: <Layers className="w-4 h-4" /> },
   { id: 'inventory', label: 'Inventaire & stocks', group: 'Catalogue', icon: <Warehouse className="w-4 h-4" /> },
   { id: 'statistics', label: 'Statistiques', group: 'Croissance', icon: <BarChart3 className="w-4 h-4" /> },
   { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', icon: <Megaphone className="w-4 h-4" /> },

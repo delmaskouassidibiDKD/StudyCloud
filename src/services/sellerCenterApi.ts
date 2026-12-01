@@ -103,17 +103,18 @@ export const SellerCenterAPI = {
       payload
     ),
 
-  saveWarehouse: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/inventory/warehouses', 'POST', payload),
-
   adjustStock: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; next_stock: number; movement_id: string }>('/api/seller/inventory/adjust', 'POST', payload),
 
-  saveSupplier: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/inventory/suppliers', 'POST', payload),
-
-  savePurchaseOrder: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string; reference: string }>('/api/seller/inventory/purchase-orders', 'POST', payload),
+  adjustVariantStock: (payload: {
+    product_id: string;
+    variant_id: string;
+    stock?: number;
+    price?: number;
+    sync_total_stock?: boolean;
+    reason?: string;
+  }) =>
+    sellerFetch<{ success: boolean; variant: any; total_stock: number }>('/api/seller/inventory/variant-adjust', 'POST', payload),
 
   saveAdCampaign: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/ads', 'POST', payload),

@@ -28,7 +28,13 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
-import { handleSellerCenterRoutes, ensureSellerCenterTables, ensureMarketplaceCategoriesSeeded } from './sellerCenter';
+import {
+  handleSellerCenterRoutes,
+  ensureSellerCenterTables,
+  ensureMarketplaceCategoriesSeeded,
+  reserveOrderStockOnCreate,
+  applyOrderStockTransition,
+} from './sellerCenter';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -16976,6 +16982,10 @@ a:hover{transform:translateY(-2px)}
           const clearCart = Boolean(body.clearCart);
           const nowIso = new Date().toISOString();
           const createdOrders: any[] = [];
+          const outOfStockMessages: string[] = [];
+
+          // Garantir que les colonnes stock_qty / stock_state existent AVANT de lire les produits
+          await ensureSellerCenterTables(env.DB);
 
           const parsePriceNum = (priceStr?: string): number => {
             if (!priceStr) return 0;
@@ -16994,6 +17004,21 @@ a:hover{transform:translateY(-2px)}
               .catch(() => null);
             if (!prod) continue;
 
+            // Vérifier le stock disponible en temps réel avant de créer la commande
+            const curStock = Math.max(0, Number(prod.stock_qty ?? 10));
+            if (curStock < qty) {
+              const stockMsg =
+                curStock === 0
+                  ? `« ${prod.title || 'Cet article'} » est en rupture de stock.`
+                  : `Stock insuffisant pour « ${prod.title || 'cet article'} » (${curStock} disponible(s)).`;
+              outOfStockMessages.push(stockMsg);
+              if (rawItems.length === 1) {
+                return errorResponse(stockMsg, 409, origin);
+              }
+              continue;
+            }
+
+            const variantLabel = String((entry as any).variantLabel || '').trim().slice(0, 100);
             const sellerId = String(prod.seller_id || 'default-seller');
             const shopRow: any = await env.DB.prepare(
               'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id = ? LIMIT 1'
@@ -17019,9 +17044,9 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare(`
               INSERT INTO marketplace_orders (
                 id, order_ref, buyer_id, buyer_name, seller_id, seller_name, seller_avatar, seller_phone,
-                product_id, product_title, product_price, product_image, quantity, total_amount,
-                status, note, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                product_id, product_title, product_price, product_image, variant_label, quantity, total_amount,
+                status, stock_state, note, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'reserved', ?, ?, ?)
             `).bind(
               orderId,
               orderRef,
@@ -17035,12 +17060,24 @@ a:hover{transform:translateY(-2px)}
               String(prod.title || 'Produit'),
               String(prod.price || '0 FCFA'),
               firstImg,
+              variantLabel,
               qty,
               totalAmount,
               orderNote,
               nowIso,
               nowIso
             ).run();
+
+            // Réserver automatiquement le stock (Disponible -qty, Réservé +qty + journal mouvement)
+            await reserveOrderStockOnCreate(env.DB, {
+              product: prod,
+              orderId,
+              orderRef,
+              quantity: qty,
+              variantLabel,
+              buyerId: reqUserId,
+              buyerName,
+            });
 
             await env.DB.prepare('UPDATE products SET sales = COALESCE(sales, 0) + ? WHERE id = ?')
               .bind(qty, prod.id)
@@ -17078,6 +17115,9 @@ a:hover{transform:translateY(-2px)}
           }
 
           if (createdOrders.length === 0) {
+            if (outOfStockMessages.length > 0) {
+              return errorResponse(outOfStockMessages[0], 409, origin);
+            }
             return errorResponse('Aucun produit valide trouvé pour créer la commande.', 404, origin);
           }
 
@@ -17121,9 +17161,19 @@ a:hover{transform:translateY(-2px)}
           const cancelledBy = nextStatus === 'cancelled' ? (isSeller && !isBuyer ? 'seller' : 'buyer') : null;
           const nowIso = new Date().toISOString();
 
+          await ensureSellerCenterTables(env.DB);
           await env.DB.prepare(
             'UPDATE marketplace_orders SET status = ?, cancelled_by = ?, updated_at = ? WHERE id = ?'
           ).bind(nextStatus, cancelledBy, nowIso, orderId).run();
+
+          // Restituer / libérer automatiquement le stock selon le nouveau statut (annulation ou livraison)
+          await applyOrderStockTransition(
+            env.DB,
+            existing,
+            nextStatus,
+            isSeller && !isBuyer ? 'Vendeur' : String(existing.buyer_name || 'Acheteur'),
+            reqUserId
+          );
 
           return jsonResponse({
             success: true,

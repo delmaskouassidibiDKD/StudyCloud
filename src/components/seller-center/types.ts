@@ -39,9 +39,8 @@ export interface SellerPermissionOption {
 export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
   { id: 'overview', label: "Vue d'ensemble (Tableau de bord)", group: 'Pilotage', desc: 'Indicateurs clés et résumé de la boutique' },
   { id: 'orders', label: 'Commandes', group: 'Pilotage', desc: 'Voir, confirmer, préparer et suivre les commandes' },
-  { id: 'products', label: 'Mes produits', group: 'Catalogue', desc: 'Publier, modifier, dupliquer ou archiver les produits' },
-  { id: 'catalog_variants', label: 'Catalogue & variantes', group: 'Catalogue', desc: 'Gérer les déclinaisons (tailles, couleurs) et collections' },
-  { id: 'inventory', label: 'Inventaire & stocks', group: 'Catalogue', desc: 'Gérer les stocks, entrepôts, réapprovisionnements et fournisseurs' },
+  { id: 'products', label: 'Mes produits', group: 'Catalogue', desc: 'Publier, modifier, dupliquer, catégoriser ou archiver les produits' },
+  { id: 'inventory', label: 'Inventaire & stocks', group: 'Catalogue', desc: 'Gérer les stocks, variantes, mouvements et import/export Excel' },
   { id: 'statistics', label: 'Statistiques & Outils IA', group: 'Croissance', desc: 'Consulter les analyses avancées et simulateurs' },
   { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', desc: 'Créer et piloter les campagnes DKD Ads' },
   { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo, ventes flash et bundles' },
@@ -125,7 +124,6 @@ export type SellerMenuId =
   | 'overview'
   | 'orders'
   | 'products'
-  | 'catalog_variants'
   | 'inventory'
   | 'statistics'
   | 'ads'
@@ -388,6 +386,8 @@ export interface SellerStockMovement {
   qty_delta: number;
   stock_after: number;
   reason: string;
+  actor_user_id?: string;
+  actor_name?: string;
   created_at: string;
 }
 
