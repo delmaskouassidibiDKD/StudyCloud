@@ -19,7 +19,6 @@ export function isChefModel(targetModel: string): boolean {
   const m = targetModel.toLowerCase();
   return (
     m.includes('llama-3.3') ||
-    m.includes('llama') ||
     m.includes('delmas') ||
     m === 'default' ||
     m.includes('chef') ||

@@ -3755,7 +3755,19 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
   });
 
   // Cache des modèles IA actifs pour éviter tout clignotement / disparition à l'écran
-  const getCachedActiveModels = (): Array<{ id: string; name: string; nickname?: string; rawName?: string; provider: string; model_id?: string }> => {
+  const getCachedActiveModels = (): Array<{
+    id: string;
+    name: string;
+    nickname?: string;
+    rawName?: string;
+    provider: string;
+    model_id?: string;
+    requires_paid_credits?: boolean;
+    billing_mode?: string;
+    tokens_per_credit?: number;
+    min_credits_per_call?: number;
+    fixed_credits_per_call?: number;
+  }> => {
     try {
       const raw = safeGetItem('studycloud_active_ai_models_v2', '');
       if (raw) {
@@ -3779,7 +3791,6 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     const m = id.toLowerCase();
     return (
       m.includes('llama-3.3') ||
-      m.includes('llama') ||
       m.includes('delmas') ||
       m === 'default' ||
       m.includes('chef') ||
@@ -3788,13 +3799,40 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     );
   };
 
-  // Modèles IA actifs uniquement (aucun modèle désactivé n'apparaît même brièvement)
-  const [availableModels, setAvailableModels] = useState<Array<{ id: string; name: string; nickname?: string; rawName?: string; provider: string; model_id?: string }>>(() => getCachedActiveModels());
+  // Modèles IA actifs uniquement (Workers AI + OpenRouter publiés dans l'app)
+  const [availableModels, setAvailableModels] = useState<Array<{
+    id: string;
+    name: string;
+    nickname?: string;
+    rawName?: string;
+    provider: string;
+    model_id?: string;
+    requires_paid_credits?: boolean;
+    billing_mode?: string;
+    tokens_per_credit?: number;
+    min_credits_per_call?: number;
+    fixed_credits_per_call?: number;
+  }>>(() => getCachedActiveModels());
   const [isModelsLoading, setIsModelsLoading] = useState<boolean>(() => getCachedActiveModels().length === 0);
+
+  const [paidCreditsModal, setPaidCreditsModal] = useState<{
+    open: boolean;
+    purchasedRemaining: number;
+    giftRemaining: number | null;
+    modelName?: string;
+    message?: string;
+  }>({ open: false, purchasedRemaining: 0, giftRemaining: null });
+
+  const isOpenRouterModelId = (modelId?: string): boolean => {
+    if (!modelId) return false;
+    const found = availableModels.find((m) => m.id === modelId || m.model_id === modelId);
+    if (found) return found.provider === 'openrouter' || Boolean(found.requires_paid_credits);
+    return modelId.includes('/') && !modelId.startsWith('@cf/') && !modelId.startsWith('@hf/');
+  };
 
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     const cached = safeGetItem('studycloud_selected_ai_model', '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-    if (!cached || cached.includes('gemini')) return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+    if (!cached || (cached.includes('gemini') && !cached.includes('/'))) return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
     return cached;
   });
 
@@ -3820,15 +3858,16 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     };
   }, [isModelDropdownOpen]);
 
-  // Chargement dynamique des modèles configurés (seuls les modèles activés sont conservés)
+  // Chargement dynamique des modèles configurés (Workers AI actifs + OpenRouter publiés dans l'app)
   useEffect(() => {
     StudyCloudAPI.getRobotRougeConfig()
       .then((res: any) => {
         if (res && res.success && Array.isArray(res.models)) {
-          // Filtrer strictement les modèles actifs (exclut immédiatement les modèles désactivés et Gemini)
+          // Conserver les modèles actifs Workers AI + modèles OpenRouter publiés dans l'app (exclut uniquement les anciens Google Gemini directs)
           const active = res.models
             .filter((m: any) => m.is_active === 1 || m.is_active === true || m.is_active === '1' || m.enabled === 1 || m.enabled === true)
             .filter((m: any) => {
+              if (m.provider === 'openrouter') return true;
               const mid = ((m.id || m.model_id) || '').toLowerCase();
               return !mid.includes('gemini') && m.provider !== 'google';
             });
@@ -3841,6 +3880,7 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
               const cleanNick = (m.nickname && typeof m.nickname === 'string') ? stripWorkerAi(m.nickname) : '';
               const rawName = stripWorkerAi(m.name || id);
               const displayName = cleanNick.length > 0 ? cleanNick : rawName;
+              const isOr = m.provider === 'openrouter' || Boolean(m.requires_paid_credits);
 
               return {
                 id,
@@ -3850,6 +3890,11 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
                 provider: m.provider || 'cloudflare',
                 model_id: id,
                 api_token: m.api_token,
+                requires_paid_credits: isOr,
+                billing_mode: m.billing_mode,
+                tokens_per_credit: m.tokens_per_credit,
+                min_credits_per_call: m.min_credits_per_call,
+                fixed_credits_per_call: m.fixed_credits_per_call,
               };
             });
             const dedupedCleaned: any[] = [];
@@ -5287,6 +5332,35 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
     // Fixer la conversation cible de manière immuable pour cette requête
     const targetConvId = currentConversationIdRef.current;
     const targetUserId = currentUserId;
+
+    // RÈGLE STRICTE : Un modèle OpenRouter (Mode Puissant) ne fonctionne qu'avec du crédit IA ACHETÉ (jamais le crédit gratuit)
+    if (isOpenRouterModelId(selectedModel)) {
+      let paidBal = 0;
+      let giftBal: number | null = null;
+      if (targetUserId && targetUserId !== 'default-user') {
+        try {
+          const liveRes = await getUserAiCreditsLive(targetUserId);
+          if (liveRes?.credits) {
+            paidBal = Math.max(0, Number(liveRes.credits.purchased_remaining ?? 0));
+            const rawGift = liveRes.credits.gift_remaining;
+            giftBal = typeof rawGift === 'number'
+              ? Math.max(0, rawGift)
+              : Math.max(0, Number(liveRes.credits.balance ?? 0) - paidBal);
+          }
+        } catch {}
+      }
+      if (paidBal <= 0) {
+        const selectedObj = availableModels.find((m) => m.id === selectedModel || m.model_id === selectedModel);
+        setPaidCreditsModal({
+          open: true,
+          purchasedRemaining: paidBal,
+          giftRemaining: giftBal,
+          modelName: selectedObj?.name || currentModelDisplay,
+          message: "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+        });
+        return;
+      }
+    }
 
     if (inFlightConvsRef.current[targetConvId]) {
       console.warn(`[AssistantChat] Une requête est déjà en cours de traitement pour la conversation ${targetConvId}, envoi ignoré.`);
@@ -6845,6 +6919,23 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
           setIsTyping(false);
           return;
         }
+        if (err?.code === 'PURCHASED_CREDITS_REQUIRED' || err?.isPurchasedCreditsRequired) {
+          setIsWaitingServer(false);
+          setIsTyping(false);
+          setMessages(convBaseMessages);
+          messagesRef.current = convBaseMessages;
+          safeSetItem(`studycloud_conv_msgs_${targetConvId}`, JSON.stringify(convBaseMessages));
+          setInputValue(userText);
+          const selectedObj = availableModels.find((m) => m.id === selectedModel || m.model_id === selectedModel);
+          setPaidCreditsModal({
+            open: true,
+            purchasedRemaining: typeof err?.purchased_remaining === 'number' ? err.purchased_remaining : 0,
+            giftRemaining: typeof err?.gift_remaining === 'number' ? err.gift_remaining : null,
+            modelName: selectedObj?.name || currentModelDisplay,
+            message: err?.message || "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+          });
+          return;
+        }
         console.error('[AssistantChat] Erreur appel IA:', err);
         setIsWaitingServer(false);
         setIsTyping(false);
@@ -7011,6 +7102,11 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   👑
                 </span>
               )}
+              {isOpenRouterModelId(selectedModel) && (
+                <span className="text-[9px] px-1 py-0.2 rounded-full bg-amber-500/20 text-amber-300 font-extrabold border border-amber-500/40 flex items-center shrink-0">
+                  ⚡
+                </span>
+              )}
               <span className="max-w-[70px] sm:max-w-[150px] truncate">{currentModelDisplay}</span>
               <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform shrink-0 ${isModelDropdownOpen ? 'rotate-180' : ''}`} />
             </button>
@@ -7035,11 +7131,12 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                     availableModels.map((m) => {
                       const modelIdStr = m.id || m.model_id || '';
                       const isSelected = selectedModel === m.id || selectedModel === m.model_id;
-                      const isChef = isChefModelId(modelIdStr);
+                      const isOpenRouter = m.provider === 'openrouter' || Boolean(m.requires_paid_credits);
                       const providerColor =
-                        m.provider === 'google' ? 'bg-blue-400' :
-                          m.provider === 'cloudflare' ? 'bg-orange-400' :
-                            m.provider === 'anthropic' ? 'bg-amber-400' : 'bg-emerald-400';
+                        isOpenRouter ? 'bg-amber-400' :
+                          m.provider === 'google' ? 'bg-blue-400' :
+                            m.provider === 'cloudflare' ? 'bg-orange-400' :
+                              m.provider === 'anthropic' ? 'bg-amber-400' : 'bg-emerald-400';
                       const displayName = stripWorkerAi(m.nickname || m.name || m.model_id || m.id);
 
                       return (
@@ -7053,12 +7150,17 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                           className={`w-full flex flex-col gap-1 px-3 py-2 text-left text-xs transition-colors cursor-pointer border-b border-zinc-800/40 last:border-b-0 ${isSelected ? 'bg-orange-500/15 text-orange-400 font-bold' : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-white'
                             }`}
                         >
-                          <div className="w-full flex items-center justify-between">
-                            <div className="flex items-center gap-2 truncate pr-2">
+                          <div className="w-full flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 truncate pr-1">
                               <span className={`w-2 h-2 rounded-full shrink-0 ${providerColor}`} />
                               <span className="truncate font-semibold">{displayName}</span>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
+                              {isOpenRouter && (
+                                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap">
+                                  ⚡ Crédit acheté
+                                </span>
+                              )}
                               {isSelected && <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 ml-0.5" />}
                             </div>
                           </div>
@@ -7879,6 +7981,98 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         </div>
       </div>
 
+      {/* Modale carrée centrée : Crédit acheté requis pour les modèles puissants OpenRouter */}
+      {paidCreditsModal.open && (
+        <div
+          className="fixed inset-0 z-[1200] flex items-center justify-center p-4 bg-black/45 backdrop-blur-[3px]"
+          onClick={() => setPaidCreditsModal((prev) => ({ ...prev, open: false }))}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="assistant-paid-credits-modal-title"
+            className="relative w-full max-w-[360px] rounded-[24px] bg-gradient-to-b from-[#1a1d2b] via-[#131622] to-[#0f111a] border border-amber-400/25 shadow-[0_24px_64px_rgba(0,0,0,0.65)] p-5 sm:p-6 text-center text-white overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-48 h-24 rounded-full bg-amber-400/20 blur-2xl" />
+
+            <button
+              type="button"
+              onClick={() => setPaidCreditsModal((prev) => ({ ...prev, open: false }))}
+              className="absolute top-3.5 right-3.5 w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              aria-label="Fermer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="mx-auto mb-3.5 w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500/20 to-indigo-500/25 border border-amber-400/35 flex items-center justify-center shadow-inner">
+              <Zap className="w-6 h-6 text-amber-400 fill-amber-400/80" />
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-[10px] font-black tracking-wider text-amber-300 uppercase mb-2.5">
+              <span>MODE PUISSANT</span>
+            </div>
+
+            <h3
+              id="assistant-paid-credits-modal-title"
+              className="text-base sm:text-lg font-extrabold text-white tracking-tight"
+            >
+              Crédit acheté requis
+            </h3>
+
+            <p className="mt-2 text-xs sm:text-[13px] text-slate-300 leading-relaxed">
+              Vous n&apos;avez pas de crédit acheté. Le <strong className="text-white">Mode Puissant</strong> ne fonctionne pas avec le crédit gratuit.
+            </p>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-rose-500/10 border border-rose-400/25 px-3 py-2.5">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-rose-300">Crédit acheté</div>
+                <div className="mt-0.5 text-sm font-black font-mono text-rose-200">
+                  {Number(paidCreditsModal.purchasedRemaining || 0).toFixed(2).replace(/\.00$/, '')}
+                </div>
+              </div>
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3 py-2.5">
+                <div className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-300">Crédit gratuit</div>
+                <div className="mt-0.5 text-sm font-black font-mono text-emerald-200">
+                  {paidCreditsModal.giftRemaining !== null
+                    ? Number(paidCreditsModal.giftRemaining).toFixed(2).replace(/\.00$/, '')
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPaidCreditsModal((prev) => ({ ...prev, open: false }));
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(
+                    new CustomEvent('studycloud_open_authentic_pricing', {
+                      detail: { tab: 'ai' },
+                    })
+                  );
+                }
+              }}
+              className="mt-4 w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-orange-400 to-indigo-400 hover:brightness-110 text-white font-extrabold text-xs sm:text-[13px] shadow-[0_8px_24px_rgba(245,158,11,0.35)] flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <Zap className="w-4 h-4 fill-white" />
+              <span>Acheter du crédit pour plus de puissance</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPaidCreditsModal((prev) => ({ ...prev, open: false }));
+                const fallbackWorker = availableModels.find((m) => m.provider !== 'openrouter' && !m.requires_paid_credits);
+                setSelectedModel(fallbackWorker?.id || '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+              }}
+              className="mt-3 text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+            >
+              Passer en Mode Standard (crédit gratuit)
+            </button>
+          </div>
+        </div>
+      )}
 
     </div>
   );

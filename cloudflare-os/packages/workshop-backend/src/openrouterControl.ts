@@ -20,7 +20,7 @@ export const DEFAULT_OPENROUTER_MODEL_ID = "google/gemini-4-neon";
 export const DEFAULT_STANDARD_DELMAS_MODEL_ID = "@cf/moonshotai/kimi-k2.7-code";
 
 export type OpenRouterReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
-export type OpenRouterBillingMode = "weighted_tokens" | "sum_tokens" | "cost_multiplier";
+export type OpenRouterBillingMode = "weighted_tokens" | "sum_tokens" | "cost_multiplier" | "fixed_per_call";
 
 export interface OpenRouterGlobalConfig {
   is_power_mode_enabled: number;
@@ -59,6 +59,8 @@ export interface OpenRouterModelConfig {
   output_token_weight: number;
   cost_margin_multiplier: number;
   min_credits_per_call: number;
+  fixed_credits_per_call?: number;
+  show_in_app?: number;
   is_enabled: number;
   supports_vision: number;
   supports_audio: number;
@@ -102,7 +104,7 @@ export const DEFAULT_GLOBAL_CONFIG: OpenRouterGlobalConfig = {
   min_user_credits_required: 0.5,
   auto_fallback_to_standard: 1,
   usd_to_fcfa_rate: 610.0,
-  fcfa_per_credit_value: 10.0,
+  fcfa_per_credit_value: 6.25,
 };
 
 export const DEFAULT_GEMINI_4_NEON_MODEL: OpenRouterModelConfig = {
@@ -116,8 +118,10 @@ export const DEFAULT_GEMINI_4_NEON_MODEL: OpenRouterModelConfig = {
   tokens_per_credit: 500,
   input_token_weight: 1.0,
   output_token_weight: 5.0,
-  cost_margin_multiplier: 2.5,
+  cost_margin_multiplier: 3.0,
   min_credits_per_call: 0.5,
+  fixed_credits_per_call: 0.0,
+  show_in_app: 0,
   is_enabled: 1,
   supports_vision: 1,
   supports_audio: 1,
@@ -180,8 +184,10 @@ export async function ensureOpenRouterTables(db: any): Promise<void> {
           tokens_per_credit INTEGER DEFAULT 500,
           input_token_weight REAL DEFAULT 1.0,
           output_token_weight REAL DEFAULT 5.0,
-          cost_margin_multiplier REAL DEFAULT 2.5,
+          cost_margin_multiplier REAL DEFAULT 3.0,
           min_credits_per_call REAL DEFAULT 0.5,
+          fixed_credits_per_call REAL DEFAULT 0.0,
+          show_in_app INTEGER DEFAULT 0,
           is_enabled INTEGER DEFAULT 1,
           supports_vision INTEGER DEFAULT 1,
           supports_audio INTEGER DEFAULT 1,
@@ -194,6 +200,9 @@ export async function ensureOpenRouterTables(db: any): Promise<void> {
         )
       `)
       .run();
+
+    await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0").run().catch(() => {});
+    await db.prepare("ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0").run().catch(() => {});
 
     await db
       .prepare(`
@@ -327,7 +336,9 @@ export async function getOpenRouterModelConfig(
     }
     const bm = String(row.billing_mode || "weighted_tokens");
     const validBillingMode: OpenRouterBillingMode =
-      bm === "sum_tokens" || bm === "cost_multiplier" ? bm : "weighted_tokens";
+      bm === "sum_tokens" || bm === "cost_multiplier" || bm === "fixed_per_call"
+        ? bm
+        : "weighted_tokens";
     return {
       model_id: String(row.model_id),
       display_name: String(row.display_name || row.model_id),
@@ -339,8 +350,10 @@ export async function getOpenRouterModelConfig(
       tokens_per_credit: Math.max(1, Number(row.tokens_per_credit || 500)),
       input_token_weight: Math.max(0, Number(row.input_token_weight ?? 1.0)),
       output_token_weight: Math.max(0, Number(row.output_token_weight ?? 5.0)),
-      cost_margin_multiplier: Math.max(1, Number(row.cost_margin_multiplier ?? 2.5)),
+      cost_margin_multiplier: Math.max(1, Number(row.cost_margin_multiplier ?? 3.0)),
       min_credits_per_call: Math.max(0, Number(row.min_credits_per_call ?? 0.5)),
+      fixed_credits_per_call: Math.max(0, Number(row.fixed_credits_per_call ?? 0.0)),
+      show_in_app: Number(row.show_in_app ?? 0),
       is_enabled: Number(row.is_enabled ?? 1),
       supports_vision: Number(row.supports_vision ?? 1),
       supports_audio: Number(row.supports_audio ?? 1),
@@ -617,6 +630,15 @@ export function computeOpenRouterUserCredits(params: {
   const totalT = Math.max(1, promptT + completionT);
   const minCredits = Math.max(0.01, modelCfg.min_credits_per_call);
   const tpc = Math.max(1, modelCfg.tokens_per_credit);
+
+  if (modelCfg.billing_mode === "fixed_per_call") {
+    const fixed = Math.max(0, Number(modelCfg.fixed_credits_per_call || 0));
+    const finalFixed = fixed > 0 ? Math.max(minCredits, +fixed.toFixed(2)) : minCredits;
+    return {
+      creditsDeducted: finalFixed,
+      effectiveTokens: totalT,
+    };
+  }
 
   if (modelCfg.billing_mode === "cost_multiplier") {
     const costFcfa = usage.costUsd * Math.max(1, globalCfg.usd_to_fcfa_rate);

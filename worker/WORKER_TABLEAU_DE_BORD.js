@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-01-v68';
+const DASHBOARD_BUILD_VERSION = '2026-12-01-v69';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -423,6 +423,19 @@ async function ensureStorageTables(db) {
       try { await db.prepare(sql).run(); } catch (e) {}
     }
     try { await db.prepare("ALTER TABLE robot_rouge_models ADD COLUMN nickname TEXT DEFAULT ''").run(); } catch (e) {}
+    const rrmBillingAlterCols = [
+      "ALTER TABLE robot_rouge_models ADD COLUMN billing_mode TEXT DEFAULT 'sum_tokens'",
+      "ALTER TABLE robot_rouge_models ADD COLUMN tokens_per_credit INTEGER DEFAULT 1000",
+      "ALTER TABLE robot_rouge_models ADD COLUMN input_token_weight REAL DEFAULT 1.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN output_token_weight REAL DEFAULT 1.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN min_credits_per_call REAL DEFAULT 0.01",
+      "ALTER TABLE robot_rouge_models ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN provider_input_price_per_1m REAL DEFAULT 0.293",
+      "ALTER TABLE robot_rouge_models ADD COLUMN provider_output_price_per_1m REAL DEFAULT 2.253"
+    ];
+    for (const sql of rrmBillingAlterCols) {
+      try { await db.prepare(sql).run(); } catch (e) {}
+    }
 
     // 1.b. Tables D1 pour la Facturation et les Quotas IA (Formule 2 Proportionnelle)
     await db.prepare(`
@@ -7955,8 +7968,8 @@ function renderDashboardHtml(data) {
             <input type="number" id="or-cfg-usd-fcfa" min="1" step="10" value="610" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Valeur moyenne d'1 Crédit IA vendu (FCFA)</label>
-            <input type="number" id="or-cfg-fcfa-credit" min="0.1" step="1" value="10" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Valeur plancher d’1 Crédit IA vendu (FCFA)</label>
+            <input type="number" id="or-cfg-fcfa-credit" min="0.1" step="0.25" value="6.25" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
           </div>
         </div>
 
@@ -7964,7 +7977,7 @@ function renderDashboardHtml(data) {
           <input type="checkbox" id="or-cfg-auto-fallback" checked class="w-4 h-4 accent-amber-500" />
           <div>
             <div class="text-xs font-bold text-amber-200">Bascule automatique vers le Mode Standard si plafond atteint ou panne OpenRouter</div>
-            <div class="text-[10px] text-slate-400">Protège votre budget tout en garantissant que l'utilisateur obtient toujours une réponse.</div>
+            <div class="text-[10px] text-slate-400">Protège votre budget tout en garantissant que l’utilisateur obtient toujours une réponse.</div>
           </div>
         </label>
       </div>
@@ -7981,6 +7994,7 @@ function renderDashboardHtml(data) {
             <h4 class="text-sm font-black text-white">Modèle OpenRouter &amp; Barème de Facturation Crédits IA</h4>
           </div>
           <div class="flex items-center gap-1.5 flex-wrap">
+            <button type="button" onclick="resetOpenRouterModelEditor()" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-black cursor-pointer">➕ Nouveau modèle</button>
             <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-neon')" class="px-2 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 text-[10px] font-bold cursor-pointer">Gemini 4 Neon</button>
             <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-hydrogen')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">+ Gemini 4 Hydrogen</button>
             <button type="button" onclick="fillOpenRouterPreset('anthropic/claude-sonnet-4.5')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold cursor-pointer">+ Claude Sonnet</button>
@@ -7994,8 +8008,8 @@ function renderDashboardHtml(data) {
             <input type="text" id="or-mod-id" value="google/gemini-4-neon" placeholder="ex: google/gemini-4-neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
           </div>
           <div>
-            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom d'affichage</label>
-            <input type="text" id="or-mod-name" value="Google Gemini 4 Neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom affiché dans l’app</label>
+            <input type="text" id="or-mod-name" value="Google Gemini 4 Neon" placeholder="ex: Delmas Pro Vision" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
           </div>
           <div>
             <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Secret Cloudflare (Clé API)</label>
@@ -8019,41 +8033,54 @@ function renderDashboardHtml(data) {
         </div>
 
         <div class="p-3 rounded-xl bg-slate-950/75 border border-amber-500/25 space-y-3">
-          <div class="text-xs font-extrabold text-amber-300">⚖️ Formule de débit dans les Crédits IA de l'utilisateur</div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
+          <div class="text-xs font-extrabold text-amber-300">⚖️ Formule de débit dans les Crédits IA de l’utilisateur (Crédit acheté uniquement)</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div class="sm:col-span-2">
               <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Mode de facturation</label>
               <select id="or-mod-billing-mode" onchange="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-bold">
+                <option value="cost_multiplier">Coût Réel OpenRouter × Multiplicateur Marge (0 perte !)</option>
                 <option value="weighted_tokens">Pondéré Entrée + Sortie (ex: Sortie ×5)</option>
                 <option value="sum_tokens">Somme brute (Entrée + Sortie) / X tokens</option>
-                <option value="cost_multiplier">Coût Réel OpenRouter × Multiplicateur Marge (0 perte !)</option>
+                <option value="fixed_per_call">Coût fixe par message (ex: 2 crédits / appel)</option>
               </select>
             </div>
             <div>
-              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Plancher minimum / appel (crédits IA)</label>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Plancher min / appel (cr)</label>
               <input type="number" id="or-mod-min-credits" min="0.05" step="0.1" value="0.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
             <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Tokens pour 1 Crédit</label>
-              <input type="number" id="or-mod-tpc" min="10" step="50" value="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Tokens / 1 Cr</label>
+              <input type="number" id="or-mod-tpc" min="10" step="50" value="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Entrée</label>
-              <input type="number" id="or-mod-in-w" min="0" step="0.5" value="1" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+              <input type="number" id="or-mod-in-w" min="0" step="0.5" value="1" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Sortie</label>
-              <input type="number" id="or-mod-out-w" min="0" step="0.5" value="5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+              <input type="number" id="or-mod-out-w" min="0" step="0.5" value="5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
             </div>
             <div>
-              <label class="block text-[10px] font-bold text-slate-400 mb-1">Marge × (Coût réel)</label>
-              <input type="number" id="or-mod-margin" min="1" step="0.25" value="2.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Marge × (Réel)</label>
+              <input type="number" id="or-mod-margin" min="1" step="0.25" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Fixe / msg (cr)</label>
+              <input type="number" id="or-mod-fixed-credits" min="0" step="0.5" value="2.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-amber-300 font-mono" />
             </div>
           </div>
         </div>
+
+        <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/30 cursor-pointer">
+          <input type="checkbox" id="or-mod-show-in-app" class="w-4 h-4 accent-violet-500" />
+          <div>
+            <div class="text-xs font-bold text-violet-200">📱 Afficher ce modèle dans le sélecteur Chat IA de l’application</div>
+            <div class="text-[10px] text-slate-400">Visible pour les utilisateurs dans le Chat StudyCloud avec badge « ⚡ Crédit acheté » (bloqué si 0 crédit acheté).</div>
+          </div>
+        </label>
 
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-3 text-[11px] text-slate-300 flex-wrap">
@@ -8076,7 +8103,7 @@ function renderDashboardHtml(data) {
 
         <!-- Liste des modèles OpenRouter enregistrés -->
         <div class="pt-2 border-t border-slate-800">
-          <div class="text-xs font-bold text-slate-300 mb-2">Modèles OpenRouter configurés (prêts pour le futur)</div>
+          <div class="text-xs font-bold text-slate-300 mb-2">Modèles OpenRouter configurés &amp; visibilité dans l’application</div>
           <div id="or-models-list" class="space-y-2 text-xs text-slate-400">Chargement...</div>
         </div>
       </div>
@@ -8416,6 +8443,147 @@ function renderDashboardHtml(data) {
         </div>
       </div>
 
+    </div>
+
+    <!-- CATALOGUE & TARIFICATION PAR MODÈLE CLOUDFLARE WORKERS AI -->
+    <div class="neo-card p-4 sm:p-5 space-y-4 bg-slate-900/80 border border-orange-500/30">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h4 class="text-sm font-black text-white flex items-center gap-2">
+            <span>☁️</span>
+            <span>Modèles Cloudflare Workers AI — Ajout, Nommage &amp; Coût en Crédits IA</span>
+          </h4>
+          <p class="text-[10.5px] text-slate-400 mt-0.5">Ajoutez n’importe quel modèle Workers AI (@cf/...), choisissez son nom dans l’application et fixez exactement ce qu’il prélève dans les crédits de l’utilisateur.</p>
+        </div>
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button type="button" onclick="resetWorkersAiModelEditor()" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-black cursor-pointer">➕ Nouveau modèle</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-3.3-70b-instruct-fp8-fast')" class="px-2 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 text-[10px] font-bold cursor-pointer">Llama 3.3 70B Fast</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-4-scout-17b-16e-instruct')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">+ Llama 4 Scout</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/moonshotai/kimi-k2.7-code')" class="px-2 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 text-[10px] font-bold cursor-pointer">+ Kimi K2.7 Code</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold cursor-pointer">+ DeepSeek R1 32B</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <!-- Formulaire Ajout / Édition Modèle Workers AI (7 cols) -->
+        <div class="xl:col-span-7 space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">ID Modèle Cloudflare Workers AI</label>
+              <input type="text" id="wai-mod-id" value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" placeholder="ex: @cf/meta/llama-4-scout-17b-16e-instruct" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-orange-300 font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom affiché dans l’application</label>
+              <input type="text" id="wai-mod-name" value="Llama 3.3 70B (Fast)" placeholder="ex: StudyCloud Rapide" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-semibold" />
+            </div>
+          </div>
+
+          <div class="p-3 rounded-xl bg-slate-950/75 border border-orange-500/25 space-y-3">
+            <div class="text-xs font-extrabold text-orange-300">⚖️ Barème de débit dans les Crédits IA pour ce modèle</div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div class="sm:col-span-2">
+                <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Mode de calcul</label>
+                <select id="wai-mod-billing-mode" onchange="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-bold">
+                  <option value="sum_tokens">Proportionnel : (Entrée + Sortie) ÷ X tokens = 1 Crédit</option>
+                  <option value="weighted_tokens">Pondéré Entrée / Sortie (ex: Sortie ×3)</option>
+                  <option value="fixed_per_call">Coût fixe par message (ex: 0.5 crédit / appel)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Plancher min / msg (cr)</label>
+                <input type="number" id="wai-mod-min-credits" min="0.01" step="0.05" value="0.05" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Tokens / 1 Crédit</label>
+                <input type="number" id="wai-mod-tpc" min="10" step="100" value="1000" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Entrée</label>
+                <input type="number" id="wai-mod-in-w" min="0" step="0.5" value="1" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Sortie</label>
+                <input type="number" id="wai-mod-out-w" min="0" step="0.5" value="1" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût fixe / msg (cr)</label>
+                <input type="number" id="wai-mod-fixed-credits" min="0" step="0.1" value="0.5" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-amber-300 font-mono" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-800/80">
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût CF Entrée ($ / 1M tok)</label>
+                <input type="number" id="wai-mod-in-price" min="0" step="0.01" value="0.293" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût CF Sortie ($ / 1M tok)</label>
+                <input type="number" id="wai-mod-out-price" min="0" step="0.01" value="2.253" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-200 font-mono" />
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-4 text-[11px] text-slate-200 flex-wrap">
+              <label class="flex items-center gap-1.5 cursor-pointer font-bold">
+                <input type="checkbox" id="wai-mod-active" checked class="w-4 h-4 accent-emerald-500" />
+                <span>📱 Afficher dans l’application</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer text-amber-300 font-bold">
+                <input type="checkbox" id="wai-mod-default" class="w-4 h-4 accent-amber-500" />
+                <span>⭐ Modèle par défaut</span>
+              </label>
+            </div>
+            <button
+              type="button"
+              id="btn-save-wai-model"
+              onclick="saveWorkersAiModelForm()"
+              class="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-stone-950 font-black text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition shadow-md shadow-orange-500/20"
+            >
+              <span>💾</span>
+              <span>Enregistrer ce Modèle &amp; son Coût</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Simulateur Marge par Modèle Workers AI (5 cols) -->
+        <div class="xl:col-span-5 flex flex-col justify-between p-4 rounded-2xl bg-slate-950/80 border border-emerald-500/25 space-y-3">
+          <div class="space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span class="text-xs font-black text-white">📊 Aperçu Rentabilité de ce Modèle</span>
+              <span class="text-[10px] font-mono text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/25">6.25 FCFA / cr</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Entrée (tokens)</label>
+                <input type="number" id="wai-sim-in" value="800" step="100" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Sortie (tokens)</label>
+                <input type="number" id="wai-sim-out" value="400" step="100" oninput="updateWorkersAiModelSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono" />
+              </div>
+            </div>
+            <div id="wai-mod-sim-result" class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 text-xs">
+              Chargement du simulateur...
+            </div>
+          </div>
+          <div class="text-[10.5px] text-slate-400 bg-slate-900/60 p-2.5 rounded-xl border border-slate-800">
+            💡 Chaque modèle Workers AI activé ici apparaît automatiquement dans le sélecteur IA de StudyCloud avec son nom personnalisé et prélève son propre barème (crédits gratuits + achetés).
+          </div>
+        </div>
+      </div>
+
+      <!-- Liste des modèles Workers AI configurés -->
+      <div class="pt-3 border-t border-slate-800">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-black text-slate-200">Modèles Workers AI enregistrés dans D1</span>
+          <button type="button" onclick="loadWorkersAiModelsPricing()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer">🔄 Actualiser</button>
+        </div>
+        <div id="wai-models-pricing-list" class="space-y-2 text-xs text-slate-400">Chargement des modèles Workers AI...</div>
+      </div>
     </div>
 
     <!-- TABLEAU DE GESTION DES UTILISATEURS & AJOUT DE CRÉDITS -->
@@ -17841,8 +18009,312 @@ function formatBytes(bytes, decimals = 2) {
       updateFacturationSimulator();
       renderFacturationUsersList();
       loadFacturationIaLogs();
+      loadWorkersAiModelsPricing();
     }
     window.renderFacturationIaView = renderFacturationIaView;
+
+    // =========================================================================
+    // MODULE CLIENT : MODÈLES CLOUDFLARE WORKERS AI & TARIFS PAR MODÈLE
+    // =========================================================================
+    let waiModelsCache = [];
+
+    function updateWorkersAiModelSimulator() {
+      const box = document.getElementById('wai-mod-sim-result');
+      if (!box) return;
+      const inTok = Math.max(0, Number(document.getElementById('wai-sim-in')?.value || 0));
+      const outTok = Math.max(0, Number(document.getElementById('wai-sim-out')?.value || 0));
+      const inPrice = Math.max(0, Number(document.getElementById('wai-mod-in-price')?.value || 0.293));
+      const outPrice = Math.max(0, Number(document.getElementById('wai-mod-out-price')?.value || 2.253));
+      const billingMode = document.getElementById('wai-mod-billing-mode')?.value || 'sum_tokens';
+      const tpc = Math.max(1, Number(document.getElementById('wai-mod-tpc')?.value || 1000));
+      const inW = Math.max(0, Number(document.getElementById('wai-mod-in-w')?.value || 1));
+      const outW = Math.max(0, Number(document.getElementById('wai-mod-out-w')?.value || 1));
+      const minCr = Math.max(0.01, Number(document.getElementById('wai-mod-min-credits')?.value || 0.05));
+      const fixedCr = Math.max(0, Number(document.getElementById('wai-mod-fixed-credits')?.value || 0.5));
+      const usdRate = 610;
+      const fcfaPerCredit = 6.25;
+
+      const costUsd = (inTok * inPrice + outTok * outPrice) / 1000000;
+      const costFcfa = costUsd * usdRate;
+
+      let credits = minCr;
+      if (billingMode === 'fixed_per_call' && fixedCr > 0) {
+        credits = Math.max(minCr, +fixedCr.toFixed(2));
+      } else if (billingMode === 'weighted_tokens') {
+        credits = Math.max(minCr, +((inTok * inW + outTok * outW) / tpc).toFixed(2));
+      } else {
+        credits = Math.max(minCr, +((inTok + outTok) / tpc).toFixed(2));
+      }
+
+      const revFcfa = credits * fcfaPerCredit;
+      const netFcfa = revFcfa - costFcfa;
+      const marginPct = revFcfa > 0 ? Math.round((netFcfa / revFcfa) * 100) : 0;
+      const isProfit = netFcfa >= 0;
+
+      box.innerHTML =
+        '<div class="flex justify-between"><span class="text-slate-400">Coût Cloudflare :</span><strong class="text-amber-300 font-mono">$' + costUsd.toFixed(5) + ' (' + costFcfa.toFixed(2) + ' FCFA)</strong></div>' +
+        '<div class="flex justify-between"><span class="text-slate-400">Débité à l’utilisateur :</span><strong class="text-white font-mono">' + credits + ' crédit(s)</strong></div>' +
+        '<div class="flex justify-between"><span class="text-slate-400">Valeur crédit (6.25 F) :</span><strong class="text-sky-300 font-mono">' + revFcfa.toFixed(2) + ' FCFA</strong></div>' +
+        '<div class="flex justify-between pt-1 border-t border-slate-800"><span class="font-bold text-slate-300">Marge nette :</span><strong class="font-mono ' + (isProfit ? 'text-emerald-400' : 'text-rose-400') + '">' + (isProfit ? '+' : '') + netFcfa.toFixed(2) + ' FCFA (' + marginPct + '%)</strong></div>';
+    }
+    window.updateWorkersAiModelSimulator = updateWorkersAiModelSimulator;
+
+    function fillWorkersAiModelEditor(m) {
+      if (!m) return;
+      const setVal = function(id, val) { const el = document.getElementById(id); if (el) el.value = val; };
+      const setChk = function(id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(Number(val)); };
+      setVal('wai-mod-id', m.model_id || m.id || '');
+      setVal('wai-mod-name', m.nickname || m.name || m.model_id || '');
+      setVal('wai-mod-billing-mode', m.billing_mode || 'sum_tokens');
+      setVal('wai-mod-tpc', m.tokens_per_credit || 1000);
+      setVal('wai-mod-in-w', m.input_token_weight ?? 1.0);
+      setVal('wai-mod-out-w', m.output_token_weight ?? 1.0);
+      setVal('wai-mod-min-credits', m.min_credits_per_call ?? 0.05);
+      setVal('wai-mod-fixed-credits', m.fixed_credits_per_call ?? 0.5);
+      setVal('wai-mod-in-price', m.provider_input_price_per_1m ?? 0.293);
+      setVal('wai-mod-out-price', m.provider_output_price_per_1m ?? 2.253);
+      setChk('wai-mod-active', m.is_active ?? 1);
+      setChk('wai-mod-default', m.is_default ?? 0);
+      updateWorkersAiModelSimulator();
+    }
+
+    function resetWorkersAiModelEditor() {
+      fillWorkersAiModelEditor({
+        model_id: '@cf/',
+        name: '',
+        billing_mode: 'sum_tokens',
+        tokens_per_credit: 1000,
+        input_token_weight: 1.0,
+        output_token_weight: 1.0,
+        min_credits_per_call: 0.05,
+        fixed_credits_per_call: 0.5,
+        provider_input_price_per_1m: 0.293,
+        provider_output_price_per_1m: 2.253,
+        is_active: 1,
+        is_default: 0
+      });
+      const idEl = document.getElementById('wai-mod-id');
+      if (idEl) idEl.focus();
+      showToast('🆕 Saisissez l’ID (@cf/...) et le nom du nouveau modèle Workers AI');
+    }
+    window.resetWorkersAiModelEditor = resetWorkersAiModelEditor;
+
+    function fillWorkersAiPreset(modelId) {
+      const presets = {
+        '@cf/meta/llama-3.3-70b-instruct-fp8-fast': {
+          model_id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          name: 'Llama 3.3 70B (Fast)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.05, fixed_credits_per_call: 0.5, provider_input_price_per_1m: 0.293, provider_output_price_per_1m: 2.253,
+          is_active: 1, is_default: 1
+        },
+        '@cf/meta/llama-4-scout-17b-16e-instruct': {
+          model_id: '@cf/meta/llama-4-scout-17b-16e-instruct',
+          name: 'Llama 4 Scout 17B (Éco & Rapide)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1500, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.05, fixed_credits_per_call: 0.3, provider_input_price_per_1m: 0.27, provider_output_price_per_1m: 0.85,
+          is_active: 1, is_default: 0
+        },
+        '@cf/moonshotai/kimi-k2.7-code': {
+          model_id: '@cf/moonshotai/kimi-k2.7-code',
+          name: 'Kimi K2.7 Code',
+          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 3.0,
+          min_credits_per_call: 0.1, fixed_credits_per_call: 1.0, provider_input_price_per_1m: 0.95, provider_output_price_per_1m: 4.0,
+          is_active: 1, is_default: 0
+        },
+        '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b': {
+          model_id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+          name: 'DeepSeek R1 32B (Raisonnement)',
+          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 4.0,
+          min_credits_per_call: 0.15, fixed_credits_per_call: 1.0, provider_input_price_per_1m: 0.5, provider_output_price_per_1m: 4.88,
+          is_active: 1, is_default: 0
+        }
+      };
+      if (presets[modelId]) {
+        fillWorkersAiModelEditor(presets[modelId]);
+        showToast('Modèle Workers AI prérempli : ' + presets[modelId].name);
+      }
+    }
+    window.fillWorkersAiPreset = fillWorkersAiPreset;
+
+    function formatWorkersAiBillingBadge(m) {
+      const bm = m.billing_mode || 'sum_tokens';
+      const tpc = Number(m.tokens_per_credit || 1000);
+      const minCr = Number(m.min_credits_per_call ?? 0.01);
+      if (bm === 'fixed_per_call') {
+        return 'Fixe : ' + Number(m.fixed_credits_per_call || minCr).toFixed(2) + ' cr / msg';
+      }
+      if (bm === 'weighted_tokens') {
+        return 'Pondéré (In×' + Number(m.input_token_weight ?? 1) + ' / Out×' + Number(m.output_token_weight ?? 1) + ') ÷ ' + tpc + ' tok • min ' + minCr + ' cr';
+      }
+      return tpc + ' tok = 1 cr • min ' + minCr + ' cr';
+    }
+
+    function renderWorkersAiModelsPricingList() {
+      const el = document.getElementById('wai-models-pricing-list');
+      if (!el) return;
+      if (!Array.isArray(waiModelsCache) || waiModelsCache.length === 0) {
+        el.innerHTML = '<div class="text-slate-500 py-4 text-center">Aucun modèle Workers AI enregistré.</div>';
+        return;
+      }
+      el.innerHTML = waiModelsCache.map(function(m) {
+        const mid = String(m.id || m.model_id || '');
+        const safeMid = mid.replace(/"/g, '&quot;');
+        const disp = String(m.nickname || m.name || mid).replace(/</g, '&lt;');
+        const isActive = Number(m.is_active) === 1;
+        const isDef = Number(m.is_default) === 1;
+        const ruleTxt = formatWorkersAiBillingBadge(m);
+        const inP = Number(m.provider_input_price_per_1m ?? 0.293);
+        const outP = Number(m.provider_output_price_per_1m ?? 2.253);
+
+        return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-950/35 border-slate-800/50 opacity-70') + ' flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
+          '<div class="min-w-0">' +
+            '<div class="flex items-center gap-2 flex-wrap">' +
+              '<span class="font-extrabold text-white">' + disp + '</span>' +
+              '<code class="text-[10px] text-orange-300 bg-slate-900 px-1.5 py-0.5 rounded">' + mid.replace(/</g, '&lt;') + '</code>' +
+              (isDef ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black">⭐ PAR DÉFAUT</span>' : '') +
+              (isActive
+                ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">📱 VISIBLE APP</span>'
+                : '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-bold">MASQUÉ APP</span>') +
+            '</div>' +
+            '<div class="text-[10px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">' +
+              '<span class="px-2 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/25 font-mono font-bold">⚖️ ' + ruleTxt + '</span>' +
+              '<span class="font-mono">CF: $' + inP + ' / $' + outP + ' par 1M tok</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
+            '<button type="button" data-model-id="' + safeMid + '" onclick="editWorkersAiModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">✏️ Éditer</button>' +
+            '<button type="button" data-model-id="' + safeMid + '" data-next-active="' + (isActive ? '0' : '1') + '" onclick="toggleWorkersAiModelActive(this.dataset.modelId, Number(this.dataset.nextActive))" class="px-2.5 py-1 rounded-lg ' + (isActive ? 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300' : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300') + ' font-bold text-[10.5px] cursor-pointer">' + (isActive ? 'Masquer' : 'Afficher') + '</button>' +
+            (!isDef ? '<button type="button" data-model-id="' + safeMid + '" onclick="setWorkersAiModelDefault(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 font-bold text-[10.5px] cursor-pointer">⭐ Défaut</button>' : '') +
+            (!isDef ? '<button type="button" data-model-id="' + safeMid + '" onclick="deleteWorkersAiModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    async function loadWorkersAiModelsPricing() {
+      try {
+        const res = await fetch('/api/admin/robot-rouge-models?_t=' + Date.now());
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.models)) {
+          waiModelsCache = data.models;
+          renderWorkersAiModelsPricingList();
+          updateWorkersAiModelSimulator();
+        }
+      } catch (e) {
+        console.warn('Erreur chargement modèles Workers AI:', e);
+      }
+    }
+    window.loadWorkersAiModelsPricing = loadWorkersAiModelsPricing;
+
+    function editWorkersAiModel(modelId) {
+      const m = (waiModelsCache || []).find(function(x) { return x.id === modelId || x.model_id === modelId; });
+      if (m) {
+        fillWorkersAiModelEditor(m);
+        showToast('Édition du modèle Workers AI : ' + (m.nickname || m.name || m.model_id));
+      }
+    }
+    window.editWorkersAiModel = editWorkersAiModel;
+
+    async function saveWorkersAiModelForm() {
+      const btn = document.getElementById('btn-save-wai-model');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Enregistrement...</span>'; }
+      try {
+        const modelId = String(document.getElementById('wai-mod-id')?.value || '').trim();
+        const displayName = String(document.getElementById('wai-mod-name')?.value || '').trim() || modelId;
+        if (!modelId || modelId === '@cf/') {
+          showToast('⚠️ Veuillez saisir un ID de modèle Cloudflare Workers AI (ex: @cf/meta/llama-4-scout-17b-16e-instruct).');
+          return;
+        }
+        const payload = {
+          id: modelId,
+          model_id: modelId,
+          provider: 'cloudflare',
+          name: displayName,
+          nickname: displayName,
+          is_active: document.getElementById('wai-mod-active')?.checked ? 1 : 0,
+          is_default: document.getElementById('wai-mod-default')?.checked ? 1 : 0,
+          billing_mode: document.getElementById('wai-mod-billing-mode')?.value || 'sum_tokens',
+          tokens_per_credit: Math.max(1, parseInt(document.getElementById('wai-mod-tpc')?.value || 1000, 10)),
+          input_token_weight: Math.max(0, Number(document.getElementById('wai-mod-in-w')?.value || 1)),
+          output_token_weight: Math.max(0, Number(document.getElementById('wai-mod-out-w')?.value || 1)),
+          min_credits_per_call: Math.max(0.01, Number(document.getElementById('wai-mod-min-credits')?.value || 0.05)),
+          fixed_credits_per_call: Math.max(0, Number(document.getElementById('wai-mod-fixed-credits')?.value || 0)),
+          provider_input_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-in-price')?.value || 0.293)),
+          provider_output_price_per_1m: Math.max(0, Number(document.getElementById('wai-mod-out-price')?.value || 2.253))
+        };
+        const res = await fetch('/api/admin/robot-rouge-models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          showToast('✅ Modèle « ' + displayName + ' » et son barème enregistrés dans D1 !');
+          waiModelsCache = data.models || [];
+          renderWorkersAiModelsPricingList();
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Échec sauvegarde modèle Workers AI'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>💾</span><span>Enregistrer ce Modèle &amp; son Coût</span>'; }
+      }
+    }
+    window.saveWorkersAiModelForm = saveWorkersAiModelForm;
+
+    async function toggleWorkersAiModelActive(modelId, nextActive) {
+      try {
+        const res = await fetch('/api/admin/robot-rouge-models/toggle-active', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: modelId, is_active: nextActive })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          waiModelsCache = data.models || [];
+          renderWorkersAiModelsPricingList();
+          showToast(nextActive ? '✅ Modèle affiché dans l’application !' : '⏸️ Modèle masqué dans l’application.');
+        }
+      } catch (e) { showToast('❌ ' + e.message); }
+    }
+    window.toggleWorkersAiModelActive = toggleWorkersAiModelActive;
+
+    async function setWorkersAiModelDefault(modelId) {
+      try {
+        const res = await fetch('/api/admin/robot-rouge-models/set-default', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: modelId })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          waiModelsCache = data.models || [];
+          renderWorkersAiModelsPricingList();
+          showToast('⭐ Modèle défini par défaut dans l’application !');
+        }
+      } catch (e) { showToast('❌ ' + e.message); }
+    }
+    window.setWorkersAiModelDefault = setWorkersAiModelDefault;
+
+    async function deleteWorkersAiModel(modelId) {
+      if (!confirm('Supprimer le modèle Workers AI « ' + modelId + ' » ?')) return;
+      try {
+        const res = await fetch('/api/admin/robot-rouge-models/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: modelId })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          waiModelsCache = data.models || [];
+          renderWorkersAiModelsPricingList();
+          showToast('🗑️ Modèle Workers AI supprimé.');
+        }
+      } catch (e) { showToast('❌ ' + e.message); }
+    }
+    window.deleteWorkersAiModel = deleteWorkersAiModel;
 
     async function saveFacturationIaConfig() {
       const btn = document.getElementById('btn-save-facturation-ia');
@@ -17927,19 +18399,22 @@ function formatBytes(bytes, decimals = 2) {
       const inPrice = Math.max(0, Number(document.getElementById('or-mod-in-price')?.value || 3));
       const outPrice = Math.max(0, Number(document.getElementById('or-mod-out-price')?.value || 15));
       const usdRate = Math.max(1, Number(document.getElementById('or-cfg-usd-fcfa')?.value || 610));
-      const fcfaPerCredit = Math.max(0.1, Number(document.getElementById('or-cfg-fcfa-credit')?.value || 10));
+      const fcfaPerCredit = Math.max(0.1, Number(document.getElementById('or-cfg-fcfa-credit')?.value || 6.25));
       const billingMode = document.getElementById('or-mod-billing-mode')?.value || 'weighted_tokens';
       const tpc = Math.max(1, Number(document.getElementById('or-mod-tpc')?.value || 500));
       const inW = Math.max(0, Number(document.getElementById('or-mod-in-w')?.value || 1));
       const outW = Math.max(0, Number(document.getElementById('or-mod-out-w')?.value || 5));
-      const marginMult = Math.max(1, Number(document.getElementById('or-mod-margin')?.value || 2.5));
+      const marginMult = Math.max(1, Number(document.getElementById('or-mod-margin')?.value || 3.0));
       const minCred = Math.max(0.01, Number(document.getElementById('or-mod-min-credits')?.value || 0.5));
+      const fixedCred = Math.max(0, Number(document.getElementById('or-mod-fixed-credits')?.value || 2.0));
 
       const costUsd = (inTok * inPrice + outTok * outPrice) / 1000000;
       const costFcfa = costUsd * usdRate;
 
       let credits = minCred;
-      if (billingMode === 'sum_tokens') {
+      if (billingMode === 'fixed_per_call' && fixedCred > 0) {
+        credits = Math.max(minCred, +fixedCred.toFixed(2));
+      } else if (billingMode === 'sum_tokens') {
         credits = Math.max(minCred, +((inTok + outTok) / tpc).toFixed(2));
       } else if (billingMode === 'cost_multiplier') {
         credits = Math.max(minCred, +((costFcfa * marginMult) / fcfaPerCredit).toFixed(2));
@@ -17976,8 +18451,10 @@ function formatBytes(bytes, decimals = 2) {
       setVal('or-mod-tpc', m.tokens_per_credit || 500);
       setVal('or-mod-in-w', m.input_token_weight ?? 1.0);
       setVal('or-mod-out-w', m.output_token_weight ?? 5.0);
-      setVal('or-mod-margin', m.cost_margin_multiplier ?? 2.5);
+      setVal('or-mod-margin', m.cost_margin_multiplier ?? 3.0);
       setVal('or-mod-min-credits', m.min_credits_per_call ?? 0.5);
+      setVal('or-mod-fixed-credits', m.fixed_credits_per_call ?? 2.0);
+      setChk('or-mod-show-in-app', m.show_in_app ?? 0);
       setChk('or-mod-vision', m.supports_vision ?? 1);
       setChk('or-mod-pdf', m.supports_pdf ?? 1);
       setChk('or-mod-audio', m.supports_audio ?? 1);
@@ -17986,34 +18463,62 @@ function formatBytes(bytes, decimals = 2) {
       updateOpenRouterSimulator();
     }
 
+    function resetOpenRouterModelEditor() {
+      fillOpenRouterModelEditor({
+        model_id: '',
+        display_name: '',
+        secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+        provider_input_price_per_1m: 1.0,
+        provider_output_price_per_1m: 5.0,
+        provider_cache_read_per_1m: 0.1,
+        billing_mode: 'cost_multiplier',
+        tokens_per_credit: 500,
+        input_token_weight: 1.0,
+        output_token_weight: 5.0,
+        cost_margin_multiplier: 3.0,
+        min_credits_per_call: 0.5,
+        fixed_credits_per_call: 2.0,
+        show_in_app: 1,
+        supports_vision: 1,
+        supports_pdf: 1,
+        supports_audio: 0,
+        supports_tools: 1,
+        supports_reasoning: 1
+      });
+      const idEl = document.getElementById('or-mod-id');
+      if (idEl) idEl.focus();
+      showToast('🆕 Saisissez l’ID OpenRouter (ex: openai/gpt-5-mini) et son nom d’affichage');
+    }
+    window.resetOpenRouterModelEditor = resetOpenRouterModelEditor;
+
     function fillOpenRouterPreset(modelId) {
       const presets = {
         'google/gemini-4-neon': {
           model_id: 'google/gemini-4-neon', display_name: 'Google Gemini 4 Neon',
           secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
           provider_input_price_per_1m: 3.0, provider_output_price_per_1m: 15.0, provider_cache_read_per_1m: 0.15,
-          billing_mode: 'weighted_tokens', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.5,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.5, fixed_credits_per_call: 2.0, show_in_app: 0,
           supports_vision: 1, supports_pdf: 1, supports_audio: 1, supports_tools: 1, supports_reasoning: 1
         },
         'google/gemini-4-hydrogen': {
           model_id: 'google/gemini-4-hydrogen', display_name: 'Google Gemini 4 Hydrogen (Rapide)',
           secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
           provider_input_price_per_1m: 0.5, provider_output_price_per_1m: 2.5, provider_cache_read_per_1m: 0.05,
-          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 4.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.2,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 4.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.25, fixed_credits_per_call: 1.0, show_in_app: 0,
           supports_vision: 1, supports_pdf: 1, supports_audio: 1, supports_tools: 1, supports_reasoning: 1
         },
         'anthropic/claude-sonnet-4.5': {
           model_id: 'anthropic/claude-sonnet-4.5', display_name: 'Claude Sonnet 4.5',
           secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
           provider_input_price_per_1m: 3.0, provider_output_price_per_1m: 15.0, provider_cache_read_per_1m: 0.30,
-          billing_mode: 'cost_multiplier', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.5,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.5, fixed_credits_per_call: 2.0, show_in_app: 0,
           supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
         },
         'openai/gpt-5-mini': {
           model_id: 'openai/gpt-5-mini', display_name: 'OpenAI GPT-5 Mini',
           secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
           provider_input_price_per_1m: 0.25, provider_output_price_per_1m: 2.0, provider_cache_read_per_1m: 0.025,
-          billing_mode: 'weighted_tokens', tokens_per_credit: 800, input_token_weight: 1.0, output_token_weight: 6.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.2,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 800, input_token_weight: 1.0, output_token_weight: 6.0, cost_margin_multiplier: 3.0, min_credits_per_call: 0.25, fixed_credits_per_call: 1.0, show_in_app: 0,
           supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
         }
       };
@@ -18242,20 +18747,35 @@ function formatBytes(bytes, decimals = 2) {
         if (modListEl) {
           modListEl.innerHTML = models.map(function(m) {
             const isActive = m.model_id === cfg.active_power_model_id;
+            const isInApp = Number(m.show_in_app) === 1;
             const bm = perModelMap[m.model_id] || { calls: 0, cost_usd: 0, credits: 0 };
+            const bMode = m.billing_mode || 'weighted_tokens';
+            const billingBadge = bMode === 'cost_multiplier'
+              ? 'Coût réel ×' + Number(m.cost_margin_multiplier || 3).toFixed(1) + ' • min ' + Number(m.min_credits_per_call || 0.5) + ' cr'
+              : bMode === 'fixed_per_call'
+              ? 'Fixe : ' + Number(m.fixed_credits_per_call || m.min_credits_per_call || 1).toFixed(2) + ' cr / msg'
+              : bMode === 'sum_tokens'
+              ? Number(m.tokens_per_credit || 500) + ' tok = 1 cr • min ' + Number(m.min_credits_per_call || 0.5) + ' cr'
+              : 'Pondéré (In×' + Number(m.input_token_weight ?? 1) + '/Out×' + Number(m.output_token_weight ?? 5) + ') ÷ ' + Number(m.tokens_per_credit || 500) + ' • min ' + Number(m.min_credits_per_call || 0.5) + ' cr';
+            const safeModelId = String(m.model_id || '').replace(/"/g, '&quot;');
             return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-violet-500/10 border-violet-500/45' : 'bg-slate-950/60 border-slate-800') + ' flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
               '<div class="min-w-0">' +
                 '<div class="flex items-center gap-2 flex-wrap">' +
                   '<span class="font-extrabold text-white">' + (m.display_name || m.model_id) + '</span>' +
                   '<code class="text-[10px] text-violet-300 bg-slate-900 px-1.5 py-0.5 rounded">' + m.model_id + '</code>' +
-                  (isActive ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">ACTIF</span>' : '') +
+                  (isActive ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">⚡ MODE PUISSANT</span>' : '') +
+                  (isInApp ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 font-black">📱 VISIBLE APP</span>' : '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-bold">MASQUÉ CHAT APP</span>') +
                 '</div>' +
-                '<div class="text-[10px] text-slate-400 mt-1">Secret: <span class="font-mono text-slate-300">' + m.secret_env_name + '</span> • Tarif: $' + m.provider_input_price_per_1m + '/$' + m.provider_output_price_per_1m + ' • Appels: ' + bm.calls + ' (' + formatUsd(bm.cost_usd) + ' / ' + Number(bm.credits || 0).toFixed(1) + ' cr)</div>' +
+                '<div class="text-[10px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">' +
+                  '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25 font-mono font-bold">⚖️ ' + billingBadge + '</span>' +
+                  '<span>Secret: <span class="font-mono text-slate-300">' + m.secret_env_name + '</span> • $' + m.provider_input_price_per_1m + '/$' + m.provider_output_price_per_1m + ' • Appels: ' + bm.calls + ' (' + formatUsd(bm.cost_usd) + ' / ' + Number(bm.credits || 0).toFixed(1) + ' cr)</span>' +
+                '</div>' +
               '</div>' +
-              '<div class="flex items-center gap-1.5 shrink-0">' +
-                (!isActive ? '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="activateOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
-                '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="editOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
-                (!isActive ? '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="deleteOpenRouterModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
+              '<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
+                '<button type="button" data-model-id="' + safeModelId + '" data-next-app="' + (isInApp ? '0' : '1') + '" onclick="toggleOpenRouterShowInApp(this.dataset.modelId, Number(this.dataset.nextApp))" class="px-2.5 py-1 rounded-lg ' + (isInApp ? 'bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-500/30' : 'bg-slate-800 hover:bg-slate-700 text-slate-300') + ' font-bold text-[10.5px] cursor-pointer">' + (isInApp ? '📱 App: ON' : '📱 App: OFF') + '</button>' +
+                (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="activateOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
+                '<button type="button" data-model-id="' + safeModelId + '" onclick="editOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
+                (!isActive ? '<button type="button" data-model-id="' + safeModelId + '" onclick="deleteOpenRouterModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
               '</div>' +
             '</div>';
           }).join('');
@@ -18376,6 +18896,26 @@ function formatBytes(bytes, decimals = 2) {
     }
     window.saveOpenRouterGlobalConfig = saveOpenRouterGlobalConfig;
 
+    async function toggleOpenRouterShowInApp(modelId, nextShowInApp) {
+      try {
+        const res = await fetch('/api/admin/openrouter/models/toggle-app', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: modelId, show_in_app: nextShowInApp ? 1 : 0 })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+          showToast(nextShowInApp ? '📱 Modèle OpenRouter publié dans le Chat IA de l’application (crédit acheté requis) !' : '🔒 Modèle OpenRouter masqué du Chat IA.');
+          loadOpenRouterDashboard(false);
+        } else {
+          showToast('⚠️ ' + (data?.error || 'Erreur mise à jour visibilité'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      }
+    }
+    window.toggleOpenRouterShowInApp = toggleOpenRouterShowInApp;
+
     async function saveOpenRouterModelForm() {
       const btn = document.getElementById('btn-save-openrouter-model');
       if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Sauvegarde...</span>'; }
@@ -18391,8 +18931,10 @@ function formatBytes(bytes, decimals = 2) {
           tokens_per_credit: Number(document.getElementById('or-mod-tpc')?.value || 500),
           input_token_weight: Number(document.getElementById('or-mod-in-w')?.value || 1),
           output_token_weight: Number(document.getElementById('or-mod-out-w')?.value || 5),
-          cost_margin_multiplier: Number(document.getElementById('or-mod-margin')?.value || 2.5),
+          cost_margin_multiplier: Number(document.getElementById('or-mod-margin')?.value || 3.0),
           min_credits_per_call: Number(document.getElementById('or-mod-min-credits')?.value || 0.5),
+          fixed_credits_per_call: Number(document.getElementById('or-mod-fixed-credits')?.value || 0),
+          show_in_app: document.getElementById('or-mod-show-in-app')?.checked ? 1 : 0,
           is_enabled: 1,
           supports_vision: document.getElementById('or-mod-vision')?.checked ? 1 : 0,
           supports_pdf: document.getElementById('or-mod-pdf')?.checked ? 1 : 0,
@@ -30244,11 +30786,11 @@ self.addEventListener('fetch', (event) => {
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && path === '/api/admin/robot-rouge-models') {
         try {
-          const res = await db.prepare("SELECT * FROM robot_rouge_models WHERE provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%' ORDER BY is_default DESC, created_at ASC").all();
+          const res = await db.prepare("SELECT * FROM robot_rouge_models WHERE provider = 'cloudflare' OR (provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%') ORDER BY is_default DESC, created_at ASC").all();
           const cleanModels = (res?.results || [])
             .filter(m => {
               const mid = ((m.id || m.model_id) || '').toLowerCase();
-              return !mid.includes('gemini') && m.provider !== 'google';
+              return m.provider === 'cloudflare' || (!mid.includes('gemini') && m.provider !== 'google');
             })
             .map(m => {
               let id = m.id;
@@ -30307,6 +30849,17 @@ self.addEventListener('fetch', (event) => {
           const outputLimit = Number(b.output_limit) || 0;
           const isDefault = b.is_default ? 1 : 0;
           const isActive = b.is_active !== undefined ? (b.is_active ? 1 : 0) : 1;
+          const hasBillingFields = b.billing_mode !== undefined || b.tokens_per_credit !== undefined || b.fixed_credits_per_call !== undefined;
+          const billingMode = ['sum_tokens', 'weighted_tokens', 'fixed_per_call'].includes(String(b.billing_mode))
+            ? String(b.billing_mode)
+            : 'sum_tokens';
+          const tokensPerCredit = Math.max(1, parseInt(b.tokens_per_credit || 1000, 10));
+          const inputTokenWeight = Math.max(0, Number(b.input_token_weight ?? 1.0));
+          const outputTokenWeight = Math.max(0, Number(b.output_token_weight ?? 1.0));
+          const minCreditsPerCall = Math.max(0.01, Number(b.min_credits_per_call ?? 0.01));
+          const fixedCreditsPerCall = Math.max(0, Number(b.fixed_credits_per_call ?? 0.0));
+          const providerInPrice = Math.max(0, Number(b.provider_input_price_per_1m ?? 0.293));
+          const providerOutPrice = Math.max(0, Number(b.provider_output_price_per_1m ?? 2.253));
 
           if (!id || !name) {
             return new Response(JSON.stringify({ success: false, error: "Identifiant et nom de modèle requis" }), {
@@ -30324,8 +30877,11 @@ self.addEventListener('fetch', (event) => {
           await db.prepare(`
             INSERT INTO robot_rouge_models (
               id, provider, name, nickname, model_id, api_token, account_id, api_url,
-              context_window, output_limit, is_default, is_active, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              context_window, output_limit, is_default, is_active,
+              billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
+              min_credits_per_call, fixed_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m,
+              updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               provider = excluded.provider,
               name = excluded.name,
@@ -30334,12 +30890,27 @@ self.addEventListener('fetch', (event) => {
               api_token = CASE WHEN excluded.api_token != '' THEN excluded.api_token ELSE robot_rouge_models.api_token END,
               account_id = excluded.account_id,
               api_url = excluded.api_url,
-              context_window = excluded.context_window,
-              output_limit = excluded.output_limit,
+              context_window = CASE WHEN excluded.context_window > 0 THEN excluded.context_window ELSE robot_rouge_models.context_window END,
+              output_limit = CASE WHEN excluded.output_limit > 0 THEN excluded.output_limit ELSE robot_rouge_models.output_limit END,
               is_default = excluded.is_default,
               is_active = excluded.is_active,
+              billing_mode = CASE WHEN ? = 1 THEN excluded.billing_mode ELSE robot_rouge_models.billing_mode END,
+              tokens_per_credit = CASE WHEN ? = 1 THEN excluded.tokens_per_credit ELSE robot_rouge_models.tokens_per_credit END,
+              input_token_weight = CASE WHEN ? = 1 THEN excluded.input_token_weight ELSE robot_rouge_models.input_token_weight END,
+              output_token_weight = CASE WHEN ? = 1 THEN excluded.output_token_weight ELSE robot_rouge_models.output_token_weight END,
+              min_credits_per_call = CASE WHEN ? = 1 THEN excluded.min_credits_per_call ELSE robot_rouge_models.min_credits_per_call END,
+              fixed_credits_per_call = CASE WHEN ? = 1 THEN excluded.fixed_credits_per_call ELSE robot_rouge_models.fixed_credits_per_call END,
+              provider_input_price_per_1m = CASE WHEN ? = 1 THEN excluded.provider_input_price_per_1m ELSE robot_rouge_models.provider_input_price_per_1m END,
+              provider_output_price_per_1m = CASE WHEN ? = 1 THEN excluded.provider_output_price_per_1m ELSE robot_rouge_models.provider_output_price_per_1m END,
               updated_at = CURRENT_TIMESTAMP
-          `).bind(id, provider, name, nickname, modelId, apiToken, accountId, apiUrl, contextWindow, outputLimit, isDefault, isActive).run();
+          `).bind(
+            id, provider, name, nickname, modelId, apiToken, accountId, apiUrl,
+            contextWindow, outputLimit, isDefault, isActive,
+            billingMode, tokensPerCredit, inputTokenWeight, outputTokenWeight,
+            minCreditsPerCall, fixedCreditsPerCall, providerInPrice, providerOutPrice,
+            hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0,
+            hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0, hasBillingFields ? 1 : 0
+          ).run();
 
           const allModels = await db.prepare("SELECT * FROM robot_rouge_models ORDER BY is_default DESC, created_at ASC").all();
           return new Response(JSON.stringify({ success: true, message: "Modèle enregistré dans D1", models: allModels?.results || [] }), {
@@ -30474,11 +31045,58 @@ self.addEventListener('fetch', (event) => {
       // Route Publique pour l'Application & Cloudflare OS (sans exposer les tokens en clair)
       if (request.method === 'GET' && (path === '/api/public/robot-rouge-models' || path === '/api/robot-rouge/models')) {
         try {
-          const res = await db.prepare("SELECT id, provider, name, nickname, model_id, context_window, output_limit, is_default FROM robot_rouge_models WHERE is_active = 1 ORDER BY is_default DESC, created_at ASC").all();
+          const res = await db.prepare(`
+            SELECT id, provider, name, nickname, model_id, context_window, output_limit, is_default, is_active,
+                   billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
+                   min_credits_per_call, fixed_credits_per_call
+            FROM robot_rouge_models
+            WHERE is_active = 1
+            ORDER BY is_default DESC, created_at ASC
+          `).all();
+          const workersModels = (res?.results || []).map(m => ({
+            ...m,
+            is_active: 1,
+            requires_paid_credits: false
+          }));
+
+          // Inclure aussi les modèles OpenRouter publiés dans l'app (show_in_app = 1) avec badge crédit acheté requis
+          let openRouterAppModels = [];
+          try {
+            await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0");
+            await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0");
+            const orRes = await db.prepare(`
+              SELECT model_id, display_name, billing_mode, tokens_per_credit,
+                     input_token_weight, output_token_weight, cost_margin_multiplier,
+                     min_credits_per_call, fixed_credits_per_call
+              FROM openrouter_models_config
+              WHERE is_enabled = 1 AND show_in_app = 1
+              ORDER BY created_at ASC
+            `).all().catch(() => ({ results: [] }));
+            openRouterAppModels = (orRes?.results || []).map(m => ({
+              id: m.model_id,
+              provider: 'openrouter',
+              name: m.display_name || m.model_id,
+              nickname: m.display_name || m.model_id,
+              model_id: m.model_id,
+              context_window: 1000000,
+              output_limit: 8192,
+              is_default: 0,
+              is_active: 1,
+              requires_paid_credits: true,
+              billing_mode: m.billing_mode || 'weighted_tokens',
+              tokens_per_credit: Number(m.tokens_per_credit || 500),
+              input_token_weight: Number(m.input_token_weight ?? 1.0),
+              output_token_weight: Number(m.output_token_weight ?? 5.0),
+              cost_margin_multiplier: Number(m.cost_margin_multiplier ?? 3.0),
+              min_credits_per_call: Number(m.min_credits_per_call ?? 0.5),
+              fixed_credits_per_call: Number(m.fixed_credits_per_call ?? 0.0)
+            }));
+          } catch (orPubErr) {}
+
           const cfg = await db.prepare("SELECT default_model, is_maintenance, system_instructions, cost_per_request, welcome_credits, edge_router_url FROM robot_rouge_global_config WHERE id = 'default'").first();
           return new Response(JSON.stringify({ 
             success: true, 
-            models: res?.results || [],
+            models: [...workersModels, ...openRouterAppModels],
             config: cfg || {}
           }), {
             status: 200,
@@ -30536,8 +31154,10 @@ self.addEventListener('fetch', (event) => {
               tokens_per_credit INTEGER DEFAULT 500,
               input_token_weight REAL DEFAULT 1.0,
               output_token_weight REAL DEFAULT 5.0,
-              cost_margin_multiplier REAL DEFAULT 2.5,
+              cost_margin_multiplier REAL DEFAULT 3.0,
               min_credits_per_call REAL DEFAULT 0.5,
+              fixed_credits_per_call REAL DEFAULT 0.0,
+              show_in_app INTEGER DEFAULT 0,
               is_enabled INTEGER DEFAULT 1,
               supports_vision INTEGER DEFAULT 1,
               supports_audio INTEGER DEFAULT 1,
@@ -30549,6 +31169,8 @@ self.addEventListener('fetch', (event) => {
               updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
           `);
+          await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN show_in_app INTEGER DEFAULT 0");
+          await safeRun(db, "ALTER TABLE openrouter_models_config ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0");
           await safeRun(db, `
             INSERT OR IGNORE INTO openrouter_models_config (
               model_id, display_name, secret_env_name,
@@ -30758,7 +31380,7 @@ self.addEventListener('fetch', (event) => {
                 headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
               });
             }
-            const bm = ['weighted_tokens', 'sum_tokens', 'cost_multiplier'].includes(String(b.billing_mode))
+            const bm = ['weighted_tokens', 'sum_tokens', 'cost_multiplier', 'fixed_per_call'].includes(String(b.billing_mode))
               ? String(b.billing_mode)
               : 'weighted_tokens';
 
@@ -30767,9 +31389,9 @@ self.addEventListener('fetch', (event) => {
                 model_id, display_name, secret_env_name,
                 provider_input_price_per_1m, provider_output_price_per_1m, provider_cache_read_per_1m,
                 billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
-                cost_margin_multiplier, min_credits_per_call, is_enabled,
+                cost_margin_multiplier, min_credits_per_call, fixed_credits_per_call, show_in_app, is_enabled,
                 supports_vision, supports_audio, supports_pdf, supports_tools, supports_reasoning, notes, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(model_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 secret_env_name = excluded.secret_env_name,
@@ -30782,6 +31404,8 @@ self.addEventListener('fetch', (event) => {
                 output_token_weight = excluded.output_token_weight,
                 cost_margin_multiplier = excluded.cost_margin_multiplier,
                 min_credits_per_call = excluded.min_credits_per_call,
+                fixed_credits_per_call = excluded.fixed_credits_per_call,
+                show_in_app = excluded.show_in_app,
                 is_enabled = excluded.is_enabled,
                 supports_vision = excluded.supports_vision,
                 supports_audio = excluded.supports_audio,
@@ -30801,8 +31425,10 @@ self.addEventListener('fetch', (event) => {
               Math.max(1, parseInt(b.tokens_per_credit || 500, 10)),
               Math.max(0, Number(b.input_token_weight ?? 1.0)),
               Math.max(0, Number(b.output_token_weight ?? 5.0)),
-              Math.max(1, Number(b.cost_margin_multiplier ?? 2.5)),
+              Math.max(1, Number(b.cost_margin_multiplier ?? 3.0)),
               Math.max(0.01, Number(b.min_credits_per_call ?? 0.5)),
+              Math.max(0, Number(b.fixed_credits_per_call ?? 0.0)),
+              b.show_in_app ? 1 : 0,
               b.is_enabled === 0 ? 0 : 1,
               b.supports_vision ? 1 : 0,
               b.supports_audio ? 1 : 0,
@@ -30818,6 +31444,31 @@ self.addEventListener('fetch', (event) => {
             });
           } catch (mErr) {
             return new Response(JSON.stringify({ success: false, error: mErr?.message || String(mErr) }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/openrouter/models/toggle-app') {
+          try {
+            const b = await request.json().catch(() => ({}));
+            const modelId = String(b.model_id || '').trim();
+            const showInApp = b.show_in_app ? 1 : 0;
+            if (!modelId) {
+              return new Response(JSON.stringify({ success: false, error: 'model_id requis' }), {
+                status: 400,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
+            await db.prepare("UPDATE openrouter_models_config SET show_in_app = ?, updated_at = CURRENT_TIMESTAMP WHERE model_id = ?")
+              .bind(showInApp, modelId).run();
+            return new Response(JSON.stringify({ success: true, model_id: modelId, show_in_app: showInApp }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (tErr) {
+            return new Response(JSON.stringify({ success: false, error: tErr?.message || String(tErr) }), {
               status: 500,
               headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
             });

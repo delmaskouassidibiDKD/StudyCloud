@@ -1254,6 +1254,58 @@ export default {
       };
     }
 
+    let _workersAiBillingColsEnsured = false;
+    async function getWorkersAiModelBillingRule(db: D1Database | null, targetModelId: string) {
+      if (!db || !targetModelId) return null;
+      try {
+        if (!_workersAiBillingColsEnsured) {
+          _workersAiBillingColsEnsured = true;
+          const alterCols = [
+            "ALTER TABLE robot_rouge_models ADD COLUMN billing_mode TEXT DEFAULT 'sum_tokens'",
+            "ALTER TABLE robot_rouge_models ADD COLUMN tokens_per_credit INTEGER DEFAULT 1000",
+            "ALTER TABLE robot_rouge_models ADD COLUMN input_token_weight REAL DEFAULT 1.0",
+            "ALTER TABLE robot_rouge_models ADD COLUMN output_token_weight REAL DEFAULT 1.0",
+            "ALTER TABLE robot_rouge_models ADD COLUMN min_credits_per_call REAL DEFAULT 0.01",
+            "ALTER TABLE robot_rouge_models ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0",
+            "ALTER TABLE robot_rouge_models ADD COLUMN provider_input_price_per_1m REAL DEFAULT 0.293",
+            "ALTER TABLE robot_rouge_models ADD COLUMN provider_output_price_per_1m REAL DEFAULT 2.253"
+          ];
+          for (const sql of alterCols) {
+            await db.prepare(sql).run().catch(() => {});
+          }
+        }
+        const row: any = await db
+          .prepare(`
+            SELECT id, model_id, name, nickname, billing_mode, tokens_per_credit,
+                   input_token_weight, output_token_weight, min_credits_per_call, fixed_credits_per_call
+            FROM robot_rouge_models
+            WHERE model_id = ? OR id = ?
+            LIMIT 1
+          `)
+          .bind(targetModelId, targetModelId)
+          .first()
+          .catch(() => null);
+        if (!row) return null;
+        const bmRaw = String(row.billing_mode || "sum_tokens").trim();
+        const billing_mode =
+          bmRaw === "weighted_tokens" || bmRaw === "fixed_per_call" ? bmRaw : "sum_tokens";
+        const displayName = String(row.nickname || row.name || "").trim();
+        return {
+          id: String(row.id || targetModelId),
+          model_id: String(row.model_id || targetModelId),
+          displayName,
+          billing_mode,
+          tokens_per_credit: Math.max(1, Number(row.tokens_per_credit || 0)),
+          input_token_weight: Math.max(0, Number(row.input_token_weight ?? 1.0)),
+          output_token_weight: Math.max(0, Number(row.output_token_weight ?? 1.0)),
+          min_credits_per_call: Math.max(0.01, Number(row.min_credits_per_call ?? 0.01)),
+          fixed_credits_per_call: Math.max(0, Number(row.fixed_credits_per_call ?? 0.0)),
+        };
+      } catch {
+        return null;
+      }
+    }
+
     async function getUserAiCredits(db: D1Database | null, userId: string, config: any) {
       const todayStr = new Date().toISOString().slice(0, 10);
       if (!db || !userId) {
@@ -1502,7 +1554,10 @@ export default {
         const assistantContextTop = String(body.assistantContext || "").trim();
         const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
         const delmasModeRequested = String(body.delmasMode || body.assistantMode || "").trim().toLowerCase();
-        const isExplicitOpenRouterModel = targetModel.includes("/") && !targetModel.startsWith("@cf/");
+        const isExplicitOpenRouterModel =
+          targetModel.includes("/") &&
+          !targetModel.startsWith("@cf/") &&
+          !targetModel.startsWith("@hf/");
         const isOpenRouterRequested =
           (isTeacherGradebookTop && delmasModeRequested === "powerful") || isExplicitOpenRouterModel;
 
@@ -1972,6 +2027,9 @@ CONSIGNES STRICTES DE CONTINUATION :
 
           let answerText = "";
           let effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+          let cfUsagePromptTokens = 0;
+          let cfUsageCompletionTokens = 0;
+          let cfUsageTotalTokens = 0;
           let geminiErrorDetail = "";
           let structuredDelmasActions: DelmasActionItem[] = [];
           let verifiedLoopCreation: CreationResult | null = null;
@@ -2107,7 +2165,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                   if (rawAns) {
                     usedOpenRouterPower = true;
                     answerText = stripAiReasoningScratchpad(rawAns);
-                    effectiveModelUsed = `${orModelCfg.display_name} (Mode Puissant)`;
+                    effectiveModelUsed = isTeacherGradebook
+                      ? `${orModelCfg.display_name} (Mode Puissant)`
+                      : orModelCfg.display_name;
                   }
                 } else {
                   throw new Error(directRes.errorText || `OpenRouter HTTP ${directRes.status}`);
@@ -2197,8 +2257,8 @@ CONSIGNES STRICTES DE CONTINUATION :
           // BRANCHE 3 : MODÈLES WORKERS SPECIFIQUES (KIMI, GLM, DEEPSEEK...)
           // ══════════════════════════════════════════════════════════════════════════════
           if (!answerText) {
-            // 3.a Modèles Cloudflare Workers AI spécifiques
-            if (targetModel.startsWith("@cf/")) {
+            // 3.a Modèles Cloudflare Workers AI spécifiques (@cf/... et @hf/...)
+            if (targetModel.startsWith("@cf/") || targetModel.startsWith("@hf/")) {
               try {
                 const cfMessages: any[] = [];
                 if (systemPrompt) cfMessages.push({ role: "system", content: systemPrompt });
@@ -2461,6 +2521,11 @@ CONSIGNES STRICTES DE CONTINUATION :
                   const cfData: any = await cfRes.json();
                   const msg = cfData?.choices?.[0]?.message;
                   const rawAns = msg?.content || msg?.reasoning_content || "";
+                  if (cfData?.usage) {
+                    cfUsagePromptTokens = Math.max(0, Number(cfData.usage.prompt_tokens || 0));
+                    cfUsageCompletionTokens = Math.max(0, Number(cfData.usage.completion_tokens || 0));
+                    cfUsageTotalTokens = Math.max(0, Number(cfData.usage.total_tokens || 0));
+                  }
                   if (rawAns) {
                     answerText = stripAiReasoningScratchpad(rawAns);
                     effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
@@ -2575,6 +2640,11 @@ CONSIGNES STRICTES DE CONTINUATION :
                   const cfData: any = await cfRes.json();
                   const msg = cfData?.choices?.[0]?.message;
                   const rawAns = msg?.content || msg?.reasoning_content || "";
+                  if (cfData?.usage) {
+                    cfUsagePromptTokens = Math.max(0, Number(cfData.usage.prompt_tokens || 0));
+                    cfUsageCompletionTokens = Math.max(0, Number(cfData.usage.completion_tokens || 0));
+                    cfUsageTotalTokens = Math.max(0, Number(cfData.usage.total_tokens || 0));
+                  }
                   answerText = stripAiReasoningScratchpad(rawAns);
                   effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
                 }
@@ -2654,16 +2724,41 @@ CONSIGNES STRICTES DE CONTINUATION :
               promptPreview: effectivePrompt,
             });
           } else {
+            const workersRule = await getWorkersAiModelBillingRule(db, targetModel);
+            if (workersRule?.displayName && (!effectiveModelUsed || effectiveModelUsed === targetModel || effectiveModelUsed.startsWith("@cf/"))) {
+              effectiveModelUsed = workersRule.displayName;
+            }
+
             const totalChars =
               (userPrompt || "").length +
               (answerText || "").length +
               (audioTranscript || "").length +
               (docContent || "").slice(0, 4000).length +
               (extractedVisionReport || "").slice(0, 4000).length;
-            calculatedTokens = Math.max(90, Math.ceil(totalChars / 3.8));
-            const tokensPerCredit = Math.max(1, billingConfig?.tokens_per_credit || 1000);
-            const rawCreditsDeducted = calculatedTokens / tokensPerCredit;
-            creditsDeducted = Math.max(0.01, +rawCreditsDeducted.toFixed(2));
+            const estTotalTokens = Math.max(90, Math.ceil(totalChars / 3.8));
+            if (cfUsagePromptTokens > 0 || cfUsageCompletionTokens > 0) {
+              loggedPromptTokens = Math.max(1, cfUsagePromptTokens || loggedPromptTokens);
+              loggedCompletionTokens = Math.max(1, cfUsageCompletionTokens || loggedCompletionTokens);
+              calculatedTokens = Math.max(90, cfUsageTotalTokens || (loggedPromptTokens + loggedCompletionTokens));
+            } else {
+              calculatedTokens = estTotalTokens;
+            }
+
+            const globalTpc = Math.max(1, billingConfig?.tokens_per_credit || 1000);
+            const modelTpc = workersRule && workersRule.tokens_per_credit > 0 ? workersRule.tokens_per_credit : globalTpc;
+            const minCr = workersRule ? Math.max(0.01, workersRule.min_credits_per_call) : 0.01;
+
+            if (workersRule && workersRule.billing_mode === "fixed_per_call" && workersRule.fixed_credits_per_call > 0) {
+              creditsDeducted = Math.max(minCr, +workersRule.fixed_credits_per_call.toFixed(2));
+            } else if (workersRule && workersRule.billing_mode === "weighted_tokens") {
+              const weightedTokens =
+                loggedPromptTokens * workersRule.input_token_weight +
+                loggedCompletionTokens * workersRule.output_token_weight;
+              creditsDeducted = Math.max(minCr, +(weightedTokens / modelTpc).toFixed(2));
+            } else {
+              const rawCreditsDeducted = calculatedTokens / modelTpc;
+              creditsDeducted = Math.max(minCr, +rawCreditsDeducted.toFixed(2));
+            }
           }
 
           // Déduction différenciée :
