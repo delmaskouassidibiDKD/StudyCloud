@@ -3,7 +3,7 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-v87';
+const CACHE_NAME = 'studycloud-pwa-v88';
 
 // Liste injectée automatiquement à chaque build Vite (contient index-*.js, vendor-react-*.js, index-*.css...)
 const BUILD_APP_ASSETS = [];
@@ -23,6 +23,49 @@ const CORE_SHELL_ASSETS = [
 ];
 
 const PRECACHE_ASSETS = Array.from(new Set([...CORE_SHELL_ASSETS, ...BUILD_APP_ASSETS]));
+
+// Garde anti-empoisonnement de cache : empêche de cacher une page HTML (fallback SPA Cloudflare)
+// à la place d'un fichier JS, CSS, JSON ou média (cause principale d'écran blanc après mise à jour).
+function isValidAssetResponse(pathnameLower, response) {
+  if (!response || response.status !== 200) return false;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+  if (pathnameLower === '/' || pathnameLower.endsWith('.html')) {
+    return contentType.includes('text/html');
+  }
+  if (pathnameLower.endsWith('.js') || pathnameLower.endsWith('.mjs')) {
+    if (contentType.includes('text/html')) return false;
+    return !contentType || contentType.includes('javascript') || contentType.includes('ecmascript');
+  }
+  if (pathnameLower.endsWith('.css')) {
+    if (contentType.includes('text/html')) return false;
+    return !contentType || contentType.includes('text/css');
+  }
+  if (pathnameLower.endsWith('.json') || pathnameLower.endsWith('.webmanifest')) {
+    if (contentType.includes('text/html')) return false;
+    return !contentType || contentType.includes('json') || contentType.includes('manifest');
+  }
+  if (pathnameLower.startsWith('/assets/')) {
+    return !contentType.includes('text/html');
+  }
+  return true;
+}
+
+// Purge uniquement l'enveloppe HTML (jamais les données utilisateur IndexedDB / localStorage)
+async function purgeShellHtmlFromAllCaches() {
+  try {
+    const names = await caches.keys();
+    await Promise.all(
+      names.map(async (name) => {
+        try {
+          const c = await caches.open(name);
+          await c.delete('/');
+          await c.delete('/index.html');
+        } catch {}
+      })
+    );
+  } catch {}
+}
 
 // Helper : fetch réseau avec timeout strict pour ne jamais bloquer l'ouverture hors-ligne sur mobile
 function fetchWithTimeout(request, timeoutMs) {
@@ -50,13 +93,14 @@ self.addEventListener('install', (event) => {
   }
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Pré-cacher chaque ressource en parallèle sans jamais bloquer l'installation sur un fichier optionnel
+      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte
       await Promise.allSettled(
         PRECACHE_ASSETS.map(async (assetUrl) => {
           try {
             const req = new Request(assetUrl, { cache: 'reload' });
             const res = await fetch(req);
-            if (res && res.ok) {
+            const pathLower = String(assetUrl || '').split('?')[0].toLowerCase();
+            if (isValidAssetResponse(pathLower, res)) {
               await cache.put(assetUrl, res.clone());
               if (assetUrl === '/index.html') {
                 await cache.put('/', res.clone());
@@ -71,10 +115,23 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Écouter le signal envoyé par l'utilisateur lorsqu'il clique sur "Mettre à jour"
+// Écouter les signaux envoyés lors d'une mise à jour ou d'une auto-réparation
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'PURGE_SHELL_CACHE') {
+    event.waitUntil(
+      purgeShellHtmlFromAllCaches().finally(() => {
+        try {
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ ok: true });
+          }
+        } catch {}
+      })
+    );
   }
 });
 
@@ -134,13 +191,19 @@ self.addEventListener('fetch', (event) => {
   }
 
   // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / rafraîchissement / démarrage PWA)
-  // Stratégie : Réseau rapide (timeout 2.5s) avec bascule immédiate sur le cache local /index.html
+  // Stratégie : Réseau frais garanti (no-cache, timeout 4.5s) avec bascule propre sur le cache hors-ligne
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         try {
-          const networkResponse = await fetchWithTimeout(request, 2500);
-          if (networkResponse && networkResponse.status === 200) {
+          const freshNavRequest = new Request(request.url, {
+            method: 'GET',
+            cache: 'no-cache',
+            credentials: 'same-origin',
+            redirect: 'follow',
+          });
+          const networkResponse = await fetchWithTimeout(freshNavRequest, 4500);
+          if (isValidAssetResponse('/index.html', networkResponse)) {
             const copyForIndex = networkResponse.clone();
             const copyForRoot = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
@@ -153,7 +216,7 @@ self.addEventListener('fetch', (event) => {
           const fallbackCached =
             (await caches.match('/index.html', { ignoreSearch: true })) ||
             (await caches.match('/', { ignoreSearch: true }));
-          if (fallbackCached) return fallbackCached;
+          if (fallbackCached && isValidAssetResponse('/index.html', fallbackCached)) return fallbackCached;
           return networkResponse;
         } catch {
           // Hors-ligne ou réseau injoignable -> ouvrir instantanément l'app depuis le cache !
@@ -161,7 +224,7 @@ self.addEventListener('fetch', (event) => {
             (await caches.match('/index.html', { ignoreSearch: true })) ||
             (await caches.match('/', { ignoreSearch: true })) ||
             (await caches.match(request, { ignoreSearch: true }));
-          if (cachedApp) return cachedApp;
+          if (cachedApp && isValidAssetResponse('/index.html', cachedApp)) return cachedApp;
 
           return new Response(
             `<!doctype html>
@@ -194,10 +257,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // B. REQUÊTES API / WORKERS (Network Only avec réponse JSON propre hors-ligne)
+  // B. REQUÊTES API / WORKERS EXTERNES (Network Only avec réponse JSON propre hors-ligne)
+  // IMPORTANT : ne jamais intercepter les assets same-origin lorsque le site tourne sur *.workers.dev !
+  const isSameOrigin = url.origin === self.location.origin;
   if (
     url.pathname.startsWith('/api') ||
-    url.hostname.includes('workers.dev') ||
+    (!isSameOrigin && url.hostname.includes('workers.dev')) ||
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('api-worker.dkd-technologies.com')
   ) {
@@ -217,16 +282,32 @@ self.addEventListener('fetch', (event) => {
   }
 
   // C. ASSETS IMMUTABLES HACHÉS DE L'APPLICATION (/assets/*.js, /assets/*.css, /assets/*.woff2, etc.)
-  // Stratégie Cache-First stricte : ouverture hors-ligne instantanée (0 ms réseau) et plafond 15 Mo pour le bundle principal
-  if (url.origin === self.location.origin && url.pathname.startsWith('/assets/')) {
+  // Stratégie Cache-First stricte avec garde anti-HTML (empêche tout écran blanc après un déploiement)
+  if (isSameOrigin && url.pathname.startsWith('/assets/')) {
     event.respondWith(
       (async () => {
         const cached = await caches.match(request);
-        if (cached) return cached;
+        if (cached) {
+          if (isValidAssetResponse(pathnameLower, cached)) {
+            return cached;
+          }
+          // Cache empoisonné (ex: ancien HTML SPA mis en cache sous une URL .js) -> supprimer immédiatement
+          try {
+            const c = await caches.open(CACHE_NAME);
+            await c.delete(request);
+          } catch {}
+        }
 
         try {
           const networkResponse = await fetch(request);
           if (networkResponse && networkResponse.status === 200) {
+            if (!isValidAssetResponse(pathnameLower, networkResponse)) {
+              // Cloudflare SPA a renvoyé index.html pour un ancien hash JS/CSS supprimé !
+              // Ne JAMAIS le mettre en cache ; purger le shell HTML périmé et signaler 404
+              // pour déclencher l'auto-réparation immédiate de index.html.
+              event.waitUntil(purgeShellHtmlFromAllCaches());
+              return new Response('', { status: 404, statusText: 'Stale Bundle Hash' });
+            }
             const contentType = networkResponse.headers.get('content-type') || '';
             const contentLength = Number(networkResponse.headers.get('content-length') || 0);
             const isMedia = contentType.startsWith('video/') || contentType.startsWith('audio/');
@@ -247,7 +328,7 @@ self.addEventListener('fetch', (event) => {
 
   // D. AUTRES RESSOURCES STATIQUES DU SITE (Icônes, fonds d'écran, manifeste, polices)
   const isStaticAsset =
-    url.origin === self.location.origin ||
+    isSameOrigin ||
     url.hostname.includes('fonts.googleapis.com') ||
     url.hostname.includes('fonts.gstatic.com') ||
     url.hostname.includes('cdn.jsdelivr.net');
@@ -256,13 +337,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-While-Revalidate sécurisé (ne retourne JAMAIS undefined en hors-ligne)
+  // Stale-While-Revalidate sécurisé (validation MIME + ne retourne JAMAIS undefined en hors-ligne)
   event.respondWith(
     (async () => {
       const cachedResponse = await caches.match(request);
+      const validCached = cachedResponse && isValidAssetResponse(pathnameLower, cachedResponse) ? cachedResponse : null;
       const networkPromise = fetch(request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isValidAssetResponse(pathnameLower, networkResponse)) {
             const contentType = networkResponse.headers.get('content-type') || '';
             const contentLength = Number(networkResponse.headers.get('content-length') || 0);
             const isMedia = contentType.startsWith('video/') || contentType.startsWith('audio/');
@@ -276,9 +358,9 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => null);
 
-      if (cachedResponse) {
+      if (validCached) {
         event.waitUntil(networkPromise);
-        return cachedResponse;
+        return validCached;
       }
 
       const fresh = await networkPromise;

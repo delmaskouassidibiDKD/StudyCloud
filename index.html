@@ -132,6 +132,14 @@
         clip-path: inset(50%) !important;
       }
 
+      html, body {
+        background-color: #FDFBF7;
+      }
+
+      html.dark, html.dark body {
+        background-color: #0f1117;
+      }
+
       body {
         top: 0px !important;
         position: static !important;
@@ -209,6 +217,221 @@
   <body>
     <div id="google_translate_element" style="display:none !important; visibility:hidden !important; position:absolute !important; top:-9999px !important;"></div>
     <div id="root"></div>
+    <script>
+      // Protection anti-écran blanc (pré-React) : détecte immédiatement un bundle JS/CSS obsolète
+      // après un déploiement Cloudflare, purge les caches HTML périmés et recharge proprement.
+      (function() {
+        var STORAGE_KEY = 'sc_boot_recover_v2';
+        var recovering = false;
+        var bootTimer = null;
+        var graceUsed = false;
+        window.__SC_APP_MOUNTED__ = false;
+
+        function buildFreshUrl() {
+          try {
+            var u = new URL(window.location.href);
+            u.searchParams.set('_sc_r', String(Date.now()));
+            return u.pathname + u.search + u.hash;
+          } catch (e) {
+            var sep = window.location.search ? '&' : '?';
+            return window.location.pathname + window.location.search + sep + '_sc_r=' + Date.now() + (window.location.hash || '');
+          }
+        }
+
+        function cleanRecoveryParamFromUrl() {
+          try {
+            var u = new URL(window.location.href);
+            var changed = false;
+            if (u.searchParams.has('_sc_r')) { u.searchParams.delete('_sc_r'); changed = true; }
+            if (u.searchParams.has('fresh')) { u.searchParams.delete('fresh'); changed = true; }
+            if (changed && window.history && window.history.replaceState) {
+              var clean = u.pathname + (u.searchParams.toString() ? '?' + u.searchParams.toString() : '') + u.hash;
+              window.history.replaceState(null, '', clean);
+            }
+          } catch (e) {}
+        }
+
+        function getRecoveryState() {
+          try {
+            var raw = sessionStorage.getItem(STORAGE_KEY);
+            if (!raw) return { count: 0, ts: 0 };
+            var parsed = JSON.parse(raw);
+            if (!parsed || (Date.now() - Number(parsed.ts || 0)) > 45000) {
+              return { count: 0, ts: 0 };
+            }
+            return { count: Number(parsed.count || 0), ts: Number(parsed.ts || 0) };
+          } catch (e) {
+            return { count: 0, ts: 0 };
+          }
+        }
+
+        function renderFallbackScreen(isLoadingState) {
+          try {
+            var root = document.getElementById('root');
+            if (!root || window.__SC_APP_MOUNTED__) return;
+            var isDark = document.documentElement.classList.contains('dark');
+            var bg = isDark ? '#0f1117' : '#FDFBF7';
+            var cardBg = isDark ? '#181b23' : '#ffffff';
+            var textMain = isDark ? '#f8fafc' : '#1c1917';
+            var textSub = isDark ? '#94a3b8' : '#57534e';
+            var borderCol = isDark ? '#2d3342' : '#e7e5e4';
+            var offline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+            var title = isLoadingState
+              ? 'Mise à jour de StudyCloud en cours...'
+              : (offline ? 'Connexion internet requise' : 'Actualisation de StudyCloud requise');
+            var desc = isLoadingState
+              ? 'Application de la dernière version, merci de patienter un instant...'
+              : (offline
+                ? 'Vérifiez votre connexion internet puis appuyez ci-dessous pour rouvrir StudyCloud.'
+                : 'Une nouvelle version vient d\u2019être déployée. Appuyez ci-dessous pour actualiser proprement l\u2019application (vos données restent intactes).');
+            var btnHtml = isLoadingState
+              ? '<div style="margin-top:16px;height:6px;width:100%;border-radius:999px;background:' + borderCol + ';overflow:hidden;"><div style="height:100%;width:60%;background:linear-gradient(90deg,#f97316,#ea580c);border-radius:999px;"></div></div>'
+              : '<button type="button" onclick="window.__SC_RECOVER_APP__(\'manual\', true)" style="margin-top:18px;width:100%;padding:12px 18px;border:none;border-radius:14px;background:linear-gradient(90deg,#ea580c,#f97316);color:#ffffff;font-weight:800;font-size:14px;cursor:pointer;box-shadow:0 8px 20px rgba(234,88,12,0.35);">Actualiser StudyCloud</button>';
+            root.innerHTML =
+              '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:' + bg + ';font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;box-sizing:border-box;">' +
+                '<div style="max-width:380px;width:100%;background:' + cardBg + ';border:1px solid ' + borderCol + ';border-radius:24px;padding:28px 24px;text-align:center;box-shadow:0 18px 45px rgba(0,0,0,0.14);">' +
+                  '<div style="width:52px;height:52px;margin:0 auto 14px;border-radius:16px;background:linear-gradient(135deg,#f97316,#ea580c);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;box-shadow:0 8px 20px rgba(234,88,12,0.3);">SC</div>' +
+                  '<h2 style="margin:0 0 8px;font-size:17px;font-weight:800;color:' + textMain + ';">' + title + '</h2>' +
+                  '<p style="margin:0;font-size:13px;line-height:1.5;color:' + textSub + ';">' + desc + '</p>' +
+                  btnHtml +
+                '</div>' +
+              '</div>';
+          } catch (e) {}
+        }
+
+        window.__SC_MARK_APP_MOUNTED__ = function() {
+          window.__SC_APP_MOUNTED__ = true;
+          if (bootTimer) {
+            clearTimeout(bootTimer);
+            bootTimer = null;
+          }
+          try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) {}
+          cleanRecoveryParamFromUrl();
+        };
+
+        window.__SC_RECOVER_APP__ = function(reason, isManual) {
+          if (window.__SC_APP_MOUNTED__ && !isManual) return;
+          if (recovering && !isManual) return;
+
+          var state = getRecoveryState();
+          var offline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+          if (!isManual && (offline || state.count >= 2)) {
+            renderFallbackScreen(false);
+            return;
+          }
+
+          recovering = true;
+          var nextCount = isManual ? 1 : (state.count + 1);
+          try {
+            sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ count: nextCount, ts: Date.now(), reason: reason || 'unknown' }));
+          } catch (e) {}
+
+          renderFallbackScreen(true);
+
+          var tasks = [];
+          try {
+            if (typeof caches !== 'undefined' && caches.keys) {
+              tasks.push(
+                caches.keys().then(function(names) {
+                  return Promise.all(names.map(function(n) { return caches.delete(n).catch(function() {}); }));
+                }).catch(function() {})
+              );
+            }
+          } catch (e) {}
+
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function(regs) {
+                  return Promise.all(regs.map(function(reg) {
+                    try {
+                      if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                    } catch (e2) {}
+                    if (isManual || nextCount >= 2) {
+                      return reg.unregister().catch(function() {});
+                    }
+                    return reg.update ? reg.update().catch(function() {}) : Promise.resolve();
+                  }));
+                }).catch(function() {})
+              );
+            }
+          } catch (e) {}
+
+          var done = false;
+          function goFresh() {
+            if (done) return;
+            done = true;
+            window.location.replace(buildFreshUrl());
+          }
+
+          Promise.all(tasks).then(goFresh, goFresh);
+          setTimeout(goFresh, 1800);
+        };
+
+        window.addEventListener('error', function(e) {
+          if (window.__SC_APP_MOUNTED__) return;
+          var target = e && e.target;
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            var resUrl = target.src || target.href || '';
+            if (resUrl.indexOf('/assets/') !== -1) {
+              setTimeout(function() {
+                if (!window.__SC_APP_MOUNTED__) {
+                  window.__SC_RECOVER_APP__('stale_asset', false);
+                }
+              }, 150);
+              return;
+            }
+          }
+          var msg = String((e && e.message) || '');
+          if (
+            msg.indexOf('Unexpected token') !== -1 ||
+            msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('MIME type') !== -1
+          ) {
+            setTimeout(function() {
+              if (!window.__SC_APP_MOUNTED__) {
+                window.__SC_RECOVER_APP__('module_error', false);
+              }
+            }, 150);
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          if (window.__SC_APP_MOUNTED__) return;
+          var msg = String((e && e.reason && (e.reason.message || e.reason)) || '');
+          if (
+            msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('Loading chunk') !== -1 ||
+            msg.indexOf('MIME type') !== -1
+          ) {
+            setTimeout(function() {
+              if (!window.__SC_APP_MOUNTED__) {
+                window.__SC_RECOVER_APP__('module_rejection', false);
+              }
+            }, 150);
+          }
+        });
+
+        function checkBootHealth() {
+          if (window.__SC_APP_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) {
+            window.__SC_MARK_APP_MOUNTED__();
+            return;
+          }
+          if (document.readyState !== 'complete' && !graceUsed) {
+            graceUsed = true;
+            bootTimer = setTimeout(checkBootHealth, 6000);
+            return;
+          }
+          window.__SC_RECOVER_APP__('boot_timeout', false);
+        }
+
+        bootTimer = setTimeout(checkBootHealth, 6500);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       // 1. Force block text selection and copying everywhere except inputs

@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-11-28-v67';
+const DASHBOARD_BUILD_VERSION = '2026-12-01-v68';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -27057,8 +27057,14 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const u = new URL(event.request.url);
   if (u.pathname.startsWith('/api/')) return;
+  const req = event.request.mode === 'navigate'
+    ? new Request(event.request.url, { cache: 'no-cache', credentials: 'same-origin' })
+    : event.request;
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(req).catch(async () => {
+      const cached = await caches.match(event.request);
+      return cached || new Response('Hors connexion', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    })
   );
 });`;
       return new Response(swCode, {

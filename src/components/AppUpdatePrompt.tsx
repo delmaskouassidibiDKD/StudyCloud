@@ -7,6 +7,46 @@ export const AppUpdatePrompt: React.FC = () => {
   const [isCriticalBlocked, setIsCriticalBlocked] = useState<boolean>(false);
   const [blockedReason, setBlockedReason] = useState<string>('');
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const reloadingRef = useRef<boolean>(false);
+  const userInitiatedUpdateRef = useRef<boolean>(false);
+
+  // Purge les caches HTML/shell obsolètes (sans jamais toucher aux données utilisateur) puis recharge proprement
+  const purgeShellCachesAndReload = async (clearAllAppCaches = false) => {
+    if (reloadingRef.current) return;
+    reloadingRef.current = true;
+    localStorage.removeItem('studycloud_update_pending');
+    localStorage.removeItem('studycloud_update_postponed');
+
+    try {
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const names = await caches.keys();
+        if (clearAllAppCaches && navigator.onLine) {
+          await Promise.all(names.map((name) => caches.delete(name).catch(() => {})));
+        } else {
+          await Promise.all(
+            names.map(async (name) => {
+              try {
+                const c = await caches.open(name);
+                await c.delete('/');
+                await c.delete('/index.html');
+              } catch {}
+            })
+          );
+        }
+      }
+    } catch {}
+
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('_sc_r', String(Date.now()));
+      window.location.replace(u.pathname + u.search + u.hash);
+    } catch {
+      const sep = window.location.search ? '&' : '?';
+      window.location.replace(
+        window.location.pathname + window.location.search + sep + '_sc_r=' + Date.now() + (window.location.hash || '')
+      );
+    }
+  };
 
   // Vérifier strictement si l'utilisateur est connecté avec un compte
   const isTargetAccountConnected = (): boolean => {
@@ -89,17 +129,18 @@ export const AppUpdatePrompt: React.FC = () => {
       checkForUpdate();
     }
 
-    let refreshing = false;
+    const hadControllerAtLoad =
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      Boolean(navigator.serviceWorker.controller);
 
-    // 4. Écouter le changement de contrôleur pour recharger immédiatement la page
+    // 4. Écouter le changement de contrôleur pour recharger proprement la nouvelle version
     const handleControllerChange = () => {
-      if (!refreshing) {
-        refreshing = true;
-        console.log('[StudyCloud Update] Nouveau Service Worker actif, actualisation...');
-        localStorage.removeItem('studycloud_update_pending');
-        localStorage.removeItem('studycloud_update_postponed');
-        window.location.reload();
+      if (!userInitiatedUpdateRef.current && !hadControllerAtLoad) {
+        return;
       }
+      console.log('[StudyCloud Update] Nouveau Service Worker actif, actualisation propre...');
+      purgeShellCachesAndReload(false);
     };
 
     if ('serviceWorker' in navigator) {
@@ -178,11 +219,11 @@ export const AppUpdatePrompt: React.FC = () => {
     // 9. Filet de sécurité en cas de chunk obsolète suite à un nouveau déploiement
     const handlePreloadError = (e: Event) => {
       e.preventDefault();
-      console.warn('[StudyCloud Update] Erreur de chunk détectée (nouvelle version déployée). Actualisation...');
-      const reloadKey = 'studycloud_preload_reload_' + Date.now().toString(36).slice(0, 4);
-      if (!sessionStorage.getItem(reloadKey)) {
-        sessionStorage.setItem(reloadKey, '1');
-        window.location.reload();
+      console.warn('[StudyCloud Update] Erreur de chunk détectée (nouvelle version déployée). Actualisation propre...');
+      const lastTs = Number(sessionStorage.getItem('sc_preload_recover_ts') || '0');
+      if (Date.now() - lastTs > 20000) {
+        sessionStorage.setItem('sc_preload_recover_ts', String(Date.now()));
+        purgeShellCachesAndReload(true);
         return;
       }
       if (isTargetAccountConnected()) {
@@ -216,33 +257,66 @@ export const AppUpdatePrompt: React.FC = () => {
     };
   }, []);
 
-  const handleUpdate = () => {
-    setIsUpdating(true);
-    localStorage.removeItem('studycloud_update_pending');
-    localStorage.removeItem('studycloud_update_postponed');
-
-    const reg = registrationRef.current;
-    if (reg && reg.waiting) {
-      // Signaler au Service Worker en attente de prendre le contrôle (il a déjà pré-caché la nouvelle version)
-      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-    } else if (navigator.onLine) {
-      // Ne jamais vider le cache hors-ligne : demander simplement au SW de récupérer la nouvelle version puis recharger
-      if (reg && typeof reg.update === 'function') {
-        reg.update().catch(() => {}).finally(() => {
-          window.location.reload();
-        });
-      } else {
-        window.location.reload();
-      }
-    } else {
+  const handleUpdate = async () => {
+    if (!navigator.onLine) {
       setIsUpdating(false);
       return;
     }
 
-    // Sécurité de secours : forcer le rechargement après 1.5s si controllerchange tarde
-    setTimeout(() => {
-      window.location.reload();
-    }, 1500);
+    setIsUpdating(true);
+    userInitiatedUpdateRef.current = true;
+    localStorage.removeItem('studycloud_update_pending');
+    localStorage.removeItem('studycloud_update_postponed');
+
+    // Sécurité de secours : garantir un rechargement propre en max 2.5s même si le SW tarde
+    const fallbackTimer = setTimeout(() => {
+      purgeShellCachesAndReload(true);
+    }, 2500);
+
+    try {
+      // 1. Purger immédiatement les anciens caches HTML/assets (les données utilisateur ne sont jamais touchées)
+      if (typeof caches !== 'undefined' && caches.keys) {
+        const names = await caches.keys();
+        await Promise.all(names.map((name) => caches.delete(name).catch(() => {})));
+      }
+
+      // 2. Activer le nouveau Service Worker s'il attend, sinon déclencher la récupération du nouveau SW
+      if ('serviceWorker' in navigator) {
+        let reg = registrationRef.current;
+        if (!reg) {
+          try {
+            reg = (await navigator.serviceWorker.getRegistration()) || null;
+            registrationRef.current = reg;
+          } catch {}
+        }
+
+        if (reg) {
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            return;
+          }
+          if (typeof reg.update === 'function') {
+            await reg.update().catch(() => {});
+          }
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            return;
+          }
+          if (reg.installing) {
+            const installing = reg.installing;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed') {
+                installing.postMessage({ type: 'SKIP_WAITING' });
+              }
+            });
+            return;
+          }
+        }
+      }
+    } catch {}
+
+    clearTimeout(fallbackTimer);
+    purgeShellCachesAndReload(true);
   };
 
   const handleDismiss = () => {

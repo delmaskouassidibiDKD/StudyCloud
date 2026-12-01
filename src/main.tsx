@@ -24,6 +24,7 @@ class ErrorBoundary extends React.Component {
   }
   render() {
     if (this.state.hasError) {
+      try { (window as any).__SC_MARK_APP_MOUNTED__?.(); } catch {}
       return (
         <div className="min-h-screen bg-[#FDFBF7] flex items-center justify-center p-6">
           <div className="bg-white border-3 border-stone-800 rounded-3xl p-8 max-w-md w-full shadow-[8px_8px_0px_0px_#1c1917] text-center space-y-4">
@@ -100,28 +101,32 @@ import { LocalSyncReplication } from './services/localSyncReplication';
 import { clearAllLocalCaches } from './services/localFileStorage';
 
 // Purge automatique et immédiate de tous les caches locaux lourds (IndexedDB/localStorage)
-clearAllLocalCaches();
-LocalSyncReplication.startAutoReplication();
+try { clearAllLocalCaches(); } catch (e) { console.warn('[Boot] clearAllLocalCaches warning:', e); }
+try { LocalSyncReplication.startAutoReplication(); } catch (e) { console.warn('[Boot] startAutoReplication warning:', e); }
 
 import { GlobalAudioProvider } from './context/GlobalAudioContext';
 import { initLanguageObserver } from './services/languageService';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 
-initLanguageObserver();
+try { initLanguageObserver(); } catch (e) { console.warn('[Boot] initLanguageObserver warning:', e); }
 
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <GlobalAudioProvider>
-            <App />
-            <PwaInstallPrompt />
-          </GlobalAudioProvider>
-        </AuthProvider>
-      </QueryClientProvider>
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <GlobalAudioProvider>
+              <App />
+              <PwaInstallPrompt />
+            </GlobalAudioProvider>
+          </AuthProvider>
+        </QueryClientProvider>
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+  try { (window as any).__SC_MARK_APP_MOUNTED__?.(); } catch {}
+}
 
 
