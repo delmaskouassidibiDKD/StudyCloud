@@ -2059,6 +2059,13 @@ CONSIGNES STRICTES DE CONTINUATION :
                 }
               }
             } catch (orErr: any) {
+              const rawOrMsg = String(orErr?.message || "Erreur OpenRouter");
+              const isCreditsExhausted =
+                /402|insufficient credits|credits|payment required|never purchased/i.test(rawOrMsg);
+              const cleanOrDetail = isCreditsExhausted
+                ? "Solde OpenRouter insuffisant (HTTP 402 — ajoutez du crédit sur openrouter.ai/credits)"
+                : rawOrMsg.slice(0, 400);
+
               logger.warn("OpenRouter Mode Puissant exception", {
                 event: "openrouter_power_error",
                 modelId: orModelCfg.model_id,
@@ -2078,17 +2085,20 @@ CONSIGNES STRICTES DE CONTINUATION :
                 toolSteps: orToolStepsUsed,
                 hasMedia,
                 status: "fallback_error",
-                errorDetail: orErr?.message || "Erreur OpenRouter",
+                errorDetail: cleanOrDetail,
                 promptPreview: effectivePrompt,
               });
 
               if (orGlobalCfg.auto_fallback_to_standard === 1) {
-                powerModeFallbackReason =
-                  "Mode Puissant temporairement indisponible — réponse traitée automatiquement en Mode Standard.";
+                powerModeFallbackReason = isCreditsExhausted
+                  ? "Solde OpenRouter insuffisant — réponse traitée automatiquement en Mode Standard."
+                  : "Mode Puissant temporairement indisponible — réponse traitée automatiquement en Mode Standard.";
                 targetModel = orGlobalCfg.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID;
               } else {
                 throw new Error(
-                  `Le Mode Puissant (${orModelCfg.display_name}) a rencontré une erreur : ${orErr?.message || "service indisponible"}`
+                  isCreditsExhausted
+                    ? `Solde OpenRouter insuffisant pour le Mode Puissant (${orModelCfg.display_name}). Veuillez recharger votre compte OpenRouter ou passer en Mode Standard.`
+                    : `Le Mode Puissant (${orModelCfg.display_name}) a rencontré une erreur : ${cleanOrDetail}`
                 );
               }
             }
@@ -2546,12 +2556,8 @@ CONSIGNES STRICTES DE CONTINUATION :
           // SAUVEGARDE AUTOMATIQUE EN ARRIÈRE-PLAN DANS CLOUDFLARE D1
           // Même si l'utilisateur quitte l'écran, recharge la page ou ouvre une nouvelle conversation,
           // la réponse et la création sont automatiquement enregistrées et persistées côté serveur.
+          // (convId, userId, userMsgId, aiMsgId et creationId sont déjà définis en haut de la route.)
           // ══════════════════════════════════════════════════════════════════════════════
-          const convId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
-          const userId = String(body.userId || req.headers.get("x-user-id") || "default-user").trim();
-          const userMsgId = String(body.userMsgId || body.userMessageId || "").trim();
-          const aiMsgId = String(body.aiMsgId || body.aiMessageId || `ai-msg-${Date.now()}`).trim();
-          const creationId = String(body.creationId || `crea-${Date.now()}`).trim();
 
           // Calcul précis des jetons / crédits consommés :
           // - Mode Puissant OpenRouter : basé sur les VRAIS tokens entrée/sortie/cache + coût USD OpenRouter selon les règles configurées dans le Tableau de Bord !
