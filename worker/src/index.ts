@@ -28,6 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
+import { handleSellerCenterRoutes } from './sellerCenter';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -6528,6 +6529,23 @@ a:hover{transform:translateY(-2px)}
           errorResponse,
         });
         if (cliptokRes) return cliptokRes;
+      }
+
+      // ----------------------------------------------------------------------
+      // MODULE DKD SELLER CENTER (ESPACE VENDEUR COMPLET MULTI-MODULES)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/seller/')) {
+        const sellerRes = await handleSellerCenterRoutes(request, url, path, method, {
+          db: env.DB,
+          bucket: env.BUCKET,
+          rawEnv,
+          origin,
+          getAuthUser,
+          extractUserId: extractRequestUserId,
+          jsonResponse,
+          errorResponse,
+        });
+        if (sellerRes) return sellerRes;
       }
 
       // ----------------------------------------------------------------------

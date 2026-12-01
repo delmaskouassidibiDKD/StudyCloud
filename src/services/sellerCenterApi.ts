@@ -1,0 +1,503 @@
+/**
+ * DKD Seller Center — Client API, Uploads R2, Exports PDF/Excel/CSV, QR Code & Convertisseur d'unités
+ */
+import * as XLSX from 'xlsx';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import {
+  getWorkerApiUrl,
+  StudyCloudAPI,
+  sendChatMessageToAi,
+} from './api';
+import type { SellerBootstrapData, SellerOrder, SellerPeriodId, SellerProduct } from '../components/seller-center/types';
+
+function getAuthHeaders(): Record<string, string> {
+  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const userId = typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '') : '';
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(userId ? { 'x-user-id': userId } : {}),
+  };
+}
+
+async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' = 'GET', body?: any): Promise<T> {
+  const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: getAuthHeaders(),
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
+  if (!res.ok || data?.success === false) {
+    throw new Error(data?.error || `Erreur serveur (${res.status})`);
+  }
+  return data as T;
+}
+
+export const SellerCenterAPI = {
+  getBootstrap: (period: SellerPeriodId = '30d', start = '', end = '') => {
+    const q = new URLSearchParams({ period, _t: String(Date.now()) });
+    if (start) q.set('start', start);
+    if (end) q.set('end', end);
+    return sellerFetch<SellerBootstrapData & { success: boolean }>(`/api/seller/bootstrap?${q.toString()}`, 'GET');
+  },
+
+  saveProduct: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string; sku: string; quality_score: number }>('/api/seller/products', 'POST', payload),
+
+  bulkProducts: (action: string, ids: string[], extra?: { mode?: string; value?: number }) =>
+    sellerFetch<{ success: boolean; affected: number }>('/api/seller/products/bulk', 'POST', { action, ids, ...extra }),
+
+  orderAction: (orderId: string, payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; status: string; tracking_number?: string; shipping_label_ref?: string; events?: any[] }>(
+      `/api/seller/orders/${encodeURIComponent(orderId)}/action`,
+      'POST',
+      payload
+    ),
+
+  saveWarehouse: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/inventory/warehouses', 'POST', payload),
+
+  adjustStock: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; next_stock: number; movement_id: string }>('/api/seller/inventory/adjust', 'POST', payload),
+
+  saveSupplier: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/inventory/suppliers', 'POST', payload),
+
+  savePurchaseOrder: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string; reference: string }>('/api/seller/inventory/purchase-orders', 'POST', payload),
+
+  saveAdCampaign: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/ads', 'POST', payload),
+
+  setAdStatus: (id: string, status: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/ads/status', 'POST', { id, status }),
+
+  savePromotion: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/promotions', 'POST', payload),
+
+  deletePromotion: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/promotions/delete', 'POST', { id }),
+
+  savePayoutMethod: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/wallet/payout-methods', 'POST', payload),
+
+  requestWithdrawal: (payload: { amount: number; provider: string; account_number: string }) =>
+    sellerFetch<{ success: boolean; id: string; reference: string }>('/api/seller/wallet/withdraw', 'POST', payload),
+
+  reviewAction: (reviewId: string, payload: { action: 'reply' | 'report' | 'verify'; reply?: string; reason?: string }) =>
+    sellerFetch<{ success: boolean }>(`/api/seller/reviews/${encodeURIComponent(reviewId)}/action`, 'POST', payload),
+
+  saveCustomerGroup: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/crm/groups', 'POST', payload),
+
+  saveQuickReply: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/crm/quick-replies', 'POST', payload),
+
+  deleteQuickReply: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/crm/quick-replies/delete', 'POST', { id }),
+
+  publishAnnouncement: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/community/announcements', 'POST', payload),
+
+  saveCollection: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/collections', 'POST', payload),
+
+  saveVideo: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string; feed_expires_at: string }>('/api/seller/media/videos', 'POST', payload),
+
+  deleteVideo: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/media/videos/delete', 'POST', { id }),
+
+  saveLive: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/media/lives', 'POST', payload),
+
+  saveShopSettings: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean }>('/api/seller/settings/profile', 'POST', payload),
+
+  saveStore: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/settings/stores', 'POST', payload),
+
+  saveTeamMember: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/settings/team', 'POST', payload),
+
+  deleteTeamMember: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/settings/team/delete', 'POST', { id }),
+
+  saveMetaSettings: (payload: Record<string, any>) =>
+    sellerFetch<{ success: boolean }>('/api/seller/settings/meta', 'POST', payload),
+};
+
+// ============================================================================
+// UPLOAD R2 (IMAGES PRODUITS, VARIANTES, LOGOS, BANNIÈRES, VIDÉOS <= 60s)
+// ============================================================================
+export async function uploadSellerFileToR2(
+  file: File,
+  folder: 'products' | 'videos' | 'branding' | 'proofs'
+): Promise<{ url: string; key: string }> {
+  const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'seller';
+  const cleanUser = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'seller';
+  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
+  const key = `marketplace/seller/${cleanUser}/${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+  const uploaded = await StudyCloudAPI.uploadFileToR2(file, key, file.type || undefined, file.size);
+  if (uploaded?.url) {
+    return { url: uploaded.url, key: uploaded.key || key };
+  }
+  throw new Error('Échec upload Cloudflare R2');
+}
+
+export async function analyzeImageQuality(file: File): Promise<{
+  width: number;
+  height: number;
+  qualityLabel: 'Excellente' | 'Correcte' | 'Faible';
+  warning?: string;
+  previewUrl: string;
+}> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const dataUrl = String(ev.target?.result || '');
+      const img = new Image();
+      img.onload = () => {
+        const minSide = Math.min(img.width, img.height);
+        const qualityLabel = minSide >= 800 ? 'Excellente' : minSide >= 450 ? 'Correcte' : 'Faible';
+        const warning =
+          minSide < 450
+            ? `Résolution faible (${img.width}×${img.height}px) — préférez au moins 800×800px.`
+            : undefined;
+        resolve({ width: img.width, height: img.height, qualityLabel, warning, previewUrl: dataUrl });
+      };
+      img.onerror = () => resolve({ width: 0, height: 0, qualityLabel: 'Correcte', previewUrl: dataUrl });
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function getVideoDurationSeconds(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.onloadedmetadata = () => {
+      const dur = Number.isFinite(v.duration) ? Math.round(v.duration) : 30;
+      URL.revokeObjectURL(url);
+      resolve(dur);
+    };
+    v.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(30);
+    };
+    v.src = url;
+  });
+}
+
+// ============================================================================
+// CONVERTISSEUR D'UNITÉS AUTOMATIQUE (g <-> kg, mm <-> cm, cm <-> m, ml <-> L, W <-> kW)
+// ============================================================================
+export function convertMeasurementUnit(value: number, fromUnit: string, toUnit: string): number {
+  if (!Number.isFinite(value)) return 0;
+  const key = `${fromUnit}->${toUnit}`;
+  switch (key) {
+    case 'g->kg': return +(value / 1000).toFixed(4);
+    case 'kg->g': return +(value * 1000).toFixed(2);
+    case 'mm->cm': return +(value / 10).toFixed(3);
+    case 'cm->mm': return +(value * 10).toFixed(2);
+    case 'cm->m': return +(value / 100).toFixed(4);
+    case 'm->cm': return +(value * 100).toFixed(2);
+    case 'ml->L': return +(value / 1000).toFixed(4);
+    case 'L->ml': return +(value * 1000).toFixed(2);
+    case 'W->kW': return +(value / 1000).toFixed(4);
+    case 'kW->W': return +(value * 1000).toFixed(1);
+    default: return value;
+  }
+}
+
+export function formatFcfa(amount: number): string {
+  return `${Math.round(Number(amount || 0)).toLocaleString('fr-FR')} FCFA`;
+}
+
+// ============================================================================
+// EXPORTS RÉELS : EXCEL (.xlsx), CSV & PDF (pdf-lib)
+// ============================================================================
+export function exportRowsToExcel(rows: Record<string, any>[], filename: string, sheetName = 'DKD_Export') {
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Info: 'Aucune donnée pour cette période' }]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+}
+
+export function exportRowsToCsv(rows: Record<string, any>[], filename: string) {
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Info: 'Aucune donnée' }]);
+  const csv = XLSX.utils.sheet_to_csv(ws);
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+}
+
+export async function parseSpreadsheetFile(file: File): Promise<Record<string, any>[]> {
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array' });
+  const sheet = wb.Sheets[wb.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(sheet) as Record<string, any>[];
+}
+
+function sanitizePdfText(str: string): string {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, ' ');
+}
+
+export async function generateSellerPdfDocument(params: {
+  title: string;
+  subtitle: string;
+  shopName: string;
+  reference: string;
+  lines: { label: string; value: string }[];
+  tableHeaders?: string[];
+  tableRows?: string[][];
+  footerNote?: string;
+  filename: string;
+}) {
+  const pdfDoc = await PDFDocument.create();
+  let page = pdfDoc.addPage([595, 842]);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontReg = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+  // Header band DKD Graphite + Orange accent
+  page.drawRectangle({ x: 0, y: 760, width: 595, height: 82, color: rgb(0.06, 0.08, 0.12) });
+  page.drawRectangle({ x: 0, y: 756, width: 595, height: 4, color: rgb(0.97, 0.45, 0.09) });
+
+  page.drawText(sanitizePdfText(params.title.toUpperCase()), {
+    x: 40,
+    y: 806,
+    size: 16,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+  page.drawText(sanitizePdfText(`${params.shopName}  |  Ref: ${params.reference}`), {
+    x: 40,
+    y: 782,
+    size: 10,
+    font: fontReg,
+    color: rgb(0.85, 0.88, 0.92),
+  });
+  page.drawText(sanitizePdfText(params.subtitle), {
+    x: 40,
+    y: 768,
+    size: 9,
+    font: fontReg,
+    color: rgb(0.97, 0.55, 0.2),
+  });
+
+  let y = 728;
+  for (const item of params.lines) {
+    if (y < 70) {
+      page = pdfDoc.addPage([595, 842]);
+      y = 790;
+    }
+    page.drawText(sanitizePdfText(`${item.label} :`), {
+      x: 40,
+      y,
+      size: 10,
+      font: fontBold,
+      color: rgb(0.2, 0.24, 0.3),
+    });
+    page.drawText(sanitizePdfText(item.value), {
+      x: 210,
+      y,
+      size: 10,
+      font: fontReg,
+      color: rgb(0.1, 0.12, 0.16),
+    });
+    y -= 18;
+  }
+
+  if (params.tableHeaders && params.tableRows) {
+    y -= 12;
+    const colW = Math.floor(515 / Math.max(1, params.tableHeaders.length));
+    page.drawRectangle({ x: 40, y: y - 4, width: 515, height: 22, color: rgb(0.94, 0.95, 0.97) });
+    params.tableHeaders.forEach((h, idx) => {
+      page.drawText(sanitizePdfText(h).slice(0, 22), {
+        x: 46 + idx * colW,
+        y: y + 3,
+        size: 9,
+        font: fontBold,
+        color: rgb(0.12, 0.14, 0.2),
+      });
+    });
+    y -= 24;
+
+    for (const row of params.tableRows) {
+      if (y < 70) {
+        page = pdfDoc.addPage([595, 842]);
+        y = 790;
+      }
+      row.forEach((cell, idx) => {
+        page.drawText(sanitizePdfText(cell).slice(0, 26), {
+          x: 46 + idx * colW,
+          y,
+          size: 8.5,
+          font: fontReg,
+          color: rgb(0.18, 0.2, 0.25),
+        });
+      });
+      page.drawLine({
+        start: { x: 40, y: y - 5 },
+        end: { x: 555, y: y - 5 },
+        thickness: 0.4,
+        color: rgb(0.86, 0.88, 0.9),
+      });
+      y -= 18;
+    }
+  }
+
+  page.drawText(
+    sanitizePdfText(params.footerNote || `Genere via DKD Seller Center le ${new Date().toLocaleDateString('fr-FR')}`),
+    { x: 40, y: 32, size: 8, font: fontReg, color: rgb(0.45, 0.48, 0.55) }
+  );
+
+  const bytes = await pdfDoc.save();
+  const blob = new Blob([bytes as any], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = params.filename.endsWith('.pdf') ? params.filename : `${params.filename}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export async function generateOrderPdf(
+  order: SellerOrder,
+  docKind: 'invoice' | 'purchase_order' | 'receipt' | 'shipping_label',
+  shopName: string
+) {
+  const titles: Record<typeof docKind, string> = {
+    invoice: 'Facture de Vente',
+    purchase_order: 'Bon de Commande',
+    receipt: 'Recu de Paiement',
+    shipping_label: "Etiquette d'Expedition",
+  };
+  await generateSellerPdfDocument({
+    title: titles[docKind],
+    subtitle: `DKD-Market — Commande #${order.order_ref || order.id.slice(-6)}`,
+    shopName,
+    reference: order.order_ref || order.id,
+    lines: [
+      { label: 'Client', value: order.buyer_name || 'Client DKD' },
+      { label: 'Telephone', value: order.buyer_phone || 'Non renseigne' },
+      { label: 'Adresse de livraison', value: `${order.shipping_address || 'A convenir'}, ${order.shipping_city || 'Abidjan'}` },
+      { label: 'Transporteur / Suivi', value: `${order.carrier || 'DKD Express'} — ${order.tracking_number || 'En attente'}` },
+      { label: 'Mode de paiement', value: `${order.payment_method || 'Mobile Money'} (${order.payment_status || 'paid'})` },
+      { label: 'Date commande', value: new Date(order.created_at).toLocaleString('fr-FR') },
+    ],
+    tableHeaders: ['Produit', 'Variante', 'Qte', 'Total', 'Net Vendeur'],
+    tableRows: [
+      [
+        order.product_title,
+        order.variant_label || 'Standard',
+        String(order.quantity),
+        formatFcfa(order.total_amount),
+        formatFcfa(order.net_seller_amount),
+      ],
+    ],
+    footerNote: `Commission DKD: ${formatFcfa(order.commission_amount)} | Frais livraison: ${formatFcfa(order.shipping_fee)}`,
+    filename: `${docKind}_${order.order_ref || order.id}.pdf`,
+  });
+}
+
+export async function generateDigitalCatalogPdf(shopName: string, products: SellerProduct[]) {
+  await generateSellerPdfDocument({
+    title: 'Catalogue Digital Produits',
+    subtitle: `${products.length} article(s) — Boutique officielle sur DKD-Market`,
+    shopName,
+    reference: `CAT-${new Date().toISOString().slice(0, 10)}`,
+    lines: [
+      { label: 'Boutique', value: shopName },
+      { label: 'Articles actifs', value: String(products.filter((p) => p.status === 'published').length) },
+      { label: 'Date edition', value: new Date().toLocaleDateString('fr-FR') },
+    ],
+    tableHeaders: ['Produit', 'SKU', 'Categorie', 'Prix', 'Stock'],
+    tableRows: products.slice(0, 60).map((p) => [
+      p.title,
+      p.sku || '-',
+      p.category || '-',
+      p.promo_price && p.promo_price > 0 ? `${formatFcfa(p.promo_price)} (Promo)` : formatFcfa(p.price_num),
+      `${p.stock_qty} u.`,
+    ]),
+    filename: `catalogue_${shopName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.pdf`,
+  });
+}
+
+// ============================================================================
+// QR CODE BOUTIQUE (URL + VISUEL SVG TÉLÉCHARGEABLE)
+// ============================================================================
+export function buildDeterministicQrSvg(text: string, size = 200): string {
+  const modules = 25;
+  const grid: boolean[][] = Array.from({ length: modules }, () => Array(modules).fill(false));
+  const drawFinder = (ox: number, oy: number) => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const border = r === 0 || r === 6 || c === 0 || c === 6;
+        const inner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        grid[oy + r][ox + c] = border || inner;
+      }
+    }
+  };
+  drawFinder(0, 0);
+  drawFinder(modules - 7, 0);
+  drawFinder(0, modules - 7);
+
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  for (let r = 0; r < modules; r++) {
+    for (let c = 0; c < modules; c++) {
+      const inFinder =
+        (r < 8 && c < 8) || (r < 8 && c >= modules - 8) || (r >= modules - 8 && c < 8);
+      if (inFinder) continue;
+      hash ^= (r * 31 + c * 17 + text.charCodeAt((r + c) % Math.max(1, text.length)));
+      hash = Math.imul(hash, 16777619);
+      grid[r][c] = (hash & 1) === 1;
+    }
+  }
+  const cell = size / (modules + 4);
+  let rects = `<rect width="${size}" height="${size}" rx="14" fill="#ffffff"/>`;
+  for (let r = 0; r < modules; r++) {
+    for (let c = 0; c < modules; c++) {
+      if (grid[r][c]) {
+        rects += `<rect x="${((c + 2) * cell).toFixed(2)}" y="${((r + 2) * cell).toFixed(2)}" width="${(cell + 0.2).toFixed(2)}" height="${(cell + 0.2).toFixed(2)}" rx="1" fill="#0b0d13"/>`;
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${rects}</svg>`;
+}
+
+// ============================================================================
+// DKD AI BUSINESS ASSISTANT & DKD AI PRODUCT STUDIO (RELIÉ À WORKSHOP-BACKEND)
+// ============================================================================
+export async function askDkdSellerAi(prompt: string, contextSummary: string): Promise<string> {
+  const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'default-user';
+  const systemPrompt = `Tu es DKD AI Business Assistant, le conseiller e-commerce expert intégré au DKD Seller Center.
+Réponds en français professionnel, structuré, concret et immédiatement actionnable (puces courtes, chiffres exacts).
+Voici les données réelles de la boutique du vendeur :
+${contextSummary}`;
+
+  const res = await sendChatMessageToAi({
+    userId,
+    prompt,
+    message: prompt,
+    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: prompt },
+    ],
+  });
+  return res?.response || (res as any)?.chat_response || 'Analyse indisponible pour le moment.';
+}

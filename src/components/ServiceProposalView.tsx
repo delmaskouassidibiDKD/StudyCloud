@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { StudyCloudAPI } from '../services/api';
 import { buildProductImageKey } from '../services/storageUtils';
 import studentLogo from '../assets/student-logo.jpg';
+import { DkdSellerCenter } from './seller-center/DkdSellerCenter';
 
 interface ProductItem {
   id: string;
@@ -762,6 +763,83 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       default: return 'Espace Services';
     }
   };
+
+  // Lorsque la boutique est créée, ouvrir le DKD Seller Center complet (16 menus + 25 outils pro)
+  if (hasCreatedShop) {
+    return (
+      <>
+        <DkdSellerCenter
+          onBack={onBack}
+          shopNameFallback={shopName}
+          shopCategoryFallback={shopCategory}
+          shopPhoneFallback={shopPhone}
+          shopWhatsappFallback={shopWhatsapp}
+          shopAvatarFallback={shopAvatarUrl}
+          onRequestDeleteShop={() => {
+            setDeleteShopNameInput('');
+            setDeleteShopConfirmInput('');
+            setShowDeleteShopModal(true);
+          }}
+        />
+        {showDeleteShopModal && (
+          <div
+            className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+            onClick={() => !isDeletingShop && setShowDeleteShopModal(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl bg-[#111520] border border-rose-500/40 text-white p-5 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-black text-rose-400">Supprimer définitivement la boutique</h3>
+                <button type="button" onClick={() => setShowDeleteShopModal(false)} className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Cette action supprimera votre boutique <strong>{shopName}</strong> et tous ses produits. Saisissez le nom exact deux fois pour confirmer.
+              </p>
+              <input
+                type="text"
+                value={deleteShopNameInput}
+                onChange={(e) => setDeleteShopNameInput(e.target.value)}
+                placeholder={`Tapez : ${shopName}`}
+                className="w-full rounded-xl bg-[#0b0e16] border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
+              />
+              <input
+                type="text"
+                value={deleteShopConfirmInput}
+                onChange={(e) => setDeleteShopConfirmInput(e.target.value)}
+                placeholder={`Confirmez : ${shopName}`}
+                className="w-full rounded-xl bg-[#0b0e16] border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteShopModal(false)}
+                  className="px-3.5 py-2 rounded-xl bg-white/10 text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    isDeletingShop ||
+                    deleteShopNameInput.trim() !== shopName.trim() ||
+                    deleteShopConfirmInput.trim() !== shopName.trim()
+                  }
+                  onClick={handleDeleteShop}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {isDeletingShop ? 'Suppression...' : 'Supprimer la boutique'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div 
