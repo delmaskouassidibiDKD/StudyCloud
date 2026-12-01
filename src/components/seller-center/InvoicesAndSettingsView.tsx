@@ -75,7 +75,34 @@ const REPORT_TYPES = [
   { id: 'profit_report', title: 'Rapport de bénéfices', desc: 'Marge nette après coûts, commissions et publicités' },
 ];
 
-const THEME_SWATCHES = ['#f97316', '#ea580c', '#f59e0b', '#10b981', '#0ea5e9', '#8b5cf6', '#ec4899'];
+const THEME_SWATCHES: { hex: string; label: string }[] = [
+  { hex: '#111827', label: 'Noir profond' },
+  { hex: '#ffffff', label: 'Blanc pur' },
+  { hex: '#475569', label: 'Gris ardoise' },
+  { hex: '#f97316', label: 'Orange vif' },
+  { hex: '#ea580c', label: 'Orange brûlé' },
+  { hex: '#f59e0b', label: 'Ambre / Or' },
+  { hex: '#eab308', label: 'Jaune soleil' },
+  { hex: '#10b981', label: 'Émeraude' },
+  { hex: '#15803d', label: 'Vert forêt' },
+  { hex: '#14b8a6', label: 'Turquoise' },
+  { hex: '#0ea5e9', label: 'Bleu ciel' },
+  { hex: '#2563eb', label: 'Bleu royal' },
+  { hex: '#4f46e5', label: 'Indigo' },
+  { hex: '#8b5cf6', label: 'Violet' },
+  { hex: '#ec4899', label: 'Rose fuchsia' },
+  { hex: '#dc2626', label: 'Rouge carmin' },
+];
+
+function getSwatchContrastText(hexColor?: string): string {
+  const h = String(hexColor || '#f97316').replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return '#ffffff';
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.72 ? '#0f172a' : '#ffffff';
+}
 
 export const InvoicesAndSettingsView: React.FC<Props> = ({
   mode,
@@ -111,7 +138,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     theme_accent: sp.theme_accent || '#f97316',
     promo_banner_text: sp.promo_banner_text || '',
     display_order_mode: sp.display_order_mode || 'newest',
-    banner_fit_mode: (sp.banner_fit_mode === 'cover' ? 'cover' : 'adaptive') as 'adaptive' | 'cover',
+    banner_fit_mode: (sp.banner_fit_mode === 'reduced' ? 'reduced' : 'full') as 'full' | 'reduced',
     banner_pos_y: Number(sp.banner_pos_y ?? 50),
   });
   const logoRef = useRef<HTMLInputElement>(null);
@@ -164,7 +191,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
       theme_accent: sp.theme_accent || '#f97316',
       promo_banner_text: sp.promo_banner_text || '',
       display_order_mode: sp.display_order_mode || 'newest',
-      banner_fit_mode: (sp.banner_fit_mode === 'cover' ? 'cover' : 'adaptive') as 'adaptive' | 'cover',
+      banner_fit_mode: (sp.banner_fit_mode === 'reduced' ? 'reduced' : 'full') as 'full' | 'reduced',
       banner_pos_y: Number(sp.banner_pos_y ?? 50),
     });
   }, [spSyncSig]);
@@ -417,6 +444,25 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     } finally {
       setSavingProfile(false);
     }
+  };
+
+  const handleOpenLiveShopPreview = async () => {
+    try {
+      await SellerCenterAPI.saveShopSettings({
+        ...profileForm,
+        clear_banner: clearBannerFlag,
+        hours: { text: profileForm.hours_text },
+      });
+      setClearBannerFlag(false);
+    } catch {}
+    const targetShop = { id: data.sellerId, name: profileForm.shop_name || shopName };
+    try {
+      sessionStorage.setItem('studycloud_pending_open_shop', JSON.stringify(targetShop));
+      localStorage.removeItem('studycloud_settings_subview');
+      localStorage.setItem('studycloud_library_subtab', 'librairie');
+    } catch {}
+    window.dispatchEvent(new Event('studycloud_products_updated'));
+    window.dispatchEvent(new CustomEvent('studycloud_open_shop_preview', { detail: targetShop }));
   };
 
   const handleUploadBrandAsset = async (file: File | null, target: 'shop_avatar_url' | 'shop_banner_url') => {
@@ -764,264 +810,321 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                  {/* Logo de la boutique */}
-                  <div className="lg:col-span-4 p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3 flex flex-col justify-between">
-                    <div className="space-y-2">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  {/* Colonne Gauche compacte : Logo (sans espace vide inutile) + Couleurs d'accentuation complètes */}
+                  <div className="lg:col-span-5 space-y-4">
+                    {/* Logo de la boutique — mise en page compacte horizontale */}
+                    <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
                       <div className="font-black">Logo de la boutique</div>
-                      <div
-                        className="w-20 h-20 rounded-2xl overflow-hidden border-2 flex items-center justify-center font-black text-lg text-white"
-                        style={{
-                          borderColor: profileForm.theme_accent,
-                          backgroundColor: profileForm.shop_avatar_url ? 'transparent' : profileForm.theme_accent,
-                        }}
-                      >
-                        {profileForm.shop_avatar_url ? (
-                          <img src={profileForm.shop_avatar_url} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          (profileForm.shop_name || 'MB').slice(0, 2).toUpperCase()
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={uploadingAsset === 'logo'}
-                      onClick={() => logoRef.current?.click()}
-                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {uploadingAsset === 'logo' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
-                      ) : (
-                        <Upload className="w-3.5 h-3.5 text-orange-400" />
-                      )}
-                      <span>{uploadingAsset === 'logo' ? 'Importation...' : 'Importer un logo'}</span>
-                    </button>
-                    <input
-                      ref={logoRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_avatar_url')}
-                    />
-                  </div>
-
-                  {/* Bannière de couverture adaptative (tout l'espace comblé, zéro texte coupé) */}
-                  <div className="lg:col-span-8 p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="font-black">Bannière de couverture (vitrine acheteur)</div>
-                        <div className="text-[10.5px] opacity-65">
-                          L’ajustement intelligent affiche toute votre image sans rien couper tout en comblant 100 % de l’espace.
-                        </div>
-                      </div>
-                    </div>
-
-                    {profileForm.shop_banner_url ? (
-                      <div
-                        className="relative w-full h-40 sm:h-48 rounded-xl overflow-hidden border"
-                        style={{ borderColor: `${profileForm.theme_accent}60` }}
-                      >
-                        {profileForm.banner_fit_mode === 'cover' ? (
-                          <img
-                            src={profileForm.shop_banner_url}
-                            alt="Aperçu bannière"
-                            className="w-full h-full object-cover"
-                            style={{ objectPosition: `center ${profileForm.banner_pos_y}%` }}
-                          />
-                        ) : (
-                          <>
-                            <img
-                              src={profileForm.shop_banner_url}
-                              alt=""
-                              aria-hidden="true"
-                              className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-85 brightness-95"
-                            />
-                            <img
-                              src={profileForm.shop_banner_url}
-                              alt="Aperçu bannière"
-                              className="relative z-10 w-full h-full object-contain"
-                              style={{ objectPosition: `center ${profileForm.banner_pos_y}%` }}
-                            />
-                          </>
-                        )}
+                      <div className="flex items-center gap-3.5">
                         <div
-                          className="absolute inset-x-0 bottom-0 z-20 h-1.5"
-                          style={{ backgroundColor: profileForm.theme_accent }}
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-full h-28 rounded-xl border border-dashed border-white/15 flex items-center justify-center text-[11px] opacity-60">
-                        Aucune bannière ajoutée pour le moment
-                      </div>
-                    )}
-
-                    {/* Contrôles d'adaptation de la bannière */}
-                    {profileForm.shop_banner_url && (
-                      <div className="space-y-2 p-2.5 rounded-xl bg-black/15 border border-white/10">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10.5px] font-bold opacity-75 mr-1">Mode d’adaptation :</span>
-                          <button
-                            type="button"
-                            onClick={() => setProfileForm({ ...profileForm, banner_fit_mode: 'adaptive' })}
-                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black cursor-pointer transition ${
-                              profileForm.banner_fit_mode === 'adaptive'
-                                ? 'bg-orange-500 text-white'
-                                : 'bg-white/10 opacity-80 hover:opacity-100'
-                            }`}
-                          >
-                            Ajustement intelligent (tout afficher)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setProfileForm({ ...profileForm, banner_fit_mode: 'cover' })}
-                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black cursor-pointer transition ${
-                              profileForm.banner_fit_mode === 'cover'
-                                ? 'bg-orange-500 text-white'
-                                : 'bg-white/10 opacity-80 hover:opacity-100'
-                            }`}
-                          >
-                            Plein cadre (recadrable)
-                          </button>
-                        </div>
-                        {profileForm.banner_fit_mode === 'cover' && (
-                          <div className="flex items-center gap-2 text-[10.5px]">
-                            <span className="opacity-75 shrink-0">Cadrage vertical :</span>
-                            <span className="opacity-60">Haut</span>
-                            <input
-                              type="range"
-                              min={0}
-                              max={100}
-                              value={profileForm.banner_pos_y}
-                              onChange={(e) => setProfileForm({ ...profileForm, banner_pos_y: Number(e.target.value) })}
-                              className="flex-1 accent-orange-500 cursor-pointer"
-                            />
-                            <span className="opacity-60">Bas</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={uploadingAsset === 'banner'}
-                        onClick={() => bannerRef.current?.click()}
-                        className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        {uploadingAsset === 'banner' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
-                        ) : (
-                          <Upload className="w-3.5 h-3.5 text-orange-400" />
-                        )}
-                        <span>{uploadingAsset === 'banner' ? 'Importation...' : 'Importer une bannière'}</span>
-                      </button>
-                      {profileForm.shop_banner_url && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProfileForm((p) => ({ ...p, shop_banner_url: '' }));
-                            setClearBannerFlag(true);
-                            notify('Bannière retirée — cliquez sur Enregistrer les paramètres pour confirmer.');
-                          }}
-                          className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-bold cursor-pointer"
-                        >
-                          Retirer
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      ref={bannerRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_banner_url')}
-                    />
-                  </div>
-                </div>
-
-                {/* Couleur d'accentuation + Aperçu en direct de la vitrine */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-                  <div className="lg:col-span-6 space-y-2">
-                    <label className="block font-bold">Couleur d’accentuation de votre vitrine</label>
-                    <p className="text-[10.5px] opacity-65">
-                      Appliquée sur l’en-tête de votre boutique, le cadre du logo, la spécialité, le bandeau promo et le bouton « Voir la boutique ».
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                      {THEME_SWATCHES.map((c) => {
-                        const selected = profileForm.theme_accent.toLowerCase() === c.toLowerCase();
-                        return (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setProfileForm({ ...profileForm, theme_accent: c })}
-                            className={`w-9 h-9 rounded-xl cursor-pointer transition flex items-center justify-center ${
-                              selected ? 'ring-2 ring-white scale-110 shadow-lg' : 'opacity-85 hover:opacity-100'
-                            }`}
-                            style={{ backgroundColor: c }}
-                            title={c}
-                          >
-                            {selected && <CheckCircle2 className="w-4 h-4 text-white drop-shadow" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Mini aperçu temps réel de la couleur choisie */}
-                  <div
-                    className="lg:col-span-6 p-3.5 rounded-2xl border space-y-2.5 transition-all"
-                    style={{
-                      borderColor: `${profileForm.theme_accent}55`,
-                      background: `linear-gradient(135deg, ${profileForm.theme_accent}22 0%, ${profileForm.theme_accent}08 65%, transparent 100%)`,
-                    }}
-                  >
-                    <div className="text-[10px] font-black uppercase tracking-wider opacity-70">
-                      Aperçu en direct sur votre boutique
-                    </div>
-                    {profileForm.promo_banner_text && (
-                      <div
-                        className="px-2.5 py-1.5 rounded-lg text-white text-[10.5px] font-extrabold truncate"
-                        style={{ backgroundColor: profileForm.theme_accent }}
-                      >
-                        ✨ {profileForm.promo_banner_text}
-                      </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="w-10 h-10 rounded-xl border-2 overflow-hidden flex items-center justify-center font-black text-xs text-white shrink-0"
+                          className="w-16 h-16 rounded-2xl overflow-hidden border-2 flex items-center justify-center font-black text-lg shrink-0"
                           style={{
-                            borderColor: profileForm.theme_accent,
+                            borderColor:
+                              getSwatchContrastText(profileForm.theme_accent) === '#0f172a'
+                                ? '#94a3b8'
+                                : profileForm.theme_accent,
                             backgroundColor: profileForm.shop_avatar_url ? 'transparent' : profileForm.theme_accent,
+                            color: getSwatchContrastText(profileForm.theme_accent),
                           }}
                         >
                           {profileForm.shop_avatar_url ? (
                             <img src={profileForm.shop_avatar_url} alt="" className="w-full h-full object-cover" />
                           ) : (
-                            (profileForm.shop_name || 'DK').slice(0, 2).toUpperCase()
+                            (profileForm.shop_name || 'MB').slice(0, 2).toUpperCase()
                           )}
                         </div>
-                        <div className="min-w-0">
-                          <div className="font-black text-xs truncate">{profileForm.shop_name || 'Ma Boutique'}</div>
-                          <span
-                            className="inline-block px-2 py-0.5 rounded-md text-[9.5px] font-extrabold border mt-0.5 truncate max-w-[180px]"
-                            style={{
-                              backgroundColor: `${profileForm.theme_accent}22`,
-                              borderColor: `${profileForm.theme_accent}55`,
-                              color: profileForm.theme_accent,
-                            }}
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="font-bold truncate">{profileForm.shop_name || 'Ma Boutique'}</div>
+                          <button
+                            type="button"
+                            disabled={uploadingAsset === 'logo'}
+                            onClick={() => logoRef.current?.click()}
+                            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
-                            {profileForm.shop_category}
-                          </span>
+                            {uploadingAsset === 'logo' ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5 text-orange-400" />
+                            )}
+                            <span>{uploadingAsset === 'logo' ? 'Importation...' : 'Importer un logo'}</span>
+                          </button>
                         </div>
                       </div>
-                      <span
-                        className="px-3 py-1.5 rounded-lg text-white text-[10.5px] font-black shrink-0 shadow-xs"
-                        style={{ backgroundColor: profileForm.theme_accent }}
-                      >
-                        Voir la boutique →
-                      </span>
+                      <input
+                        ref={logoRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_avatar_url')}
+                      />
                     </div>
+
+                    {/* Palette complète de couleurs d'accentuation (Noir, Blanc, 16 teintes + Sélecteur libre) */}
+                    <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-black">Couleur d’accentuation de votre vitrine</label>
+                        <span className="text-[10px] font-mono opacity-70 uppercase">{profileForm.theme_accent}</span>
+                      </div>
+                      <p className="text-[10.5px] opacity-65">
+                        Habille l’en-tête de votre boutique, le cadre du logo, la spécialité, le bandeau promo et le bouton « Voir la boutique ».
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {THEME_SWATCHES.map((sw) => {
+                          const selected = profileForm.theme_accent.toLowerCase() === sw.hex.toLowerCase();
+                          const checkColor = getSwatchContrastText(sw.hex);
+                          return (
+                            <button
+                              key={sw.hex}
+                              type="button"
+                              onClick={() => setProfileForm({ ...profileForm, theme_accent: sw.hex })}
+                              className={`w-8 h-8 rounded-xl cursor-pointer transition flex items-center justify-center border ${
+                                sw.hex === '#ffffff'
+                                  ? 'border-slate-400'
+                                  : sw.hex === '#111827'
+                                  ? 'border-white/35'
+                                  : 'border-white/15'
+                              } ${selected ? 'ring-2 ring-orange-400 scale-110 shadow-lg' : 'opacity-90 hover:opacity-100'}`}
+                              style={{ backgroundColor: sw.hex }}
+                              title={sw.label}
+                            >
+                              {selected && <CheckCircle2 className="w-4 h-4" style={{ color: checkColor }} />}
+                            </button>
+                          );
+                        })}
+                        {/* Sélecteur libre pour n'importe quelle autre couleur */}
+                        <label
+                          className="h-8 px-2.5 rounded-xl border border-dashed border-white/25 bg-white/5 hover:bg-white/10 flex items-center gap-1.5 text-[10.5px] font-bold cursor-pointer"
+                          title="Choisir une autre couleur personnalisée"
+                        >
+                          <input
+                            type="color"
+                            value={/^#[0-9a-fA-F]{6}$/.test(profileForm.theme_accent) ? profileForm.theme_accent : '#f97316'}
+                            onChange={(e) => setProfileForm({ ...profileForm, theme_accent: e.target.value })}
+                            className="w-4 h-4 rounded cursor-pointer border-0 bg-transparent p-0"
+                          />
+                          <span>Autre</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Colonne Droite : Bannière de couverture (Plein espace par défaut + Option Réduire) + Aperçu Cliquable */}
+                  <div className="lg:col-span-7 space-y-4">
+                    <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+                      <div>
+                        <div className="font-black">Bannière de couverture (vitrine acheteur)</div>
+                        <div className="text-[10.5px] opacity-65">
+                          Par défaut, votre image occupe 100 % de tout l’espace de la bannière. Vous pouvez aussi ajuster le cadrage ou la réduire si besoin.
+                        </div>
+                      </div>
+
+                      {profileForm.shop_banner_url ? (
+                        <div
+                          className="relative w-full h-44 sm:h-56 rounded-xl overflow-hidden border"
+                          style={{
+                            borderColor:
+                              getSwatchContrastText(profileForm.theme_accent) === '#0f172a'
+                                ? '#cbd5e1'
+                                : `${profileForm.theme_accent}60`,
+                          }}
+                        >
+                          {profileForm.banner_fit_mode === 'reduced' ? (
+                            <>
+                              <img
+                                src={profileForm.shop_banner_url}
+                                alt=""
+                                aria-hidden="true"
+                                className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-85 brightness-95"
+                              />
+                              <img
+                                src={profileForm.shop_banner_url}
+                                alt="Aperçu bannière"
+                                className="relative z-10 w-full h-full object-contain"
+                                style={{ objectPosition: `center ${profileForm.banner_pos_y}%` }}
+                              />
+                            </>
+                          ) : (
+                            <img
+                              src={profileForm.shop_banner_url}
+                              alt="Aperçu bannière"
+                              className="w-full h-full object-cover"
+                              style={{ objectPosition: `center ${profileForm.banner_pos_y}%` }}
+                            />
+                          )}
+                          <div
+                            className="absolute inset-x-0 bottom-0 z-20 h-1.5"
+                            style={{ backgroundColor: profileForm.theme_accent }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-full h-32 rounded-xl border border-dashed border-white/15 flex items-center justify-center text-[11px] opacity-60">
+                          Aucune bannière ajoutée pour le moment
+                        </div>
+                      )}
+
+                      {/* Contrôles d'adaptation de la bannière */}
+                      {profileForm.shop_banner_url && (
+                        <div className="space-y-2 p-2.5 rounded-xl bg-black/15 border border-white/10">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10.5px] font-bold opacity-75 mr-1">Affichage :</span>
+                            <button
+                              type="button"
+                              onClick={() => setProfileForm({ ...profileForm, banner_fit_mode: 'full' })}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black cursor-pointer transition ${
+                                profileForm.banner_fit_mode === 'full'
+                                  ? 'bg-orange-500 text-white'
+                                  : 'bg-white/10 opacity-80 hover:opacity-100'
+                              }`}
+                            >
+                              Plein espace (par défaut)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProfileForm({ ...profileForm, banner_fit_mode: 'reduced' })}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-black cursor-pointer transition ${
+                                profileForm.banner_fit_mode === 'reduced'
+                                  ? 'bg-orange-500 text-white'
+                                  : 'bg-white/10 opacity-80 hover:opacity-100'
+                              }`}
+                            >
+                              Réduire (afficher en entier)
+                            </button>
+                          </div>
+                          {profileForm.banner_fit_mode === 'full' && (
+                            <div className="flex items-center gap-2 text-[10.5px]">
+                              <span className="opacity-75 shrink-0">Cadrage :</span>
+                              <span className="opacity-60">Haut</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={profileForm.banner_pos_y}
+                                onChange={(e) => setProfileForm({ ...profileForm, banner_pos_y: Number(e.target.value) })}
+                                className="flex-1 accent-orange-500 cursor-pointer"
+                              />
+                              <span className="opacity-60">Bas</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={uploadingAsset === 'banner'}
+                          onClick={() => bannerRef.current?.click()}
+                          className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {uploadingAsset === 'banner' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5 text-orange-400" />
+                          )}
+                          <span>{uploadingAsset === 'banner' ? 'Importation...' : 'Importer une bannière'}</span>
+                        </button>
+                        {profileForm.shop_banner_url && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileForm((p) => ({ ...p, shop_banner_url: '' }));
+                              setClearBannerFlag(true);
+                              notify('Bannière retirée — cliquez sur Enregistrer les paramètres pour confirmer.');
+                            }}
+                            className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-bold cursor-pointer"
+                          >
+                            Retirer
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        ref={bannerRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_banner_url')}
+                      />
+                    </div>
+
+                    {/* Aperçu en direct + Bouton CLIQUABLE « Voir la boutique → » */}
+                    {(() => {
+                      const contrastTxt = getSwatchContrastText(profileForm.theme_accent);
+                      const isLight = contrastTxt === '#0f172a';
+                      return (
+                        <div
+                          className="p-3.5 rounded-2xl border space-y-2.5 transition-all"
+                          style={{
+                            borderColor: isLight ? '#cbd5e1' : `${profileForm.theme_accent}55`,
+                            background: isLight
+                              ? 'linear-gradient(135deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.05) 100%)'
+                              : `linear-gradient(135deg, ${profileForm.theme_accent}22 0%, ${profileForm.theme_accent}08 65%, transparent 100%)`,
+                          }}
+                        >
+                          <div className="text-[10px] font-black uppercase tracking-wider opacity-70">
+                            Aperçu en direct sur votre boutique
+                          </div>
+                          {profileForm.promo_banner_text && (
+                            <div
+                              className="px-2.5 py-1.5 rounded-lg text-[10.5px] font-extrabold truncate border"
+                              style={{
+                                backgroundColor: profileForm.theme_accent,
+                                color: contrastTxt,
+                                borderColor: isLight ? '#cbd5e1' : 'transparent',
+                              }}
+                            >
+                              ✨ {profileForm.promo_banner_text}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className="w-10 h-10 rounded-xl border-2 overflow-hidden flex items-center justify-center font-black text-xs shrink-0"
+                                style={{
+                                  borderColor: isLight ? '#94a3b8' : profileForm.theme_accent,
+                                  backgroundColor: profileForm.shop_avatar_url ? 'transparent' : profileForm.theme_accent,
+                                  color: contrastTxt,
+                                }}
+                              >
+                                {profileForm.shop_avatar_url ? (
+                                  <img src={profileForm.shop_avatar_url} alt="" className="w-full h-full object-cover" />
+                                ) : (
+                                  (profileForm.shop_name || 'DK').slice(0, 2).toUpperCase()
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-black text-xs truncate">{profileForm.shop_name || 'Ma Boutique'}</div>
+                                <span
+                                  className="inline-block px-2 py-0.5 rounded-md text-[9.5px] font-extrabold border mt-0.5 truncate max-w-[190px]"
+                                  style={
+                                    isLight
+                                      ? { backgroundColor: '#ffffff', borderColor: '#cbd5e1', color: '#0f172a' }
+                                      : {
+                                          backgroundColor: `${profileForm.theme_accent}22`,
+                                          borderColor: `${profileForm.theme_accent}55`,
+                                          color: profileForm.theme_accent,
+                                        }
+                                  }
+                                >
+                                  {profileForm.shop_category}
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleOpenLiveShopPreview}
+                              className="px-3.5 py-2 rounded-xl text-[11px] font-black shrink-0 shadow-sm cursor-pointer transition hover:brightness-110 active:scale-95 border"
+                              style={{
+                                backgroundColor: profileForm.theme_accent,
+                                color: contrastTxt,
+                                borderColor: isLight ? '#cbd5e1' : 'transparent',
+                              }}
+                            >
+                              Voir la boutique →
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

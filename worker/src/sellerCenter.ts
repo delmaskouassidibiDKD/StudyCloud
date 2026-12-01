@@ -146,7 +146,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
     "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
     "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'adaptive'",
+    "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'full'",
     "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
   ];
   for (const sql of shopAlters) await safeExec(db, sql);
@@ -2614,7 +2614,7 @@ export async function handleSellerCenterRoutes(
     const safeAccent = sanitizeHexColor(body.theme_accent, '#f97316');
     const safePromoBanner = cleanPlainText(body.promo_banner_text, 220);
     const safeDisplayOrder = sanitizeDisplayOrderMode(body.display_order_mode);
-    const safeBannerFit = body.banner_fit_mode === 'cover' ? 'cover' : 'adaptive';
+    const safeBannerFit = body.banner_fit_mode === 'reduced' ? 'reduced' : 'full';
     const safeBannerPosY = Math.max(0, Math.min(100, Math.round(Number(body.banner_pos_y ?? 50) || 50)));
     const clearAvatarFlag = body.clear_avatar ? 1 : 0;
     const clearBannerFlag = body.clear_banner ? 1 : 0;

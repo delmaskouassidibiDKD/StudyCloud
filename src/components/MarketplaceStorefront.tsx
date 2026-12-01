@@ -792,6 +792,44 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [catFeedSearchQuery, setCatFeedSearchQuery] = useState('');
   const catFeedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
+
+  // Contraste automatique pour les couleurs d'accentuation claires (ex: Blanc, Jaune) vs foncées (Noir, Bleu, Orange)
+  const getAccentContrastText = (hexColor?: string): string => {
+    const h = String(hexColor || '#f97316').replace('#', '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) return '#ffffff';
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum > 0.72 ? '#0f172a' : '#ffffff';
+  };
+
+  const isVeryLightAccent = (hexColor?: string): boolean => getAccentContrastText(hexColor) === '#0f172a';
+
+  // Ouvrir directement une boutique lorsqu'un vendeur clique sur « Voir la boutique » depuis le Seller Center
+  useEffect(() => {
+    const applyPendingShop = (detail?: { id?: string; name?: string }) => {
+      let target = detail;
+      if (!target?.id) {
+        try {
+          const raw = sessionStorage.getItem('studycloud_pending_open_shop');
+          if (raw) target = JSON.parse(raw);
+        } catch {}
+      }
+      if (target?.id) {
+        try {
+          sessionStorage.removeItem('studycloud_pending_open_shop');
+        } catch {}
+        setActiveSection('boutiques');
+        setSelectedShop({ id: String(target.id), name: String(target.name || 'Ma Boutique') });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+    applyPendingShop();
+    const onOpenShop = (ev: any) => applyPendingShop(ev?.detail);
+    window.addEventListener('studycloud_open_shop_preview', onOpenShop);
+    return () => window.removeEventListener('studycloud_open_shop_preview', onOpenShop);
+  }, []);
   const [shopViewMode, setShopViewMode] = useState<ShopViewMode>('split');
   const [activeShopSpecialty, setActiveShopSpecialty] = useState<ShopSpecialtyId>('all');
   const [expandedShopSpecialty, setExpandedShopSpecialty] = useState<ShopSpecialtyId>('all');
@@ -1310,7 +1348,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         themeAccent?: string;
         promoBannerText?: string;
         displayOrderMode?: string;
-        bannerFitMode?: 'adaptive' | 'cover';
+        bannerFitMode?: 'full' | 'reduced';
         bannerPosY?: number;
         isVerified: boolean;
         count: number;
@@ -1343,7 +1381,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         if (!existing.returnPolicy && p.shop_return_policy) existing.returnPolicy = p.shop_return_policy;
         if (!existing.promoBannerText && p.shop_promo_banner_text) existing.promoBannerText = p.shop_promo_banner_text;
         if (p.shop_theme_accent && p.shop_theme_accent !== '#f97316') existing.themeAccent = p.shop_theme_accent;
-        if (p.shop_banner_fit_mode) existing.bannerFitMode = p.shop_banner_fit_mode === 'cover' ? 'cover' : 'adaptive';
+        if (p.shop_banner_fit_mode) existing.bannerFitMode = p.shop_banner_fit_mode === 'reduced' ? 'reduced' : 'full';
         if (p.shop_banner_pos_y !== undefined) existing.bannerPosY = Number(p.shop_banner_pos_y);
         if (Number(p.shop_is_verified || 0) === 1) existing.isVerified = true;
       } else {
@@ -1364,7 +1402,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           themeAccent: p.shop_theme_accent || '#f97316',
           promoBannerText: p.shop_promo_banner_text || '',
           displayOrderMode: p.shop_display_order_mode || 'newest',
-          bannerFitMode: p.shop_banner_fit_mode === 'cover' ? 'cover' : 'adaptive',
+          bannerFitMode: p.shop_banner_fit_mode === 'reduced' ? 'reduced' : 'full',
           bannerPosY: Number(p.shop_banner_pos_y ?? 50),
           isVerified: Number(p.shop_is_verified || 0) === 1,
           count: 1,
@@ -3393,8 +3431,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     setIsShopInsideSearchOpen(false);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  style={{ backgroundColor: shop.themeAccent || '#EA580C' }}
-                  className={`w-full hover:brightness-110 text-white font-extrabold flex items-center justify-center transition cursor-pointer active:scale-[0.98] shadow-2xs ${
+                  style={{
+                    backgroundColor: shop.themeAccent || '#EA580C',
+                    color: getAccentContrastText(shop.themeAccent || '#EA580C'),
+                    border: isVeryLightAccent(shop.themeAccent) ? '1px solid #cbd5e1' : 'none',
+                  }}
+                  className={`w-full hover:brightness-105 font-extrabold flex items-center justify-center transition cursor-pointer active:scale-[0.98] shadow-2xs ${
                     compactInSplit
                       ? 'py-1 sm:py-2 px-1 sm:px-2 rounded-md sm:rounded-lg text-[9.5px] sm:text-xs gap-1'
                       : 'py-1.5 sm:py-2 px-2 rounded-lg text-[10.5px] sm:text-xs gap-1 sm:gap-1.5'
@@ -3441,41 +3483,37 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )
               : allShopProducts;
             const accentColor = activeShopObj?.themeAccent || '#f97316';
-            const bannerFit = activeShopObj?.bannerFitMode || 'adaptive';
+            const accentText = getAccentContrastText(accentColor);
+            const lightAccent = isVeryLightAccent(accentColor);
+            const bannerFit = activeShopObj?.bannerFitMode || 'full';
             const bannerPosY = activeShopObj?.bannerPosY ?? 50;
 
             return (
               <div className="space-y-4 animate-fadeIn">
-                {/* En-tête boutique personnalisé : Bannière adaptative sans découpe, Bandeau promo & Identité aux couleurs de la boutique */}
+                {/* En-tête boutique personnalisé : Bannière plein espace par défaut (plus haute sur ordinateur), Bandeau promo & Couleur boutique */}
                 <div
                   className="rounded-2xl border p-3 sm:p-4 space-y-3.5 transition-colors shadow-xs"
                   style={{
-                    borderColor: `${accentColor}48`,
-                    background: `linear-gradient(135deg, ${accentColor}16 0%, ${accentColor}07 52%, transparent 100%)`,
+                    borderColor: lightAccent ? '#cbd5e1' : `${accentColor}55`,
+                    background: lightAccent
+                      ? 'linear-gradient(135deg, rgba(255,255,255,0.92) 0%, rgba(248,250,252,0.55) 100%)'
+                      : `linear-gradient(135deg, ${accentColor}1c 0%, ${accentColor}08 55%, transparent 100%)`,
                   }}
                 >
                   {activeShopObj?.bannerUrl && (
                     <div
-                      className="relative w-full h-48 sm:h-60 md:h-72 rounded-xl overflow-hidden border shadow-xs bg-stone-900/5 dark:bg-slate-900/40"
-                      style={{ borderColor: `${accentColor}50` }}
+                      className="relative w-full h-44 sm:h-56 md:h-80 lg:h-[380px] xl:h-[420px] rounded-xl overflow-hidden border shadow-xs bg-stone-900/5 dark:bg-slate-900/40"
+                      style={{ borderColor: lightAccent ? '#cbd5e1' : `${accentColor}60` }}
                     >
-                      {bannerFit === 'cover' ? (
-                        <img
-                          src={activeShopObj.bannerUrl}
-                          alt={selectedShop.name}
-                          className="w-full h-full object-cover"
-                          style={{ objectPosition: `center ${bannerPosY}%` }}
-                        />
-                      ) : (
+                      {bannerFit === 'reduced' ? (
                         <>
-                          {/* Couche d'ambiance floutée : comble 100 % de l'espace harmonieusement sans aucun vide */}
+                          {/* Mode Réduit (si choisi par le vendeur) : image complète + fond d'ambiance */}
                           <img
                             src={activeShopObj.bannerUrl}
                             alt=""
                             aria-hidden="true"
                             className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-85 brightness-95"
                           />
-                          {/* Image principale intégrale : 100 % visible sur PC & téléphone sans texte coupé */}
                           <img
                             src={activeShopObj.bannerUrl}
                             alt={selectedShop.name}
@@ -3483,6 +3521,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             style={{ objectPosition: `center ${bannerPosY}%` }}
                           />
                         </>
+                      ) : (
+                        /* Mode par défaut (Plein espace) : occupe 100 % de tout l'espace proprement */
+                        <img
+                          src={activeShopObj.bannerUrl}
+                          alt={selectedShop.name}
+                          className="w-full h-full object-cover"
+                          style={{ objectPosition: `center ${bannerPosY}%` }}
+                        />
                       )}
                       <div
                         className="absolute inset-x-0 bottom-0 z-20 h-1.5"
@@ -3493,8 +3539,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                   {activeShopObj?.promoBannerText && (
                     <div
-                      className="px-3.5 py-2.5 rounded-xl text-white text-xs font-extrabold flex items-center gap-2 shadow-sm"
-                      style={{ background: `linear-gradient(90deg, ${accentColor}, ${accentColor}dd)` }}
+                      className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-sm border"
+                      style={{
+                        background: lightAccent ? accentColor : `linear-gradient(90deg, ${accentColor}, ${accentColor}dd)`,
+                        color: accentText,
+                        borderColor: lightAccent ? '#cbd5e1' : 'transparent',
+                      }}
                     >
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
                       <span className="break-words">{activeShopObj.promoBannerText}</span>
@@ -3510,10 +3560,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         setIsShopInsideSearchOpen(false);
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
-                      style={{ borderColor: `${accentColor}55` }}
+                      style={{ borderColor: lightAccent ? '#cbd5e1' : `${accentColor}55` }}
                       className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
                     >
-                      <ArrowLeft className="w-4 h-4" style={{ color: accentColor }} />
+                      <ArrowLeft className="w-4 h-4" style={{ color: lightAccent ? '#475569' : accentColor }} />
                       <span>Retour</span>
                     </button>
 
@@ -3534,8 +3584,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         }}
                         style={
                           isShopInsideSearchOpen || shopInsideSearch
-                            ? { backgroundColor: accentColor, borderColor: accentColor, color: '#ffffff' }
-                            : { borderColor: `${accentColor}55` }
+                            ? { backgroundColor: accentColor, borderColor: lightAccent ? '#94a3b8' : accentColor, color: accentText }
+                            : { borderColor: lightAccent ? '#cbd5e1' : `${accentColor}55` }
                         }
                         className="md:hidden w-8 h-8 rounded-lg border bg-[#FFFFFF] dark:bg-[#161e2e] text-stone-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer active:scale-95"
                         title="Rechercher un produit dans cette boutique"
@@ -3565,10 +3615,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
                     <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
                       <div
-                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl text-white font-black text-lg flex items-center justify-center overflow-hidden shrink-0 border-2 shadow-sm"
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl font-black text-lg flex items-center justify-center overflow-hidden shrink-0 border-2 shadow-sm"
                         style={{
-                          borderColor: accentColor,
+                          borderColor: lightAccent ? '#94a3b8' : accentColor,
                           backgroundColor: activeShopObj?.avatar ? 'transparent' : accentColor,
+                          color: accentText,
                         }}
                       >
                         {activeShopObj?.avatar ? (
@@ -3591,26 +3642,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           {activeShopObj?.shopCategory && (
                             <span
                               className="px-2 py-0.5 rounded-md border text-[10px] font-extrabold"
-                              style={{
-                                backgroundColor: `${accentColor}1f`,
-                                borderColor: `${accentColor}48`,
-                                color: accentColor,
-                              }}
+                              style={
+                                lightAccent
+                                  ? { backgroundColor: '#ffffff', borderColor: '#cbd5e1', color: '#0f172a' }
+                                  : { backgroundColor: `${accentColor}1f`, borderColor: `${accentColor}48`, color: accentColor }
+                              }
                             >
                               {activeShopObj.shopCategory}
                             </span>
                           )}
                           {activeShopObj?.isFollowed && (
                             <span
-                              className="px-2 py-0.5 rounded-md text-white text-[10px] font-bold"
-                              style={{ backgroundColor: accentColor }}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold border"
+                              style={{
+                                backgroundColor: accentColor,
+                                color: accentText,
+                                borderColor: lightAccent ? '#cbd5e1' : 'transparent',
+                              }}
                             >
                               Abonné ✓
                             </span>
                           )}
                         </div>
                         <p className="text-xs text-stone-600 dark:text-slate-300 flex items-center gap-1.5 flex-wrap">
-                          <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: accentColor }} />
+                          <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: lightAccent ? '#475569' : accentColor }} />
                           <span className="break-words">
                             {[activeShopObj?.city, activeShopObj?.country, activeShopObj?.school, activeShopObj?.hoursText]
                               .filter(Boolean)

@@ -1858,7 +1858,18 @@ export default function App() {
     };
 
     window.addEventListener('studycloud_open_study_space', handleStudyCloudOpenSpace);
-    return () => window.removeEventListener('studycloud_open_study_space', handleStudyCloudOpenSpace);
+    const handleOpenShopPreview = () => {
+      try {
+        localStorage.removeItem('studycloud_settings_subview');
+        localStorage.setItem('studycloud_library_subtab', 'librairie');
+      } catch {}
+      setCurrentTab('library');
+    };
+    window.addEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+    return () => {
+      window.removeEventListener('studycloud_open_study_space', handleStudyCloudOpenSpace);
+      window.removeEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+    };
   }, []);
 
   const handleAddFolder = (newFolder: SharedFolder) => {

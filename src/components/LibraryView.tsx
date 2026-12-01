@@ -994,7 +994,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     shop_theme_accent: row.shop_theme_accent || '#f97316',
     shop_promo_banner_text: row.shop_promo_banner_text || '',
     shop_display_order_mode: row.shop_display_order_mode || 'newest',
-    shop_banner_fit_mode: row.shop_banner_fit_mode || 'adaptive',
+    shop_banner_fit_mode: row.shop_banner_fit_mode === 'reduced' ? 'reduced' : 'full',
     shop_banner_pos_y: Number(row.shop_banner_pos_y ?? 50),
     shop_is_verified: Number(row.shop_is_verified || 0),
     promo_price: Number(row.promo_price || 0),
@@ -1120,13 +1120,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [activeSubTab, loadProducts]);
 
-  // Écouter l'événement temps réel émis lors de la publication d'un produit
+  // Écouter l'événement temps réel émis lors de la publication d'un produit ou clic sur « Voir la boutique »
   useEffect(() => {
     const handleProductsUpdated = () => {
       loadProducts();
     };
+    const handleOpenShopPreview = () => {
+      setActiveSubTab('librairie');
+      loadProducts();
+    };
     window.addEventListener('studycloud_products_updated', handleProductsUpdated);
-    return () => window.removeEventListener('studycloud_products_updated', handleProductsUpdated);
+    window.addEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+    return () => {
+      window.removeEventListener('studycloud_products_updated', handleProductsUpdated);
+      window.removeEventListener('studycloud_open_shop_preview', handleOpenShopPreview);
+    };
   }, [loadProducts]);
 
   // Charger les abonnements vendeurs et le panier
