@@ -42,6 +42,25 @@ import { isChefModel, orchestrateMultiAgentTeam } from "./ai-team/orchestrator";
 import { createCloudflareOpenAiRequester, type AgentToolTraceEntry } from "./agent-loop/toolLoopCore";
 import { runTeacherDelmasAgentLoop, type DelmasActionItem } from "./agent-loop/teacherDelmasAgent";
 import { runCreationStudioAgentLoop } from "./agent-loop/creationStudioAgent";
+import {
+  DEFAULT_GLOBAL_CONFIG,
+  DEFAULT_OPENROUTER_MODEL_ID,
+  DEFAULT_OPENROUTER_SECRET_NAME,
+  DEFAULT_STANDARD_DELMAS_MODEL_ID,
+  buildOpenRouterMultimodalUserContent,
+  checkOpenRouterGuardrails,
+  computeOpenRouterUserCredits,
+  createEmptyUsageAccumulator,
+  createOpenRouterRequester,
+  ensureOpenRouterTables,
+  fetchLiveOpenRouterKeyTelemetry,
+  getOpenRouterGlobalConfig,
+  getOpenRouterModelConfig,
+  logOpenRouterUsage,
+  resolveOpenRouterApiKey,
+  type OpenRouterGlobalConfig,
+  type OpenRouterModelConfig,
+} from "./openrouterControl";
 
 const logger = createWorkshopLogger("workshop.server");
 
@@ -1459,13 +1478,22 @@ export default {
           videoFrames.length > 0
         );
 
-        if (targetModel.includes("llama-3.3") && !targetModel.includes("fp8-fast")) {
-          targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-        } else if (targetModel.includes("gemini") || targetModel.includes("flash")) {
-          // Remplacement immédiat et définitif de tout modèle Gemini par Agent Delmas (Llama 3.3 70B Fast)
-          targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-        } else if (targetModel.includes("claude-3-5")) {
-          targetModel = "claude-sonnet-4-5";
+        const assistantContextTop = String(body.assistantContext || "").trim();
+        const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
+        const delmasModeRequested = String(body.delmasMode || body.assistantMode || "").trim().toLowerCase();
+        const isExplicitOpenRouterModel = targetModel.includes("/") && !targetModel.startsWith("@cf/");
+        const isOpenRouterRequested =
+          (isTeacherGradebookTop && delmasModeRequested === "powerful") || isExplicitOpenRouterModel;
+
+        if (!isOpenRouterRequested) {
+          if (targetModel.includes("llama-3.3") && !targetModel.includes("fp8-fast")) {
+            targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+          } else if (targetModel.includes("gemini") || targetModel.includes("flash")) {
+            // Remplacement des anciens identifiants Gemini hérités par Llama 3.3 Fast (hors OpenRouter explicite)
+            targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+          } else if (targetModel.includes("claude-3-5")) {
+            targetModel = "claude-sonnet-4-5";
+          }
         }
 
         // Pré-enregistrement immédiat de la création en base D1 avec statut 'generating'
@@ -1578,15 +1606,106 @@ export default {
           }
         }
 
+        // Préparation OpenRouter & Garde-fous Mode Puissant (avant lancement IA)
+        let orGlobalCfg: OpenRouterGlobalConfig = { ...DEFAULT_GLOBAL_CONFIG };
+        let orModelCfg: OpenRouterModelConfig | null = null;
+        let useOpenRouterPowerPath = false;
+        let powerModeFallbackReason: string | undefined = undefined;
+        let resolvedOpenRouterKey = "";
+        let resolvedOpenRouterSecretName = DEFAULT_OPENROUTER_SECRET_NAME;
+
+        if (isTeacherGradebookTop || isOpenRouterRequested) {
+          orGlobalCfg = await getOpenRouterGlobalConfig(db);
+          if (isTeacherGradebookTop && !isOpenRouterRequested && orGlobalCfg.standard_model_id) {
+            targetModel = orGlobalCfg.standard_model_id;
+          }
+        }
+
+        if (isOpenRouterRequested) {
+          const desiredOrModelId = isExplicitOpenRouterModel
+            ? targetModel
+            : orGlobalCfg.active_power_model_id || DEFAULT_OPENROUTER_MODEL_ID;
+          orModelCfg = await getOpenRouterModelConfig(db, desiredOrModelId);
+          const guardCheck = await checkOpenRouterGuardrails({
+            db,
+            env: env as any,
+            userId,
+            userCreditsBalance: userBilling.credits_balance,
+            globalCfg: orGlobalCfg,
+            modelCfg: orModelCfg,
+          });
+
+          if (!guardCheck.allowed) {
+            const logStatus =
+              guardCheck.blockCode === "daily_budget_exceeded" ||
+              guardCheck.blockCode === "monthly_budget_exceeded"
+                ? "fallback_budget"
+                : guardCheck.blockCode === "user_daily_calls_exceeded" ||
+                  guardCheck.blockCode === "user_daily_cost_exceeded"
+                ? "fallback_user_quota"
+                : "blocked";
+
+            await logOpenRouterUsage({
+              db,
+              userId,
+              conversationId: convId,
+              assistantContext: assistantContextTop || "teacher_gradebook",
+              modelId: orModelCfg.model_id,
+              secretEnvName: orModelCfg.secret_env_name,
+              reasoningEffort: orGlobalCfg.reasoning_effort,
+              usage: createEmptyUsageAccumulator(),
+              creditsDeducted: 0,
+              latencyMs: 0,
+              toolSteps: 0,
+              hasMedia,
+              status: logStatus,
+              errorDetail: guardCheck.reasonFr || guardCheck.blockCode,
+              promptPreview: userPrompt,
+            });
+
+            if (guardCheck.shouldFallbackToStandard) {
+              powerModeFallbackReason = guardCheck.reasonFr;
+              useOpenRouterPowerPath = false;
+              targetModel = orGlobalCfg.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID;
+            } else {
+              return new Response(
+                JSON.stringify({
+                  success: false,
+                  code: "POWER_MODE_LIMIT",
+                  error: guardCheck.reasonFr || "Mode Puissant momentanément indisponible.",
+                }),
+                {
+                  status: 429,
+                  headers: { "Content-Type": "application/json", ...corsHeaders },
+                }
+              );
+            }
+          } else {
+            const resolvedKey = resolveOpenRouterApiKey(env as any, orModelCfg.secret_env_name);
+            resolvedOpenRouterKey = resolvedKey.apiKey;
+            resolvedOpenRouterSecretName = resolvedKey.secretNameUsed;
+            useOpenRouterPowerPath = Boolean(resolvedOpenRouterKey);
+            targetModel = orModelCfg.model_id;
+          }
+        }
+
         const executeGenerationAndPersist = async () => {
+          const generationStartedAt = Date.now();
           const accountId = "c80164ed977e6535efd1b67a54741ed6";
           const cfToken = ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
+          const skipPreExtractionForOpenRouter =
+            useOpenRouterPowerPath && orGlobalCfg.enable_native_multimodal === 1;
 
-          // MÉTHODE ROBOT ROUGE DIRECTE 100% CLOUDFLARE WORKERS AI :
-          // Chaque modèle Cloudflare Workers AI traite le fichier directement avec sa propre vision ou intelligence.
-          // Zéro appel vers Gemini.
+          // En Mode Puissant multimodal natif (ex: Gemini 4 Neon), on court-circuite Whisper & Llama Vision
+          // car le modèle lit directement l'audio, les images et les PDF en un seul appel !
           let audioTranscript = "";
-          if (audioBase64 && audioBase64.length > 50 && cfToken && accountId) {
+          if (
+            !skipPreExtractionForOpenRouter &&
+            audioBase64 &&
+            audioBase64.length > 50 &&
+            cfToken &&
+            accountId
+          ) {
             try {
               const whisperRes = await callWhisperExpert(audioBase64, cfToken, accountId);
               if (whisperRes && whisperRes.content) {
@@ -1637,38 +1756,46 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
           const mediaDesc = getFileDescriptorBackend(docName, mimeType, Boolean(imageBase64), Boolean(videoBase64 || videoFrames.length > 0), Boolean(audioBase64));
           const hasActiveFile = Boolean(hasMedia || (docContent && docContent.trim().length > 0) || (docName && docName.trim().length > 0));
 
-          // Extraction visuelle proactive et conservée pour TOUS les modèles (y compris secours Llama 3.3 / Kimi)
+          // Extraction visuelle proactive uniquement en Mode Standard (en Mode Puissant natif, OpenRouter voit directement les images/PDF !)
+          // Optimisation Mode Standard : traitement PARALLÈLE (Promise.all) des pages PDF au lieu de séquentiel !
           let extractedVisionReport = "";
-          if (isTeacherGradebook && cfToken && accountId) {
-            const visionParts: string[] = [];
+          if (!skipPreExtractionForOpenRouter && isTeacherGradebook && cfToken && accountId) {
+            const visionTasks: Array<Promise<string>> = [];
             if (imageBase64 && imageBase64.length > 50) {
-              const mainRep = await runCloudflareVisionAnalysis({
-                targetImage: imageBase64,
-                docName: docName || "",
-                mimeType,
-                assistantContext,
-                cfToken,
-                accountId,
-              });
-              if (mainRep) visionParts.push(mainRep);
+              visionTasks.push(
+                runCloudflareVisionAnalysis({
+                  targetImage: imageBase64,
+                  docName: docName || "",
+                  mimeType,
+                  assistantContext,
+                  cfToken,
+                  accountId,
+                })
+              );
             }
-            if (documentImages.length > 0 && (visionParts.length > 0 || !docContent || docContent.trim().length < 80)) {
-              for (let pIdx = 0; pIdx < Math.min(3, documentImages.length); pIdx++) {
+            if (documentImages.length > 0 && (visionTasks.length > 0 || !docContent || docContent.trim().length < 80)) {
+              const maxStdPages = Math.min(3, documentImages.length);
+              for (let pIdx = 0; pIdx < maxStdPages; pIdx++) {
                 const pageImg = documentImages[pIdx];
                 if (pageImg?.base64 && pageImg.base64.length > 50) {
-                  const rep = await runCloudflareVisionAnalysis({
-                    targetImage: pageImg.base64,
-                    docName: pageImg.name || `${docName || "Document"} (Page ${pIdx + 1})`,
-                    mimeType: pageImg.mimeType,
-                    assistantContext,
-                    cfToken,
-                    accountId,
-                  });
-                  if (rep) visionParts.push(`[${pageImg.name || `Page ${pIdx + 1}`}]\n${rep}`);
+                  const pageLabel = pageImg.name || `${docName || "Document"} (Page ${pIdx + 1})`;
+                  visionTasks.push(
+                    runCloudflareVisionAnalysis({
+                      targetImage: pageImg.base64,
+                      docName: pageLabel,
+                      mimeType: pageImg.mimeType,
+                      assistantContext,
+                      cfToken,
+                      accountId,
+                    }).then((rep) => (rep ? `[${pageLabel}]\n${rep}` : ""))
+                  );
                 }
               }
             }
-            extractedVisionReport = visionParts.join("\n\n");
+            if (visionTasks.length > 0) {
+              const settled = await Promise.all(visionTasks);
+              extractedVisionReport = settled.filter(Boolean).join("\n\n");
+            }
           }
 
           if (hasActiveFile && !isTeacherGradebook) {
@@ -1693,9 +1820,15 @@ CONSIGNES STRICTES POUR LE TUTEUR :
 5. RÈGLE D'OR : Ne mentionne JAMAIS aucun outil technique externe (ne dis pas "d'après le rapport de perception", "l'outil d'analyse indique"). Parle naturellement : "Sur votre image...", "Dans l'exercice...", "Le schéma montre...".
 ══════════════════════════════════════════════════════════════════════════════`;
           } else if (hasActiveFile && isTeacherGradebook) {
+            // Anti-duplication stricte : si systemPrompt contient déjà le contenu textuel du fichier (via buildPersistentConversationFilesBlock), on ne le ré-injecte JAMAIS une 2e fois !
+            const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
+            const docExcerptAlreadyInSys =
+              docContent.length >= 60 && systemPrompt.includes(docContent.slice(0, 80));
             const combinedTeacherFileContent = [
               extractedVisionReport ? `[CONTENU VISUEL EXTRAIT DE « ${docName || "Image"} »] :\n${extractedVisionReport}` : "",
-              docContent ? `[CONTENU TEXTUEL DU FICHIER « ${docName || "Fichier"} »] :\n${docContent.slice(0, 65000)}` : "",
+              docContent && !docExcerptAlreadyInSys
+                ? `[CONTENU TEXTUEL DU FICHIER « ${docName || "Fichier"} »] :\n${docContent.slice(0, maxCtxChars)}`
+                : "",
               audioTranscript ? `[TRANSCRIPTION AUDIO DE « ${docName || "Audio"} »] :\n${audioTranscript}` : "",
             ].filter(Boolean).join("\n\n");
 
@@ -1787,6 +1920,9 @@ CONSIGNES STRICTES DE CONTINUATION :
           let geminiErrorDetail = "";
           let structuredDelmasActions: DelmasActionItem[] = [];
           let verifiedLoopCreation: CreationResult | null = null;
+          let usedOpenRouterPower = false;
+          let orUsageAcc = createEmptyUsageAccumulator();
+          let orToolStepsUsed = 0;
           let agentLoopMeta:
             | {
                 enabled: boolean;
@@ -1795,6 +1931,168 @@ CONSIGNES STRICTES DE CONTINUATION :
                 toolCalls: AgentToolTraceEntry[];
               }
             | undefined;
+
+          // ══════════════════════════════════════════════════════════════════════════════
+          // BRANCHE 0 : OPENROUTER MODE PUISSANT (EX: google/gemini-4-neon)
+          // Multimodal natif direct (images + PDF + audio en 1 appel) + Tool Calling Zod
+          // + Suivi exact des tokens & coûts OpenRouter (`usage.cost`)
+          // ══════════════════════════════════════════════════════════════════════════════
+          if (!answerText && useOpenRouterPowerPath && orModelCfg && resolvedOpenRouterKey) {
+            try {
+              const orRequester = createOpenRouterRequester({
+                apiKey: resolvedOpenRouterKey,
+                modelCfg: orModelCfg,
+                globalCfg: orGlobalCfg,
+                usageAcc: orUsageAcc,
+              });
+
+              const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
+              const orConversationMessages: Array<{ role: "user" | "assistant"; content: string | any[] }> = [];
+              for (let i = 0; i < simpleMessages.length; i++) {
+                const m = simpleMessages[i];
+                const isLastUser = i === simpleMessages.length - 1 && m.role === "user";
+                if (isLastUser && orGlobalCfg.enable_native_multimodal === 1) {
+                  const mmContent = buildOpenRouterMultimodalUserContent({
+                    textContent: m.content,
+                    docName,
+                    imageBase64,
+                    mimeType,
+                    documentImages,
+                    documentBase64,
+                    documentMimeType,
+                    audioBase64,
+                    audioMimeType,
+                    modelCfg: orModelCfg,
+                    globalCfg: orGlobalCfg,
+                  });
+                  orConversationMessages.push({ role: "user", content: mmContent });
+                } else {
+                  orConversationMessages.push({ role: m.role, content: m.content });
+                }
+              }
+
+              const safeSystemPrompt =
+                systemPrompt.length > maxCtxChars + 18000
+                  ? systemPrompt.slice(0, maxCtxChars + 18000)
+                  : systemPrompt;
+
+              if (isTeacherGradebook && body.useAgentToolLoop !== false && orModelCfg.supports_tools === 1) {
+                const teacherFilesInput =
+                  Array.isArray(body.teacherFiles) && body.teacherFiles.length > 0
+                    ? body.teacherFiles
+                    : docContent || extractedVisionReport || audioTranscript
+                    ? [
+                        {
+                          fileName: docName || "Fichier joint",
+                          fileType: mediaDesc.label,
+                          extractedText: [extractedVisionReport, docContent, audioTranscript]
+                            .filter(Boolean)
+                            .join("\n\n")
+                            .slice(0, maxCtxChars),
+                        },
+                      ]
+                    : [];
+
+                const delmasOrLoop = await runTeacherDelmasAgentLoop({
+                  models: [orModelCfg.model_id],
+                  systemPrompt: safeSystemPrompt,
+                  conversationMessages: orConversationMessages,
+                  userPrompt: effectivePrompt,
+                  sheetContext: body.teacherSheetContext || null,
+                  attachedFiles: teacherFilesInput,
+                  recentUserMessages: simpleMessages
+                    .filter((m) => m.role === "user")
+                    .slice(-5)
+                    .map((m) => m.content),
+                  allowActions: body.teacherIntent !== "chat" && body.teacherIntent !== "inspect",
+                  maxSteps: orGlobalCfg.max_tool_steps,
+                  maxTokens: orGlobalCfg.max_output_tokens,
+                  fastToolFinish: orGlobalCfg.enable_fast_tool_finish === 1,
+                  db: getD1Database(),
+                  userId: String(body.userId || req.headers.get("x-user-id") || "").trim(),
+                  requester: orRequester,
+                  stripReasoning: stripAiReasoningScratchpad,
+                });
+
+                if (
+                  delmasOrLoop.supported &&
+                  (delmasOrLoop.finalText || delmasOrLoop.structuredActions.length > 0)
+                ) {
+                  usedOpenRouterPower = true;
+                  orToolStepsUsed = delmasOrLoop.stepsUsed;
+                  structuredDelmasActions = delmasOrLoop.structuredActions;
+                  answerText =
+                    delmasOrLoop.finalText ||
+                    (delmasOrLoop.structuredActions.length > 0
+                      ? "Les modifications ont été appliquées dans votre tableau."
+                      : "");
+                  effectiveModelUsed = `${orModelCfg.display_name} (Mode Puissant)`;
+                  agentLoopMeta = {
+                    enabled: true,
+                    mode: "delmas",
+                    steps: delmasOrLoop.stepsUsed,
+                    toolCalls: delmasOrLoop.toolTrace,
+                  };
+                }
+              }
+
+              // Repli direct OpenRouter sans outils (si mode chat pur ou modèle sans tool_calling)
+              if (!answerText) {
+                const directMsgs: any[] = [];
+                if (safeSystemPrompt) directMsgs.push({ role: "system", content: safeSystemPrompt });
+                for (const m of orConversationMessages) directMsgs.push(m);
+                const directRes = await orRequester({
+                  model: orModelCfg.model_id,
+                  messages: directMsgs,
+                  tools: [],
+                  maxTokens: orGlobalCfg.max_output_tokens,
+                });
+                if (directRes.ok && directRes.message) {
+                  const rawAns = directRes.message.content || directRes.message.reasoning_content || "";
+                  if (rawAns) {
+                    usedOpenRouterPower = true;
+                    answerText = stripAiReasoningScratchpad(rawAns);
+                    effectiveModelUsed = `${orModelCfg.display_name} (Mode Puissant)`;
+                  }
+                } else {
+                  throw new Error(directRes.errorText || `OpenRouter HTTP ${directRes.status}`);
+                }
+              }
+            } catch (orErr: any) {
+              logger.warn("OpenRouter Mode Puissant exception", {
+                event: "openrouter_power_error",
+                modelId: orModelCfg.model_id,
+                error: orErr,
+              });
+              await logOpenRouterUsage({
+                db,
+                userId,
+                conversationId: convId,
+                assistantContext: assistantContext || "teacher_gradebook",
+                modelId: orModelCfg.model_id,
+                secretEnvName: resolvedOpenRouterSecretName,
+                reasoningEffort: orGlobalCfg.reasoning_effort,
+                usage: orUsageAcc,
+                creditsDeducted: 0,
+                latencyMs: Date.now() - generationStartedAt,
+                toolSteps: orToolStepsUsed,
+                hasMedia,
+                status: "fallback_error",
+                errorDetail: orErr?.message || "Erreur OpenRouter",
+                promptPreview: effectivePrompt,
+              });
+
+              if (orGlobalCfg.auto_fallback_to_standard === 1) {
+                powerModeFallbackReason =
+                  "Mode Puissant temporairement indisponible — réponse traitée automatiquement en Mode Standard.";
+                targetModel = orGlobalCfg.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID;
+              } else {
+                throw new Error(
+                  `Le Mode Puissant (${orModelCfg.display_name}) a rencontré une erreur : ${orErr?.message || "service indisponible"}`
+                );
+              }
+            }
+          }
 
           // ══════════════════════════════════════════════════════════════════════════════
           // BRANCHE 1 : AGENT DELMAS (CHEF D'ÉQUIPE MULTI-IA LLAMA 3.3 - CHAT UNIQUEMENT)
@@ -1846,14 +2144,23 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                   if (isLastUser) {
                     if (isTeacherGradebook) {
+                      // Anti-duplication : ne jamais réinjecter docContent/vision/audio si déjà dans systemPrompt !
+                      const visionAlreadyInSys =
+                        extractedVisionReport.length >= 40 &&
+                        systemPrompt.includes(extractedVisionReport.slice(0, 60));
+                      const docAlreadyInSys =
+                        docContent.length >= 60 && systemPrompt.includes(docContent.slice(0, 80));
+                      const audioAlreadyInSys =
+                        audioTranscript.length >= 40 &&
+                        systemPrompt.includes(audioTranscript.slice(0, 60));
                       const teacherAttachedContext = [
-                        extractedVisionReport
+                        extractedVisionReport && !visionAlreadyInSys
                           ? `[CONTENU LU SUR L'IMAGE « ${docName || "Image jointe"} »] :\n${extractedVisionReport}`
                           : "",
-                        docContent
+                        docContent && !docAlreadyInSys
                           ? `[CONTENU DU FICHIER « ${docName || "Fichier joint"} »] :\n${docContent.slice(0, 65000)}`
                           : "",
-                        audioTranscript
+                        audioTranscript && !audioAlreadyInSys
                           ? `[TRANSCRIPTION AUDIO « ${docName || "Audio joint"} »] :\n${audioTranscript}`
                           : "",
                       ].filter(Boolean).join("\n\n");
@@ -1946,6 +2253,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                         .slice(-5)
                         .map((m) => m.content),
                       allowActions: body.teacherIntent !== "chat" && body.teacherIntent !== "inspect",
+                      maxSteps: Math.max(3, orGlobalCfg.max_tool_steps || 3),
+                      maxTokens: 6144,
+                      fastToolFinish: orGlobalCfg.enable_fast_tool_finish === 1,
                       db: getD1Database(),
                       userId: String(body.userId || req.headers.get("x-user-id") || "").trim(),
                       requester: createCloudflareOpenAiRequester({ accountId, apiToken: cfToken }),
@@ -2243,17 +2553,57 @@ CONSIGNES STRICTES DE CONTINUATION :
           const aiMsgId = String(body.aiMsgId || body.aiMessageId || `ai-msg-${Date.now()}`).trim();
           const creationId = String(body.creationId || `crea-${Date.now()}`).trim();
 
-          // Calcul précis des jetons / crédits consommés (inclut texte, audio, documents et analyse visuelle)
-          const totalChars =
-            (userPrompt || '').length +
-            (answerText || '').length +
-            (audioTranscript || '').length +
-            (docContent || '').slice(0, 4000).length +
-            (extractedVisionReport || '').slice(0, 4000).length;
-          const calculatedTokens = Math.max(90, Math.ceil(totalChars / 3.8));
-          const tokensPerCredit = Math.max(1, billingConfig?.tokens_per_credit || 1000);
-          const rawCreditsDeducted = calculatedTokens / tokensPerCredit;
-          const creditsDeducted = Math.max(0.01, +(rawCreditsDeducted).toFixed(2));
+          // Calcul précis des jetons / crédits consommés :
+          // - Mode Puissant OpenRouter : basé sur les VRAIS tokens entrée/sortie/cache + coût USD OpenRouter selon les règles configurées dans le Tableau de Bord !
+          // - Mode Standard : Formule 2 proportionnelle classique
+          let calculatedTokens = 90;
+          let creditsDeducted = 0.01;
+          let loggedPromptTokens = Math.max(10, Math.ceil((userPrompt || "").length / 3.8));
+          let loggedCompletionTokens = Math.max(10, Math.ceil((answerText || "").length / 3.8));
+
+          if (usedOpenRouterPower && orModelCfg) {
+            const orBilling = computeOpenRouterUserCredits({
+              modelCfg: orModelCfg,
+              globalCfg: orGlobalCfg,
+              usage: orUsageAcc,
+            });
+            calculatedTokens = Math.max(
+              orUsageAcc.totalTokens || orBilling.effectiveTokens,
+              orUsageAcc.promptTokens + orUsageAcc.completionTokens,
+              90
+            );
+            creditsDeducted = orBilling.creditsDeducted;
+            loggedPromptTokens = Math.max(1, orUsageAcc.promptTokens || loggedPromptTokens);
+            loggedCompletionTokens = Math.max(1, orUsageAcc.completionTokens || loggedCompletionTokens);
+
+            await logOpenRouterUsage({
+              db,
+              userId,
+              conversationId: convId,
+              assistantContext: assistantContext || "teacher_gradebook",
+              modelId: orModelCfg.model_id,
+              secretEnvName: resolvedOpenRouterSecretName,
+              reasoningEffort: orGlobalCfg.reasoning_effort,
+              usage: orUsageAcc,
+              creditsDeducted,
+              latencyMs: Date.now() - generationStartedAt,
+              toolSteps: orToolStepsUsed,
+              hasMedia,
+              status: "ok",
+              promptPreview: effectivePrompt,
+            });
+          } else {
+            const totalChars =
+              (userPrompt || "").length +
+              (answerText || "").length +
+              (audioTranscript || "").length +
+              (docContent || "").slice(0, 4000).length +
+              (extractedVisionReport || "").slice(0, 4000).length;
+            calculatedTokens = Math.max(90, Math.ceil(totalChars / 3.8));
+            const tokensPerCredit = Math.max(1, billingConfig?.tokens_per_credit || 1000);
+            const rawCreditsDeducted = calculatedTokens / tokensPerCredit;
+            creditsDeducted = Math.max(0.01, +rawCreditsDeducted.toFixed(2));
+          }
 
           // Déduction FIFO stricte du cadeau puis des crédits achetés
           let giftRem = Math.max(0, Number(userBilling?.gift_remaining !== undefined ? userBilling.gift_remaining : (userBilling?.credits_balance || 50)));
@@ -2298,8 +2648,8 @@ CONSIGNES STRICTES DE CONTINUATION :
                 logId,
                 userId,
                 isTeacherGradebook ? 'assistant_delmas' : (creationRes.creation_type || requestedType || 'chat'),
-                Math.max(10, Math.ceil((userPrompt || '').length / 3.8)),
-                Math.max(10, Math.ceil((answerText || '').length / 3.8)),
+                loggedPromptTokens,
+                loggedCompletionTokens,
                 calculatedTokens,
                 creditsDeducted,
                 remainingCredits,
@@ -2472,6 +2822,10 @@ CONSIGNES STRICTES DE CONTINUATION :
             creditsDeducted,
             remainingCredits,
             geminiErrorDetail,
+            usedOpenRouterPower,
+            powerModeFallbackReason,
+            openRouterModelId: usedOpenRouterPower && orModelCfg ? orModelCfg.model_id : undefined,
+            openRouterUsage: usedOpenRouterPower ? orUsageAcc : undefined,
           };
         };
 
@@ -2535,6 +2889,10 @@ CONSIGNES STRICTES DE CONTINUATION :
           perceptionReport: returnedPerceptionReport,
           structuredDelmasActions: returnedStructuredActions,
           agentLoopMeta: returnedAgentLoopMeta,
+          usedOpenRouterPower: returnedUsedPower,
+          powerModeFallbackReason: returnedPowerFallbackReason,
+          openRouterModelId: returnedOpenRouterModelId,
+          openRouterUsage: returnedOpenRouterUsage,
         } = await executeGenerationAndPersist();
 
         return new Response(JSON.stringify({
@@ -2557,12 +2915,19 @@ CONSIGNES STRICTES DE CONTINUATION :
           agent_loop: returnedAgentLoopMeta || undefined,
           perceptionReport: returnedPerceptionReport || undefined,
           model: effectiveModelUsed,
+          power_mode_used: Boolean(returnedUsedPower),
+          power_mode_fallback_reason: returnedPowerFallbackReason || undefined,
+          openrouter_model: returnedOpenRouterModelId || undefined,
           tokens: calculatedTokens,
           credits: creditsDeducted,
           credits_deducted: creditsDeducted,
           remaining_credits: remainingCredits,
           usage: {
             totalTokens: calculatedTokens,
+            promptTokens: returnedOpenRouterUsage?.promptTokens,
+            completionTokens: returnedOpenRouterUsage?.completionTokens,
+            cachedTokens: returnedOpenRouterUsage?.cachedTokens,
+            reasoningTokens: returnedOpenRouterUsage?.reasoningTokens,
             creditsDeducted,
             remainingCredits,
           },
@@ -3258,6 +3623,69 @@ CONSIGNES STRICTES DE CONTINUATION :
           headers: { "Content-Type": "application/json", ...corsHeaders }
         });
       }
+    }
+
+    // 6. Statut public léger du Mode Puissant OpenRouter (pour Assistant Delmas Moyennes)
+    if (url.pathname === "/api/ai/openrouter/public-status" && req.method === "GET") {
+      const db = getD1Database();
+      const globalCfg = await getOpenRouterGlobalConfig(db);
+      const modelCfg = await getOpenRouterModelConfig(db, globalCfg.active_power_model_id);
+      const { apiKey } = resolveOpenRouterApiKey(env as any, modelCfg.secret_env_name);
+      let isBudgetAvailable = true;
+      if (db && (globalCfg.daily_budget_usd > 0 || globalCfg.monthly_budget_usd > 0)) {
+        try {
+          const spendRow: any = await db
+            .prepare(`
+              SELECT
+                COALESCE(SUM(CASE WHEN date(created_at) = date('now') AND status = 'ok' THEN cost_usd ELSE 0 END), 0) AS today_cost,
+                COALESCE(SUM(CASE WHEN strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') AND status = 'ok' THEN cost_usd ELSE 0 END), 0) AS month_cost
+              FROM openrouter_usage_logs
+            `)
+            .first();
+          const todayCost = Number(spendRow?.today_cost || 0);
+          const monthCost = Number(spendRow?.month_cost || 0);
+          if (
+            (globalCfg.daily_budget_usd > 0 && todayCost >= globalCfg.daily_budget_usd) ||
+            (globalCfg.monthly_budget_usd > 0 && monthCost >= globalCfg.monthly_budget_usd)
+          ) {
+            isBudgetAvailable = false;
+          }
+        } catch {}
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          powerModeEnabled: globalCfg.is_power_mode_enabled === 1 && modelCfg.is_enabled === 1 && Boolean(apiKey),
+          isBudgetAvailable,
+          activeModelId: modelCfg.model_id,
+          activeModelName: modelCfg.display_name,
+          standardModelId: globalCfg.standard_model_id,
+          maxImagesPerCall: globalCfg.max_images_per_call,
+          minUserCreditsRequired: globalCfg.min_user_credits_required,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        }
+      );
+    }
+
+    // 7. Télémétrie LIVE de la clé OpenRouter (appelé par worker-tableaux-de-bord, jamais de secret exposé !)
+    if (url.pathname === "/api/ai/openrouter/live-telemetry" && req.method === "GET") {
+      const db = getD1Database();
+      await ensureOpenRouterTables(db);
+      const secretParam = url.searchParams.get("secret") || undefined;
+      const telemetry = await fetchLiveOpenRouterKeyTelemetry(env as any, secretParam);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          telemetry,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        }
+      );
     }
 
     if (url.pathname === SITE_LOGO_PATH) {

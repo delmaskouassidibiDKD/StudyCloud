@@ -43,6 +43,8 @@ import {
   formatConsumedCreditsDisplay,
   getAiBillingConfig,
   getUserAiCreditsLive,
+  getOpenRouterPublicStatus,
+  type OpenRouterPublicStatus,
 } from '../../services/api';
 import { resetViewerExpand } from '../../utils/viewerExpandManager';
 import {
@@ -628,8 +630,38 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   const [openCreditsMsgIds, setOpenCreditsMsgIds] = useState<Set<string>>(() => new Set());
   const [tokensPerCredit, setTokensPerCredit] = useState<number>(() => getActiveTokensPerCredit());
   const [isCreditInsufficient, setIsCreditInsufficient] = useState<boolean>(false);
+  const [delmasMode, setDelmasMode] = useState<'standard' | 'powerful'>(() => {
+    try {
+      return localStorage.getItem('studycloud_teacher_delmas_mode') === 'powerful'
+        ? 'powerful'
+        : 'standard';
+    } catch {
+      return 'standard';
+    }
+  });
+  const [powerModeStatus, setPowerModeStatus] = useState<OpenRouterPublicStatus>({
+    powerModeEnabled: true,
+    isBudgetAvailable: true,
+    activeModelId: 'google/gemini-4-neon',
+    activeModelName: 'Mode Puissant',
+    maxImagesPerCall: 6,
+    minUserCreditsRequired: 0.5,
+  });
+  const [powerModeNotice, setPowerModeNotice] = useState<string | null>(null);
   const [workspaceSnapshot, setWorkspaceSnapshot] =
     useState<TeacherDelmasWorkspaceSnapshot | null>(null);
+
+  const handleSelectDelmasMode = (mode: 'standard' | 'powerful') => {
+    if (mode === 'powerful' && !powerModeStatus.powerModeEnabled) {
+      setPowerModeNotice("Le Mode Puissant est temporairement désactivé par l'administrateur.");
+      return;
+    }
+    setDelmasMode(mode);
+    setPowerModeNotice(null);
+    try {
+      localStorage.setItem('studycloud_teacher_delmas_mode', mode);
+    } catch {}
+  };
 
   const toggleCreditsVisibility = (msgId: string) => {
     setOpenCreditsMsgIds((prev) => {
@@ -691,9 +723,17 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     };
   }, []);
 
-  // Contrôle en direct du solde D1 (user_ai_credits) à chaque ouverture du panneau
+  // Contrôle en direct du solde D1 (user_ai_credits) + statut Mode Puissant à chaque ouverture du panneau
   useEffect(() => {
     if (!isOpen) return;
+    getOpenRouterPublicStatus()
+      .then((st) => {
+        setPowerModeStatus(st);
+        if (!st.powerModeEnabled) {
+          setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
+        }
+      })
+      .catch(() => {});
     const uid = resolveActiveUserId();
     if (!uid) return;
     getUserAiCreditsLive(uid)
@@ -1863,9 +1903,18 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       })),
     });
 
+    const activeSendMode: 'standard' | 'powerful' =
+      delmasMode === 'powerful' && powerModeStatus.powerModeEnabled ? 'powerful' : 'standard';
+
     setConvRunningLabel(
       targetConversationId,
-      hasNewAttachments
+      activeSendMode === 'powerful'
+        ? hasNewAttachments
+          ? 'Mode Puissant lit vos fichiers...'
+          : intentResult.intent === 'action'
+          ? 'Mode Puissant prépare votre tableau...'
+          : 'Mode Puissant analyse...'
+        : hasNewAttachments
         ? 'Lecture du fichier en cours...'
         : intentResult.intent === 'action'
         ? 'Préparation de votre demande...'
@@ -1967,7 +2016,12 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         } catch {}
       }
 
-      // Support multi-images dans le même envoi (ex: page 1 + page 2 d'un relevé)
+      // Support multi-images dans le même envoi (ex: page 1 + page 2... jusqu'au plafond configuré en Mode Puissant)
+      const maxImagesAllowed =
+        activeSendMode === 'powerful'
+          ? Math.max(6, powerModeStatus.maxImagesPerCall || 6)
+          : 3;
+
       const extraPendingImages = shouldRunVisionPass
         ? currentAttachments
             .filter(
@@ -1976,7 +2030,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                 (f.fileType === 'image' || Boolean(f.imageBase64)) &&
                 Boolean(f.imageBase64)
             )
-            .slice(0, 3)
+            .slice(0, maxImagesAllowed)
             .map((f) => ({
               base64: f.imageBase64 as string,
               mimeType: f.mimeType || 'image/jpeg',
@@ -2019,7 +2073,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       const mergedDocumentImages = [
         ...extraPendingImages,
         ...(firstDoc?.documentImages || []),
-      ].slice(0, 3);
+      ].slice(0, maxImagesAllowed);
 
       // Économie stricte de tokens : quand liveContext est actif, le texte des fichiers pertinents est déjà dans systemPrompt — ne jamais le dupliquer !
       const combinedDocText =
@@ -2086,8 +2140,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         message: promptText,
         userId: activeUserId,
         conversationId: targetConversationId,
-        model: kimiModel.modelId,
-        selectedModel: kimiModel.modelId,
+        delmasMode: activeSendMode,
+        model: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId,
+        selectedModel: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : kimiModel.modelId,
         apiKey: configuredToken || getGeminiApiKey() || undefined,
         apiToken: configuredToken,
         isOrchestratorChat: false,
@@ -2112,6 +2167,13 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         signal: controller.signal,
         abortSignal: controller.signal,
       });
+
+      if (aiRes.power_mode_fallback_reason && isMountedRef.current) {
+        setPowerModeNotice(aiRes.power_mode_fallback_reason);
+        window.setTimeout(() => {
+          if (isMountedRef.current) setPowerModeNotice(null);
+        }, 7000);
+      }
 
       // Persister définitivement en D1 (teacher_delmas_files.extracted_text) + en mémoire locale
       // le rapport réel Vision / Whisper pour qu'Assistant Delmas n'oublie JAMAIS ce fichier !
@@ -2254,7 +2316,8 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
               messages: recoveryHistory,
               message: recoveryPrompt,
               history: recoveryHistory,
-              model: resolvedKimiModelRef.current.modelId,
+              delmasMode: activeSendMode,
+              model: activeSendMode === 'powerful' ? (powerModeStatus.activeModelId || 'google/gemini-4-neon') : resolvedKimiModelRef.current.modelId,
               apiKey: resolvedKimiModelRef.current.apiToken || getGeminiApiKey() || undefined,
               userId: resolveActiveUserId(),
               assistantContext: 'teacher_gradebook',
@@ -3640,6 +3703,24 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
             </div>
           )}
 
+          {/* BANDEAU INFO REPLI MODE PUISSANT (budget/quota temporaire) */}
+          {powerModeNotice && (
+            <div className="mx-1 sm:mx-2 mb-2 px-3 py-1.5 rounded-xl bg-violet-950/85 border border-violet-500/45 text-violet-200 text-[11px] flex items-center justify-between gap-2 animate-fadeIn">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="leading-snug truncate">{powerModeNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPowerModeNotice(null)}
+                className="p-0.5 rounded hover:bg-violet-500/20 text-violet-300 hover:text-white cursor-pointer shrink-0"
+                title="Fermer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* BANDEAU CRÉDIT IA INSUFFISANT (blocage + accès direct à « Mes Crédits IA ») */}
           {isCreditInsufficient && (
             <div className="mx-1 sm:mx-2 mb-2.5 px-3.5 py-2.5 rounded-2xl bg-[#1e1315]/95 border-2 border-rose-500/50 shadow-[0_4px_20px_rgba(244,63,94,0.25)] flex items-center justify-between gap-2.5 animate-fadeIn z-20">
@@ -3836,8 +3917,54 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                   )}
                 </div>
 
-                {/* Droite : Bouton Envoyer ou Arrêter */}
+                {/* Droite : Sélecteur Mode Standard / Puissant ⚡ + Bouton Envoyer ou Arrêter */}
                 <div className="flex items-center gap-1.5 shrink-0 self-end">
+                  {/* Sélecteur compact Standard vs Puissant (OpenRouter) */}
+                  <div
+                    className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900/95 border border-zinc-700/80 shrink-0"
+                    role="group"
+                    aria-label="Choix de la puissance de l'assistant"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDelmasMode('standard')}
+                      className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold transition-all cursor-pointer active:scale-95 ${
+                        delmasMode === 'standard'
+                          ? 'bg-zinc-700 text-white shadow-xs'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Mode Standard — Rapide & économique"
+                    >
+                      Standard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDelmasMode('powerful')}
+                      disabled={!powerModeStatus.powerModeEnabled}
+                      className={`px-2 py-1 rounded-[9px] text-[10px] sm:text-[10.5px] font-extrabold flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+                        delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
+                          ? 'bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 text-white shadow-[0_2px_10px_-2px_rgba(168,85,247,0.75)]'
+                          : 'text-zinc-400 hover:text-amber-300'
+                      }`}
+                      title={
+                        !powerModeStatus.powerModeEnabled
+                          ? "Mode Puissant temporairement désactivé par l'administrateur"
+                          : !powerModeStatus.isBudgetAvailable
+                          ? 'Mode Puissant (quota temporairement atteint — repli auto sur Standard)'
+                          : 'Mode Puissant — Lecture haute précision images/PDF/audio et actions avancées'
+                      }
+                    >
+                      <Zap
+                        className={`w-3 h-3 shrink-0 ${
+                          delmasMode === 'powerful' && powerModeStatus.powerModeEnabled
+                            ? 'fill-amber-300 text-amber-300'
+                            : 'text-amber-400'
+                        }`}
+                      />
+                      <span>Puissant</span>
+                    </button>
+                  </div>
+
                   {isGenerating ? (
                     <button
                       type="button"

@@ -3861,6 +3861,21 @@ function renderDashboardHtml(data) {
         </div>
       </button>
 
+      <button 
+        onclick="switchView('openrouter')" 
+        id="nav-btn-openrouter"
+        class="sidebar-nav-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
+      >
+        <span class="text-base text-violet-400 group-hover:scale-110 transition-transform">⚡</span>
+        <div class="flex-1 overflow-hidden">
+          <div class="text-xs font-bold text-white flex items-center gap-1.5">
+            <span>OpenRouter &amp; Mode Puissant</span>
+            <span class="text-[9px] px-1.5 py-0.2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/35 font-mono">Gemini 4 Neon</span>
+          </div>
+          <div class="text-[10px] text-slate-400 font-normal truncate">Coût USD/FCFA, crédits, puissance &amp; limites</div>
+        </div>
+      </button>
+
       <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Modération &amp; Observation</div>
       <button 
         onclick="switchView('messages')" 
@@ -7682,6 +7697,462 @@ function renderDashboardHtml(data) {
   </div>
 
   <!-- ==================================================================== -->
+  <!-- VUE : OPENROUTER & MODE PUISSANT (CONTRÔLE COÛT, PUISSANCE & MODÈLES)-->
+  <!-- ==================================================================== -->
+  <div id="view-openrouter" class="hidden w-full h-full overflow-y-auto space-y-5 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
+
+    <!-- Bannière Principale + Kill Switch d'Urgence -->
+    <div class="neo-card p-4 sm:p-5 bg-gradient-to-r from-slate-900 via-[#1f1636] to-slate-900 border-l-4 border-l-violet-500 shrink-0">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <span class="text-2xl">⚡</span>
+            <h3 class="text-base sm:text-lg font-extrabold text-white">
+              OpenRouter &amp; Mode Puissant (Assistant Delmas Moyennes)
+            </h3>
+            <span id="or-live-key-badge" class="text-[10px] px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold font-mono">
+              Chargement clé...
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 max-w-4xl leading-relaxed">
+            Pilotez en temps réel votre clé OpenRouter (<code class="text-violet-300 font-mono">Studycloud_openrouteur_gemini_4_neon</code>), vos coûts réels en <strong>USD / FCFA</strong>, votre marge bénéficiaire, la puissance du modèle (<code class="text-amber-300 font-mono">google/gemini-4-neon</code> ou tout futur modèle), et vos plafonds anti-dépassement de facture.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0 flex-wrap">
+          <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-violet-500/40 cursor-pointer select-none">
+            <input type="checkbox" id="or-cfg-power-enabled" checked class="w-4 h-4 accent-violet-500 cursor-pointer" />
+            <span class="text-xs font-extrabold text-white">Mode Puissant Actif</span>
+          </label>
+          <button
+            type="button"
+            onclick="saveOpenRouterGlobalConfig()"
+            id="btn-save-openrouter-cfg"
+            class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-orange-500 hover:brightness-110 text-white font-black text-xs shadow-lg shadow-violet-600/30 flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
+          >
+            <span>💾</span>
+            <span>Enregistrer la Config</span>
+          </button>
+          <button
+            type="button"
+            onclick="testOpenRouterKeyLive()"
+            id="btn-test-openrouter-key"
+            class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span>🔑</span>
+            <span>Tester Clé Live</span>
+          </button>
+          <button
+            type="button"
+            onclick="loadOpenRouterDashboard(true)"
+            class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span>🔄</span>
+            <span>Actualiser</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bannière d'alerte budget / erreur clé -->
+      <div id="or-alert-banner" class="hidden mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2"></div>
+    </div>
+
+    <!-- 4 CARTES KPI TEMPS RÉEL (OPENROUTER LIVE + D1 + RENTABILITÉ) -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <!-- KPI 1 : Télémétrie LIVE de la clé OpenRouter -->
+      <div class="neo-card p-4 bg-slate-900/85 border border-violet-500/30 space-y-1.5">
+        <div class="flex items-center justify-between text-slate-400 text-xs">
+          <span>Clé OpenRouter (Live API)</span>
+          <span class="text-base">🔑</span>
+        </div>
+        <div class="text-xl sm:text-2xl font-black text-white font-mono" id="or-kpi-live-usage">$0.0000</div>
+        <div class="text-[11px] font-bold text-violet-300" id="or-kpi-live-remaining">Solde / Limite : --</div>
+        <div class="text-[10px] text-slate-400" id="or-kpi-live-breakdown">Jour : -- • Semaine : -- • Mois : --</div>
+      </div>
+
+      <!-- KPI 2 : Dépense D1 Jour / Mois vs Plafonds -->
+      <div class="neo-card p-4 bg-slate-900/85 border border-amber-500/30 space-y-2">
+        <div class="flex items-center justify-between text-slate-400 text-xs">
+          <span>Dépense Suivie (Jour / Mois)</span>
+          <span class="text-base">🛡️</span>
+        </div>
+        <div class="flex items-baseline justify-between gap-2">
+          <div class="text-lg sm:text-xl font-black text-amber-300 font-mono" id="or-kpi-today-cost">$0.0000</div>
+          <div class="text-[11px] font-bold text-slate-300 font-mono" id="or-kpi-today-fcfa">0 FCFA</div>
+        </div>
+        <div class="space-y-1">
+          <div class="flex justify-between text-[10px] text-slate-400">
+            <span>Budget Jour</span>
+            <span id="or-kpi-daily-pct">0%</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+            <div id="or-bar-daily" class="h-full bg-emerald-500 transition-all" style="width:0%"></div>
+          </div>
+          <div class="flex justify-between text-[10px] text-slate-400 pt-0.5">
+            <span>Budget Mois (<span id="or-kpi-month-cost">$0.00</span>)</span>
+            <span id="or-kpi-monthly-pct">0%</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+            <div id="or-bar-monthly" class="h-full bg-violet-500 transition-all" style="width:0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- KPI 3 : Rentabilité & Marge Nette -->
+      <div class="neo-card p-4 bg-slate-900/85 border border-emerald-500/30 space-y-1.5">
+        <div class="flex items-center justify-between text-slate-400 text-xs">
+          <span>Marge &amp; Crédits Facturés</span>
+          <span class="text-base">💰</span>
+        </div>
+        <div class="text-xl sm:text-2xl font-black text-emerald-400 font-mono" id="or-kpi-margin-fcfa">+0 FCFA</div>
+        <div class="text-[11px] font-bold text-slate-200" id="or-kpi-credits-billed">0 crédits débités aux utilisateurs</div>
+        <div class="text-[10px] text-slate-400" id="or-kpi-cost-vs-rev">Coût payé : 0 FCFA • Revenu est. : 0 FCFA</div>
+      </div>
+
+      <!-- KPI 4 : Tokens, Cache & Latence -->
+      <div class="neo-card p-4 bg-slate-900/85 border border-sky-500/30 space-y-1.5">
+        <div class="flex items-center justify-between text-slate-400 text-xs">
+          <span>Tokens, Cache &amp; Vitesse</span>
+          <span class="text-base">📊</span>
+        </div>
+        <div class="text-xl sm:text-2xl font-black text-sky-300 font-mono" id="or-kpi-total-calls">0 appels</div>
+        <div class="text-[11px] font-bold text-slate-200" id="or-kpi-tokens-io">In : 0 • Out : 0</div>
+        <div class="text-[10px] text-slate-400" id="or-kpi-cache-latency">Cache : 0 • Réflexion : 0 • Latence : 0 ms</div>
+      </div>
+    </div>
+
+    <!-- GRILLE PRINCIPALE 2 COLONNES : PUISSANCE/MODÈLES + GARDE-FOUS FACTURE -->
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+
+      <!-- PANNEAU A : PUISSANCE, MODÈLES ACTIFS & OPTIMISATIONS VITESSE -->
+      <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="text-lg">🚀</span>
+            <h4 class="text-sm font-black text-white">Réglage de la Puissance &amp; Modèles Actifs</h4>
+          </div>
+          <span class="text-[10px] text-violet-300 font-mono font-bold">Standard + Puissant</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-300 mb-1">Modèle Mode Puissant (OpenRouter)</label>
+            <select id="or-cfg-active-model" onchange="onOpenRouterActiveModelChanged()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-violet-500"></select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-300 mb-1">Modèle Mode Standard (Cloudflare IA)</label>
+            <select id="or-cfg-standard-model" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-orange-500">
+              <option value="@cf/moonshotai/kimi-k2.7-code">Kimi K2.7 Code (actuel)</option>
+              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B FP8 Fast (Ultra-rapide)</option>
+              <option value="@cf/zai-org/glm-5.3-flash">GLM 5.3 Flash (Rapide)</option>
+              <option value="@cf/moonshotai/kimi-k2.5">Kimi K2.5</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-bold text-slate-300 mb-1">
+            Niveau de puissance / réflexion du Mode Puissant (<code class="text-amber-300">reasoning_effort</code>)
+          </label>
+          <select id="or-cfg-reasoning-effort" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-bold outline-none focus:border-violet-500">
+            <option value="none">⚡ Désactivé (none) — Vitesse maximale, coût minimum</option>
+            <option value="minimal">🟢 Minimal — Ultra-rapide &amp; très économique</option>
+            <option value="low">🔵 Faible (low) — RECOMMANDÉ : rapide, très intelligent et maîtrisé</option>
+            <option value="medium">🟠 Moyen (medium) — Raisonnement profond (plus de tokens sortie)</option>
+            <option value="high">🔴 Élevé (high) — Puissance maximale (attention : coût sortie élevé)</option>
+          </select>
+          <p class="text-[10px] text-slate-400 mt-1">
+            Astuce facture : sur Gemini 4 Neon, les tokens de réflexion sont facturés au tarif sortie ($15/1M). Le niveau <strong>Faible</strong> ou <strong>Minimal</strong> donne un excellent équilibre vitesse/coût !
+          </p>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max tokens sortie</label>
+            <input type="number" id="or-cfg-max-output" min="256" max="32768" step="256" value="4096" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Étapes outils max</label>
+            <input type="number" id="or-cfg-max-steps" min="1" max="6" value="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max images / appel</label>
+            <input type="number" id="or-cfg-max-images" min="1" max="12" value="6" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Max car. contexte</label>
+            <input type="number" id="or-cfg-max-context" min="10000" max="400000" step="5000" value="80000" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input type="checkbox" id="or-cfg-caching" checked class="w-4 h-4 accent-emerald-500" />
+            <div>
+              <div class="text-[11px] font-bold text-white">Prompt Caching</div>
+              <div class="text-[9.5px] text-slate-400">Jusqu'à -95% en entrée</div>
+            </div>
+          </label>
+          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input type="checkbox" id="or-cfg-native-mm" checked class="w-4 h-4 accent-violet-500" />
+            <div>
+              <div class="text-[11px] font-bold text-white">Multimodal Natif</div>
+              <div class="text-[9.5px] text-slate-400">Images/PDF/Audio direct</div>
+            </div>
+          </label>
+          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input type="checkbox" id="or-cfg-fast-finish" checked class="w-4 h-4 accent-orange-500" />
+            <div>
+              <div class="text-[11px] font-bold text-white">Retour Rapide 1 Appel</div>
+              <div class="text-[9.5px] text-slate-400">-50% latence &amp; coût</div>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- PANNEAU B : GARDE-FOUS ANTI-EXPLOSION DE FACTURE -->
+      <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-rose-500/25 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="text-lg">🛡️</span>
+            <h4 class="text-sm font-black text-white">Bouclier Anti-Facture &amp; Limites Sécurité</h4>
+          </div>
+          <span class="text-[10px] text-rose-300 font-mono font-bold">Protection Automatique</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Budget MAX / Jour ($ USD)</label>
+            <input type="number" id="or-cfg-daily-budget" min="0" step="0.5" value="5" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+            <div class="text-[9.5px] text-slate-500 mt-0.5">0 = illimité</div>
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Budget MAX / Mois ($ USD)</label>
+            <input type="number" id="or-cfg-monthly-budget" min="0" step="1" value="50" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+            <div class="text-[9.5px] text-slate-500 mt-0.5">Coupe auto si atteint</div>
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Seuil d'alerte (%)</label>
+            <input type="number" id="or-cfg-alert-pct" min="10" max="100" value="80" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Max appels / User / Jour</label>
+            <input type="number" id="or-cfg-user-calls" min="0" value="30" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Max dépense / User / Jour ($)</label>
+            <input type="number" id="or-cfg-user-cost" min="0" step="0.05" value="0.50" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Crédits IA min. requis</label>
+            <input type="number" id="or-cfg-min-credits" min="0" step="0.5" value="0.5" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Taux de change 1 $ USD (en FCFA)</label>
+            <input type="number" id="or-cfg-usd-fcfa" min="1" step="10" value="610" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Valeur moyenne d'1 Crédit IA vendu (FCFA)</label>
+            <input type="number" id="or-cfg-fcfa-credit" min="0.1" step="1" value="10" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono" />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+          <input type="checkbox" id="or-cfg-auto-fallback" checked class="w-4 h-4 accent-amber-500" />
+          <div>
+            <div class="text-xs font-bold text-amber-200">Bascule automatique vers le Mode Standard si plafond atteint ou panne OpenRouter</div>
+            <div class="text-[10px] text-slate-400">Protège votre budget tout en garantissant que l'utilisateur obtient toujours une réponse.</div>
+          </div>
+        </label>
+      </div>
+    </div>
+
+    <!-- SECTION C : CATALOGUE MULTI-MODÈLES OPENROUTER + TARIFICATION UTILISATEUR + SIMULATEUR -->
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+
+      <!-- Éditeur de Modèle & Barème Crédits (7 cols) -->
+      <div class="xl:col-span-7 neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="text-lg">🧩</span>
+            <h4 class="text-sm font-black text-white">Modèle OpenRouter &amp; Barème de Facturation Crédits IA</h4>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-neon')" class="px-2 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 text-[10px] font-bold cursor-pointer">Gemini 4 Neon</button>
+            <button type="button" onclick="fillOpenRouterPreset('google/gemini-4-hydrogen')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">+ Gemini 4 Hydrogen</button>
+            <button type="button" onclick="fillOpenRouterPreset('anthropic/claude-sonnet-4.5')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold cursor-pointer">+ Claude Sonnet</button>
+            <button type="button" onclick="fillOpenRouterPreset('openai/gpt-5-mini')" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer">+ GPT-5 Mini</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">ID Modèle OpenRouter</label>
+            <input type="text" id="or-mod-id" value="google/gemini-4-neon" placeholder="ex: google/gemini-4-neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Nom d'affichage</label>
+            <input type="text" id="or-mod-name" value="Google Gemini 4 Neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white" />
+          </div>
+          <div>
+            <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Secret Cloudflare (Clé API)</label>
+            <input type="text" id="or-mod-secret" value="Studycloud_openrouteur_gemini_4_neon" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-violet-300 font-mono" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût OpenRouter Entrée ($/1M)</label>
+            <input type="number" id="or-mod-in-price" step="0.05" value="3.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Coût OpenRouter Sortie ($/1M)</label>
+            <input type="number" id="or-mod-out-price" step="0.05" value="15.0" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 mb-1">Cache Read ($/1M)</label>
+            <input type="number" id="or-mod-cache-price" step="0.01" value="0.15" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+          </div>
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-950/75 border border-amber-500/25 space-y-3">
+          <div class="text-xs font-extrabold text-amber-300">⚖️ Formule de débit dans les Crédits IA de l'utilisateur</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Mode de facturation</label>
+              <select id="or-mod-billing-mode" onchange="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-bold">
+                <option value="weighted_tokens">Pondéré Entrée + Sortie (ex: Sortie ×5)</option>
+                <option value="sum_tokens">Somme brute (Entrée + Sortie) / X tokens</option>
+                <option value="cost_multiplier">Coût Réel OpenRouter × Multiplicateur Marge (0 perte !)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold text-slate-300 mb-1">Plancher minimum / appel (crédits IA)</label>
+              <input type="number" id="or-mod-min-credits" min="0.05" step="0.1" value="0.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Tokens pour 1 Crédit</label>
+              <input type="number" id="or-mod-tpc" min="10" step="50" value="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Entrée</label>
+              <input type="number" id="or-mod-in-w" min="0" step="0.5" value="1" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Poids Sortie</label>
+              <input type="number" id="or-mod-out-w" min="0" step="0.5" value="5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Marge × (Coût réel)</label>
+              <input type="number" id="or-mod-margin" min="1" step="0.25" value="2.5" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3 text-[11px] text-slate-300 flex-wrap">
+            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-vision" checked class="accent-violet-500" /> Vision</label>
+            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-pdf" checked class="accent-violet-500" /> PDF</label>
+            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-audio" checked class="accent-violet-500" /> Audio</label>
+            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-tools" checked class="accent-violet-500" /> Outils</label>
+            <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="or-mod-reasoning" checked class="accent-violet-500" /> Réflexion</label>
+          </div>
+          <button
+            type="button"
+            onclick="saveOpenRouterModelForm()"
+            id="btn-save-openrouter-model"
+            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition"
+          >
+            <span>✅</span>
+            <span>Enregistrer ce Modèle &amp; Barème</span>
+          </button>
+        </div>
+
+        <!-- Liste des modèles OpenRouter enregistrés -->
+        <div class="pt-2 border-t border-slate-800">
+          <div class="text-xs font-bold text-slate-300 mb-2">Modèles OpenRouter configurés (prêts pour le futur)</div>
+          <div id="or-models-list" class="space-y-2 text-xs text-slate-400">Chargement...</div>
+        </div>
+      </div>
+
+      <!-- Simulateur Rentabilité Temps Réel + Top Utilisateurs (5 cols) -->
+      <div class="xl:col-span-5 space-y-4">
+        <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-emerald-500/30 space-y-3">
+          <div class="flex items-center gap-2 border-b border-slate-800 pb-2">
+            <span class="text-lg">🧮</span>
+            <h4 class="text-sm font-black text-white">Simulateur de Coût &amp; Rentabilité en Direct</h4>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Tokens Entrée</label>
+              <input type="number" id="or-sim-in" value="3000" step="500" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 mb-1">Test Tokens Sortie</label>
+              <input type="number" id="or-sim-out" value="600" step="100" oninput="updateOpenRouterSimulator()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono" />
+            </div>
+          </div>
+          <div id="or-sim-result" class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs"></div>
+        </div>
+
+        <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+            <div class="flex items-center gap-2">
+              <span class="text-lg">🏆</span>
+              <h4 class="text-sm font-black text-white">Top Consommateurs (Mode Puissant)</h4>
+            </div>
+          </div>
+          <div id="or-top-users-list" class="space-y-2 text-xs text-slate-400">Aucun appel pour le moment.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- JOURNAL DES 50 DERNIERS APPELS OPENROUTER -->
+    <div class="neo-card p-4 sm:p-5 bg-slate-900/80 border border-slate-800 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-800 pb-2.5">
+        <div class="flex items-center gap-2">
+          <span class="text-lg">📜</span>
+          <h4 class="text-sm font-black text-white">Journal des Appels OpenRouter (Tokens, Coût USD/FCFA, Crédits)</h4>
+        </div>
+        <input
+          type="text"
+          id="or-logs-search"
+          data-no-autofill="1"
+          autocomplete="off"
+          oninput="filterOpenRouterLogs()"
+          placeholder="Filtrer par utilisateur, modèle ou statut..."
+          class="w-full sm:w-72 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white outline-none focus:border-violet-500"
+        />
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-[11px]">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+              <th class="py-2 pr-3">Date</th>
+              <th class="py-2 pr-3">Utilisateur</th>
+              <th class="py-2 pr-3">Modèle</th>
+              <th class="py-2 pr-3">Tokens (In / Out / Cache / Réfl.)</th>
+              <th class="py-2 pr-3">Coût OpenRouter</th>
+              <th class="py-2 pr-3">Crédits Débités</th>
+              <th class="py-2 pr-3">Latence</th>
+              <th class="py-2">Statut</th>
+            </tr>
+          </thead>
+          <tbody id="or-logs-tbody" class="divide-y divide-slate-800/70 text-slate-200">
+            <tr><td colspan="8" class="py-6 text-center text-slate-500">Chargement du journal...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================================== -->
   <!-- VUE : FACTURATION ET QUOTAS IA (FORMULE 2 PROPORTIONNELLE)          -->
   <!-- ==================================================================== -->
   <div id="view-facturation-ia" class="hidden w-full h-full overflow-y-auto space-y-5 pb-24 pr-1 overscroll-contain custom-scrollbar" style="display: none;">
@@ -9669,7 +10140,7 @@ function formatBytes(bytes, decimals = 2) {
         if (elG) elG.classList.remove('mobile-show-detail');
       });
       const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
-      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
+      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (!el) return;
@@ -9696,6 +10167,7 @@ function formatBytes(bytes, decimals = 2) {
           demandes: 'Demandes de Stockage',
           'demandes-ia': 'Demandes de Crédits IA',
           'robot-rouge': 'Robot Rouge (Studio IA Cloudflare OS)',
+          'openrouter': 'OpenRouter & Mode Puissant (Gemini 4 Neon)',
           distribution: 'Distribution de Stockage',
           messages: 'Messages des utilisateurs (Chat Direct)',
           'personal-issues': 'Problèmes personnels signalés',
@@ -9779,6 +10251,10 @@ function formatBytes(bytes, decimals = 2) {
           }
         } catch(e) {
           console.warn('Erreur chargement Robot Rouge:', e);
+        }
+      } else if (viewName === 'openrouter') {
+        if (typeof loadOpenRouterDashboard === 'function') {
+          loadOpenRouterDashboard(false);
         }
       } else if (viewName === 'active-subs') {
         if (typeof loadAdminActiveSubscriptions === 'function') {
@@ -17426,6 +17902,552 @@ function formatBytes(bytes, decimals = 2) {
       }
     }
     window.saveFacturationIaConfig = saveFacturationIaConfig;
+
+    // =========================================================================
+    // MODULE CLIENT : OPENROUTER & MODE PUISSANT (CONTRÔLE COÛT / PUISSANCE)
+    // =========================================================================
+    let orOverviewCache = null;
+
+    function formatUsd(v) {
+      const n = Number(v || 0);
+      if (n === 0) return '$0.0000';
+      if (n < 0.01) return '$' + n.toFixed(5);
+      return '$' + n.toFixed(4);
+    }
+
+    function formatFcfa(v) {
+      return Math.round(Number(v || 0)).toLocaleString('fr-FR') + ' FCFA';
+    }
+
+    function updateOpenRouterSimulator() {
+      const box = document.getElementById('or-sim-result');
+      if (!box) return;
+      const inTok = Math.max(0, Number(document.getElementById('or-sim-in')?.value || 0));
+      const outTok = Math.max(0, Number(document.getElementById('or-sim-out')?.value || 0));
+      const inPrice = Math.max(0, Number(document.getElementById('or-mod-in-price')?.value || 3));
+      const outPrice = Math.max(0, Number(document.getElementById('or-mod-out-price')?.value || 15));
+      const usdRate = Math.max(1, Number(document.getElementById('or-cfg-usd-fcfa')?.value || 610));
+      const fcfaPerCredit = Math.max(0.1, Number(document.getElementById('or-cfg-fcfa-credit')?.value || 10));
+      const billingMode = document.getElementById('or-mod-billing-mode')?.value || 'weighted_tokens';
+      const tpc = Math.max(1, Number(document.getElementById('or-mod-tpc')?.value || 500));
+      const inW = Math.max(0, Number(document.getElementById('or-mod-in-w')?.value || 1));
+      const outW = Math.max(0, Number(document.getElementById('or-mod-out-w')?.value || 5));
+      const marginMult = Math.max(1, Number(document.getElementById('or-mod-margin')?.value || 2.5));
+      const minCred = Math.max(0.01, Number(document.getElementById('or-mod-min-credits')?.value || 0.5));
+
+      const costUsd = (inTok * inPrice + outTok * outPrice) / 1000000;
+      const costFcfa = costUsd * usdRate;
+
+      let credits = minCred;
+      if (billingMode === 'sum_tokens') {
+        credits = Math.max(minCred, +((inTok + outTok) / tpc).toFixed(2));
+      } else if (billingMode === 'cost_multiplier') {
+        credits = Math.max(minCred, +((costFcfa * marginMult) / fcfaPerCredit).toFixed(2));
+      } else {
+        const weighted = inTok * inW + outTok * outW;
+        credits = Math.max(minCred, +(weighted / tpc).toFixed(2));
+      }
+
+      const revFcfa = credits * fcfaPerCredit;
+      const netFcfa = revFcfa - costFcfa;
+      const marginPct = revFcfa > 0 ? Math.round((netFcfa / revFcfa) * 100) : 0;
+      const isProfit = netFcfa >= 0;
+
+      box.innerHTML =
+        '<div class="flex justify-between"><span class="text-slate-400">Coût réel OpenRouter :</span><strong class="text-amber-300 font-mono">' + formatUsd(costUsd) + ' (' + costFcfa.toFixed(1) + ' FCFA)</strong></div>' +
+        '<div class="flex justify-between"><span class="text-slate-400">Débité à l\'utilisateur :</span><strong class="text-white font-mono">' + credits + ' crédit(s) IA</strong></div>' +
+        '<div class="flex justify-between"><span class="text-slate-400">Revenu estimé :</span><strong class="text-sky-300 font-mono">' + revFcfa.toFixed(1) + ' FCFA</strong></div>' +
+        '<div class="flex justify-between pt-1 border-t border-slate-800"><span class="font-bold text-slate-300">Marge nette sur cet appel :</span><strong class="font-mono ' + (isProfit ? 'text-emerald-400' : 'text-rose-400') + '">' + (isProfit ? '+' : '') + netFcfa.toFixed(1) + ' FCFA (' + marginPct + '%)</strong></div>' +
+        (!isProfit ? '<div class="text-[10px] text-rose-400 font-bold pt-1">⚠️ Attention : vous perdez de l\'argent avec ce barème ! Réduisez "Tokens pour 1 Crédit" ou passez en mode "Coût Réel × Marge".</div>' : '');
+    }
+    window.updateOpenRouterSimulator = updateOpenRouterSimulator;
+
+    function fillOpenRouterModelEditor(m) {
+      if (!m) return;
+      const setVal = function(id, val) { const el = document.getElementById(id); if (el) el.value = val; };
+      const setChk = function(id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(Number(val)); };
+      setVal('or-mod-id', m.model_id || '');
+      setVal('or-mod-name', m.display_name || '');
+      setVal('or-mod-secret', m.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon');
+      setVal('or-mod-in-price', m.provider_input_price_per_1m ?? 3.0);
+      setVal('or-mod-out-price', m.provider_output_price_per_1m ?? 15.0);
+      setVal('or-mod-cache-price', m.provider_cache_read_per_1m ?? 0.15);
+      setVal('or-mod-billing-mode', m.billing_mode || 'weighted_tokens');
+      setVal('or-mod-tpc', m.tokens_per_credit || 500);
+      setVal('or-mod-in-w', m.input_token_weight ?? 1.0);
+      setVal('or-mod-out-w', m.output_token_weight ?? 5.0);
+      setVal('or-mod-margin', m.cost_margin_multiplier ?? 2.5);
+      setVal('or-mod-min-credits', m.min_credits_per_call ?? 0.5);
+      setChk('or-mod-vision', m.supports_vision ?? 1);
+      setChk('or-mod-pdf', m.supports_pdf ?? 1);
+      setChk('or-mod-audio', m.supports_audio ?? 1);
+      setChk('or-mod-tools', m.supports_tools ?? 1);
+      setChk('or-mod-reasoning', m.supports_reasoning ?? 1);
+      updateOpenRouterSimulator();
+    }
+
+    function fillOpenRouterPreset(modelId) {
+      const presets = {
+        'google/gemini-4-neon': {
+          model_id: 'google/gemini-4-neon', display_name: 'Google Gemini 4 Neon',
+          secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+          provider_input_price_per_1m: 3.0, provider_output_price_per_1m: 15.0, provider_cache_read_per_1m: 0.15,
+          billing_mode: 'weighted_tokens', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.5,
+          supports_vision: 1, supports_pdf: 1, supports_audio: 1, supports_tools: 1, supports_reasoning: 1
+        },
+        'google/gemini-4-hydrogen': {
+          model_id: 'google/gemini-4-hydrogen', display_name: 'Google Gemini 4 Hydrogen (Rapide)',
+          secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+          provider_input_price_per_1m: 0.5, provider_output_price_per_1m: 2.5, provider_cache_read_per_1m: 0.05,
+          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 4.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.2,
+          supports_vision: 1, supports_pdf: 1, supports_audio: 1, supports_tools: 1, supports_reasoning: 1
+        },
+        'anthropic/claude-sonnet-4.5': {
+          model_id: 'anthropic/claude-sonnet-4.5', display_name: 'Claude Sonnet 4.5',
+          secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+          provider_input_price_per_1m: 3.0, provider_output_price_per_1m: 15.0, provider_cache_read_per_1m: 0.30,
+          billing_mode: 'cost_multiplier', tokens_per_credit: 500, input_token_weight: 1.0, output_token_weight: 5.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.5,
+          supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
+        },
+        'openai/gpt-5-mini': {
+          model_id: 'openai/gpt-5-mini', display_name: 'OpenAI GPT-5 Mini',
+          secret_env_name: 'Studycloud_openrouteur_gemini_4_neon',
+          provider_input_price_per_1m: 0.25, provider_output_price_per_1m: 2.0, provider_cache_read_per_1m: 0.025,
+          billing_mode: 'weighted_tokens', tokens_per_credit: 800, input_token_weight: 1.0, output_token_weight: 6.0, cost_margin_multiplier: 2.5, min_credits_per_call: 0.2,
+          supports_vision: 1, supports_pdf: 1, supports_audio: 0, supports_tools: 1, supports_reasoning: 1
+        }
+      };
+      if (presets[modelId]) {
+        fillOpenRouterModelEditor(presets[modelId]);
+        showToast('Modèle prérempli : ' + presets[modelId].display_name);
+      }
+    }
+    window.fillOpenRouterPreset = fillOpenRouterPreset;
+
+    function onOpenRouterActiveModelChanged() {
+      const sel = document.getElementById('or-cfg-active-model')?.value;
+      if (!sel || !orOverviewCache || !Array.isArray(orOverviewCache.models)) return;
+      const found = orOverviewCache.models.find(function(m) { return m.model_id === sel; });
+      if (found) fillOpenRouterModelEditor(found);
+    }
+    window.onOpenRouterActiveModelChanged = onOpenRouterActiveModelChanged;
+
+    function renderOpenRouterLogsTable(logs, usdRate) {
+      const tbody = document.getElementById('or-logs-tbody');
+      if (!tbody) return;
+      const q = String(document.getElementById('or-logs-search')?.value || '').trim().toLowerCase();
+      const filtered = (logs || []).filter(function(l) {
+        if (!q) return true;
+        return (String(l.user_name || l.user_id || '') + ' ' + String(l.model_id || '') + ' ' + String(l.status || '') + ' ' + String(l.prompt_preview || '')).toLowerCase().includes(q);
+      });
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-500">Aucun appel OpenRouter enregistré pour le moment.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = filtered.map(function(l) {
+        const statusCls = l.status === 'ok'
+          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+          : l.status === 'fallback_budget' || l.status === 'fallback_user_quota'
+          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+          : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+        const costFcfa = (Number(l.cost_usd || 0) * usdRate).toFixed(1);
+        const dt = String(l.created_at || '').replace('T', ' ').slice(0, 16);
+        return '<tr class="hover:bg-slate-800/40">' +
+          '<td class="py-2 pr-3 font-mono text-[10px] text-slate-400 whitespace-nowrap">' + dt + '</td>' +
+          '<td class="py-2 pr-3 font-bold text-white max-w-[140px] truncate" title="' + (l.prompt_preview || '').replace(/"/g, '&quot;') + '">' + (l.user_name || l.user_id || 'Anonyme') + '</td>' +
+          '<td class="py-2 pr-3 font-mono text-[10px] text-violet-300 whitespace-nowrap">' + (l.model_id || '') + '</td>' +
+          '<td class="py-2 pr-3 font-mono text-[10px] text-slate-300 whitespace-nowrap">' +
+            Number(l.prompt_tokens || 0).toLocaleString('fr-FR') + ' / ' +
+            Number(l.completion_tokens || 0).toLocaleString('fr-FR') +
+            ' <span class="text-emerald-400">(C:' + Number(l.cached_tokens || 0).toLocaleString('fr-FR') + ')</span>' +
+            (Number(l.reasoning_tokens || 0) > 0 ? ' <span class="text-amber-300">(R:' + Number(l.reasoning_tokens) + ')</span>' : '') +
+          '</td>' +
+          '<td class="py-2 pr-3 font-mono text-amber-300 whitespace-nowrap">' + formatUsd(l.cost_usd) + ' <span class="text-slate-400 text-[9.5px]">(' + costFcfa + ' F)</span></td>' +
+          '<td class="py-2 pr-3 font-mono font-bold text-emerald-300 whitespace-nowrap">' + Number(l.credits_deducted || 0).toFixed(2) + ' cr</td>' +
+          '<td class="py-2 pr-3 font-mono text-slate-400 whitespace-nowrap">' + (Number(l.latency_ms || 0) > 0 ? (Number(l.latency_ms) / 1000).toFixed(1) + 's' : '--') + '</td>' +
+          '<td class="py-2"><span class="px-2 py-0.5 rounded-full border text-[9.5px] font-bold ' + statusCls + '" title="' + (l.error_detail || '').replace(/"/g, '&quot;') + '">' + (l.status || 'ok') + '</span></td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    function filterOpenRouterLogs() {
+      if (!orOverviewCache) return;
+      renderOpenRouterLogsTable(orOverviewCache.logs || [], Number(orOverviewCache.config?.usd_to_fcfa_rate || 610));
+    }
+    window.filterOpenRouterLogs = filterOpenRouterLogs;
+
+    async function loadOpenRouterDashboard(showFeedback) {
+      try {
+        if (showFeedback) showToast('🔄 Actualisation OpenRouter Live & D1...');
+        const res = await fetch('/api/admin/openrouter/overview?_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) {
+          showToast('⚠️ Erreur chargement OpenRouter : ' + (data?.error || 'inconnue'));
+          return;
+        }
+        const cfg = data.config || {};
+        const models = Array.isArray(data.models) ? data.models : [];
+        const activeModForKey = models.find(function(m) { return m.model_id === cfg.active_power_model_id; }) || models[0];
+        const secretForKey = (activeModForKey && activeModForKey.secret_env_name) ? activeModForKey.secret_env_name : 'Studycloud_openrouteur_gemini_4_neon';
+
+        // Requête directe navigateur -> workshop-backend pour éviter le blocage Cloudflare 1042 worker-to-worker
+        let tel = data.liveTelemetry || {};
+        if (!tel || !tel.connected) {
+          try {
+            const liveRes = await fetch('https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretForKey) + '&_t=' + Date.now());
+            if (liveRes.ok) {
+              const liveJson = await liveRes.json().catch(function() { return null; });
+              if (liveJson && liveJson.telemetry) {
+                tel = liveJson.telemetry;
+                data.liveTelemetry = tel;
+              }
+            }
+          } catch (eLive) {}
+        }
+
+        orOverviewCache = data;
+        const stats = data.stats || {};
+        const usdRate = Math.max(1, Number(cfg.usd_to_fcfa_rate || 610));
+        const fcfaPerCred = Math.max(0.1, Number(cfg.fcfa_per_credit_value || 10));
+
+        // 1. Remplir champs config globale
+        const setVal = function(id, val) { const el = document.getElementById(id); if (el) el.value = val; };
+        const setChk = function(id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(Number(val)); };
+        setChk('or-cfg-power-enabled', cfg.is_power_mode_enabled ?? 1);
+        setVal('or-cfg-standard-model', cfg.standard_model_id || '@cf/moonshotai/kimi-k2.7-code');
+        setVal('or-cfg-reasoning-effort', cfg.reasoning_effort || 'low');
+        setVal('or-cfg-max-output', cfg.max_output_tokens || 4096);
+        setVal('or-cfg-max-steps', cfg.max_tool_steps || 3);
+        setVal('or-cfg-max-images', cfg.max_images_per_call || 6);
+        setVal('or-cfg-max-context', cfg.max_context_chars || 80000);
+        setChk('or-cfg-caching', cfg.enable_prompt_caching ?? 1);
+        setChk('or-cfg-native-mm', cfg.enable_native_multimodal ?? 1);
+        setChk('or-cfg-fast-finish', cfg.enable_fast_tool_finish ?? 1);
+        setVal('or-cfg-daily-budget', cfg.daily_budget_usd ?? 5);
+        setVal('or-cfg-monthly-budget', cfg.monthly_budget_usd ?? 50);
+        setVal('or-cfg-alert-pct', cfg.alert_threshold_pct ?? 80);
+        setVal('or-cfg-user-calls', cfg.max_calls_per_user_per_day ?? 30);
+        setVal('or-cfg-user-cost', cfg.max_cost_per_user_per_day_usd ?? 0.5);
+        setVal('or-cfg-min-credits', cfg.min_user_credits_required ?? 0.5);
+        setChk('or-cfg-auto-fallback', cfg.auto_fallback_to_standard ?? 1);
+        setVal('or-cfg-usd-fcfa', usdRate);
+        setVal('or-cfg-fcfa-credit', fcfaPerCred);
+
+        // Dropdown modèles actifs
+        const selEl = document.getElementById('or-cfg-active-model');
+        if (selEl) {
+          selEl.innerHTML = models.map(function(m) {
+            return '<option value="' + m.model_id + '">' + (m.display_name || m.model_id) + ' (' + m.model_id + ')</option>';
+          }).join('');
+          selEl.value = cfg.active_power_model_id || (models[0] ? models[0].model_id : 'google/gemini-4-neon');
+        }
+
+        const activeMod = models.find(function(m) { return m.model_id === cfg.active_power_model_id; }) || models[0];
+        if (activeMod) fillOpenRouterModelEditor(activeMod);
+
+        // 2. KPI 1 : Télémétrie Live Clé OpenRouter
+        const badge = document.getElementById('or-live-key-badge');
+        if (badge) {
+          if (tel.connected) {
+            badge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold font-mono';
+            badge.textContent = '✅ Clé OpenRouter Active (' + (tel.secretNameUsed || 'Studycloud_openrouteur_gemini_4_neon') + ')';
+          } else {
+            badge.className = 'text-[10px] px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold font-mono';
+            badge.textContent = '⚠️ Clé non connectée : ' + (tel.error || 'vérifier secret');
+          }
+        }
+        const liveUsageEl = document.getElementById('or-kpi-live-usage');
+        const liveRemEl = document.getElementById('or-kpi-live-remaining');
+        const liveBkEl = document.getElementById('or-kpi-live-breakdown');
+        if (tel.connected) {
+          if (liveUsageEl) liveUsageEl.textContent = formatUsd(tel.usageTotalUsd) + ' (' + formatFcfa((tel.usageTotalUsd || 0) * usdRate) + ')';
+          if (liveRemEl) {
+            if (tel.accountRemainingCreditsUsd !== null && tel.accountRemainingCreditsUsd !== undefined) {
+              liveRemEl.textContent = 'Solde compte : ' + formatUsd(tel.accountRemainingCreditsUsd) + ' / ' + formatUsd(tel.accountTotalCreditsUsd);
+            } else if (tel.limitRemainingUsd !== null && tel.limitRemainingUsd !== undefined) {
+              liveRemEl.textContent = 'Reste sur clé : ' + formatUsd(tel.limitRemainingUsd) + ' / ' + formatUsd(tel.limitUsd);
+            } else {
+              liveRemEl.textContent = 'Limite clé : Illimitée (contrôlée par nos garde-fous D1)';
+            }
+          }
+          if (liveBkEl) {
+            liveBkEl.textContent = 'Jour : ' + formatUsd(tel.usageDailyUsd) + ' • Semaine : ' + formatUsd(tel.usageWeeklyUsd) + ' • Mois : ' + formatUsd(tel.usageMonthlyUsd);
+          }
+        } else {
+          if (liveUsageEl) liveUsageEl.textContent = 'Hors ligne';
+          if (liveRemEl) liveRemEl.textContent = tel.error || 'Clé OpenRouter non joignable';
+        }
+
+        // 3. KPI 2 : Budgets Jour & Mois
+        const todayCost = Number(stats.today_cost_usd || 0);
+        const monthCost = Number(stats.month_cost_usd || 0);
+        const dailyCap = Number(cfg.daily_budget_usd || 0);
+        const monthlyCap = Number(cfg.monthly_budget_usd || 0);
+        const dailyPct = dailyCap > 0 ? Math.min(100, Math.round((todayCost / dailyCap) * 100)) : 0;
+        const monthlyPct = monthlyCap > 0 ? Math.min(100, Math.round((monthCost / monthlyCap) * 100)) : 0;
+        const setTxt = function(id, t) { const el = document.getElementById(id); if (el) el.textContent = t; };
+        setTxt('or-kpi-today-cost', formatUsd(todayCost));
+        setTxt('or-kpi-today-fcfa', formatFcfa(todayCost * usdRate));
+        setTxt('or-kpi-month-cost', formatUsd(monthCost));
+        setTxt('or-kpi-daily-pct', dailyCap > 0 ? dailyPct + '% / $' + dailyCap : 'Illimité');
+        setTxt('or-kpi-monthly-pct', monthlyCap > 0 ? monthlyPct + '% / $' + monthlyCap : 'Illimité');
+        const barD = document.getElementById('or-bar-daily');
+        if (barD) {
+          barD.style.width = dailyPct + '%';
+          barD.className = 'h-full transition-all ' + (dailyPct >= 95 ? 'bg-rose-500' : dailyPct >= Number(cfg.alert_threshold_pct || 80) ? 'bg-amber-500' : 'bg-emerald-500');
+        }
+        const barM = document.getElementById('or-bar-monthly');
+        if (barM) {
+          barM.style.width = monthlyPct + '%';
+          barM.className = 'h-full transition-all ' + (monthlyPct >= 95 ? 'bg-rose-500' : monthlyPct >= Number(cfg.alert_threshold_pct || 80) ? 'bg-amber-500' : 'bg-violet-500');
+        }
+
+        // Alerte budget ou kill-switch
+        const alertBanner = document.getElementById('or-alert-banner');
+        if (alertBanner) {
+          const threshold = Number(cfg.alert_threshold_pct || 80);
+          if (Number(cfg.is_power_mode_enabled) !== 1) {
+            alertBanner.className = 'mt-3 px-3.5 py-2.5 rounded-xl border bg-amber-500/15 border-amber-500/40 text-amber-200 text-xs font-bold flex items-center gap-2';
+            alertBanner.textContent = '⏸️ Le Mode Puissant est actuellement DÉSACTIVÉ (Kill Switch). Tous les utilisateurs basculent sur le Mode Standard.';
+          } else if ((dailyCap > 0 && dailyPct >= threshold) || (monthlyCap > 0 && monthlyPct >= threshold)) {
+            alertBanner.className = 'mt-3 px-3.5 py-2.5 rounded-xl border bg-rose-500/15 border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-2';
+            alertBanner.textContent = '🚨 ALERTE BUDGET : Vous avez consommé ' + Math.max(dailyPct, monthlyPct) + '% de votre plafond OpenRouter !';
+          } else {
+            alertBanner.className = 'hidden';
+          }
+        }
+
+        // 4. KPI 3 : Rentabilité & Marge Nette
+        const totalCostFcfa = Number(stats.total_cost_usd || 0) * usdRate;
+        const totalCreds = Number(stats.total_credits_deducted || 0);
+        const estRevFcfa = totalCreds * fcfaPerCred;
+        const marginFcfa = estRevFcfa - totalCostFcfa;
+        const marginEl = document.getElementById('or-kpi-margin-fcfa');
+        if (marginEl) {
+          marginEl.textContent = (marginFcfa >= 0 ? '+' : '') + formatFcfa(marginFcfa);
+          marginEl.className = 'text-xl sm:text-2xl font-black font-mono ' + (marginFcfa >= 0 ? 'text-emerald-400' : 'text-rose-400');
+        }
+        setTxt('or-kpi-credits-billed', totalCreds.toFixed(2) + ' crédits IA débités');
+        setTxt('or-kpi-cost-vs-rev', 'Coût : ' + formatFcfa(totalCostFcfa) + ' • Revenu est. : ' + formatFcfa(estRevFcfa));
+
+        // 5. KPI 4 : Tokens, Cache & Latence
+        setTxt('or-kpi-total-calls', Number(stats.total_calls || 0).toLocaleString('fr-FR') + ' appels (' + Number(stats.today_calls || 0) + ' auj.)');
+        setTxt('or-kpi-tokens-io', 'In : ' + Number(stats.total_prompt_tokens || 0).toLocaleString('fr-FR') + ' • Out : ' + Number(stats.total_completion_tokens || 0).toLocaleString('fr-FR'));
+        setTxt('or-kpi-cache-latency', 'Cache : ' + Number(stats.total_cached_tokens || 0).toLocaleString('fr-FR') + ' • Réfl. : ' + Number(stats.total_reasoning_tokens || 0).toLocaleString('fr-FR') + ' • Moy : ' + Math.round(Number(stats.avg_latency_ms || 0)) + ' ms');
+
+        // 6. Liste des modèles configurés + stats par modèle
+        const perModelMap = {};
+        (data.byModel || []).forEach(function(bm) { perModelMap[bm.model_id] = bm; });
+        const modListEl = document.getElementById('or-models-list');
+        if (modListEl) {
+          modListEl.innerHTML = models.map(function(m) {
+            const isActive = m.model_id === cfg.active_power_model_id;
+            const bm = perModelMap[m.model_id] || { calls: 0, cost_usd: 0, credits: 0 };
+            return '<div class="p-3 rounded-xl border ' + (isActive ? 'bg-violet-500/10 border-violet-500/45' : 'bg-slate-950/60 border-slate-800') + ' flex flex-col sm:flex-row sm:items-center justify-between gap-2">' +
+              '<div class="min-w-0">' +
+                '<div class="flex items-center gap-2 flex-wrap">' +
+                  '<span class="font-extrabold text-white">' + (m.display_name || m.model_id) + '</span>' +
+                  '<code class="text-[10px] text-violet-300 bg-slate-900 px-1.5 py-0.5 rounded">' + m.model_id + '</code>' +
+                  (isActive ? '<span class="text-[9.5px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black">ACTIF</span>' : '') +
+                '</div>' +
+                '<div class="text-[10px] text-slate-400 mt-1">Secret: <span class="font-mono text-slate-300">' + m.secret_env_name + '</span> • Tarif: $' + m.provider_input_price_per_1m + '/$' + m.provider_output_price_per_1m + ' • Appels: ' + bm.calls + ' (' + formatUsd(bm.cost_usd) + ' / ' + Number(bm.credits || 0).toFixed(1) + ' cr)</div>' +
+              '</div>' +
+              '<div class="flex items-center gap-1.5 shrink-0">' +
+                (!isActive ? '<button type="button" onclick="activateOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
+                '<button type="button" onclick="editOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
+                (!isActive ? '<button type="button" onclick="deleteOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
+              '</div>' +
+            '</div>';
+          }).join('');
+        }
+
+        // 7. Top Consommateurs
+        const topEl = document.getElementById('or-top-users-list');
+        if (topEl) {
+          const topUsers = data.topUsers || [];
+          if (topUsers.length === 0) {
+            topEl.innerHTML = '<div class="text-slate-500 py-3 text-center">Aucune consommation Mode Puissant pour le moment.</div>';
+          } else {
+            topEl.innerHTML = topUsers.map(function(u, idx) {
+              return '<div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">' +
+                '<div class="min-w-0">' +
+                  '<div class="font-bold text-white truncate">#' + (idx + 1) + ' ' + (u.user_name || u.user_id) + '</div>' +
+                  '<div class="text-[10px] text-slate-400">' + u.calls + ' appels • ' + Number(u.total_tokens || 0).toLocaleString('fr-FR') + ' tokens</div>' +
+                '</div>' +
+                '<div class="text-right shrink-0 font-mono">' +
+                  '<div class="text-amber-300 font-bold">' + formatUsd(u.cost_usd) + '</div>' +
+                  '<div class="text-[10px] text-emerald-400">' + Number(u.credits_deducted || 0).toFixed(2) + ' cr</div>' +
+                '</div>' +
+              '</div>';
+            }).join('');
+          }
+        }
+
+        // 8. Logs
+        renderOpenRouterLogsTable(data.logs || [], usdRate);
+        updateOpenRouterSimulator();
+      } catch (err) {
+        showToast('❌ Erreur chargement OpenRouter : ' + err.message);
+      }
+    }
+    window.loadOpenRouterDashboard = loadOpenRouterDashboard;
+
+    function editOpenRouterModel(modelId) {
+      if (!orOverviewCache || !Array.isArray(orOverviewCache.models)) return;
+      const m = orOverviewCache.models.find(function(x) { return x.model_id === modelId; });
+      if (m) {
+        fillOpenRouterModelEditor(m);
+        showToast('Édition du modèle : ' + (m.display_name || m.model_id));
+      }
+    }
+    window.editOpenRouterModel = editOpenRouterModel;
+
+    async function activateOpenRouterModel(modelId) {
+      const sel = document.getElementById('or-cfg-active-model');
+      if (sel) sel.value = modelId;
+      await saveOpenRouterGlobalConfig();
+    }
+    window.activateOpenRouterModel = activateOpenRouterModel;
+
+    async function deleteOpenRouterModel(modelId) {
+      if (!confirm('Supprimer le modèle OpenRouter « ' + modelId + ' » ?')) return;
+      try {
+        const res = await fetch('/api/admin/openrouter/models/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: modelId })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('🗑️ Modèle supprimé.');
+          loadOpenRouterDashboard(false);
+        } else {
+          showToast('⚠️ ' + (data.error || 'Suppression refusée'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      }
+    }
+    window.deleteOpenRouterModel = deleteOpenRouterModel;
+
+    async function saveOpenRouterGlobalConfig() {
+      const btn = document.getElementById('btn-save-openrouter-cfg');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Enregistrement...</span>'; }
+      try {
+        const payload = {
+          is_power_mode_enabled: document.getElementById('or-cfg-power-enabled')?.checked ? 1 : 0,
+          active_power_model_id: document.getElementById('or-cfg-active-model')?.value || 'google/gemini-4-neon',
+          standard_model_id: document.getElementById('or-cfg-standard-model')?.value || '@cf/moonshotai/kimi-k2.7-code',
+          reasoning_effort: document.getElementById('or-cfg-reasoning-effort')?.value || 'low',
+          max_output_tokens: Number(document.getElementById('or-cfg-max-output')?.value || 4096),
+          max_tool_steps: Number(document.getElementById('or-cfg-max-steps')?.value || 3),
+          max_images_per_call: Number(document.getElementById('or-cfg-max-images')?.value || 6),
+          max_context_chars: Number(document.getElementById('or-cfg-max-context')?.value || 80000),
+          enable_prompt_caching: document.getElementById('or-cfg-caching')?.checked ? 1 : 0,
+          enable_native_multimodal: document.getElementById('or-cfg-native-mm')?.checked ? 1 : 0,
+          enable_fast_tool_finish: document.getElementById('or-cfg-fast-finish')?.checked ? 1 : 0,
+          daily_budget_usd: Number(document.getElementById('or-cfg-daily-budget')?.value || 0),
+          monthly_budget_usd: Number(document.getElementById('or-cfg-monthly-budget')?.value || 0),
+          alert_threshold_pct: Number(document.getElementById('or-cfg-alert-pct')?.value || 80),
+          max_calls_per_user_per_day: Number(document.getElementById('or-cfg-user-calls')?.value || 0),
+          max_cost_per_user_per_day_usd: Number(document.getElementById('or-cfg-user-cost')?.value || 0),
+          min_user_credits_required: Number(document.getElementById('or-cfg-min-credits')?.value || 0),
+          auto_fallback_to_standard: document.getElementById('or-cfg-auto-fallback')?.checked ? 1 : 0,
+          usd_to_fcfa_rate: Number(document.getElementById('or-cfg-usd-fcfa')?.value || 610),
+          fcfa_per_credit_value: Number(document.getElementById('or-cfg-fcfa-credit')?.value || 10)
+        };
+        const res = await fetch('/api/admin/openrouter/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('✅ Configuration OpenRouter & Garde-fous enregistrée en direct dans D1 !');
+          await loadOpenRouterDashboard(false);
+        } else {
+          showToast('⚠️ ' + (data.error || 'Échec enregistrement'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>💾</span><span>Enregistrer la Config</span>'; }
+      }
+    }
+    window.saveOpenRouterGlobalConfig = saveOpenRouterGlobalConfig;
+
+    async function saveOpenRouterModelForm() {
+      const btn = document.getElementById('btn-save-openrouter-model');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Sauvegarde...</span>'; }
+      try {
+        const payload = {
+          model_id: String(document.getElementById('or-mod-id')?.value || '').trim(),
+          display_name: String(document.getElementById('or-mod-name')?.value || '').trim(),
+          secret_env_name: String(document.getElementById('or-mod-secret')?.value || 'Studycloud_openrouteur_gemini_4_neon').trim(),
+          provider_input_price_per_1m: Number(document.getElementById('or-mod-in-price')?.value || 3),
+          provider_output_price_per_1m: Number(document.getElementById('or-mod-out-price')?.value || 15),
+          provider_cache_read_per_1m: Number(document.getElementById('or-mod-cache-price')?.value || 0.15),
+          billing_mode: document.getElementById('or-mod-billing-mode')?.value || 'weighted_tokens',
+          tokens_per_credit: Number(document.getElementById('or-mod-tpc')?.value || 500),
+          input_token_weight: Number(document.getElementById('or-mod-in-w')?.value || 1),
+          output_token_weight: Number(document.getElementById('or-mod-out-w')?.value || 5),
+          cost_margin_multiplier: Number(document.getElementById('or-mod-margin')?.value || 2.5),
+          min_credits_per_call: Number(document.getElementById('or-mod-min-credits')?.value || 0.5),
+          is_enabled: 1,
+          supports_vision: document.getElementById('or-mod-vision')?.checked ? 1 : 0,
+          supports_pdf: document.getElementById('or-mod-pdf')?.checked ? 1 : 0,
+          supports_audio: document.getElementById('or-mod-audio')?.checked ? 1 : 0,
+          supports_tools: document.getElementById('or-mod-tools')?.checked ? 1 : 0,
+          supports_reasoning: document.getElementById('or-mod-reasoning')?.checked ? 1 : 0
+        };
+        if (!payload.model_id) {
+          showToast('⚠️ Veuillez saisir un ID de modèle OpenRouter (ex: google/gemini-4-neon).');
+          return;
+        }
+        const res = await fetch('/api/admin/openrouter/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('✅ Modèle « ' + (payload.display_name || payload.model_id) + ' » et son barème enregistrés !');
+          await loadOpenRouterDashboard(false);
+        } else {
+          showToast('⚠️ ' + (data.error || 'Échec enregistrement modèle'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>✅</span><span>Enregistrer ce Modèle &amp; Barème</span>'; }
+      }
+    }
+    window.saveOpenRouterModelForm = saveOpenRouterModelForm;
+
+    async function testOpenRouterKeyLive() {
+      const btn = document.getElementById('btn-test-openrouter-key');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span><span>Test Live...</span>'; }
+      try {
+        const secretName = String(document.getElementById('or-mod-secret')?.value || 'Studycloud_openrouteur_gemini_4_neon').trim();
+        const res = await fetch('https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretName) + '&_t=' + Date.now());
+        const data = await res.json();
+        const tel = data?.telemetry || {};
+        if (tel.connected) {
+          const remInfo = (tel.accountRemainingCreditsUsd !== null && tel.accountRemainingCreditsUsd !== undefined)
+            ? ' • Solde compte : ' + formatUsd(tel.accountRemainingCreditsUsd)
+            : (tel.limitRemainingUsd !== null && tel.limitRemainingUsd !== undefined ? ' • Reste clé : ' + formatUsd(tel.limitRemainingUsd) : '');
+          showToast('✅ Clé OpenRouter OK (' + (tel.keyLabel || secretName) + ') ! Dépense live : ' + formatUsd(tel.usageTotalUsd) + remInfo);
+          await loadOpenRouterDashboard(false);
+        } else {
+          showToast('❌ Échec test OpenRouter : ' + (tel.error || data?.error || 'Clé introuvable'));
+        }
+      } catch (e) {
+        showToast('❌ ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<span>🔑</span><span>Tester Clé Live</span>'; }
+      }
+    }
+    window.testOpenRouterKeyLive = testOpenRouterKeyLive;
 
     async function refreshFacturationIaData() {
       try {
@@ -29460,6 +30482,383 @@ self.addEventListener('fetch', (event) => {
             status: 500,
             headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
           });
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // ROUTES OPENROUTER & MODE PUISSANT (CONTRÔLE COÛT, PUISSANCE & MODÈLES)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/admin/openrouter')) {
+        const ensureOrAdminTables = async () => {
+          await safeRun(db, `
+            CREATE TABLE IF NOT EXISTS openrouter_global_config (
+              id TEXT PRIMARY KEY DEFAULT 'default',
+              is_power_mode_enabled INTEGER DEFAULT 1,
+              active_power_model_id TEXT DEFAULT 'google/gemini-4-neon',
+              standard_model_id TEXT DEFAULT '@cf/moonshotai/kimi-k2.7-code',
+              reasoning_effort TEXT DEFAULT 'low',
+              max_output_tokens INTEGER DEFAULT 4096,
+              max_tool_steps INTEGER DEFAULT 3,
+              max_images_per_call INTEGER DEFAULT 6,
+              max_context_chars INTEGER DEFAULT 80000,
+              enable_prompt_caching INTEGER DEFAULT 1,
+              enable_native_multimodal INTEGER DEFAULT 1,
+              enable_fast_tool_finish INTEGER DEFAULT 1,
+              daily_budget_usd REAL DEFAULT 5.0,
+              monthly_budget_usd REAL DEFAULT 50.0,
+              alert_threshold_pct INTEGER DEFAULT 80,
+              max_calls_per_user_per_day INTEGER DEFAULT 30,
+              max_cost_per_user_per_day_usd REAL DEFAULT 0.50,
+              min_user_credits_required REAL DEFAULT 0.5,
+              auto_fallback_to_standard INTEGER DEFAULT 1,
+              usd_to_fcfa_rate REAL DEFAULT 610.0,
+              fcfa_per_credit_value REAL DEFAULT 10.0,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `);
+          await safeRun(db, `INSERT OR IGNORE INTO openrouter_global_config (id) VALUES ('default')`);
+          await safeRun(db, `
+            CREATE TABLE IF NOT EXISTS openrouter_models_config (
+              model_id TEXT PRIMARY KEY,
+              display_name TEXT NOT NULL,
+              secret_env_name TEXT DEFAULT 'Studycloud_openrouteur_gemini_4_neon',
+              provider_input_price_per_1m REAL DEFAULT 3.0,
+              provider_output_price_per_1m REAL DEFAULT 15.0,
+              provider_cache_read_per_1m REAL DEFAULT 0.15,
+              billing_mode TEXT DEFAULT 'weighted_tokens',
+              tokens_per_credit INTEGER DEFAULT 500,
+              input_token_weight REAL DEFAULT 1.0,
+              output_token_weight REAL DEFAULT 5.0,
+              cost_margin_multiplier REAL DEFAULT 2.5,
+              min_credits_per_call REAL DEFAULT 0.5,
+              is_enabled INTEGER DEFAULT 1,
+              supports_vision INTEGER DEFAULT 1,
+              supports_audio INTEGER DEFAULT 1,
+              supports_pdf INTEGER DEFAULT 1,
+              supports_tools INTEGER DEFAULT 1,
+              supports_reasoning INTEGER DEFAULT 1,
+              notes TEXT DEFAULT '',
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `);
+          await safeRun(db, `
+            INSERT OR IGNORE INTO openrouter_models_config (
+              model_id, display_name, secret_env_name,
+              provider_input_price_per_1m, provider_output_price_per_1m, provider_cache_read_per_1m,
+              billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
+              cost_margin_multiplier, min_credits_per_call, is_enabled,
+              supports_vision, supports_audio, supports_pdf, supports_tools, supports_reasoning, notes
+            ) VALUES (
+              'google/gemini-4-neon', 'Google Gemini 4 Neon', 'Studycloud_openrouteur_gemini_4_neon',
+              3.0, 15.0, 0.15, 'weighted_tokens', 500, 1.0, 5.0, 2.5, 0.5, 1, 1, 1, 1, 1, 1,
+              'Modèle multimodal natif 1M contexte pour Mode Puissant Assistant Delmas'
+            )
+          `);
+          await safeRun(db, `
+            CREATE TABLE IF NOT EXISTS openrouter_usage_logs (
+              id TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL,
+              conversation_id TEXT DEFAULT '',
+              assistant_context TEXT DEFAULT 'teacher_gradebook',
+              model_id TEXT NOT NULL,
+              secret_env_name TEXT DEFAULT 'Studycloud_openrouteur_gemini_4_neon',
+              reasoning_effort TEXT DEFAULT 'low',
+              prompt_tokens INTEGER DEFAULT 0,
+              completion_tokens INTEGER DEFAULT 0,
+              cached_tokens INTEGER DEFAULT 0,
+              reasoning_tokens INTEGER DEFAULT 0,
+              total_tokens INTEGER DEFAULT 0,
+              cost_usd REAL DEFAULT 0.0,
+              cost_source TEXT DEFAULT 'openrouter_live',
+              credits_deducted REAL DEFAULT 0.0,
+              latency_ms INTEGER DEFAULT 0,
+              tool_steps INTEGER DEFAULT 0,
+              has_media INTEGER DEFAULT 0,
+              status TEXT DEFAULT 'ok',
+              error_detail TEXT DEFAULT '',
+              prompt_preview TEXT DEFAULT '',
+              openrouter_generation_id TEXT DEFAULT '',
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `);
+        };
+
+        await ensureOrAdminTables();
+
+        if (request.method === 'GET' && path === '/api/admin/openrouter/overview') {
+          try {
+            const config = await safeFirst(db, "SELECT * FROM openrouter_global_config WHERE id = 'default'") || {};
+            const modelsRes = await db.prepare("SELECT * FROM openrouter_models_config ORDER BY created_at ASC").all().catch(() => ({ results: [] }));
+            const models = modelsRes?.results || [];
+            const activeModelObj = models.find(m => m.model_id === config.active_power_model_id) || models[0];
+            const secretToQuery = activeModelObj?.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon';
+
+            const stats = await safeFirst(db, `
+              SELECT
+                COUNT(*) AS total_calls,
+                SUM(CASE WHEN date(created_at) = date('now') THEN 1 ELSE 0 END) AS today_calls,
+                COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS total_reasoning_tokens,
+                COALESCE(SUM(cost_usd), 0) AS total_cost_usd,
+                COALESCE(SUM(CASE WHEN date(created_at) = date('now') AND status = 'ok' THEN cost_usd ELSE 0 END), 0) AS today_cost_usd,
+                COALESCE(SUM(CASE WHEN strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') AND status = 'ok' THEN cost_usd ELSE 0 END), 0) AS month_cost_usd,
+                COALESCE(SUM(credits_deducted), 0) AS total_credits_deducted,
+                COALESCE(AVG(CASE WHEN latency_ms > 0 THEN latency_ms END), 0) AS avg_latency_ms
+              FROM openrouter_usage_logs
+            `) || {};
+
+            const byModelRes = await db.prepare(`
+              SELECT
+                model_id,
+                COUNT(*) AS calls,
+                COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                COALESCE(SUM(credits_deducted), 0) AS credits
+              FROM openrouter_usage_logs
+              GROUP BY model_id
+              ORDER BY cost_usd DESC
+            `).all().catch(() => ({ results: [] }));
+
+            const topUsersRes = await db.prepare(`
+              SELECT
+                l.user_id,
+                COALESCE(u.name, l.user_id) AS user_name,
+                COUNT(*) AS calls,
+                COALESCE(SUM(l.total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(l.cost_usd), 0) AS cost_usd,
+                COALESCE(SUM(l.credits_deducted), 0) AS credits_deducted
+              FROM openrouter_usage_logs l
+              LEFT JOIN users u ON l.user_id = u.id
+              GROUP BY l.user_id
+              ORDER BY cost_usd DESC
+              LIMIT 10
+            `).all().catch(() => ({ results: [] }));
+
+            const logsRes = await db.prepare(`
+              SELECT l.*, COALESCE(u.name, l.user_id) AS user_name
+              FROM openrouter_usage_logs l
+              LEFT JOIN users u ON l.user_id = u.id
+              ORDER BY l.created_at DESC
+              LIMIT 50
+            `).all().catch(async () => {
+              return await db.prepare("SELECT * FROM openrouter_usage_logs ORDER BY created_at DESC LIMIT 50").all().catch(() => ({ results: [] }));
+            });
+
+            // La télémétrie Live OpenRouter est récupérée directement côté navigateur sur workshop-backend (évite Cloudflare 1042 same-account fetch)
+            const liveTelemetry = { connected: false, secretNameUsed: secretToQuery, pendingClientFetch: true };
+
+            return new Response(JSON.stringify({
+              success: true,
+              config,
+              models,
+              stats,
+              byModel: byModelRes?.results || [],
+              topUsers: topUsersRes?.results || [],
+              logs: logsRes?.results || [],
+              liveTelemetry
+            }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (ovErr) {
+            return new Response(JSON.stringify({ success: false, error: ovErr?.message || String(ovErr) }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/openrouter/config') {
+          try {
+            const b = await request.json().catch(() => ({}));
+            await db.prepare(`
+              INSERT INTO openrouter_global_config (
+                id, is_power_mode_enabled, active_power_model_id, standard_model_id,
+                reasoning_effort, max_output_tokens, max_tool_steps, max_images_per_call, max_context_chars,
+                enable_prompt_caching, enable_native_multimodal, enable_fast_tool_finish,
+                daily_budget_usd, monthly_budget_usd, alert_threshold_pct,
+                max_calls_per_user_per_day, max_cost_per_user_per_day_usd, min_user_credits_required,
+                auto_fallback_to_standard, usd_to_fcfa_rate, fcfa_per_credit_value, updated_at
+              ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(id) DO UPDATE SET
+                is_power_mode_enabled = excluded.is_power_mode_enabled,
+                active_power_model_id = excluded.active_power_model_id,
+                standard_model_id = excluded.standard_model_id,
+                reasoning_effort = excluded.reasoning_effort,
+                max_output_tokens = excluded.max_output_tokens,
+                max_tool_steps = excluded.max_tool_steps,
+                max_images_per_call = excluded.max_images_per_call,
+                max_context_chars = excluded.max_context_chars,
+                enable_prompt_caching = excluded.enable_prompt_caching,
+                enable_native_multimodal = excluded.enable_native_multimodal,
+                enable_fast_tool_finish = excluded.enable_fast_tool_finish,
+                daily_budget_usd = excluded.daily_budget_usd,
+                monthly_budget_usd = excluded.monthly_budget_usd,
+                alert_threshold_pct = excluded.alert_threshold_pct,
+                max_calls_per_user_per_day = excluded.max_calls_per_user_per_day,
+                max_cost_per_user_per_day_usd = excluded.max_cost_per_user_per_day_usd,
+                min_user_credits_required = excluded.min_user_credits_required,
+                auto_fallback_to_standard = excluded.auto_fallback_to_standard,
+                usd_to_fcfa_rate = excluded.usd_to_fcfa_rate,
+                fcfa_per_credit_value = excluded.fcfa_per_credit_value,
+                updated_at = CURRENT_TIMESTAMP
+            `).bind(
+              b.is_power_mode_enabled ? 1 : 0,
+              String(b.active_power_model_id || 'google/gemini-4-neon').trim(),
+              String(b.standard_model_id || '@cf/moonshotai/kimi-k2.7-code').trim(),
+              ['none', 'minimal', 'low', 'medium', 'high'].includes(String(b.reasoning_effort)) ? String(b.reasoning_effort) : 'low',
+              Math.max(256, Math.min(32768, parseInt(b.max_output_tokens || 4096, 10))),
+              Math.max(1, Math.min(6, parseInt(b.max_tool_steps || 3, 10))),
+              Math.max(1, Math.min(12, parseInt(b.max_images_per_call || 6, 10))),
+              Math.max(10000, Math.min(400000, parseInt(b.max_context_chars || 80000, 10))),
+              b.enable_prompt_caching ? 1 : 0,
+              b.enable_native_multimodal ? 1 : 0,
+              b.enable_fast_tool_finish ? 1 : 0,
+              Math.max(0, Number(b.daily_budget_usd ?? 5)),
+              Math.max(0, Number(b.monthly_budget_usd ?? 50)),
+              Math.max(10, Math.min(100, parseInt(b.alert_threshold_pct || 80, 10))),
+              Math.max(0, parseInt(b.max_calls_per_user_per_day || 0, 10)),
+              Math.max(0, Number(b.max_cost_per_user_per_day_usd ?? 0.5)),
+              Math.max(0, Number(b.min_user_credits_required ?? 0.5)),
+              b.auto_fallback_to_standard ? 1 : 0,
+              Math.max(1, Number(b.usd_to_fcfa_rate || 610)),
+              Math.max(0.1, Number(b.fcfa_per_credit_value || 10))
+            ).run();
+
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (cfgErr) {
+            return new Response(JSON.stringify({ success: false, error: cfgErr?.message || String(cfgErr) }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/openrouter/models') {
+          try {
+            const b = await request.json().catch(() => ({}));
+            const modelId = String(b.model_id || '').trim();
+            if (!modelId) {
+              return new Response(JSON.stringify({ success: false, error: 'model_id requis' }), {
+                status: 400,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
+            const bm = ['weighted_tokens', 'sum_tokens', 'cost_multiplier'].includes(String(b.billing_mode))
+              ? String(b.billing_mode)
+              : 'weighted_tokens';
+
+            await db.prepare(`
+              INSERT INTO openrouter_models_config (
+                model_id, display_name, secret_env_name,
+                provider_input_price_per_1m, provider_output_price_per_1m, provider_cache_read_per_1m,
+                billing_mode, tokens_per_credit, input_token_weight, output_token_weight,
+                cost_margin_multiplier, min_credits_per_call, is_enabled,
+                supports_vision, supports_audio, supports_pdf, supports_tools, supports_reasoning, notes, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(model_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                secret_env_name = excluded.secret_env_name,
+                provider_input_price_per_1m = excluded.provider_input_price_per_1m,
+                provider_output_price_per_1m = excluded.provider_output_price_per_1m,
+                provider_cache_read_per_1m = excluded.provider_cache_read_per_1m,
+                billing_mode = excluded.billing_mode,
+                tokens_per_credit = excluded.tokens_per_credit,
+                input_token_weight = excluded.input_token_weight,
+                output_token_weight = excluded.output_token_weight,
+                cost_margin_multiplier = excluded.cost_margin_multiplier,
+                min_credits_per_call = excluded.min_credits_per_call,
+                is_enabled = excluded.is_enabled,
+                supports_vision = excluded.supports_vision,
+                supports_audio = excluded.supports_audio,
+                supports_pdf = excluded.supports_pdf,
+                supports_tools = excluded.supports_tools,
+                supports_reasoning = excluded.supports_reasoning,
+                notes = excluded.notes,
+                updated_at = CURRENT_TIMESTAMP
+            `).bind(
+              modelId,
+              String(b.display_name || modelId).trim(),
+              String(b.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon').trim(),
+              Math.max(0, Number(b.provider_input_price_per_1m ?? 3.0)),
+              Math.max(0, Number(b.provider_output_price_per_1m ?? 15.0)),
+              Math.max(0, Number(b.provider_cache_read_per_1m ?? 0.15)),
+              bm,
+              Math.max(1, parseInt(b.tokens_per_credit || 500, 10)),
+              Math.max(0, Number(b.input_token_weight ?? 1.0)),
+              Math.max(0, Number(b.output_token_weight ?? 5.0)),
+              Math.max(1, Number(b.cost_margin_multiplier ?? 2.5)),
+              Math.max(0.01, Number(b.min_credits_per_call ?? 0.5)),
+              b.is_enabled === 0 ? 0 : 1,
+              b.supports_vision ? 1 : 0,
+              b.supports_audio ? 1 : 0,
+              b.supports_pdf ? 1 : 0,
+              b.supports_tools ? 1 : 0,
+              b.supports_reasoning ? 1 : 0,
+              String(b.notes || '')
+            ).run();
+
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (mErr) {
+            return new Response(JSON.stringify({ success: false, error: mErr?.message || String(mErr) }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/openrouter/models/delete') {
+          try {
+            const b = await request.json().catch(() => ({}));
+            const modelId = String(b.model_id || '').trim();
+            const cfg = await safeFirst(db, "SELECT active_power_model_id FROM openrouter_global_config WHERE id = 'default'");
+            if (cfg && cfg.active_power_model_id === modelId) {
+              return new Response(JSON.stringify({ success: false, error: 'Impossible de supprimer le modèle actuellement actif.' }), {
+                status: 400,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
+            await db.prepare("DELETE FROM openrouter_models_config WHERE model_id = ?").bind(modelId).run();
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (dErr) {
+            return new Response(JSON.stringify({ success: false, error: dErr?.message || String(dErr) }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/openrouter/test-key') {
+          try {
+            const b = await request.json().catch(() => ({}));
+            const secretName = String(b.secret_env_name || 'Studycloud_openrouteur_gemini_4_neon').trim();
+            const telRes = await fetch(
+              'https://workshop-backend.delmaskouassidibi.workers.dev/api/ai/openrouter/live-telemetry?secret=' + encodeURIComponent(secretName)
+            );
+            const telJson = await telRes.json().catch(() => ({ success: false, telemetry: { connected: false, error: 'Réponse invalide' } }));
+            return new Response(JSON.stringify(telJson), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          } catch (tErr) {
+            return new Response(JSON.stringify({ success: false, telemetry: { connected: false, error: tErr?.message || String(tErr) } }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
         }
       }
 

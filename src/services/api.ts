@@ -73,6 +73,45 @@ export const setAiWorkerUrl = (url: string) => {
   localStorage.setItem('studycloud_ai_worker_url', url.trim());
 };
 
+export interface OpenRouterPublicStatus {
+  powerModeEnabled: boolean;
+  isBudgetAvailable: boolean;
+  activeModelId?: string;
+  activeModelName?: string;
+  standardModelId?: string;
+  maxImagesPerCall: number;
+  minUserCreditsRequired: number;
+}
+
+export async function getOpenRouterPublicStatus(): Promise<OpenRouterPublicStatus> {
+  const fallback: OpenRouterPublicStatus = {
+    powerModeEnabled: true,
+    isBudgetAvailable: true,
+    activeModelId: 'google/gemini-4-neon',
+    activeModelName: 'Mode Puissant',
+    maxImagesPerCall: 6,
+    minUserCreditsRequired: 0.5,
+  };
+  try {
+    const base = getAiWorkerUrl().replace(/\/+$/, '');
+    const res = await fetch(`${base}/api/ai/openrouter/public-status?_t=${Date.now()}`);
+    if (!res.ok) return fallback;
+    const data = await res.json().catch(() => null);
+    if (!data || !data.success) return fallback;
+    return {
+      powerModeEnabled: Boolean(data.powerModeEnabled),
+      isBudgetAvailable: data.isBudgetAvailable !== false,
+      activeModelId: data.activeModelId || fallback.activeModelId,
+      activeModelName: data.activeModelName || fallback.activeModelName,
+      standardModelId: data.standardModelId || undefined,
+      maxImagesPerCall: Math.max(1, Number(data.maxImagesPerCall || 6)),
+      minUserCreditsRequired: Math.max(0, Number(data.minUserCreditsRequired ?? 0.5)),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 // URL du Worker Cloudflare connecté à Google Gemini (Mode Puissance)
 export const getGeminiWorkerUrl = (): string => {
   return (
@@ -279,6 +318,7 @@ export async function sendChatMessageToAi(params: {
   file_name?: string;
   fileName?: string;
   powerMode?: boolean;
+  delmasMode?: 'standard' | 'powerful';
   engine?: 'gemini' | 'standard' | string;
   geminiApiKey?: string;
   imageBase64?: string;
@@ -331,6 +371,9 @@ export async function sendChatMessageToAi(params: {
   tokens?: number;
   credits?: number;
   credits_deducted?: number;
+  power_mode_used?: boolean;
+  power_mode_fallback_reason?: string;
+  openrouter_model?: string;
   usage?: any;
 }> {
   const isPowerMode = Boolean(params.powerMode || params.engine === 'gemini');
@@ -355,10 +398,20 @@ export async function sendChatMessageToAi(params: {
     userMsgId: params.userMsgId || undefined,
     aiMsgId: params.aiMsgId || undefined,
     perceptionReport: params.perceptionReport || undefined,
-    model: (!params.model || params.model.includes('gemini')) ? '@cf/meta/llama-3.3-70b-instruct-fp8-fast' : (params.model || params.selectedModel),
-    powerMode: false,
-    isPowerMode: false,
-    engine: 'standard',
+    delmasMode: params.delmasMode || undefined,
+    model:
+      params.delmasMode === 'powerful'
+        ? params.model && params.model.includes('/') && !params.model.startsWith('@cf/')
+          ? params.model
+          : undefined
+        : params.model && params.model.includes('/') && !params.model.startsWith('@cf/')
+        ? params.model
+        : !params.model || params.model.includes('gemini')
+        ? '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+        : params.model || params.selectedModel,
+    powerMode: params.delmasMode === 'powerful',
+    isPowerMode: params.delmasMode === 'powerful',
+    engine: params.delmasMode === 'powerful' ? 'openrouter' : 'standard',
     geminiApiKey: undefined,
     apiKey: cleanExplicitKey || undefined,
     apiToken: cleanExplicitKey || undefined,
@@ -792,6 +845,9 @@ export async function sendChatMessageToAi(params: {
     structured_actions: Array.isArray(data.structured_actions) ? data.structured_actions : undefined,
     agent_loop: data.agent_loop || undefined,
     perceptionReport: data.perceptionReport || undefined,
+    power_mode_used: Boolean(data.power_mode_used),
+    power_mode_fallback_reason: data.power_mode_fallback_reason || undefined,
+    openrouter_model: data.openrouter_model || undefined,
     async: Boolean(data.async),
     isBackground: Boolean(data.isBackground || isAsyncBackground),
     status: data.status || 'ready',

@@ -62,16 +62,39 @@ export interface DelmasActionItem {
 export interface RunTeacherDelmasAgentParams {
   models: string[];
   systemPrompt: string;
-  conversationMessages: Array<{ role: "user" | "assistant"; content: string }>;
+  conversationMessages: Array<{ role: "user" | "assistant"; content: string | any[] }>;
   userPrompt: string;
   sheetContext?: TeacherSheetContextInput | null;
   attachedFiles?: TeacherAttachedFileInput[];
   recentUserMessages?: string[];
   allowActions: boolean;
+  maxSteps?: number;
+  maxTokens?: number;
+  fastToolFinish?: boolean;
   db?: any;
   userId?: string;
   requester: ChatCompletionRequester;
   stripReasoning?: (text: string) => string;
+}
+
+/**
+ * Supprime le gros catalogue texte legacy `<delmas_actions>` (~6 500 caractères) lorsque
+ * la boucle d'outils natifs Zod est active : divise les tokens d'entrée et évite toute
+ * confusion entre les outils natifs et les balises texte.
+ */
+function compactSystemPromptForNativeTools(rawSystemPrompt: string): string {
+  let out = String(rawSystemPrompt || "");
+  // Coupe le bloc "[ACTIONS DISPONIBLES SUR CE TABLEAU ...]" jusqu'au bloc "[CONTEXTE SILENCIEUX" ou fin
+  out = out.replace(
+    /\[ACTIONS DISPONIBLES SUR CE TABLEAU[\s\S]*?(?=\n\s*\[CONTEXTE SILENCIEUX|$)/i,
+    ""
+  );
+  // Coupe la longue section d'exemples texte `<delmas_actions>` devenue redondante avec les schémas JSON `tools`
+  out = out.replace(
+    /4\.\s*\*\*EXEMPLES CONCRETS DE\s*`<delmas_actions>`[\s\S]*?(?=\n\s*5\.|\n\s*\[CONTEXTE SILENCIEUX|\n\s*\[LIMITES RÉELLES|$)/i,
+    ""
+  );
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export interface RunTeacherDelmasAgentResult {
@@ -208,6 +231,9 @@ export async function runTeacherDelmasAgentLoop(
     attachedFiles = [],
     recentUserMessages = [],
     allowActions,
+    maxSteps = 4,
+    maxTokens = 8192,
+    fastToolFinish = true,
     db,
     userId,
     requester,
@@ -1266,19 +1292,20 @@ export async function runTeacherDelmasAgentLoop(
     });
   }
 
-  const toolLoopSystemPrompt = `${systemPrompt}
+  const compactedPrompt = compactSystemPromptForNativeTools(systemPrompt);
+  const toolLoopSystemPrompt = `${compactedPrompt}
 
 ══════════════════════════════════════════════════════════════════════════════
 [MODE AGENT OUTILS NATIFS ACTIF — PRIORITAIRE SUR <delmas_actions>] :
 - Tu disposes de VRAIS outils typés et vérifiés (${tools.map((t) => t.name).join(", ")}).
-- Pour agir sur le tableau, **APPELLE DIRECTEMENT LES OUTILS** (tu n'as PAS besoin d'écrire de balise texte <delmas_actions>).
+- Pour agir sur le tableau, **APPELLE DIRECTEMENT LES OUTILS** (n'écris PAS de balise texte <delmas_actions>).
 - **MODIFIER UNE MOYENNE OU UNE NOTE SPÉCIFIQUE** : utilise \`adjust_grades_or_average\` !
   * Ex: « augmente de +1 la moyenne du 1er » → \`adjust_grades_or_average({ operation: "adjust_student_average", studentName: "1er", deltaAverage: 1 })\`
   * Ex: « diminue de 1,5 la note 3 du premier » → \`adjust_grades_or_average({ operation: "adjust_grades", studentName: "1er", mode: "specific", colNumber: 3, delta: -1.5 })\`
   * Ex: « repêche à 10 tous les élèves entre 9,5 et 9,99 » → \`adjust_grades_or_average({ operation: "adjust_student_average", condition: "average_between", minThreshold: 9.5, maxThreshold: 9.99, targetAverage: 10 })\`
   * Ex: « arrondis toutes les notes au demi-point supérieur » → \`adjust_grades_or_average({ operation: "adjust_grades", mode: "all", roundStep: 0.5, roundMode: "up" })\`
 - **DEMANDE IMPOSSIBLE = HONNÊTETÉ ABSOLUE** : si l'utilisateur demande quelque chose d'impossible ici (créer/supprimer école/classe/trimestre/matière, modifier une autre matière non ouverte, modifier une moyenne auto-calculée dans Moyenne Générale, téléverser/générer une vraie photo de profil élève, envoyer un email/SMS/WhatsApp, éditer un fichier local sur son appareil), appelle \`report_unsupported_request\` et explique-le honnêtement en 1 à 2 phrases avec l'étape manuelle exacte.
-- Tu peux appeler PLUSIEURS outils en parallèle ou en séquence dans cette boucle (multi-tâches simultanées).
+- Tu peux appeler PLUSIEURS outils en parallèle dans un même tour (multi-tâches simultanées).
 - Si un outil renvoie \`ok: false\` (ex: import incomplet 2/10 élèves ou champ invalide), CORRIGE immédiatement en rappelant l'outil avec les données complètes avant de répondre !
 - Ne dis JAMAIS « J'ai fait » ou « C'est terminé » sans avoir réellement appelé un outil d'action qui a renvoyé \`ok: true\`.
 - Une fois tes outils terminés avec \`ok: true\`, réponds en **1 SEULE PHRASE COURTE au passé composé** (zéro tableau Markdown, zéro question inutile à la fin).
@@ -1289,15 +1316,42 @@ export async function runTeacherDelmasAgentLoop(
     ...conversationMessages.map((m) => ({ role: m.role, content: m.content })),
   ];
 
+  const READ_ONLY_OR_REPORT_TOOLS = new Set([
+    "inspect_sheet_and_files",
+    "query_other_subject_d1",
+    "report_unsupported_request",
+  ]);
+
   const loopRes = await runAgentToolLoop({
     models,
     initialMessages,
     tools,
-    maxSteps: 5,
-    maxTokens: 8192,
+    maxSteps: Math.max(1, Math.min(6, maxSteps)),
+    maxTokens: Math.max(512, Math.min(16384, maxTokens)),
     firstStepToolChoice: "auto",
     requester,
     stripReasoning,
+    onAfterTools: fastToolFinish
+      ? ({ step, toolTrace }) => {
+          const stepEntries = toolTrace.filter((t) => t.step === step);
+          if (stepEntries.length === 0) return null;
+          const allOk = stepEntries.every((t) => t.status === "ok");
+          const hasReadOrReport = stepEntries.some((t) => READ_ONLY_OR_REPORT_TOOLS.has(t.tool));
+          if (allOk && !hasReadOrReport && collectedActions.length > 0) {
+            const summaries = stepEntries
+              .map((t) => String(t.summary || "").trim())
+              .filter(Boolean);
+            if (summaries.length === 1) {
+              return `C'est fait : ${summaries[0]}.`;
+            }
+            if (summaries.length > 1) {
+              return `C'est fait : ${summaries.join(" ; ")}.`;
+            }
+            return "Les modifications demandées ont été appliquées dans le tableau.";
+          }
+          return null;
+        }
+      : undefined,
     onBeforeFinish: ({ finalText }) => {
       if (
         allowActions &&
