@@ -17955,10 +17955,10 @@ function formatBytes(bytes, decimals = 2) {
 
       box.innerHTML =
         '<div class="flex justify-between"><span class="text-slate-400">Coût réel OpenRouter :</span><strong class="text-amber-300 font-mono">' + formatUsd(costUsd) + ' (' + costFcfa.toFixed(1) + ' FCFA)</strong></div>' +
-        '<div class="flex justify-between"><span class="text-slate-400">Débité à l\'utilisateur :</span><strong class="text-white font-mono">' + credits + ' crédit(s) IA</strong></div>' +
+        '<div class="flex justify-between"><span class="text-slate-400">Débité à l’utilisateur :</span><strong class="text-white font-mono">' + credits + ' crédit(s) IA</strong></div>' +
         '<div class="flex justify-between"><span class="text-slate-400">Revenu estimé :</span><strong class="text-sky-300 font-mono">' + revFcfa.toFixed(1) + ' FCFA</strong></div>' +
         '<div class="flex justify-between pt-1 border-t border-slate-800"><span class="font-bold text-slate-300">Marge nette sur cet appel :</span><strong class="font-mono ' + (isProfit ? 'text-emerald-400' : 'text-rose-400') + '">' + (isProfit ? '+' : '') + netFcfa.toFixed(1) + ' FCFA (' + marginPct + '%)</strong></div>' +
-        (!isProfit ? '<div class="text-[10px] text-rose-400 font-bold pt-1">⚠️ Attention : vous perdez de l\'argent avec ce barème ! Réduisez "Tokens pour 1 Crédit" ou passez en mode "Coût Réel × Marge".</div>' : '');
+        (!isProfit ? '<div class="text-[10px] text-rose-400 font-bold pt-1">⚠️ Attention : vous perdez de l’argent avec ce barème ! Réduisez "Tokens pour 1 Crédit" ou passez en mode "Coût Réel × Marge".</div>' : '');
     }
     window.updateOpenRouterSimulator = updateOpenRouterSimulator;
 
@@ -18253,9 +18253,9 @@ function formatBytes(bytes, decimals = 2) {
                 '<div class="text-[10px] text-slate-400 mt-1">Secret: <span class="font-mono text-slate-300">' + m.secret_env_name + '</span> • Tarif: $' + m.provider_input_price_per_1m + '/$' + m.provider_output_price_per_1m + ' • Appels: ' + bm.calls + ' (' + formatUsd(bm.cost_usd) + ' / ' + Number(bm.credits || 0).toFixed(1) + ' cr)</div>' +
               '</div>' +
               '<div class="flex items-center gap-1.5 shrink-0">' +
-                (!isActive ? '<button type="button" onclick="activateOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
-                '<button type="button" onclick="editOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
-                (!isActive ? '<button type="button" onclick="deleteOpenRouterModel(\'' + m.model_id.replace(/'/g, '') + '\')" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
+                (!isActive ? '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="activateOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10.5px] cursor-pointer">Activer</button>' : '') +
+                '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="editOpenRouterModel(this.dataset.modelId)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10.5px] cursor-pointer">Éditer</button>' +
+                (!isActive ? '<button type="button" data-model-id="' + String(m.model_id || '').replace(/"/g, '&quot;') + '" onclick="deleteOpenRouterModel(this.dataset.modelId)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-bold text-[10.5px] cursor-pointer">🗑️</button>' : '') +
               '</div>' +
             '</div>';
           }).join('');
