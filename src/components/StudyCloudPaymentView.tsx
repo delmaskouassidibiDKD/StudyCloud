@@ -11,6 +11,8 @@ import {
   KeyRound,
   ChevronDown,
   Search,
+  ShieldCheck,
+  X,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { PaymentSuccessCelebration } from './PaymentSuccessCelebration';
@@ -128,23 +130,100 @@ function readInitialUserPhoneAndCountry(): { country: CountryPhoneRule; formatte
   return { country: DEFAULT_COUNTRY_RULE, formattedPhone: '' };
 }
 
-const formatPaystackErrorFr = (raw?: string, fallback = "Impossible d'initier le paiement."): string => {
+interface FriendlyPaymentAlert {
+  title: string;
+  detail: string;
+}
+
+const buildFriendlyPaymentError = (
+  raw?: string,
+  methodLabel = 'Mobile Money'
+): FriendlyPaymentAlert => {
   const msg = String(raw || '').trim();
-  if (!msg) return fallback;
   const lower = msg.toLowerCase();
+
+  if (!msg) {
+    return {
+      title: `Paiement ${methodLabel} non finalisé`,
+      detail: `Votre demande ${methodLabel} n’a pas pu aboutir pour le moment. Vous pouvez réessayer ou finaliser via le portail sécurisé.`,
+    };
+  }
   if (lower.includes('test mobile money number') || lower.includes('doing a test transaction')) {
-    return 'Mode Test Paystack : utilisez le numéro de test officiel Côte d’Ivoire (07 00 00 00 00) ou cliquez sur « Continuer le paiement » ci-dessous.';
+    return {
+      title: 'Mode Test actif',
+      detail: 'Utilisez le numéro de test officiel (07 00 00 00 00) ou finalisez directement via le portail sécurisé ci-dessous.',
+    };
   }
-  if (lower.includes('insufficient funds') || lower.includes('not sufficient')) {
-    return 'Solde insuffisant sur votre compte ou votre carte.';
+  if (lower.includes('insufficient funds') || lower.includes('not sufficient') || lower.includes('solde insuffisant') || lower.includes('low balance')) {
+    return {
+      title: 'Solde insuffisant',
+      detail: `Votre compte ${methodLabel} ne dispose pas du solde suffisant pour couvrir ce montant. Rechargez votre compte ou choisissez un autre moyen.`,
+    };
   }
-  if (lower.includes('invalid phone')) {
-    return 'Numéro Mobile Money invalide pour cet opérateur.';
+  if (lower.includes('invalid phone') || lower.includes('numéro') || lower.includes('msisdn') || lower.includes('subscriber')) {
+    return {
+      title: `Numéro ${methodLabel} non reconnu`,
+      detail: `Vérifiez que ce numéro est bien actif sur ${methodLabel}, ou sélectionnez un autre opérateur ci-dessous.`,
+    };
   }
-  if (lower.includes('declined')) {
-    return 'Paiement refusé par votre banque ou opérateur Mobile Money.';
+  if (lower.includes('minimum') || lower.includes('amount too small') || lower.includes('seuil') || lower.includes('montant')) {
+    return {
+      title: 'Montant non accepté en direct',
+      detail: `${methodLabel} n’accepte pas ce montant en débit direct. Finalisez via le portail sécurisé ou essayez un autre moyen.`,
+    };
   }
-  return msg;
+  if (lower.includes('otp') || lower.includes('code de confirmation') || lower.includes('code invalide')) {
+    return {
+      title: 'Code de confirmation expiré ou incorrect',
+      detail: 'Vérifiez le code reçu par SMS ou demandez un nouveau code pour valider votre paiement.',
+    };
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('délai')) {
+    return {
+      title: 'Délai de confirmation expiré',
+      detail: `La validation sur votre téléphone a expiré. Relancez simplement le paiement et confirmez dans l’application ${methodLabel}.`,
+    };
+  }
+  if (lower.includes('declined') || lower.includes('refus') || lower.includes('annul') || lower.includes('rejected') || lower.includes('cancel')) {
+    return {
+      title: `Paiement refusé par ${methodLabel}`,
+      detail: `La transaction n’a pas été approuvée par ${methodLabel}. Vérifiez votre solde puis réessayez ou changez de moyen.`,
+    };
+  }
+  if (lower.includes('réseau') || lower.includes('network') || lower.includes('joindre')) {
+    return {
+      title: 'Connexion momentanément perturbée',
+      detail: 'Vérifiez votre connexion internet puis réessayez dans quelques instants.',
+    };
+  }
+  if (
+    lower.includes('error occured') ||
+    lower.includes('error occurred') ||
+    lower.includes('could not process') ||
+    lower.includes('unable to process') ||
+    lower.includes('processing your request') ||
+    lower.includes('paystack') ||
+    /\b(error|occured|occurred|failed|invalid|unable|cannot|request|gateway|server|merchant|channel)\b/i.test(msg)
+  ) {
+    return {
+      title: `Validation ${methodLabel} requise`,
+      detail: `${methodLabel} n’a pas pu confirmer automatiquement cette demande. Finalisez en 1 clic via le portail sécurisé ci-dessous ou choisissez un autre moyen.`,
+    };
+  }
+
+  return {
+    title: `Paiement ${methodLabel} interrompu`,
+    detail: msg,
+  };
+};
+
+const formatPaystackErrorFr = (
+  raw?: string,
+  fallback = "Impossible d'initier le paiement.",
+  methodLabel = 'Mobile Money'
+): string => {
+  const friendly = buildFriendlyPaymentError(raw || fallback, methodLabel);
+  return friendly.detail;
 };
 
 export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
@@ -393,13 +472,57 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
       });
 
       if (!res.success) {
-        setErrorMsg(formatPaystackErrorFr(res.error, "Impossible d'initier le paiement."));
+        setErrorMsg(formatPaystackErrorFr(res.error, "Impossible d'initier le paiement.", selectedOption.label));
         if (res.fallbackSuggested) setShowPopupFallback(true);
         setSubmitting(false);
         return;
       }
 
       if (res.reference) setActiveReference(res.reference);
+
+      // Bascule transparente automatique (ex: Wave Côte d'Ivoire via portail sécurisé sans afficher d'erreur)
+      if (res.chargeStatus === 'checkout_inline' && res.accessCode) {
+        const checkoutRef = res.reference || '';
+        savePendingPaystackReturnContext({
+          productType: liveTarget.productType,
+          productId: liveTarget.productId,
+          productName: liveTarget.productName,
+          appKey: liveTarget.appKey,
+          createdAt: Date.now(),
+        });
+        try {
+          const PaystackPop = await loadPaystackInlinePop();
+          const popup = new PaystackPop();
+          setSubmitting(false);
+          popup.resumeTransaction(res.accessCode, {
+            onSuccess: async (tx: any) => {
+              const verifyRef = tx?.reference || checkoutRef;
+              setCheckingStatus(true);
+              const vRes = await verifyPaystackPayment(verifyRef);
+              if (vRes.success && vRes.verified) {
+                markPaymentSucceeded(vRes);
+              } else {
+                setCheckingStatus(false);
+                setDisplayText('Confirmation du paiement en cours...');
+                setStep('waiting');
+              }
+            },
+            onCancel: () => {
+              setSubmitting(false);
+              setCheckingStatus(false);
+            },
+          });
+          return;
+        } catch {
+          if (res.openUrl) {
+            setOpenUrl(res.openUrl);
+            setDisplayText(res.displayText || `Ouvrez ${selectedOption.label} pour finaliser votre paiement.`);
+            setStep('waiting');
+            setSubmitting(false);
+            return;
+          }
+        }
+      }
 
       if (res.chargeStatus === 'success' && res.verified) {
         markPaymentSucceeded({
@@ -567,6 +690,73 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
   }
 
   const selectedOption = PAYMENT_OPTIONS.find((o) => o.id === method) || PAYMENT_OPTIONS[0];
+
+  const renderStyledErrorCard = (allowSwitchMethod = false) => {
+    if (!errorMsg) return null;
+    const alertInfo = buildFriendlyPaymentError(errorMsg, selectedOption.label);
+    return (
+      <div className="relative rounded-[22px] bg-white/95 dark:bg-[#1E1512] border border-orange-300/80 dark:border-orange-500/35 shadow-[0_14px_34px_-14px_rgba(234,88,12,0.28)] overflow-hidden text-left animate-fadeIn">
+        <div className="h-1 w-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500" />
+        <div className="p-4 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500/15 via-rose-500/15 to-amber-500/20 border border-orange-400/30 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+            </div>
+            <div className="min-w-0 flex-1 pr-5">
+              <div className="text-[13px] font-black text-stone-950 dark:text-white leading-snug">
+                {alertInfo.title}
+              </div>
+              <p className="mt-1 text-xs text-stone-600 dark:text-stone-300 leading-relaxed font-medium">
+                {alertInfo.detail}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                setShowPopupFallback(false);
+              }}
+              className="absolute top-3.5 right-3 w-6 h-6 rounded-full bg-stone-100 hover:bg-stone-200 dark:bg-white/10 dark:hover:bg-white/20 text-stone-500 dark:text-stone-300 flex items-center justify-center transition cursor-pointer"
+              title="Fermer"
+              aria-label="Fermer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {(showPopupFallback || allowSwitchMethod) && (
+            <div className="flex flex-col sm:flex-row gap-2 pt-0.5">
+              {showPopupFallback && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleOpenInlinePaystack('mobile_money')}
+                  className="flex-1 py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#EA580C] hover:from-[#F97316] hover:to-[#DC4B08] text-white font-extrabold text-xs shadow-md shadow-orange-500/20 flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer disabled:opacity-60"
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Finaliser via le portail sécurisé</span>
+                </button>
+              )}
+              {allowSwitchMethod && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setShowPopupFallback(false);
+                    setStep('select');
+                  }}
+                  className="py-2.5 px-3.5 rounded-xl bg-orange-50 hover:bg-orange-100 dark:bg-stone-800 dark:hover:bg-stone-700 border border-orange-200/80 dark:border-stone-700 text-stone-800 dark:text-stone-200 font-bold text-xs transition cursor-pointer"
+                >
+                  Changer de moyen
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   // ÉCRAN PLEINE PAGE DE CÉLÉBRATION QUAND LE PAIEMENT EST CONFIRMÉ
   if (step === 'success') {
@@ -770,25 +960,7 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
                 </div>
               )}
 
-              {errorMsg && (
-                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{errorMsg}</span>
-                  </div>
-                  {showPopupFallback && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => handleOpenInlinePaystack('mobile_money')}
-                      className="w-full py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Continuer le paiement</span>
-                    </button>
-                  )}
-                </div>
-              )}
+              {renderStyledErrorCard(false)}
 
               {/* Formulaire selon le moyen sélectionné */}
               {method !== 'card' ? (
@@ -984,25 +1156,7 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
                 </div>
               )}
 
-              {errorMsg && (
-                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{errorMsg}</span>
-                  </div>
-                  {showPopupFallback && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => handleOpenInlinePaystack('mobile_money')}
-                      className="w-full py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Continuer le paiement</span>
-                    </button>
-                  )}
-                </div>
-              )}
+              {renderStyledErrorCard(true)}
 
               <div className="divide-y divide-orange-200/70 dark:divide-stone-800 border-y border-orange-200/70 dark:border-stone-800 text-sm">
                 <div className="py-3.5 flex items-center justify-between gap-3">
@@ -1106,12 +1260,7 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
                 </div>
               )}
 
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
-                </div>
-              )}
+              {renderStyledErrorCard(true)}
 
               <input
                 type="text"
@@ -1192,11 +1341,7 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
                 </div>
               )}
 
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
-                  {errorMsg}
-                </div>
-              )}
+              {renderStyledErrorCard(false)}
 
               <div className="flex flex-col sm:flex-row gap-3">
                 <button

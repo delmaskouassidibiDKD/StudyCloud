@@ -29399,6 +29399,7 @@ self.addEventListener('fetch', (event) => {
           channel: r.channel || '',
           network_label: r.network_label || (r.provider === 'manual_receipt' ? 'Reçu manuel' : 'Paystack'),
           status: r.status || 'pending',
+          failure_reason: r.failure_reason || '',
           fulfilled_at: r.fulfilled_at || null,
           paid_at: r.fulfilled_at || r.updated_at || r.created_at,
           created_at: r.created_at

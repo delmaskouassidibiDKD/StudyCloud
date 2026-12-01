@@ -263,10 +263,11 @@ export interface StorageMasterStatusResponse {
 
 export interface ChargeMobileResponse {
   success: boolean;
-  chargeStatus?: 'success' | 'send_otp' | 'open_url' | 'pay_offline' | 'failed';
+  chargeStatus?: 'success' | 'send_otp' | 'open_url' | 'pay_offline' | 'checkout_inline' | 'failed';
   verified?: boolean;
   alreadyFulfilled?: boolean;
   reference?: string;
+  accessCode?: string;
   provider?: MobileMoneyProvider;
   networkLabel?: string;
   amount?: number;

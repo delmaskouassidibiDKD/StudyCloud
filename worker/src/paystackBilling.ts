@@ -744,37 +744,79 @@ export function verifyAdminApiAuth(
 }
 
 /**
- * Traduit les messages d'erreur anglais courants renvoyés par Paystack en français clair.
+ * Traduit TOUS les messages d'erreur anglais renvoyés par la passerelle en français clair,
+ * poli et personnalisé StudyCloud (ne laisse jamais passer d'anglais brut ni de mention technique).
  */
-export function translatePaystackErrorFr(rawMsg: unknown, fallback = 'Paiement refusé par la passerelle.'): string {
+export function translatePaystackErrorFr(
+  rawMsg: unknown,
+  fallback = 'Impossible de finaliser ce paiement pour le moment. Veuillez réessayer ou choisir un autre moyen.',
+  networkLabel = 'Mobile Money'
+): string {
   const msg = String(rawMsg || '').trim();
   if (!msg) return fallback;
   const lower = msg.toLowerCase();
 
   if (lower.includes('test mobile money number') || lower.includes('doing a test transaction')) {
-    return 'Mode Test Paystack : utilisez le numéro de test officiel Côte d’Ivoire (07 00 00 00 00) ou cliquez sur « Continuer le paiement » ci-dessous.';
+    return 'Mode Test actif : utilisez le numéro de test officiel (07 00 00 00 00) ou finalisez via le bouton ci-dessous.';
   }
-  if (lower.includes('insufficient funds') || lower.includes('not sufficient')) {
-    return 'Solde insuffisant sur votre compte ou votre carte.';
+  if (lower.includes('insufficient funds') || lower.includes('not sufficient') || lower.includes('low balance')) {
+    return `Solde insuffisant sur votre compte ${networkLabel}. Rechargez votre compte ou utilisez un autre moyen de paiement.`;
   }
   if (lower.includes('expired card')) {
-    return 'Votre carte bancaire est expirée.';
+    return 'Votre carte bancaire est expirée. Vérifiez la date ou utilisez une autre carte.';
   }
-  if (lower.includes('invalid phone') || lower.includes('phone number is invalid')) {
-    return 'Numéro Mobile Money invalide pour cet opérateur.';
+  if (
+    lower.includes('invalid phone') ||
+    lower.includes('phone number is invalid') ||
+    lower.includes('invalid mobile') ||
+    lower.includes('not registered') ||
+    lower.includes('subscriber not found') ||
+    lower.includes('msisdn')
+  ) {
+    return `Ce numéro ne semble pas associé à un compte ${networkLabel} actif. Vérifiez le numéro saisi ou changez d’opérateur.`;
+  }
+  if (
+    lower.includes('minimum') ||
+    lower.includes('amount too small') ||
+    lower.includes('invalid amount') ||
+    lower.includes('below limit')
+  ) {
+    return `Ce montant n’est pas accepté par ${networkLabel} en paiement direct. Utilisez le portail sécurisé ou un autre moyen.`;
   }
   if (lower.includes('timeout') || lower.includes('timed out')) {
-    return 'Délai d’attente dépassé auprès de l’opérateur. Veuillez réessayer.';
+    return `Le délai de confirmation auprès de ${networkLabel} a expiré. Relancez le paiement et validez rapidement sur votre téléphone.`;
   }
   if (lower.includes('invalid otp') || lower.includes('incorrect otp') || lower.includes('otp expired')) {
-    return 'Code OTP invalide ou expiré. Veuillez réessayer.';
+    return 'Code de confirmation invalide ou expiré. Vérifiez le code reçu par SMS et réessayez.';
   }
   if (lower.includes('transaction reference not found') || lower.includes('transaction not found')) {
-    return 'Transaction introuvable chez Paystack.';
+    return 'Transaction introuvable ou expirée. Veuillez relancer un nouveau paiement.';
   }
-  if (lower.includes('declined') || lower.includes('do not honor')) {
-    return 'Paiement refusé par votre banque ou opérateur Mobile Money.';
+  if (lower.includes('declined') || lower.includes('do not honor') || lower.includes('rejected') || lower.includes('cancelled') || lower.includes('canceled')) {
+    return `La demande de paiement a été refusée ou annulée par ${networkLabel}. Vérifiez votre solde et réessayez.`;
   }
+  if (
+    lower.includes('error occured') ||
+    lower.includes('error occurred') ||
+    lower.includes('could not process') ||
+    lower.includes('unable to process') ||
+    lower.includes('service unavailable') ||
+    lower.includes('channel') ||
+    lower.includes('not enabled') ||
+    lower.includes('unsupported')
+  ) {
+    return `${networkLabel} n’a pas pu traiter la demande directe pour le moment. Finalisez en toute sécurité via le bouton ci-dessous ou choisissez un autre moyen.`;
+  }
+
+  // Garde anti-anglais : ne jamais exposer un message technique anglais brut à l'utilisateur
+  if (
+    /\b(error|occured|occurred|failed|invalid|unable|cannot|could not|processing|request|gateway|paystack|server|charge|provider|merchant)\b/i.test(
+      msg
+    )
+  ) {
+    return `${networkLabel} n’a pas pu valider cette opération pour le moment. Finalisez via le portail sécurisé ci-dessous ou essayez un autre moyen.`;
+  }
+
   return msg;
 }
 
@@ -6033,13 +6075,21 @@ export async function handlePaystackBillingRoutes(
       )
       .run();
 
-    const chargePayload = {
+    const isCiLocal10 = /^0\d{9}$/.test(normalizedPhone);
+    const e164CiPhone = isCiLocal10 ? `+225${normalizedPhone}` : normalizedPhone;
+    const primaryChargePhone = provider === 'wave' && isCiLocal10 ? e164CiPhone : normalizedPhone;
+    const altChargePhone =
+      isCiLocal10 ? (primaryChargePhone === e164CiPhone ? normalizedPhone : e164CiPhone) : '';
+    const effectiveCallbackUrl = config.callbackUrl || DEFAULT_CALLBACK_URL;
+
+    const buildChargePayload = (refCode: string, phoneToUse: string) => ({
       email: userEmail,
       amount: amountMinor,
       currency: finalCurrency,
-      reference,
+      reference: refCode,
+      callback_url: effectiveCallbackUrl,
       mobile_money: {
-        phone: normalizedPhone,
+        phone: phoneToUse,
         provider,
       },
       metadata: {
@@ -6055,50 +6105,147 @@ export async function handlePaystackBillingRoutes(
         duration_days: finalDurationDays,
         mobile_provider: provider,
       },
-    };
+    });
 
-    let psRes: Response;
-    let psJson: any = null;
-    try {
-      psRes = await fetchFn(`${PAYSTACK_API_BASE}/charge`, {
+    const sendPaystackCharge = async (refCode: string, phoneToUse: string) => {
+      const r = await fetchFn(`${PAYSTACK_API_BASE}/charge`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${secretKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(chargePayload),
+        body: JSON.stringify(buildChargePayload(refCode, phoneToUse)),
       });
-      psJson = await psRes.json().catch(() => null);
+      const j = await r.json().catch(() => null);
+      return { res: r, json: j };
+    };
+
+    let activeRef = reference;
+    let psRes: Response;
+    let psJson: any = null;
+    try {
+      const attempt1 = await sendPaystackCharge(activeRef, primaryChargePhone);
+      psRes = attempt1.res;
+      psJson = attempt1.json;
+
+      // Si le format téléphone (+225 vs 10 chiffres local) échoue en Côte d'Ivoire, retenter 1 fois avec l'autre format
+      if ((!psRes.ok || !psJson?.status || !psJson?.data) && altChargePhone) {
+        const retryRef = `${reference}-R1`;
+        await db
+          .prepare('UPDATE payment_transactions SET reference = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .bind(retryRef, txId)
+          .run()
+          .catch(() => {});
+        activeRef = retryRef;
+        const attempt2 = await sendPaystackCharge(activeRef, altChargePhone);
+        psRes = attempt2.res;
+        psJson = attempt2.json;
+      }
     } catch (netErr: any) {
       await db
         .prepare(
-          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE reference = ?"
+          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
         )
-        .bind(String(netErr?.message || 'Erreur réseau Paystack Charge'), reference)
+        .bind(String(netErr?.message || 'Erreur réseau passerelle'), txId)
         .run()
         .catch(() => {});
-      return errorResponse('Impossible de contacter Paystack pour le moment. Réessayez.', 502, origin);
+      return errorResponse(
+        `Impossible de joindre ${networkLabel} pour le moment. Vérifiez votre connexion et réessayez.`,
+        502,
+        origin
+      );
     }
 
     if (!psRes.ok || !psJson?.status || !psJson?.data) {
       const rawErrMsg = String(
         psJson?.data?.message ||
           psJson?.message ||
-          `Paystack a refusé l'initialisation ${networkLabel}.`
+          `Initialisation ${networkLabel} refusée.`
       );
-      const errMsg = translatePaystackErrorFr(rawErrMsg, `Paystack a refusé l'initialisation ${networkLabel}.`);
+
+      // Pour Wave (flux redirection app-to-app en Côte d'Ivoire), si /charge direct est rejeté par la passerelle,
+      // basculer automatiquement et de manière transparente sur le portail sécurisé Paystack (channels: mobile_money) !
+      if (provider === 'wave') {
+        try {
+          const checkoutRef = `${reference}-W1`;
+          const initRes = await fetchFn(`${PAYSTACK_API_BASE}/transaction/initialize`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${secretKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              email: userEmail,
+              amount: amountMinor,
+              currency: finalCurrency,
+              reference: checkoutRef,
+              callback_url: effectiveCallbackUrl,
+              channels: ['mobile_money'],
+              metadata: {
+                user_id: userId,
+                user_name: userName,
+                product_type: productType,
+                product_id: productId,
+                product_name: String(planRow.name || ''),
+                app_key: appKey,
+                app_name: appName,
+                billing_mode: billingMode,
+                billing_cycle: billingMode === 'infinite' ? 'infinite' : billingCycle,
+                duration_days: finalDurationDays,
+                mobile_provider: 'wave',
+                wave_charge_fallback_from: rawErrMsg.slice(0, 200),
+              },
+            }),
+          });
+          const initJson: any = await initRes.json().catch(() => null);
+          if (initRes.ok && initJson?.status && initJson?.data?.access_code) {
+            await db
+              .prepare(
+                "UPDATE payment_transactions SET reference = ?, paystack_access_code = ?, status = 'pending', failure_reason = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              )
+              .bind(checkoutRef, String(initJson.data.access_code), txId)
+              .run()
+              .catch(() => {});
+            return jsonResponse(
+              {
+                success: true,
+                chargeStatus: 'checkout_inline',
+                reference: checkoutRef,
+                accessCode: String(initJson.data.access_code),
+                openUrl: String(initJson.data.authorization_url || ''),
+                provider,
+                networkLabel,
+                amount: finalAmountMajor,
+                currency: finalCurrency,
+                displayText: 'Finalisez votre paiement Wave en toute sécurité.',
+                mode: detectPaystackMode(secretKey),
+              },
+              200,
+              origin
+            );
+          }
+        } catch {
+          // Si le fallback checkout échoue aussi, renvoyer l'erreur française propre ci-dessous
+        }
+      }
+
+      const errMsg = translatePaystackErrorFr(
+        rawErrMsg,
+        `${networkLabel} n’a pas pu traiter votre paiement pour le moment. Essayez via le bouton ci-dessous ou un autre moyen.`,
+        networkLabel
+      );
       await db
         .prepare(
-          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, raw_verify_json = ?, updated_at = CURRENT_TIMESTAMP WHERE reference = ?"
+          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, raw_verify_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
         )
-        .bind(rawErrMsg, JSON.stringify(psJson || {}).slice(0, 16000), reference)
+        .bind(rawErrMsg, JSON.stringify(psJson || {}).slice(0, 16000), txId)
         .run()
         .catch(() => {});
       return jsonResponse(
         {
           success: false,
           error: errMsg,
-          reference,
+          reference: activeRef,
           provider,
           fallbackSuggested: true,
         },
@@ -6115,7 +6262,7 @@ export async function handlePaystackBillingRoutes(
     if (chargeStatus === 'success') {
       const txRow: any = await db
         .prepare('SELECT * FROM payment_transactions WHERE reference = ? LIMIT 1')
-        .bind(reference)
+        .bind(activeRef)
         .first();
       const check = validatePaystackVerificationPayload(txRow, data);
       if (check.ok) {
@@ -6125,11 +6272,11 @@ export async function handlePaystackBillingRoutes(
             success: true,
             chargeStatus: 'success',
             verified: true,
-            reference,
+            reference: activeRef,
             provider,
             networkLabel,
-            amount: amountMajor,
-            currency,
+            amount: finalAmountMajor,
+            currency: finalCurrency,
             deliverySummary: fulfillment.deliverySummary,
             transaction: fulfillment.transaction,
             subscription: fulfillment.subscription,
@@ -6143,20 +6290,25 @@ export async function handlePaystackBillingRoutes(
     }
 
     if (chargeStatus === 'failed') {
-      const reason = translatePaystackErrorFr(displayText, 'Paiement refusé par votre opérateur Mobile Money.');
+      const reason = translatePaystackErrorFr(
+        displayText,
+        `Paiement refusé par ${networkLabel}. Vérifiez votre solde ou choisissez un autre moyen.`,
+        networkLabel
+      );
       await db
         .prepare(
-          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE reference = ?"
+          "UPDATE payment_transactions SET status = 'failed', failure_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
         )
-        .bind(displayText || reason, reference)
+        .bind(displayText || reason, txId)
         .run()
         .catch(() => {});
       return jsonResponse(
         {
           success: false,
           chargeStatus: 'failed',
-          reference,
+          reference: activeRef,
           error: reason,
+          fallbackSuggested: true,
         },
         200,
         origin
@@ -6172,11 +6324,11 @@ export async function handlePaystackBillingRoutes(
             : chargeStatus === 'open_url' || openUrl
             ? 'open_url'
             : 'pay_offline',
-        reference,
+        reference: activeRef,
         provider,
         networkLabel,
-        amount: amountMajor,
-        currency,
+        amount: finalAmountMajor,
+        currency: finalCurrency,
         displayText:
           displayText ||
           (provider === 'wave'
