@@ -147,7 +147,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
       });
       setAdModal(false);
       setAdStep('form');
-      notify('Campagne DKD Ads lancée et enregistrée dans D1 !');
+      notify('Campagne publicitaire lancée avec succès !');
       onRefresh();
     } catch (e: any) {
       notify(e.message || 'Erreur lancement campagne');
@@ -163,7 +163,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
       });
       setPromoModal(false);
       setPromoForm((p) => ({ ...p, title: '' }));
-      notify('Offre promotionnelle publiée dans D1 !');
+      notify('Offre promotionnelle publiée avec succès !');
       onRefresh();
     } catch (err: any) {
       notify(err.message);

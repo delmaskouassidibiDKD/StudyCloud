@@ -323,9 +323,9 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     try {
       const up = await uploadSellerFileToR2(file, 'branding');
       setSetupShopAvatarUrl(up.url);
-      triggerToast('Logo importé sur Cloudflare R2 !');
+      triggerToast('Logo importé avec succès !');
     } catch (err: any) {
-      triggerToast(err?.message || 'Échec upload logo R2');
+      triggerToast(err?.message || 'Échec de l’importation du logo');
     } finally {
       setSetupAvatarUploading(false);
     }
@@ -1245,7 +1245,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
                         ) : (
                           <>
                             <Camera className="w-6 h-6 text-white" />
-                            <span className="text-[10px] font-extrabold text-white">Logo (R2)</span>
+                            <span className="text-[10px] font-extrabold text-white">Changer</span>
                           </>
                         )}
                       </button>
@@ -1258,7 +1258,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
                       className="hidden"
                     />
                     <span className="text-xs font-bold text-stone-500 dark:text-slate-400">
-                      Logo officiel de votre boutique (stocké sur Cloudflare R2)
+                      Logo officiel de votre boutique
                     </span>
                   </div>
 

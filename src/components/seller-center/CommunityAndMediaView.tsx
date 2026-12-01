@@ -99,7 +99,7 @@ export const CommunityAndMediaView: React.FC<Props> = ({ mode, data, isDark, onR
       const up = await uploadSellerFileToR2(file, 'videos');
       setVidUrl(up.url);
       setVidDur(dur);
-      notify(`Vidéo (${dur}s) envoyée sur Cloudflare R2 !`);
+      notify(`Vidéo (${dur}s) importée avec succès !`);
     } catch (err: any) {
       notify(err.message || 'Échec upload vidéo');
     } finally {

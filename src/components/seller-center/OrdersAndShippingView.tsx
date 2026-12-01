@@ -143,7 +143,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
     try {
       const up = await uploadSellerFileToR2(file, 'proofs');
       setReturnProofUrl(up.url);
-      notify('Preuve photographique envoyée sur Cloudflare R2.');
+      notify('Preuve photographique importée avec succès.');
     } catch (e: any) {
       notify(e.message || 'Échec upload preuve');
     }
@@ -298,7 +298,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
           <SellerCard isDark={isDark} className="p-4">
             <div className="text-[11px] opacity-65">Retours, litiges & pertes</div>
             <div className="text-2xl font-black text-rose-400 mt-1">{logisticsStats.returnsCount}</div>
-            <div className="text-[10px] opacity-60 mt-0.5">Avec preuves photo R2</div>
+            <div className="text-[10px] opacity-60 mt-0.5">Avec preuves photo</div>
           </SellerCard>
         </div>
 
@@ -629,7 +629,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
                 className="px-3 py-2 rounded-xl border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Camera className="w-4 h-4 text-orange-400" />
-                <span>{returnProofUrl ? 'Preuve photo jointe ✓' : 'Joindre une preuve photographique (R2)'}</span>
+                <span>{returnProofUrl ? 'Preuve photo jointe ✓' : 'Joindre une preuve photographique'}</span>
               </button>
               <input ref={proofInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => handleUploadProof(e.target.files?.[0] || null)} />
             </div>

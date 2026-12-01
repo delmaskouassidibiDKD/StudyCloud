@@ -16427,6 +16427,8 @@ a:hover{transform:translateY(-2px)}
               COALESCE(shop_profiles.theme_accent, '#f97316') AS shop_theme_accent,
               COALESCE(shop_profiles.promo_banner_text, '') AS shop_promo_banner_text,
               COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
+              COALESCE(shop_profiles.banner_fit_mode, 'adaptive') AS shop_banner_fit_mode,
+              COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
               COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified
             FROM products
             LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id

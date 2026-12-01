@@ -281,7 +281,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
       }
       const uploaded = await uploadSellerFileToR2(file, 'videos');
       setVideoUrl(uploaded.url);
-      notify(`Vidéo de démonstration (${dur}s) envoyée sur Cloudflare R2 !`);
+      notify(`Vidéo de démonstration (${dur}s) importée avec succès !`);
     } catch (err: any) {
       notify(err.message || 'Échec upload vidéo');
     } finally {
@@ -421,7 +421,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
         store_id: activeStoreId === 'primary' ? '' : activeStoreId,
       });
       window.dispatchEvent(new Event('studycloud_products_updated'));
-      notify(editingProduct ? 'Fiche produit mise à jour dans D1 !' : 'Produit publié sur DKD-Market !');
+      notify(editingProduct ? 'Fiche produit mise à jour !' : 'Produit publié avec succès !');
       onSaved();
       onClose();
     } catch (e: any) {
@@ -712,7 +712,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
               )}
 
               <div className="space-y-2 pt-2">
-                <label className="block text-xs font-bold">URL Vidéo de démonstration (R2 ou lien direct — max 60s)</label>
+                <label className="block text-xs font-bold">URL Vidéo de démonstration (lien direct — max 60s)</label>
                 <input
                   type="text"
                   value={videoUrl}

@@ -80,6 +80,8 @@ export interface MarketplaceProductItem {
   shop_theme_accent?: string;
   shop_promo_banner_text?: string;
   shop_display_order_mode?: string;
+  shop_banner_fit_mode?: string;
+  shop_banner_pos_y?: number;
   shop_is_verified?: number;
   promo_price?: number;
   title: string;
@@ -1308,6 +1310,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         themeAccent?: string;
         promoBannerText?: string;
         displayOrderMode?: string;
+        bannerFitMode?: 'adaptive' | 'cover';
+        bannerPosY?: number;
         isVerified: boolean;
         count: number;
         totalViews: number;
@@ -1338,6 +1342,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         if (!existing.termsOfSale && p.shop_terms_of_sale) existing.termsOfSale = p.shop_terms_of_sale;
         if (!existing.returnPolicy && p.shop_return_policy) existing.returnPolicy = p.shop_return_policy;
         if (!existing.promoBannerText && p.shop_promo_banner_text) existing.promoBannerText = p.shop_promo_banner_text;
+        if (p.shop_theme_accent && p.shop_theme_accent !== '#f97316') existing.themeAccent = p.shop_theme_accent;
+        if (p.shop_banner_fit_mode) existing.bannerFitMode = p.shop_banner_fit_mode === 'cover' ? 'cover' : 'adaptive';
+        if (p.shop_banner_pos_y !== undefined) existing.bannerPosY = Number(p.shop_banner_pos_y);
         if (Number(p.shop_is_verified || 0) === 1) existing.isVerified = true;
       } else {
         map.set(sId, {
@@ -1357,6 +1364,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           themeAccent: p.shop_theme_accent || '#f97316',
           promoBannerText: p.shop_promo_banner_text || '',
           displayOrderMode: p.shop_display_order_mode || 'newest',
+          bannerFitMode: p.shop_banner_fit_mode === 'cover' ? 'cover' : 'adaptive',
+          bannerPosY: Number(p.shop_banner_pos_y ?? 50),
           isVerified: Number(p.shop_is_verified || 0) === 1,
           count: 1,
           totalViews: p.views || 0,
@@ -3374,7 +3383,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   )}
                 </div>
 
-                {/* Bouton orange rectangulaire "Voir la boutique" */}
+                {/* Bouton rectangulaire "Voir la boutique" teinté avec la couleur choisie par le vendeur */}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3384,7 +3393,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     setIsShopInsideSearchOpen(false);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className={`w-full bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold flex items-center justify-center transition cursor-pointer active:scale-[0.98] shadow-2xs ${
+                  style={{ backgroundColor: shop.themeAccent || '#EA580C' }}
+                  className={`w-full hover:brightness-110 text-white font-extrabold flex items-center justify-center transition cursor-pointer active:scale-[0.98] shadow-2xs ${
                     compactInSplit
                       ? 'py-1 sm:py-2 px-1 sm:px-2 rounded-md sm:rounded-lg text-[9.5px] sm:text-xs gap-1'
                       : 'py-1.5 sm:py-2 px-2 rounded-lg text-[10.5px] sm:text-xs gap-1 sm:gap-1.5'
@@ -3431,20 +3441,51 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )
               : allShopProducts;
             const accentColor = activeShopObj?.themeAccent || '#f97316';
+            const bannerFit = activeShopObj?.bannerFitMode || 'adaptive';
+            const bannerPosY = activeShopObj?.bannerPosY ?? 50;
 
             return (
               <div className="space-y-4 animate-fadeIn">
-                {/* En-tête boutique connecté à D1/R2 : Bannière, Bandeau promo, Identité, Badge Vérifié réel, Horaires & Politique */}
-                <div className="pb-4 border-b border-stone-200/80 dark:border-slate-800 space-y-3.5">
+                {/* En-tête boutique personnalisé : Bannière adaptative sans découpe, Bandeau promo & Identité aux couleurs de la boutique */}
+                <div
+                  className="rounded-2xl border p-3 sm:p-4 space-y-3.5 transition-colors shadow-xs"
+                  style={{
+                    borderColor: `${accentColor}48`,
+                    background: `linear-gradient(135deg, ${accentColor}16 0%, ${accentColor}07 52%, transparent 100%)`,
+                  }}
+                >
                   {activeShopObj?.bannerUrl && (
-                    <div className="relative w-full h-32 sm:h-44 rounded-2xl overflow-hidden border border-stone-200 dark:border-slate-800 shadow-xs">
-                      <img
-                        src={activeShopObj.bannerUrl}
-                        alt={selectedShop.name}
-                        className="w-full h-full object-cover"
-                      />
+                    <div
+                      className="relative w-full h-48 sm:h-60 md:h-72 rounded-xl overflow-hidden border shadow-xs bg-stone-900/5 dark:bg-slate-900/40"
+                      style={{ borderColor: `${accentColor}50` }}
+                    >
+                      {bannerFit === 'cover' ? (
+                        <img
+                          src={activeShopObj.bannerUrl}
+                          alt={selectedShop.name}
+                          className="w-full h-full object-cover"
+                          style={{ objectPosition: `center ${bannerPosY}%` }}
+                        />
+                      ) : (
+                        <>
+                          {/* Couche d'ambiance floutée : comble 100 % de l'espace harmonieusement sans aucun vide */}
+                          <img
+                            src={activeShopObj.bannerUrl}
+                            alt=""
+                            aria-hidden="true"
+                            className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-85 brightness-95"
+                          />
+                          {/* Image principale intégrale : 100 % visible sur PC & téléphone sans texte coupé */}
+                          <img
+                            src={activeShopObj.bannerUrl}
+                            alt={selectedShop.name}
+                            className="relative z-10 w-full h-full object-contain"
+                            style={{ objectPosition: `center ${bannerPosY}%` }}
+                          />
+                        </>
+                      )}
                       <div
-                        className="absolute inset-x-0 bottom-0 h-1.5"
+                        className="absolute inset-x-0 bottom-0 z-20 h-1.5"
                         style={{ backgroundColor: accentColor }}
                       />
                     </div>
@@ -3452,11 +3493,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                   {activeShopObj?.promoBannerText && (
                     <div
-                      className="px-3.5 py-2 rounded-xl text-white text-xs font-extrabold flex items-center gap-2 shadow-xs"
-                      style={{ backgroundColor: accentColor }}
+                      className="px-3.5 py-2.5 rounded-xl text-white text-xs font-extrabold flex items-center gap-2 shadow-sm"
+                      style={{ background: `linear-gradient(90deg, ${accentColor}, ${accentColor}dd)` }}
                     >
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>{activeShopObj.promoBannerText}</span>
+                      <span className="break-words">{activeShopObj.promoBannerText}</span>
                     </div>
                   )}
 
@@ -3469,9 +3510,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         setIsShopInsideSearchOpen(false);
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
+                      style={{ borderColor: `${accentColor}55` }}
+                      className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
                     >
-                      <ArrowLeft className="w-4 h-4" />
+                      <ArrowLeft className="w-4 h-4" style={{ color: accentColor }} />
                       <span>Retour</span>
                     </button>
 
@@ -3490,11 +3532,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             return next;
                           });
                         }}
-                        className={`md:hidden w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                        style={
                           isShopInsideSearchOpen || shopInsideSearch
-                            ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
-                            : 'bg-[#FFFFFF] dark:bg-[#161e2e] text-stone-700 dark:text-slate-200 border-stone-300 dark:border-slate-700'
-                        }`}
+                            ? { backgroundColor: accentColor, borderColor: accentColor, color: '#ffffff' }
+                            : { borderColor: `${accentColor}55` }
+                        }
+                        className="md:hidden w-8 h-8 rounded-lg border bg-[#FFFFFF] dark:bg-[#161e2e] text-stone-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer active:scale-95"
                         title="Rechercher un produit dans cette boutique"
                         aria-label="Rechercher un produit dans cette boutique"
                       >
@@ -3520,15 +3563,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                   {/* Identité de la boutique + Champ de recherche dédié aux produits de la boutique */}
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
-                    <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-stone-900 dark:bg-stone-800 text-white font-black text-lg flex items-center justify-center overflow-hidden shrink-0">
+                    <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
+                      <div
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl text-white font-black text-lg flex items-center justify-center overflow-hidden shrink-0 border-2 shadow-sm"
+                        style={{
+                          borderColor: accentColor,
+                          backgroundColor: activeShopObj?.avatar ? 'transparent' : accentColor,
+                        }}
+                      >
                         {activeShopObj?.avatar ? (
                           <img src={activeShopObj.avatar} alt={selectedShop.name} className="w-full h-full object-cover" />
                         ) : (
                           selectedShop.name.slice(0, 2).toUpperCase()
                         )}
                       </div>
-                      <div className="space-y-1 min-w-0">
+                      <div className="space-y-1 min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white truncate">
                             {selectedShop.name}
@@ -3540,38 +3589,54 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             </span>
                           )}
                           {activeShopObj?.shopCategory && (
-                            <span className="px-2 py-0.5 rounded-md bg-orange-500/10 text-orange-600 dark:text-orange-400 text-[10px] font-bold">
+                            <span
+                              className="px-2 py-0.5 rounded-md border text-[10px] font-extrabold"
+                              style={{
+                                backgroundColor: `${accentColor}1f`,
+                                borderColor: `${accentColor}48`,
+                                color: accentColor,
+                              }}
+                            >
                               {activeShopObj.shopCategory}
                             </span>
                           )}
                           {activeShopObj?.isFollowed && (
-                            <span className="px-2 py-0.5 rounded-md bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-[10px] font-bold">
+                            <span
+                              className="px-2 py-0.5 rounded-md text-white text-[10px] font-bold"
+                              style={{ backgroundColor: accentColor }}
+                            >
                               Abonné ✓
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-stone-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                          <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-                          <span className="truncate">
+                        <p className="text-xs text-stone-600 dark:text-slate-300 flex items-center gap-1.5 flex-wrap">
+                          <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: accentColor }} />
+                          <span className="break-words">
                             {[activeShopObj?.city, activeShopObj?.country, activeShopObj?.school, activeShopObj?.hoursText]
                               .filter(Boolean)
                               .join(' • ') || 'Boutique StudyCloud'}
                           </span>
                         </p>
                         {activeShopObj?.description && (
-                          <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                          <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed max-w-2xl break-words">
                             {activeShopObj.description}
                           </p>
                         )}
                         {(activeShopObj?.termsOfSale || activeShopObj?.returnPolicy) && (
-                          <div className="flex flex-wrap gap-2 pt-1 text-[10.5px] text-stone-500 dark:text-slate-400">
+                          <div className="flex flex-wrap gap-1.5 pt-1 text-[10.5px] text-stone-600 dark:text-slate-300">
                             {activeShopObj.returnPolicy && (
-                              <span className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-slate-800/80">
+                              <span
+                                className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border"
+                                style={{ borderColor: `${accentColor}30` }}
+                              >
                                 ↩ {activeShopObj.returnPolicy}
                               </span>
                             )}
                             {activeShopObj.termsOfSale && (
-                              <span className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-slate-800/80">
+                              <span
+                                className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border"
+                                style={{ borderColor: `${accentColor}30` }}
+                              >
                                 📋 {activeShopObj.termsOfSale}
                               </span>
                             )}

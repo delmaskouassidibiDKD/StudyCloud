@@ -483,7 +483,7 @@ export const SellerCenterShell: React.FC<Props> = ({
                   setCollabMenuOpen((v) => !v);
                   setNotifOpen(false);
                 }}
-                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] font-extrabold cursor-pointer transition ${
+                className={`flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-xl border text-[11px] font-extrabold cursor-pointer transition ${
                   isCollaboratorMode
                     ? 'bg-sky-500/15 border-sky-500/45 text-sky-400 hover:bg-sky-500/25'
                     : isDark
@@ -501,17 +501,17 @@ export const SellerCenterShell: React.FC<Props> = ({
                     <Store className="w-3.5 h-3.5 text-orange-400" />
                   )}
                 </div>
-                <div className="flex flex-col items-start leading-tight max-w-[115px] sm:max-w-[165px]">
+                <div className="flex flex-col items-start leading-tight max-w-[76px] sm:max-w-[165px]">
                   <span className="truncate w-full text-left">{activeShopName}</span>
                   <span
-                    className={`text-[9px] font-black uppercase tracking-wider ${
+                    className={`text-[8.5px] sm:text-[9px] font-black uppercase tracking-wider truncate w-full text-left ${
                       isCollaboratorMode ? 'text-sky-400' : 'text-emerald-400'
                     }`}
                   >
-                    {isCollaboratorMode ? 'Collaboration' : 'Ma boutique'}
+                    {isCollaboratorMode ? 'Collab' : 'Ma boutique'}
                   </span>
                 </div>
-                <ChevronDown className={`w-3.5 h-3.5 opacity-70 transition-transform ${collabMenuOpen ? 'rotate-180' : ''}`} />
+                <ChevronDown className={`w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 transition-transform shrink-0 ${collabMenuOpen ? 'rotate-180' : ''}`} />
               </button>
 
               {collabMenuOpen && (

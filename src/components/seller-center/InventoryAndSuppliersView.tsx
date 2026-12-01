@@ -170,7 +170,7 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({ data, isDark, onRef
       setWhModal(false);
       setWhName('');
       setWhLoc('');
-      notify('Entrepôt créé dans D1 !');
+      notify('Entrepôt créé avec succès !');
       onRefresh();
     } catch (err: any) {
       notify(err.message);

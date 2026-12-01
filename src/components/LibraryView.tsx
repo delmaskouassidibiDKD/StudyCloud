@@ -332,6 +332,8 @@ interface ProductItem {
   shop_theme_accent?: string;
   shop_promo_banner_text?: string;
   shop_display_order_mode?: string;
+  shop_banner_fit_mode?: string;
+  shop_banner_pos_y?: number;
   shop_is_verified?: number;
   promo_price?: number;
   title: string;
@@ -992,6 +994,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     shop_theme_accent: row.shop_theme_accent || '#f97316',
     shop_promo_banner_text: row.shop_promo_banner_text || '',
     shop_display_order_mode: row.shop_display_order_mode || 'newest',
+    shop_banner_fit_mode: row.shop_banner_fit_mode || 'adaptive',
+    shop_banner_pos_y: Number(row.shop_banner_pos_y ?? 50),
     shop_is_verified: Number(row.shop_is_verified || 0),
     promo_price: Number(row.promo_price || 0),
     title: row.title,

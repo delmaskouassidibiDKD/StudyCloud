@@ -146,6 +146,8 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
     "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
     "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
+    "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'adaptive'",
+    "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
   ];
   for (const sql of shopAlters) await safeExec(db, sql);
 
@@ -2612,6 +2614,8 @@ export async function handleSellerCenterRoutes(
     const safeAccent = sanitizeHexColor(body.theme_accent, '#f97316');
     const safePromoBanner = cleanPlainText(body.promo_banner_text, 220);
     const safeDisplayOrder = sanitizeDisplayOrderMode(body.display_order_mode);
+    const safeBannerFit = body.banner_fit_mode === 'cover' ? 'cover' : 'adaptive';
+    const safeBannerPosY = Math.max(0, Math.min(100, Math.round(Number(body.banner_pos_y ?? 50) || 50)));
     const clearAvatarFlag = body.clear_avatar ? 1 : 0;
     const clearBannerFlag = body.clear_banner ? 1 : 0;
 
@@ -2620,8 +2624,9 @@ export async function handleSellerCenterRoutes(
         `INSERT INTO shop_profiles (
           user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category,
           shop_description, shop_banner_url, address, country, city, email, hours_json,
-          terms_of_sale, return_policy, theme_accent, featured_product_ids_json, promo_banner_text, display_order_mode, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          terms_of_sale, return_policy, theme_accent, featured_product_ids_json, promo_banner_text, display_order_mode,
+          banner_fit_mode, banner_pos_y, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id) DO UPDATE SET
           shop_name = excluded.shop_name,
           shop_phone = excluded.shop_phone,
@@ -2641,6 +2646,8 @@ export async function handleSellerCenterRoutes(
           featured_product_ids_json = excluded.featured_product_ids_json,
           promo_banner_text = excluded.promo_banner_text,
           display_order_mode = excluded.display_order_mode,
+          banner_fit_mode = excluded.banner_fit_mode,
+          banner_pos_y = excluded.banner_pos_y,
           updated_at = CURRENT_TIMESTAMP`
       )
       .bind(
@@ -2663,6 +2670,8 @@ export async function handleSellerCenterRoutes(
         JSON.stringify(Array.isArray(body.featured_product_ids) ? body.featured_product_ids.slice(0, 50) : []),
         safePromoBanner,
         safeDisplayOrder,
+        safeBannerFit,
+        safeBannerPosY,
         clearAvatarFlag,
         clearBannerFlag
       )
