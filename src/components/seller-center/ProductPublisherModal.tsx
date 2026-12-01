@@ -1,13 +1,12 @@
 /**
- * Formulaire Ultra-Complet de Publication & Édition Produit (8 Sections — Pages 10–16, 39, 41)
- * - 1. Infos générales + DKD AI Product Studio
- * - 2. Multi-photos + Drag & Drop + Qualité auto + Vidéo démo (<= 60s)
- * - 3. Dimensions intelligentes (12 catégories) + Convertisseur d'unités + Dimensions colis séparées
- * - 4. Variantes complètes (prix, promo, stock, SKU, photo, poids/dims)
- * - 5. Prix, promos, prix de gros, tarifs dégressifs, coût d'achat, commission & marge en direct
- * - 6. Catégorie, sous-catégorie, tags, mots-clés, visibilité, publication programmée
- * - 7. SEO & aperçu résultat de recherche
- * - 8. Prévisualisation client DKD-Market + Product Quality Score (0–100)
+ * Formulaire Simplifié & Professionnel de Publication & Édition Produit (7 Sections)
+ * - 1. Général (Nom*, Description*, Catégorie officielle Admin*, Catégorie boutique, État*, Préparation*, Origine*)
+ * - 2. Médias (Photos obligatoires + Glisser-déposer + Vidéo démo optionnelle <= 60s avec aperçu & suppression)
+ * - 3. Dimensions (Optionnel — adaptées à la catégorie + Convertisseur d'unités + Dimensions colis + Specs libres)
+ * - 4. Variantes (Optionnel — Couleur, Taille, Capacité, Prix, Stock, SKU)
+ * - 5. Prix, Stock & Marge (Prix*, Stock*, Promo auto post-publication uniquement, Prix de gros, Tarifs dégressifs)
+ * - 6. Visibilité & Publication (Publique/Privée, Immédiate/Brouillon/Programmée, Tags & Mots-clés)
+ * - 7. Aperçu client StudyMarket & Score de qualité
  */
 import React, { useState, useMemo, useRef } from 'react';
 import {
@@ -16,7 +15,6 @@ import {
   Star,
   Trash2,
   Plus,
-  Sparkles,
   Loader2,
   ArrowLeftRight,
   Eye,
@@ -24,22 +22,25 @@ import {
   AlertTriangle,
   Video,
   GripVertical,
-  Search,
   Package,
   Tag,
   ShieldCheck,
+  FolderPlus,
+  TrendingDown,
+  Info,
 } from 'lucide-react';
 import {
   SMART_PRODUCT_CATEGORIES,
   type CustomSpecItem,
+  type MarketplaceOfficialCategory,
   type ProductVariant,
   type SellerProduct,
+  type SellerShopCategory,
   type TieredPriceRule,
 } from './types';
 import {
   SellerCenterAPI,
   analyzeImageQuality,
-  askDkdSellerAi,
   convertMeasurementUnit,
   formatFcfa,
   getVideoDurationSeconds,
@@ -52,6 +53,8 @@ interface Props {
   onClose: () => void;
   editingProduct: SellerProduct | null;
   shopName: string;
+  marketplaceCategories: MarketplaceOfficialCategory[];
+  shopCategories: SellerShopCategory[];
   activeStoreId: string;
   isDark: boolean;
   onSaved: () => void;
@@ -63,10 +66,44 @@ const SECTIONS = [
   { id: 2, label: '2. Médias' },
   { id: 3, label: '3. Dimensions' },
   { id: 4, label: '4. Variantes' },
-  { id: 5, label: '5. Prix & Marge' },
+  { id: 5, label: '5. Prix & Stock' },
   { id: 6, label: '6. Visibilité' },
-  { id: 7, label: '7. SEO' },
-  { id: 8, label: '8. Aperçu' },
+  { id: 7, label: '7. Aperçu' },
+];
+
+const FALLBACK_OFFICIAL_CATEGORIES: MarketplaceOfficialCategory[] = [
+  {
+    id: 'mcat_fournitures',
+    slug: 'fournitures-scolaire',
+    name: 'Fournitures & Scolaire',
+    icon: '📐',
+    subcategories: ['Calculatrices', 'Instruments géométriques', 'Cahiers & Blocs', 'Stylos & Trousses'],
+    smart_profile: 'Fournitures',
+  },
+  {
+    id: 'mcat_livres',
+    slug: 'livres-documents-pdf',
+    name: 'Livres & Documents PDF',
+    icon: '📚',
+    subcategories: ['Livres imprimés', 'Fascicules & Annales', 'Documents PDF / Numériques'],
+    smart_profile: 'Livres',
+  },
+  {
+    id: 'mcat_electronique',
+    slug: 'electronique-tech',
+    name: 'Électronique & Tech',
+    icon: '🎧',
+    subcategories: ['Audio & Casques', 'Accessoires & Câbles', 'Montres connectées'],
+    smart_profile: 'Électronique',
+  },
+  {
+    id: 'mcat_mode',
+    slug: 'mode-vetements',
+    name: 'Mode & Vêtements',
+    icon: '👕',
+    subcategories: ['T-shirts & Chemises', 'Pantalons & Jeans', 'Robes & Ensembles'],
+    smart_profile: 'Vêtements',
+  },
 ];
 
 export const ProductPublisherModal: React.FC<Props> = ({
@@ -74,51 +111,64 @@ export const ProductPublisherModal: React.FC<Props> = ({
   onClose,
   editingProduct,
   shopName,
-  activeStoreId,
+  marketplaceCategories,
+  shopCategories,
   isDark,
   onSaved,
   notify,
 }) => {
+  const officialCats = marketplaceCategories.length > 0 ? marketplaceCategories : FALLBACK_OFFICIAL_CATEGORIES;
+
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
-  const [aiBusy, setAiBusy] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const vidInputRef = useRef<HTMLInputElement>(null);
 
+  // Catégories boutique locales (synchronisées + création instantanée)
+  const [localShopCats, setLocalShopCats] = useState<SellerShopCategory[]>(shopCategories || []);
+  const [creatingShopCat, setCreatingShopCat] = useState(false);
+  const [newShopCatName, setNewShopCatName] = useState('');
+  const [savingShopCat, setSavingShopCat] = useState(false);
+
   // 1. Infos générales
   const [title, setTitle] = useState(editingProduct?.title || '');
   const [description, setDescription] = useState(editingProduct?.description || '');
   const [brand, setBrand] = useState(editingProduct?.brand || '');
-  const [manufacturer, setManufacturer] = useState(editingProduct?.manufacturer || '');
   const [sku, setSku] = useState(editingProduct?.sku || `DKD-${Date.now().toString().slice(-6)}`);
-  const [barcode, setBarcode] = useState(editingProduct?.barcode || '');
   const [originCountry, setOriginCountry] = useState(editingProduct?.origin_country || "Côte d'Ivoire");
   const [conditionState, setConditionState] = useState<'neuf' | 'occasion' | 'reconditionne'>(
     editingProduct?.condition_state || 'neuf'
   );
-  const [warranty, setWarranty] = useState(editingProduct?.warranty || '3 mois');
+  const [warranty, setWarranty] = useState(editingProduct?.warranty || '');
   const [prepDelay, setPrepDelay] = useState(editingProduct?.prep_delay || '24h');
   const [originType, setOriginType] = useState<'local' | 'importe'>(editingProduct?.origin_type || 'local');
+
+  // Catégorie officielle Admin (OBLIGATOIRE) + Catégorie personnelle de la boutique (OPTIONNELLE)
+  const initialCat = editingProduct?.category || officialCats[0]?.name || 'Fournitures & Scolaire';
+  const [category, setCategory] = useState(initialCat);
+  const matchedOfficialCat = useMemo(
+    () => officialCats.find((c) => c.name.toLowerCase() === category.toLowerCase()) || officialCats[0],
+    [officialCats, category]
+  );
+  const [subcategory, setSubcategory] = useState(
+    editingProduct?.subcategory || matchedOfficialCat?.subcategories?.[0] || ''
+  );
+  const [shopCategoryId, setShopCategoryId] = useState(editingProduct?.shop_category_id || '');
 
   // 2. Médias
   const [images, setImages] = useState<{ url: string; quality?: string; warning?: string }[]>(
     (editingProduct?.images || []).map((u) => ({ url: u, quality: 'Excellente' }))
   );
   const [videoUrl, setVideoUrl] = useState(editingProduct?.video_url || '');
+  const [clearVideo, setClearVideo] = useState(false);
 
-  // 3. Catégorie & Dimensions intelligentes
-  const initialCat =
-    editingProduct?.category && SMART_PRODUCT_CATEGORIES[editingProduct.category]
-      ? editingProduct.category
-      : 'Électronique';
-  const [category, setCategory] = useState(initialCat);
-  const [subcategory, setSubcategory] = useState(
-    editingProduct?.subcategory || SMART_PRODUCT_CATEGORIES[initialCat].subcategories[0]
-  );
+  // 3. Dimensions intelligentes (Optionnelles)
   const [dimensions, setDimensions] = useState<Record<string, any>>(editingProduct?.dimensions || {});
-  const [unitOverrides, setUnitOverrides] = useState<Record<string, string>>({});
+  const [unitOverrides, setUnitOverrides] = useState<Record<string, string>>(
+    editingProduct?.dimensions?._units || {}
+  );
   const [customSpecs, setCustomSpecs] = useState<CustomSpecItem[]>(editingProduct?.custom_specs || []);
   const [pkgDims, setPkgDims] = useState<{ length_cm: string; width_cm: string; height_cm: string; weight_kg: string }>({
     length_cm: String(editingProduct?.package_dimensions?.length_cm || ''),
@@ -127,31 +177,24 @@ export const ProductPublisherModal: React.FC<Props> = ({
     weight_kg: String(editingProduct?.package_dimensions?.weight_kg || ''),
   });
 
-  // 4. Variantes
+  // 4. Variantes (Optionnelles)
   const [variants, setVariants] = useState<ProductVariant[]>(editingProduct?.variants || []);
 
-  // 5. Prix & Commercialisation
-  const [priceNum, setPriceNum] = useState<string>(String(editingProduct?.price_num || ''));
+  // 5. Prix, Stock & Commercialisation
+  const [priceNum, setPriceNum] = useState<string>(editingProduct?.price_num ? String(editingProduct.price_num) : '');
   const [currency, setCurrency] = useState(editingProduct?.currency || 'FCFA');
-  const [promoPrice, setPromoPrice] = useState<string>(
-    editingProduct?.promo_price ? String(editingProduct.promo_price) : ''
-  );
-  const [promoStart, setPromoStart] = useState(editingProduct?.promo_start || '');
-  const [promoEnd, setPromoEnd] = useState(editingProduct?.promo_end || '');
   const [wholesalePrice, setWholesalePrice] = useState<string>(
     editingProduct?.wholesale_price ? String(editingProduct.wholesale_price) : ''
   );
   const [minOrderQty, setMinOrderQty] = useState<string>(String(editingProduct?.min_order_qty || 1));
-  const [tieredPricing, setTieredPricing] = useState<TieredPriceRule[]>(
-    editingProduct?.tiered_pricing || []
-  );
+  const [tieredPricing, setTieredPricing] = useState<TieredPriceRule[]>(editingProduct?.tiered_pricing || []);
   const [costPrice, setCostPrice] = useState<string>(
     editingProduct?.cost_price ? String(editingProduct.cost_price) : ''
   );
   const [extraFees, setExtraFees] = useState<string>(
     editingProduct?.extra_fees ? String(editingProduct.extra_fees) : ''
   );
-  const [commissionRate, setCommissionRate] = useState<string>(String(editingProduct?.commission_rate ?? 5));
+  const [commissionRate] = useState<number>(Number(editingProduct?.commission_rate ?? 5));
   const [stockQty, setStockQty] = useState<string>(String(editingProduct?.stock_qty ?? 10));
   const [lowStockThreshold, setLowStockThreshold] = useState<string>(
     String(editingProduct?.low_stock_threshold ?? 5)
@@ -162,7 +205,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
   const [keywords, setKeywords] = useState(editingProduct?.keywords || '');
   const [targetAudience, setTargetAudience] = useState(editingProduct?.target_audience || 'Tous publics');
   const [availableCountries, setAvailableCountries] = useState(
-    editingProduct?.available_countries || "Côte d'Ivoire, Sénégal, Bénin, Togo"
+    editingProduct?.available_countries || "Côte d'Ivoire"
   );
   const [visibility, setVisibility] = useState<'public' | 'private'>(editingProduct?.visibility || 'public');
   const [publishMode, setPublishMode] = useState<'published' | 'draft' | 'scheduled'>(
@@ -174,151 +217,193 @@ export const ProductPublisherModal: React.FC<Props> = ({
   );
   const [scheduledPublishAt, setScheduledPublishAt] = useState(editingProduct?.scheduled_publish_at || '');
 
-  // 7. SEO
-  const [seoTitle, setSeoTitle] = useState(editingProduct?.seo_title || '');
-  const [seoDescription, setSeoDescription] = useState(editingProduct?.seo_description || '');
-  const [customSlug, setCustomSlug] = useState(editingProduct?.custom_slug || '');
+  // Calcul en direct de la règle Promo Post-Publication + Marge nette
+  const isAlreadyPublished = Boolean(
+    editingProduct &&
+      (Number(editingProduct.was_published || 0) === 1 || editingProduct.status === 'published')
+  );
+  const prevPublishedPrice = Math.round(Number(editingProduct?.price_num || 0));
+  const prevCompareAtPrice = Math.round(Number(editingProduct?.compare_at_price || 0));
 
-  // Calculs financiers & Quality Score en direct
   const financials = useMemo(() => {
-    const base = Number(priceNum) || 0;
-    const promo = Number(promoPrice) || 0;
-    const effective = promo > 0 && promo < base ? promo : base;
-    const discountPct = base > 0 && promo > 0 && promo < base ? Math.round(((base - promo) / base) * 100) : 0;
-    const comm = Math.round((effective * (Number(commissionRate) || 5)) / 100);
+    const curPrice = Math.round(Number(priceNum) || 0);
+    let previewCompareAt = 0;
+    let discountPct = 0;
+    let priceChangeStatus: 'none' | 'reduced' | 'increased' | 'unchanged' = 'none';
+
+    if (isAlreadyPublished && curPrice > 0) {
+      if (curPrice < prevPublishedPrice) {
+        previewCompareAt = prevCompareAtPrice > prevPublishedPrice ? prevCompareAtPrice : prevPublishedPrice;
+        discountPct = previewCompareAt > curPrice ? Math.round(((previewCompareAt - curPrice) / previewCompareAt) * 100) : 0;
+        priceChangeStatus = 'reduced';
+      } else if (curPrice > prevPublishedPrice) {
+        previewCompareAt = 0;
+        discountPct = 0;
+        priceChangeStatus = 'increased';
+      } else {
+        previewCompareAt = prevCompareAtPrice > curPrice ? prevCompareAtPrice : 0;
+        discountPct = previewCompareAt > curPrice ? Math.round(((previewCompareAt - curPrice) / previewCompareAt) * 100) : 0;
+        priceChangeStatus = 'unchanged';
+      }
+    }
+
+    const comm = Math.round((curPrice * commissionRate) / 100);
     const cost = Number(costPrice) || 0;
     const extra = Number(extraFees) || 0;
-    const netMargin = Math.round(effective - cost - extra - comm);
-    const marginPct = effective > 0 ? Math.round((netMargin / effective) * 100) : 0;
-    return { base, promo, effective, discountPct, comm, netMargin, marginPct };
-  }, [priceNum, promoPrice, commissionRate, costPrice, extraFees]);
+    const netMargin = Math.round(curPrice - cost - extra - comm);
+    const marginPct = curPrice > 0 ? Math.round((netMargin / curPrice) * 100) : 0;
+    return { curPrice, previewCompareAt, discountPct, priceChangeStatus, comm, netMargin, marginPct };
+  }, [priceNum, isAlreadyPublished, prevPublishedPrice, prevCompareAtPrice, commissionRate, costPrice, extraFees]);
+
+  // Profil de dimensions intelligent selon la catégorie Admin sélectionnée
+  const smartProfileKey = useMemo(() => {
+    const prof = matchedOfficialCat?.smart_profile || '';
+    if (prof && SMART_PRODUCT_CATEGORIES[prof]) return prof;
+    if (SMART_PRODUCT_CATEGORIES[category]) return category;
+    const lower = category.toLowerCase();
+    if (lower.includes('fourniture') || lower.includes('scolaire')) return 'Fournitures';
+    if (lower.includes('livre') || lower.includes('pdf') || lower.includes('document')) return 'Livres';
+    if (lower.includes('vêtement') || lower.includes('mode')) return 'Vêtements';
+    if (lower.includes('chaussure')) return 'Chaussures';
+    if (lower.includes('cosmétique') || lower.includes('beauté')) return 'Cosmétiques';
+    if (lower.includes('sac') || lower.includes('bagage')) return 'Sacs';
+    if (lower.includes('meuble') || lower.includes('maison')) return 'Meubles';
+    if (lower.includes('aliment')) return 'Alimentation';
+    if (lower.includes('sport')) return 'Sport';
+    if (lower.includes('service') || lower.includes('formation')) return 'Services';
+    return 'Électronique';
+  }, [matchedOfficialCat, category]);
+
+  const catSpec = SMART_PRODUCT_CATEGORIES[smartProfileKey] || SMART_PRODUCT_CATEGORIES['Électronique'];
 
   const qualityAudit = useMemo(() => {
     let score = 0;
-    const checks: { ok: boolean; label: string }[] = [];
+    const checks: { ok: boolean; label: string; optional?: boolean }[] = [];
+
     const c1 = images.length >= 3;
-    if (c1) score += 20;
-    else if (images.length >= 1) score += 10;
-    checks.push({ ok: c1, label: 'Au moins 3 photos HD du produit' });
+    if (c1) score += 22;
+    else if (images.length >= 1) score += 12;
+    checks.push({ ok: c1, label: 'Au moins 3 photos nettes du produit (1 obligatoire)' });
 
-    const c2 = title.trim().length >= 15;
-    if (c2) score += 12;
-    checks.push({ ok: c2, label: 'Titre descriptif (>= 15 caractères)' });
+    const c2 = title.trim().length >= 12;
+    if (c2) score += 14;
+    checks.push({ ok: c2, label: 'Titre clair et descriptif (>= 12 caractères)' });
 
-    const c3 = description.trim().length >= 120;
-    if (c3) score += 16;
-    else if (description.trim().length >= 40) score += 8;
-    checks.push({ ok: c3, label: 'Description riche (>= 120 caractères)' });
+    const c3 = description.trim().length >= 100;
+    if (c3) score += 18;
+    else if (description.trim().length >= 35) score += 10;
+    checks.push({ ok: c3, label: 'Description détaillée (>= 100 caractères)' });
 
     const c4 = Number(priceNum) > 0;
-    if (c4) score += 10;
-    checks.push({ ok: c4, label: 'Prix de vente défini' });
+    if (c4) score += 12;
+    checks.push({ ok: c4, label: 'Prix de vente renseigné' });
 
-    const c5 = Object.values(dimensions).some((v) => String(v || '').trim() !== '') || customSpecs.length > 0;
+    const c5 =
+      Object.entries(dimensions).some(([k, v]) => k !== '_units' && String(v || '').trim() !== '') ||
+      customSpecs.length > 0;
     if (c5) score += 12;
-    checks.push({ ok: c5, label: 'Dimensions & caractéristiques renseignées' });
+    checks.push({ ok: c5, label: 'Dimensions / caractéristiques techniques (optionnel)', optional: true });
 
     const c6 = Boolean(pkgDims.weight_kg || pkgDims.length_cm);
     if (c6) score += 6;
-    checks.push({ ok: c6, label: 'Dimensions / poids du colis pour la livraison' });
+    checks.push({ ok: c6, label: 'Dimensions / poids du colis (optionnel)', optional: true });
 
     const c7 = Number(stockQty) > 0;
     if (c7) score += 8;
     checks.push({ ok: c7, label: 'Stock disponible (> 0)' });
 
-    const c8 = sku.trim().length > 0;
-    if (c8) score += 6;
-    checks.push({ ok: c8, label: 'Référence SKU attribuée' });
+    if (sku.trim().length > 0) score += 3;
 
-    const c9 = Boolean(seoTitle.trim() || keywords.trim());
-    if (c9) score += 5;
-    checks.push({ ok: c9, label: 'SEO & mots-clés optimisés' });
-
-    const c10 = Boolean(videoUrl.trim());
-    if (c10) score += 5;
-    checks.push({ ok: c10, label: 'Vidéo de démonstration ajoutée' });
+    const c8 = Boolean(videoUrl.trim() && !clearVideo);
+    if (c8) score += 5;
+    checks.push({ ok: c8, label: 'Vidéo de démonstration <= 60s (optionnel)', optional: true });
 
     return { score: Math.min(100, score), checks };
-  }, [images, title, description, priceNum, dimensions, customSpecs, pkgDims, stockQty, sku, seoTitle, keywords, videoUrl]);
+  }, [images, title, description, priceNum, dimensions, customSpecs, pkgDims, stockQty, sku, videoUrl, clearVideo]);
 
   if (!open) return null;
 
-  const catSpec = SMART_PRODUCT_CATEGORIES[category] || SMART_PRODUCT_CATEGORIES['Électronique'];
+  const handleQuickCreateShopCat = async () => {
+    const clean = newShopCatName.trim();
+    if (clean.length < 2) {
+      notify('Entrez au moins 2 caractères pour le nom de la catégorie boutique.');
+      return;
+    }
+    setSavingShopCat(true);
+    try {
+      const res = await SellerCenterAPI.saveShopCategory({ name: clean });
+      if (res.category) {
+        setLocalShopCats((prev) => [...prev, res.category]);
+        setShopCategoryId(res.category.id);
+        setNewShopCatName('');
+        setCreatingShopCat(false);
+        notify(`Catégorie boutique « ${res.category.name} » créée et sélectionnée !`);
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de créer cette catégorie boutique.');
+    } finally {
+      setSavingShopCat(false);
+    }
+  };
 
   const handlePhotoUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setUploadingMedia(true);
     try {
-      for (const file of Array.from(files).slice(0, 6)) {
-        const qa = await analyzeImageQuality(file);
-        try {
-          const uploaded = await uploadSellerFileToR2(file, 'products');
-          setImages((prev) => [
-            ...prev,
-            { url: uploaded.url, quality: qa.qualityLabel, warning: qa.warning },
-          ]);
-        } catch {
-          setImages((prev) => [
-            ...prev,
-            { url: qa.previewUrl, quality: qa.qualityLabel, warning: qa.warning },
-          ]);
+      for (const file of Array.from(files).slice(0, 8)) {
+        if (!file.type.startsWith('image/')) {
+          notify(`Fichier ignoré : « ${file.name} » n’est pas une image.`);
+          continue;
         }
+        const qa = await analyzeImageQuality(file);
+        const uploaded = await uploadSellerFileToR2(file, 'products');
+        setImages((prev) => [
+          ...prev,
+          { url: uploaded.url, quality: qa.qualityLabel, warning: qa.warning },
+        ]);
       }
-      notify('Photo(s) ajoutée(s) et contrôlée(s) automatiquement !');
+      notify('Photo(s) ajoutée(s) avec succès !');
+    } catch (err: any) {
+      notify(err?.message || 'Échec de l’importation de la photo.');
     } finally {
       setUploadingMedia(false);
+      if (imgInputRef.current) imgInputRef.current.value = '';
     }
   };
 
   const handleVideoUpload = async (file: File | null) => {
     if (!file) return;
+    if (!file.type.startsWith('video/')) {
+      notify('Veuillez choisir un fichier vidéo valide (MP4 ou WebM).');
+      return;
+    }
+    if (file.size > 35 * 1024 * 1024) {
+      notify('Vidéo trop lourde (maximum 35 Mo pour 1 minute). Compressez votre vidéo avant envoi.');
+      return;
+    }
     setUploadingMedia(true);
     try {
       const dur = await getVideoDurationSeconds(file);
       if (dur > 60) {
-        notify(`Vidéo trop longue (${dur}s) — la règle DKD limite les vidéos produits à 60 secondes maximum.`);
+        notify(`Vidéo refusée (${dur} secondes) : la durée maximale autorisée est strictement de 1 minute (60 secondes).`);
         return;
       }
       const uploaded = await uploadSellerFileToR2(file, 'videos');
       setVideoUrl(uploaded.url);
-      notify(`Vidéo de démonstration (${dur}s) importée avec succès !`);
+      setClearVideo(false);
+      notify(`Vidéo de démonstration (${dur}s) rattachée à l’article avec succès !`);
     } catch (err: any) {
-      notify(err.message || 'Échec upload vidéo');
+      notify(err?.message || 'Impossible d’importer cette vidéo.');
     } finally {
       setUploadingMedia(false);
+      if (vidInputRef.current) vidInputRef.current.value = '';
     }
   };
 
-  const handleAiStudioAssist = async (mode: 'optimize' | 'translate_en') => {
-    if (!title.trim() && !description.trim()) {
-      notify('Saisissez au moins un nom de produit avant de lancer DKD AI Product Studio.');
-      return;
-    }
-    setAiBusy(true);
-    try {
-      const prompt =
-        mode === 'translate_en'
-          ? `Traduis en anglais commercial clair cette fiche produit (garde le format JSON strict {"title":"...","description":"...","seoTitle":"...","keywords":"..."}):\nTitre: ${title}\nDescription: ${description}`
-          : `Améliore cette fiche produit pour DKD-Market (catégorie ${category}, prix ${priceNum || '?'} FCFA). Réponds UNIQUEMENT en JSON strict {"title":"titre vendeur clair","description":"description structurée convaincante >= 150 caractères","seoTitle":"titre SEO <= 60 car","seoDescription":"méta description <= 155 car","keywords":"5 à 8 mots-clés séparés par virgules"}.\nProduit actuel: ${title}\nDescription actuelle: ${description}`;
-      const raw = await askDkdSellerAi(prompt, `Boutique: ${shopName} | Catégorie: ${category}`);
-      const m = raw.match(/\{[\s\S]*\}/);
-      if (m) {
-        const parsed = JSON.parse(m[0]);
-        if (parsed.title) setTitle(String(parsed.title));
-        if (parsed.description) setDescription(String(parsed.description));
-        if (parsed.seoTitle) setSeoTitle(String(parsed.seoTitle));
-        if (parsed.seoDescription) setSeoDescription(String(parsed.seoDescription));
-        if (parsed.keywords) setKeywords(String(parsed.keywords));
-        notify('DKD AI Product Studio a optimisé votre fiche — vérifiez puis validez !');
-      } else {
-        setDescription(raw.slice(0, 700));
-        notify('Suggestion DKD AI appliquée dans la description.');
-      }
-    } catch (e: any) {
-      notify(e.message || 'DKD AI Product Studio indisponible');
-    } finally {
-      setAiBusy(false);
-    }
+  const handleRemoveVideo = () => {
+    setVideoUrl('');
+    setClearVideo(true);
+    notify('Vidéo retirée de l’article — enregistrez pour confirmer.');
   };
 
   const handleToggleUnit = (fieldKey: string, baseUnit: string, altUnit: string) => {
@@ -344,7 +429,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
         material: '',
         model: '',
         price: Number(priceNum) || 0,
-        promo_price: Number(promoPrice) || 0,
         stock: 5,
         sku: `${sku}-V${prev.length + 1}`,
         weight_kg: Number(pkgDims.weight_kg) || 0,
@@ -354,45 +438,74 @@ export const ProductPublisherModal: React.FC<Props> = ({
   };
 
   const handleSubmit = async () => {
-    if (!title.trim()) {
+    // Validation stricte de TOUS les champs obligatoires (tout sauf vidéo, dimensions/cm, variantes, prix de gros, catégorie boutique)
+    if (!title.trim() || title.trim().length < 3) {
       setStep(1);
-      notify('Le nom du produit est obligatoire.');
+      notify('Champ obligatoire : le nom du produit doit contenir au moins 3 caractères.');
+      return;
+    }
+    if (!description.trim() || description.trim().length < 10) {
+      setStep(1);
+      notify('Champ obligatoire : la description détaillée doit contenir au moins 10 caractères.');
+      return;
+    }
+    if (!category.trim()) {
+      setStep(1);
+      notify('Champ obligatoire : choisissez une catégorie officielle StudyMarket.');
+      return;
+    }
+    if (!prepDelay.trim() || !originCountry.trim()) {
+      setStep(1);
+      notify('Champs obligatoires : renseignez le délai de préparation et le pays.');
+      return;
+    }
+    if (images.length === 0) {
+      setStep(2);
+      notify('Champ obligatoire : ajoutez au moins 1 photo de votre produit.');
       return;
     }
     if (!priceNum || Number(priceNum) <= 0) {
       setStep(5);
-      notify('Veuillez définir un prix de vente valide.');
+      notify('Champ obligatoire : indiquez un prix de vente valide (> 0).');
       return;
     }
+    if (stockQty === '' || Number(stockQty) < 0) {
+      setStep(5);
+      notify('Champ obligatoire : indiquez la quantité disponible en stock.');
+      return;
+    }
+    if (publishMode === 'scheduled' && !scheduledPublishAt) {
+      setStep(6);
+      notify('Indiquez la date et l’heure de publication programmée.');
+      return;
+    }
+
     setSaving(true);
     try {
-      await SellerCenterAPI.saveProduct({
+      const res = await SellerCenterAPI.saveProduct({
         id: editingProduct?.id,
         title: title.trim(),
         description: description.trim(),
-        price: `${Number(priceNum)} ${currency}`,
+        price: `${Math.round(Number(priceNum))} ${currency}`,
         currency,
-        category,
-        subcategory,
+        category: category.trim(),
+        subcategory: subcategory.trim(),
+        shop_category_id: shopCategoryId,
         images: images.map((i) => i.url),
-        video_url: videoUrl.trim(),
+        video_url: clearVideo ? '' : videoUrl.trim(),
+        clear_video: clearVideo,
         sku: sku.trim(),
-        barcode: barcode.trim(),
         brand: brand.trim(),
-        manufacturer: manufacturer.trim(),
         origin_country: originCountry.trim(),
         condition_state: conditionState,
         warranty: warranty.trim(),
         prep_delay: prepDelay.trim(),
         origin_type: originType,
-        promo_price: Number(promoPrice) || 0,
-        promo_start: promoStart,
-        promo_end: promoEnd,
         wholesale_price: Number(wholesalePrice) || 0,
         min_order_qty: Math.max(1, Number(minOrderQty) || 1),
         cost_price: Number(costPrice) || 0,
         extra_fees: Number(extraFees) || 0,
-        commission_rate: Number(commissionRate) || 5,
+        commission_rate: commissionRate,
         stock_qty: Math.max(0, Number(stockQty) || 0),
         low_stock_threshold: Math.max(1, Number(lowStockThreshold) || 5),
         tags: tagsText
@@ -400,14 +513,11 @@ export const ProductPublisherModal: React.FC<Props> = ({
           .map((t) => t.trim())
           .filter(Boolean),
         keywords: keywords.trim(),
-        target_audience: targetAudience.trim(),
-        available_countries: availableCountries.trim(),
+        target_audience: targetAudience.trim() || 'Tous publics',
+        available_countries: availableCountries.trim() || "Côte d'Ivoire",
         visibility,
         status: publishMode,
         scheduled_publish_at: publishMode === 'scheduled' ? scheduledPublishAt : '',
-        seo_title: seoTitle.trim() || title.trim(),
-        seo_description: seoDescription.trim() || description.trim().slice(0, 160),
-        custom_slug: customSlug.trim(),
         dimensions: { ...dimensions, _units: unitOverrides },
         package_dimensions: {
           length_cm: Number(pkgDims.length_cm) || 0,
@@ -417,22 +527,36 @@ export const ProductPublisherModal: React.FC<Props> = ({
         },
         custom_specs: customSpecs.filter((s) => s.key.trim() && s.value.trim()),
         variants,
-        tiered_pricing: tieredPricing.filter((t) => t.min_qty > 0 && t.unit_price > 0),
-        store_id: activeStoreId === 'primary' ? '' : activeStoreId,
+        tiered_pricing: tieredPricing.filter((t) => t.min_qty >= 2 && t.unit_price > 0),
       });
       window.dispatchEvent(new Event('studycloud_products_updated'));
-      notify(editingProduct ? 'Fiche produit mise à jour !' : 'Produit publié avec succès !');
+      if (res.discount_pct && res.discount_pct > 0) {
+        notify(`Fiche mise à jour avec promotion automatique -${res.discount_pct}% !`);
+      } else {
+        notify(
+          editingProduct
+            ? 'Fiche produit mise à jour avec succès !'
+            : publishMode === 'draft'
+            ? 'Brouillon enregistré !'
+            : publishMode === 'scheduled'
+            ? 'Publication programmée enregistrée !'
+            : 'Produit publié sur StudyMarket !'
+        );
+      }
       onSaved();
       onClose();
     } catch (e: any) {
-      notify(e.message || 'Erreur lors de la sauvegarde');
+      notify(e?.message || 'Erreur lors de l’enregistrement du produit.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[210] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[210] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs"
+      onClick={onClose}
+    >
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-full max-w-5xl h-[94dvh] flex flex-col rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden ${
@@ -448,7 +572,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-sm sm:text-base font-black truncate">
-                {editingProduct ? `Modifier : ${editingProduct.title}` : 'Publier un produit — Formulaire Intelligent'}
+                {editingProduct ? `Modifier : ${editingProduct.title}` : 'Publier un produit'}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
@@ -463,7 +587,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
               </span>
             </div>
             <p className={`text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              8 sections intelligentes adaptées automatiquement à la catégorie « {category} »
+              Les champs marqués <span className="text-orange-400 font-bold">*</span> sont obligatoires • Vidéo et dimensions sont optionnelles
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-white/10 cursor-pointer shrink-0">
@@ -471,7 +595,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Navigation 8 étapes */}
+        {/* Navigation 7 étapes propres */}
         <div
           className={`px-3 sm:px-6 py-2 border-b flex items-center gap-1.5 overflow-x-auto shrink-0 ${
             isDark ? 'bg-[#111520] border-[#1f2636]' : 'bg-white border-slate-200'
@@ -497,51 +621,142 @@ export const ProductPublisherModal: React.FC<Props> = ({
 
         {/* Corps scrollable */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          {/* SECTION 1 : INFORMATIONS GÉNÉRALES + DKD AI PRODUCT STUDIO */}
+          {/* SECTION 1 : INFORMATIONS GÉNÉRALES & DOUBLE CATÉGORISATION */}
           {step === 1 && (
             <div className="space-y-4">
-              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-500/15 via-amber-500/10 to-transparent border border-orange-500/30 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-orange-400 shrink-0" />
-                  <div className="text-xs">
-                    <span className="font-black text-orange-400">DKD AI Product Studio</span>
-                    <span className="opacity-80 ml-1.5">Améliorez titre, description, SEO et traduction en 1 clic</span>
+              {/* Double Catégorisation : Catégorie officielle Admin (obligatoire) + Catégorie Boutique (personnelle) */}
+              <div
+                className={`p-3.5 rounded-2xl border space-y-3 ${
+                  isDark ? 'bg-[#121622] border-orange-500/30' : 'bg-orange-50/50 border-orange-200'
+                }`}
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-black mb-1">
+                      Catégorie officielle StudyMarket <span className="text-orange-400">*</span>
+                    </label>
+                    <select
+                      value={category}
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        setCategory(nextName);
+                        const found = officialCats.find((c) => c.name === nextName);
+                        setSubcategory(found?.subcategories?.[0] || '');
+                      }}
+                      className={sellerInputClass(isDark)}
+                    >
+                      {officialCats.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.icon ? `${c.icon} ` : ''}{c.name}
+                        </option>
+                      ))}
+                      {!officialCats.some((c) => c.name === category) && category && (
+                        <option value={category}>{category}</option>
+                      )}
+                    </select>
+                    <p className="text-[10px] opacity-65 mt-1">
+                      Choix obligatoire parmi les catégories officielles pour apparaître dans le bon rayon.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold mb-1">
+                      Sous-catégorie <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
+                    </label>
+                    {matchedOfficialCat?.subcategories && matchedOfficialCat.subcategories.length > 0 ? (
+                      <select
+                        value={subcategory}
+                        onChange={(e) => setSubcategory(e.target.value)}
+                        className={sellerInputClass(isDark)}
+                      >
+                        <option value="">Aucune sous-catégorie précise</option>
+                        {matchedOfficialCat.subcategories.map((sc) => (
+                          <option key={sc} value={sc}>
+                            {sc}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={subcategory}
+                        onChange={(e) => setSubcategory(e.target.value)}
+                        placeholder="Précisez une sous-catégorie (optionnel)"
+                        className={sellerInputClass(isDark)}
+                      />
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={aiBusy}
-                    onClick={() => handleAiStudioAssist('optimize')}
-                    className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+
+                {/* Catégorie personnelle de la boutique */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold">
+                      Catégorie dans MA boutique{' '}
+                      <span className="text-[10px] opacity-65 font-normal">(optionnel — visible dans votre vitrine)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingShopCat((v) => !v)}
+                      className="text-[11px] font-extrabold text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>{creatingShopCat ? 'Fermer' : '+ Créer une catégorie boutique'}</span>
+                    </button>
+                  </div>
+
+                  <select
+                    value={shopCategoryId}
+                    onChange={(e) => setShopCategoryId(e.target.value)}
+                    className={sellerInputClass(isDark)}
                   >
-                    {aiBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    <span>Optimiser par IA</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiBusy}
-                    onClick={() => handleAiStudioAssist('translate_en')}
-                    className="px-2.5 py-1.5 rounded-xl border border-orange-500/35 text-orange-400 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    Traduire EN
-                  </button>
+                    <option value="">Aucune section boutique (affiché dans « Tout »)</option>
+                    {localShopCats.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {creatingShopCat && (
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={newShopCatName}
+                        onChange={(e) => setNewShopCatName(e.target.value)}
+                        placeholder="Ex: Calculatrices Pro, Packs Rentrée, Meilleures ventes..."
+                        className={`flex-1 ${sellerInputClass(isDark)}`}
+                      />
+                      <button
+                        type="button"
+                        disabled={savingShopCat}
+                        onClick={handleQuickCreateShopCat}
+                        className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {savingShopCat ? 'Création...' : 'Créer & choisir'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">Nom du produit *</label>
+                  <label className="block text-xs font-bold mb-1">
+                    Nom du produit <span className="text-orange-400">*</span>
+                  </label>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Ex: Casque Bluetooth ANC Pro Studio Sans Fil"
+                    placeholder="Ex: Calculatrice scientifique Casio FX-991EX"
                     className={sellerInputClass(isDark)}
                   />
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">Description détaillée *</label>
+                  <label className="block text-xs font-bold mb-1">
+                    Description détaillée <span className="text-orange-400">*</span>
+                  </label>
                   <textarea
                     rows={4}
                     value={description}
@@ -551,98 +766,135 @@ export const ProductPublisherModal: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Marque</label>
-                  <input type="text" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Ex: Samsung, Nike, Artisanal" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Fabricant</label>
-                  <input type="text" value={manufacturer} onChange={(e) => setManufacturer(e.target.value)} placeholder="Nom du fabricant" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Référence SKU unique</label>
-                  <input type="text" value={sku} onChange={(e) => setSku(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Code-barres EAN / UPC (si disponible)</label>
-                  <input type="text" value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="Ex: 3760123456789" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Pays de fabrication</label>
-                  <input type="text" value={originCountry} onChange={(e) => setOriginCountry(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">État du produit</label>
-                  <select value={conditionState} onChange={(e) => setConditionState(e.target.value as any)} className={sellerInputClass(isDark)}>
+                  <label className="block text-xs font-bold mb-1">
+                    État du produit <span className="text-orange-400">*</span>
+                  </label>
+                  <select
+                    value={conditionState}
+                    onChange={(e) => setConditionState(e.target.value as any)}
+                    className={sellerInputClass(isDark)}
+                  >
                     <option value="neuf">Neuf</option>
                     <option value="occasion">Occasion</option>
                     <option value="reconditionne">Reconditionné</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Garantie</label>
-                  <input type="text" value={warranty} onChange={(e) => setWarranty(e.target.value)} placeholder="Ex: 6 mois, 1 an, Aucune" className={sellerInputClass(isDark)} />
+                  <label className="block text-xs font-bold mb-1">
+                    Délai de préparation <span className="text-orange-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={prepDelay}
+                    onChange={(e) => setPrepDelay(e.target.value)}
+                    placeholder="Ex: 2h, 24h, 48h"
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Délai de préparation</label>
-                  <input type="text" value={prepDelay} onChange={(e) => setPrepDelay(e.target.value)} placeholder="Ex: 2h, 24h, 48h" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Origine</label>
-                  <select value={originType} onChange={(e) => setOriginType(e.target.value as any)} className={sellerInputClass(isDark)}>
+                  <label className="block text-xs font-bold mb-1">
+                    Origine <span className="text-orange-400">*</span>
+                  </label>
+                  <select
+                    value={originType}
+                    onChange={(e) => setOriginType(e.target.value as any)}
+                    className={sellerInputClass(isDark)}
+                  >
                     <option value="local">Produit local</option>
                     <option value="importe">Produit importé</option>
                   </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Pays d’origine / disponibilité <span className="text-orange-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={originCountry}
+                    onChange={(e) => setOriginCountry(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Marque <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    placeholder="Ex: Casio, Samsung, Nike, Artisanal"
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Garantie <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={warranty}
+                    onChange={(e) => setWarranty(e.target.value)}
+                    placeholder="Ex: 3 mois, 1 an, Aucune"
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold mb-1">
+                    Référence interne SKU <span className="text-[10px] opacity-60 font-normal">(générée automatiquement)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={sku}
+                    onChange={(e) => setSku(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
               </div>
             </div>
           )}
 
-          {/* SECTION 2 : PHOTOS & VIDÉOS */}
+          {/* SECTION 2 : PHOTOS (OBLIGATOIRE) & VIDÉO <= 60s (OPTIONNELLE, GÉRABLE & SUPPRIMABLE) */}
           {step === 2 && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-black">Galerie Photos & Vidéo de démonstration</h4>
+                  <h4 className="text-sm font-black">
+                    Photos du produit <span className="text-orange-400">*</span>
+                  </h4>
                   <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Glissez-déposez pour réorganiser l’ordre • Contrôle automatique de qualité • Vidéo max 60s
+                    Ajoutez au moins 1 photo nette • Glissez-déposez pour définir la photo principale
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={uploadingMedia}
-                    onClick={() => imgInputRef.current?.click()}
-                    className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                    <span>Ajouter des photos</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={uploadingMedia}
-                    onClick={() => vidInputRef.current?.click()}
-                    className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                      isDark ? 'bg-[#171c2b] border-[#283148] text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    <Video className="w-4 h-4 text-orange-400" />
-                    <span>Vidéo démo</span>
-                  </button>
-                  <input ref={imgInputRef} type="file" multiple accept="image/*" className="hidden" onChange={(e) => handlePhotoUpload(e.target.files)} />
-                  <input ref={vidInputRef} type="file" accept="video/*" className="hidden" onChange={(e) => handleVideoUpload(e.target.files?.[0] || null)} />
-                </div>
+                <button
+                  type="button"
+                  disabled={uploadingMedia}
+                  onClick={() => imgInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  <span>Ajouter des photos</span>
+                </button>
+                <input
+                  ref={imgInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handlePhotoUpload(e.target.files)}
+                />
               </div>
 
               {images.length === 0 ? (
                 <div
                   onClick={() => imgInputRef.current?.click()}
-                  className={`border-2 border-dashed rounded-2xl p-10 text-center cursor-pointer transition ${
+                  className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition ${
                     isDark ? 'border-[#29334d] hover:border-orange-500/60 bg-[#121622]' : 'border-slate-300 hover:border-orange-400 bg-slate-50'
                   }`}
                 >
                   <Upload className="w-8 h-8 text-orange-400 mx-auto mb-2" />
-                  <div className="text-xs font-bold">Cliquez pour importer plusieurs photos haute résolution</div>
-                  <div className="text-[11px] opacity-60 mt-1">La 1re photo sera votre photo principale sur DKD-Market</div>
+                  <div className="text-xs font-bold">Cliquez pour importer une ou plusieurs photos (obligatoire)</div>
+                  <div className="text-[11px] opacity-60 mt-1">La 1ʳᵉ photo sera l’image principale visible par les clients</div>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
@@ -694,11 +946,12 @@ export const ProductPublisherModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
                           className="p-1.5 rounded-lg bg-black/65 text-rose-400 hover:bg-black cursor-pointer"
+                          title="Supprimer cette photo"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
-                      <div className="p-2 text-[10px] flex items-center justify-between gap-1 bg-black/40 text-white">
+                      <div className="p-2 text-[10px] flex items-center justify-between gap-1 bg-black/45 text-white">
                         <span>Qualité : {img.quality || 'OK'}</span>
                         {img.warning && (
                           <span title={img.warning}>
@@ -711,58 +964,85 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 </div>
               )}
 
-              <div className="space-y-2 pt-2">
-                <label className="block text-xs font-bold">URL Vidéo de démonstration (lien direct — max 60s)</label>
-                <input
-                  type="text"
-                  value={videoUrl}
-                  onChange={(e) => setVideoUrl(e.target.value)}
-                  placeholder="https://... (ou utilisez le bouton Vidéo démo ci-dessus)"
-                  className={sellerInputClass(isDark)}
-                />
+              {/* Bloc Vidéo rattachée à l'article : <= 60s strict, aperçu lecteur & suppression facile */}
+              <div
+                className={`p-4 rounded-2xl border space-y-3 ${
+                  isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black flex items-center gap-1.5">
+                      <Video className="w-4 h-4 text-orange-400" />
+                      <span>Vidéo de démonstration de l’article</span>
+                      <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold">Optionnel • Max 1 min (60s)</span>
+                    </div>
+                    <p className="text-[11px] opacity-70 mt-0.5">
+                      Les acheteurs auront un bouton « Vidéo » sur votre article pour la regarder. Limite stricte : 60 secondes / 35 Mo max.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => vidInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-400 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Video className="w-3.5 h-3.5" />}
+                      <span>{videoUrl ? 'Remplacer la vidéo' : 'Importer une vidéo (<= 60s)'}</span>
+                    </button>
+                    {videoUrl && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveVideo}
+                        className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer la vidéo</span>
+                      </button>
+                    )}
+                    <input
+                      ref={vidInputRef}
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,video/*"
+                      className="hidden"
+                      onChange={(e) => handleVideoUpload(e.target.files?.[0] || null)}
+                    />
+                  </div>
+                </div>
+
+                {videoUrl ? (
+                  <div className="rounded-xl overflow-hidden bg-black border border-white/10 max-w-md">
+                    <video
+                      src={videoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full max-h-56 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="text-[11px] opacity-65 italic">
+                    Aucune vidéo attachée — côté acheteur, le bouton Vidéo indiquera « Pas de vidéo pour cet article ».
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {/* SECTION 3 : DIMENSIONS INTELLIGENTES (12 CATÉGORIES) + CONVERTISSEUR + COLIS */}
+          {/* SECTION 3 : DIMENSIONS INTELLIGENTES + CONVERTISSEUR + COLIS (OPTIONNEL) */}
           {step === 3 && (
             <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold mb-1">Catégorie du produit (adapte les champs automatiquement)</label>
-                  <select
-                    value={category}
-                    onChange={(e) => {
-                      const c = e.target.value;
-                      setCategory(c);
-                      setSubcategory(SMART_PRODUCT_CATEGORIES[c]?.subcategories?.[0] || '');
-                    }}
-                    className={sellerInputClass(isDark)}
-                  >
-                    {Object.keys(SMART_PRODUCT_CATEGORIES).map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Sous-catégorie</label>
-                  <select value={subcategory} onChange={(e) => setSubcategory(e.target.value)} className={sellerInputClass(isDark)}>
-                    {catSpec.subcategories.map((sc) => (
-                      <option key={sc} value={sc}>
-                        {sc}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs flex items-center gap-2">
+                <Info className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>
+                  Cette section est <strong>optionnelle</strong> : remplissez uniquement les mesures utiles (cm, poids, volume…) pour rassurer vos clients.
+                </span>
               </div>
 
               <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#242c40]' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-black text-orange-400">
-                    Champs intelligents pour « {category} » (Convertisseur d’unités intégré)
-                  </div>
+                <div className="text-xs font-black text-orange-400">
+                  Dimensions adaptées à « {category} » (Convertisseur d’unités intégré)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {catSpec.fields.map((f) => {
@@ -778,7 +1058,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
                               type="button"
                               onClick={() => handleToggleUnit(f.key, f.unit!, f.convertibleTo!)}
                               className="text-[10px] font-extrabold text-orange-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                              title="Convertir automatiquement l'unité"
                             >
                               <ArrowLeftRight className="w-3 h-3" />
                               <span>{activeUnit === f.unit ? `→ ${f.convertibleTo}` : `→ ${f.unit}`}</span>
@@ -814,10 +1093,10 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Dimensions du COLIS (séparées pour calcul frais de livraison) */}
+              {/* Dimensions du COLIS (optionnelles) */}
               <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-sky-500/30' : 'bg-sky-50/50 border-sky-200'}`}>
                 <div className="text-xs font-black text-sky-400">
-                  📦 Dimensions du colis emballé (distinctes du produit — calcul automatique des frais de livraison)
+                  📦 Dimensions du colis emballé (optionnel — aide au calcul de livraison)
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
@@ -842,7 +1121,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
               {/* Caractéristiques personnalisées */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-black">Caractéristiques personnalisées</span>
+                  <span className="text-xs font-black">Caractéristiques personnalisées (optionnel)</span>
                   <button
                     type="button"
                     onClick={() => setCustomSpecs((p) => [...p, { key: '', value: '', unit: '' }])}
@@ -888,14 +1167,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* SECTION 4 : VARIANTES */}
+          {/* SECTION 4 : VARIANTES (OPTIONNEL) */}
           {step === 4 && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-black">Variantes du produit (Couleur, Taille, Capacité, Matière, Modèle)</h4>
+                  <h4 className="text-sm font-black">Variantes du produit (optionnel)</h4>
                   <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Chaque variante possède son propre prix, prix promo, stock, SKU, poids/dimensions et sa photo.
+                    Déclinez votre produit par Couleur, Taille, Capacité ou Modèle — chaque variante a son prix et son stock.
                   </p>
                 </div>
                 <button
@@ -910,7 +1189,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
 
               {variants.length === 0 ? (
                 <div className={`p-8 rounded-2xl border border-dashed text-center text-xs ${isDark ? 'border-[#252e44] text-slate-400' : 'border-slate-300 text-slate-500'}`}>
-                  Aucune variante configurée (produit simple). Cliquez sur « Ajouter une variante » pour gérer couleurs, tailles ou capacités.
+                  Aucune variante configurée (produit simple). Cliquez sur « Ajouter une variante » si cet article existe en plusieurs tailles, couleurs ou capacités.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -932,9 +1211,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
                         <input placeholder="Taille / Pointure" value={v.size || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, size: e.target.value } : x)))} className={sellerInputClass(isDark)} />
                         <input placeholder="Capacité / Modèle" value={v.capacity || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, capacity: e.target.value } : x)))} className={sellerInputClass(isDark)} />
                         <input type="number" placeholder="Prix (FCFA)" value={v.price} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, price: Number(e.target.value) } : x)))} className={sellerInputClass(isDark)} />
-                        <input type="number" placeholder="Prix promo" value={v.promo_price || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, promo_price: Number(e.target.value) } : x)))} className={sellerInputClass(isDark)} />
                         <input type="number" placeholder="Stock" value={v.stock} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, stock: Number(e.target.value) } : x)))} className={sellerInputClass(isDark)} />
-                        <input placeholder="SKU variante" value={v.sku} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, sku: e.target.value } : x)))} className={sellerInputClass(isDark)} />
+                        <input placeholder="SKU variante" value={v.sku} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, sku: e.target.value } : x)))} className={`col-span-2 ${sellerInputClass(isDark)}`} />
                       </div>
                     </div>
                   ))}
@@ -943,13 +1221,75 @@ export const ProductPublisherModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* SECTION 5 : PRIX, PROMOS, GROS, TARIFS DÉGRESSIFS & MARGE EN DIRECT */}
+          {/* SECTION 5 : PRIX, PROMO AUTO POST-PUBLICATION, STOCK, TARIFS DÉGRESSIFS & MARGE */}
           {step === 5 && (
             <div className="space-y-4">
+              {/* Règle Promo Post-Publication transparente */}
+              {!isAlreadyPublished ? (
+                <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/30 text-xs flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-black text-sky-300">Règle des promotions (prix barré & badge -%)</div>
+                    <p className="opacity-85 mt-0.5">
+                      Lors de la première publication, seul le prix normal s’affiche. Pour activer automatiquement un <strong>prix barré et un pourcentage de réduction (ex. -23%)</strong>, réduisez simplement le prix de ce produit après sa publication.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
+                    financials.priceChangeStatus === 'reduced'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : financials.priceChangeStatus === 'increased'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      : 'bg-white/5 border-white/15'
+                  }`}
+                >
+                  <TrendingDown className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                  <div>
+                    {financials.priceChangeStatus === 'reduced' ? (
+                      <>
+                        <div className="font-black text-emerald-300">
+                          Promotion automatique activée : -{financials.discountPct} % !
+                        </div>
+                        <p className="mt-0.5">
+                          Côté acheteur : prix affiché <strong>{formatFcfa(financials.curPrice)}</strong> avec ancien prix barré{' '}
+                          <span className="line-through opacity-75">{formatFcfa(financials.previewCompareAt)}</span> et badge{' '}
+                          <strong>-{financials.discountPct}%</strong>.
+                        </p>
+                      </>
+                    ) : financials.priceChangeStatus === 'increased' ? (
+                      <>
+                        <div className="font-black text-amber-300">Hausse de prix détectée</div>
+                        <p className="mt-0.5">
+                          Le prix augmente par rapport au prix publié ({formatFcfa(prevPublishedPrice)}) : <strong>aucun prix barré ni badge promo</strong> ne sera affiché.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="font-black">Produit déjà publié — Prix actuel : {formatFcfa(prevPublishedPrice)}</div>
+                        <p className="opacity-80 mt-0.5">
+                          Baissez le prix ci-dessous pour afficher automatiquement l’ancien prix barré et le badge <strong>-%</strong>. Si vous l’augmentez, aucune promo ne s’affichera.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-bold mb-1">Prix de vente *</label>
-                  <input type="number" value={priceNum} onChange={(e) => setPriceNum(e.target.value)} placeholder="15000" className={sellerInputClass(isDark)} />
+                <div className="col-span-2 sm:col-span-2">
+                  <label className="block text-xs font-bold mb-1">
+                    Prix de vente <span className="text-orange-400">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={priceNum}
+                    onChange={(e) => setPriceNum(e.target.value)}
+                    placeholder="Ex: 10000"
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-bold mb-1">Devise</label>
@@ -960,46 +1300,75 @@ export const ProductPublisherModal: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Prix promotionnel</label>
-                  <input type="number" value={promoPrice} onChange={(e) => setPromoPrice(e.target.value)} placeholder="12500" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Réduction calculée</label>
-                  <div className={`px-3 py-2 rounded-xl border text-xs font-black text-emerald-400 ${isDark ? 'bg-[#0b0e16] border-[#252d40]' : 'bg-emerald-50 border-emerald-200'}`}>
-                    {financials.discountPct > 0 ? `-${financials.discountPct}%` : 'Aucune promo'}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Début promotion</label>
-                  <input type="date" value={promoStart} onChange={(e) => setPromoStart(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Fin promotion</label>
-                  <input type="date" value={promoEnd} onChange={(e) => setPromoEnd(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Prix de gros</label>
-                  <input type="number" value={wholesalePrice} onChange={(e) => setWholesalePrice(e.target.value)} placeholder="10000" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Qté minimale commande</label>
-                  <input type="number" min={1} value={minOrderQty} onChange={(e) => setMinOrderQty(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Stock disponible</label>
-                  <input type="number" min={0} value={stockQty} onChange={(e) => setStockQty(e.target.value)} className={sellerInputClass(isDark)} />
+                  <label className="block text-xs font-bold mb-1">
+                    Stock disponible <span className="text-orange-400">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stockQty}
+                    onChange={(e) => setStockQty(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-bold mb-1">Seuil alerte stock</label>
-                  <input type="number" min={1} value={lowStockThreshold} onChange={(e) => setLowStockThreshold(e.target.value)} className={sellerInputClass(isDark)} />
+                  <input
+                    type="number"
+                    min={1}
+                    value={lowStockThreshold}
+                    onChange={(e) => setLowStockThreshold(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Coût d’achat unitaire</label>
-                  <input type="number" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} placeholder="7000" className={sellerInputClass(isDark)} />
+                  <label className="block text-xs font-bold mb-1">
+                    Prix de gros <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={wholesalePrice}
+                    onChange={(e) => setWholesalePrice(e.target.value)}
+                    placeholder="Ex: 8000"
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Frais supplémentaires</label>
-                  <input type="number" value={extraFees} onChange={(e) => setExtraFees(e.target.value)} placeholder="500" className={sellerInputClass(isDark)} />
+                  <label className="block text-xs font-bold mb-1">Qté minimale commande</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={minOrderQty}
+                    onChange={(e) => setMinOrderQty(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Coût d’achat <span className="text-[10px] opacity-60 font-normal">(privé)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={costPrice}
+                    onChange={(e) => setCostPrice(e.target.value)}
+                    placeholder="Ex: 5500"
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-2">
+                  <label className="block text-xs font-bold mb-1">
+                    Frais supplémentaires <span className="text-[10px] opacity-60 font-normal">(privé — emballage, transport)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={extraFees}
+                    onChange={(e) => setExtraFees(e.target.value)}
+                    placeholder="Ex: 500"
+                    className={sellerInputClass(isDark)}
+                  />
                 </div>
               </div>
 
@@ -1007,10 +1376,10 @@ export const ProductPublisherModal: React.FC<Props> = ({
               <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-orange-500/10 to-transparent border border-emerald-500/30 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
                   <div className="opacity-65">Prix client final</div>
-                  <div className="text-sm font-black mt-0.5">{formatFcfa(financials.effective)}</div>
+                  <div className="text-sm font-black mt-0.5">{formatFcfa(financials.curPrice)}</div>
                 </div>
                 <div>
-                  <div className="opacity-65">Commission DKD ({commissionRate}%)</div>
+                  <div className="opacity-65">Commission ({commissionRate}%)</div>
                   <div className="text-sm font-black text-amber-400 mt-0.5">-{formatFcfa(financials.comm)}</div>
                 </div>
                 <div>
@@ -1027,10 +1396,10 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Tarifs dégressifs selon quantité (Smart Bundle & Group Buying) */}
+              {/* Tarifs dégressifs selon quantité (conservés!) */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black">Tarifs dégressifs par quantité (ex: 5 articles = prix réduit)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black">Tarifs dégressifs par quantité (optionnel — ex: dès 5 articles = prix réduit)</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1039,7 +1408,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
                         { min_qty: (p.length + 1) * 5, unit_price: Math.round((Number(priceNum) || 5000) * 0.9) },
                       ])
                     }
-                    className="px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-400 text-[11px] font-bold cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-400 text-[11px] font-bold cursor-pointer shrink-0"
                   >
                     + Ajouter un palier
                   </button>
@@ -1048,6 +1417,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
                   <div key={idx} className="grid grid-cols-11 gap-2 items-center">
                     <input
                       type="number"
+                      min={2}
                       placeholder="À partir de X unités"
                       value={tier.min_qty}
                       onChange={(e) => setTieredPricing((p) => p.map((x, i) => (i === idx ? { ...x, min_qty: Number(e.target.value) } : x)))}
@@ -1055,12 +1425,17 @@ export const ProductPublisherModal: React.FC<Props> = ({
                     />
                     <input
                       type="number"
+                      min={1}
                       placeholder="Prix unitaire (FCFA)"
                       value={tier.unit_price}
                       onChange={(e) => setTieredPricing((p) => p.map((x, i) => (i === idx ? { ...x, unit_price: Number(e.target.value) } : x)))}
                       className={`col-span-5 ${sellerInputClass(isDark)}`}
                     />
-                    <button type="button" onClick={() => setTieredPricing((p) => p.filter((_, i) => i !== idx))} className="col-span-1 text-rose-400 cursor-pointer">
+                    <button
+                      type="button"
+                      onClick={() => setTieredPricing((p) => p.filter((_, i) => i !== idx))}
+                      className="col-span-1 text-rose-400 cursor-pointer"
+                    >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -1069,107 +1444,83 @@ export const ProductPublisherModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* SECTION 6 : CATÉGORIE & VISIBILITÉ */}
+          {/* SECTION 6 : VISIBILITÉ & PUBLICATION */}
           {step === 6 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold mb-1">Tags produit (séparés par virgules)</label>
-                <input type="text" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="promo, tendance, campus, original" className={sellerInputClass(isDark)} />
+                <label className="block text-xs font-bold mb-1">Visibilité</label>
+                <select value={visibility} onChange={(e) => setVisibility(e.target.value as any)} className={sellerInputClass(isDark)}>
+                  <option value="public">Publique (visible sur StudyMarket)</option>
+                  <option value="private">Privée (masquée du catalogue public)</option>
+                </select>
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">Mots-clés de recherche</label>
-                <input type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="casque bluetooth, écouteurs, audio" className={sellerInputClass(isDark)} />
+                <label className="block text-xs font-bold mb-1">Mode de publication</label>
+                <select value={publishMode} onChange={(e) => setPublishMode(e.target.value as any)} className={sellerInputClass(isDark)}>
+                  <option value="published">Publication immédiate</option>
+                  <option value="draft">Enregistrer comme brouillon</option>
+                  <option value="scheduled">Publication programmée (date & heure)</option>
+                </select>
+              </div>
+              {publishMode === 'scheduled' && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold mb-1">
+                    Date & heure de mise en ligne automatique <span className="text-orange-400">*</span>
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={scheduledPublishAt}
+                    onChange={(e) => setScheduledPublishAt(e.target.value)}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  Tags produit <span className="text-[10px] opacity-60 font-normal">(optionnel, séparés par virgules)</span>
+                </label>
+                <input
+                  type="text"
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                  placeholder="campus, rentrée, neuf, original"
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  Mots-clés de recherche <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
+                </label>
+                <input
+                  type="text"
+                  value={keywords}
+                  onChange={(e) => setKeywords(e.target.value)}
+                  placeholder="calculatrice, scientifique, maths, examen"
+                  className={sellerInputClass(isDark)}
+                />
               </div>
               <div>
                 <label className="block text-xs font-bold mb-1">Public cible</label>
                 <input type="text" value={targetAudience} onChange={(e) => setTargetAudience(e.target.value)} className={sellerInputClass(isDark)} />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">Pays de disponibilité</label>
+                <label className="block text-xs font-bold mb-1">Pays de livraison / disponibilité</label>
                 <input type="text" value={availableCountries} onChange={(e) => setAvailableCountries(e.target.value)} className={sellerInputClass(isDark)} />
               </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Visibilité</label>
-                <select value={visibility} onChange={(e) => setVisibility(e.target.value as any)} className={sellerInputClass(isDark)}>
-                  <option value="public">Publique (visible sur DKD-Market)</option>
-                  <option value="private">Privée (lien direct uniquement)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Publication</label>
-                <select value={publishMode} onChange={(e) => setPublishMode(e.target.value as any)} className={sellerInputClass(isDark)}>
-                  <option value="published">Publication immédiate</option>
-                  <option value="draft">Enregistrer comme brouillon</option>
-                  <option value="scheduled">Publication programmée</option>
-                </select>
-              </div>
-              {publishMode === 'scheduled' && (
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">Date & heure de publication programmée</label>
-                  <input type="datetime-local" value={scheduledPublishAt} onChange={(e) => setScheduledPublishAt(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-              )}
             </div>
           )}
 
-          {/* SECTION 7 : RÉFÉRENCEMENT (SEO) */}
+          {/* SECTION 7 : APERÇU CLIENT STUDYMARKET + SCORE QUALITÉ */}
           {step === 7 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">Titre SEO</label>
-                  <input type="text" value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} placeholder={title || 'Titre optimisé recherche'} className={sellerInputClass(isDark)} />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">Description SEO (méta)</label>
-                  <textarea rows={3} value={seoDescription} onChange={(e) => setSeoDescription(e.target.value)} placeholder="Description concise qui donne envie de cliquer..." className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">URL personnalisée (slug)</label>
-                  <input
-                    type="text"
-                    value={customSlug}
-                    onChange={(e) => setCustomSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
-                    placeholder="mon-produit-phare"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Mots-clés SEO</label>
-                  <input type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} className={sellerInputClass(isDark)} />
-                </div>
-              </div>
-
-              {/* Aperçu résultat de recherche */}
-              <div className={`p-4 rounded-2xl border space-y-1 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="text-[10px] font-black uppercase tracking-wider text-orange-400 flex items-center gap-1">
-                  <Search className="w-3 h-3" /> Aperçu du résultat de recherche DKD-Market
-                </div>
-                <div className="text-xs text-emerald-400 font-mono truncate">
-                  https://dkd-market.com/p/{customSlug || sku.toLowerCase()}
-                </div>
-                <div className="text-sm font-bold text-sky-400 truncate">
-                  {seoTitle || title || 'Titre de votre produit'} — {shopName}
-                </div>
-                <div className={`text-xs line-clamp-2 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                  {seoDescription || description || 'Votre description SEO apparaîtra ici devant les acheteurs.'}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 8 : PRÉVISUALISATION CLIENT DKD-MARKET + SCORE DE QUALITÉ */}
-          {step === 8 && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Aperçu Carte Client */}
               <div className={`lg:col-span-7 p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
                 <div className="text-[10.5px] font-black uppercase tracking-wider text-orange-400 flex items-center gap-1.5">
-                  <Eye className="w-3.5 h-3.5" /> Prévisualisation client sur DKD-Market
+                  <Eye className="w-3.5 h-3.5" /> Prévisualisation exacte côté acheteur ({shopName})
                 </div>
                 <div className="rounded-2xl overflow-hidden bg-white text-slate-900 border border-slate-200 shadow-lg">
                   <div className="aspect-[16/10] bg-slate-100 relative overflow-hidden">
                     {images[0] ? (
-                      <img src={images[0].url} alt="" className="w-full h-full object-cover" />
+                      <img src={images[0].url} alt="" className="w-full h-full object-contain p-2" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-slate-400">
                         <Package className="w-10 h-10" />
@@ -1180,21 +1531,30 @@ export const ProductPublisherModal: React.FC<Props> = ({
                         -{financials.discountPct}%
                       </span>
                     )}
+                    {videoUrl && !clearVideo && (
+                      <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/80 text-white text-[10px] font-black flex items-center gap-1">
+                        <Video className="w-3 h-3 text-orange-400" /> Vidéo
+                      </span>
+                    )}
                     <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-bold">
-                      {category} • {subcategory}
+                      {category}{subcategory ? ` • ${subcategory}` : ''}
                     </span>
                   </div>
                   <div className="p-4 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <h4 className="font-black text-base leading-snug">{title || 'Nom du produit'}</h4>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold shrink-0">
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${
+                          Number(stockQty) > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                        }`}
+                      >
                         {Number(stockQty) > 0 ? `En stock (${stockQty})` : 'Rupture'}
                       </span>
                     </div>
                     <div className="flex items-baseline gap-2">
-                      <span className="text-xl font-black text-orange-600">{formatFcfa(financials.effective)}</span>
-                      {financials.discountPct > 0 && (
-                        <span className="text-xs line-through text-slate-400">{formatFcfa(financials.base)}</span>
+                      <span className="text-xl font-black text-slate-950">{formatFcfa(financials.curPrice)}</span>
+                      {financials.previewCompareAt > financials.curPrice && (
+                        <span className="text-xs line-through text-slate-400">{formatFcfa(financials.previewCompareAt)}</span>
                       )}
                     </div>
                     <p className="text-xs text-slate-600 line-clamp-3">{description || 'Description du produit...'}</p>
@@ -1202,18 +1562,27 @@ export const ProductPublisherModal: React.FC<Props> = ({
                       {brand && <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">Marque : {brand}</span>}
                       <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">État : {conditionState}</span>
                       <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">Prép : {prepDelay}</span>
-                      {variants.length > 0 && <span className="px-2 py-0.5 rounded-lg bg-orange-100 text-orange-700 font-bold">{variants.length} variante(s)</span>}
+                      {variants.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-orange-100 text-orange-700 font-bold">
+                          {variants.length} variante(s)
+                        </span>
+                      )}
+                      {tieredPricing.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 font-bold">
+                          Tarifs dégressifs
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Product Quality Score (Page 39) */}
+              {/* Score Qualité */}
               <div className={`lg:col-span-5 p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-5 h-5 text-orange-400" />
-                    <span className="text-sm font-black">Product Quality Score</span>
+                    <span className="text-sm font-black">Score Qualité Fiche</span>
                   </div>
                   <span className="text-2xl font-black text-orange-400">{qualityAudit.score}/100</span>
                 </div>
@@ -1229,9 +1598,11 @@ export const ProductPublisherModal: React.FC<Props> = ({
                       {ck.ok ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       ) : (
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${ck.optional ? 'text-slate-400' : 'text-amber-400'}`} />
                       )}
-                      <span className={ck.ok ? 'opacity-90' : 'text-amber-300 font-semibold'}>{ck.label}</span>
+                      <span className={ck.ok ? 'opacity-90' : ck.optional ? 'opacity-65' : 'text-amber-300 font-semibold'}>
+                        {ck.label}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1240,7 +1611,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Pied de modale (Navigation Précédent / Suivant / Publier) */}
+        {/* Pied de modale */}
         <div
           className={`px-4 sm:px-6 py-3 border-t flex items-center justify-between gap-2 shrink-0 ${
             isDark ? 'bg-[#0b0d14] border-[#1f2636]' : 'bg-slate-50 border-slate-200'
@@ -1255,10 +1626,10 @@ export const ProductPublisherModal: React.FC<Props> = ({
             Précédent
           </button>
           <div className="flex items-center gap-2">
-            {step < 8 && (
+            {step < 7 && (
               <button
                 type="button"
-                onClick={() => setStep((s) => Math.min(8, s + 1))}
+                onClick={() => setStep((s) => Math.min(7, s + 1))}
                 className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer"
               >
                 Suivant →
@@ -1266,12 +1637,20 @@ export const ProductPublisherModal: React.FC<Props> = ({
             )}
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || uploadingMedia}
               onClick={handleSubmit}
               className="px-4 sm:px-5 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black flex items-center gap-1.5 shadow-md shadow-orange-500/25 cursor-pointer disabled:opacity-50"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Tag className="w-3.5 h-3.5" />}
-              <span>{editingProduct ? 'Enregistrer' : publishMode === 'draft' ? 'Sauver brouillon' : 'Publier sur DKD-Market'}</span>
+              <span>
+                {editingProduct
+                  ? 'Enregistrer'
+                  : publishMode === 'draft'
+                  ? 'Sauver brouillon'
+                  : publishMode === 'scheduled'
+                  ? 'Programmer'
+                  : 'Publier le produit'}
+              </span>
             </button>
           </div>
         </div>

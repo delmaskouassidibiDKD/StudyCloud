@@ -27,6 +27,8 @@ import {
   Send,
   Trash2,
   ArrowRight,
+  Video,
+  Play,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -76,12 +78,19 @@ const parseNumericPrice = (priceStr?: string): number | null => {
   return isNaN(num) || num <= 0 ? null : num;
 };
 
-const formatOldPrice = (priceStr?: string): string | null => {
-  const num = parseNumericPrice(priceStr);
-  if (!num) return null;
-  const old = Math.round((num * 1.25) / 50) * 50 || Math.round(num * 1.25);
-  const currency = priceStr?.replace(/[\d\s.,]+/g, '').trim() || 'FCFA';
-  return `${old.toLocaleString('fr-FR')} ${currency}`;
+const getRealProductPromo = (
+  item: Pick<MarketplaceProductItem, 'price' | 'currency' | 'compare_at_price'>
+): { oldPriceText: string; discountPct: number } | null => {
+  const num = parseNumericPrice(item.price);
+  const compareAt = Math.round(Number(item.compare_at_price || 0));
+  if (!num || compareAt <= num) return null;
+  const discountPct = Math.round(((compareAt - num) / compareAt) * 100);
+  if (discountPct <= 0) return null;
+  const currency = item.currency || item.price?.replace(/[\d\s.,]+/g, '').trim() || 'FCFA';
+  return {
+    oldPriceText: `${compareAt.toLocaleString('fr-FR')} ${currency}`,
+    discountPct,
+  };
 };
 
 const formatReviewDate = (raw?: string): string => {
@@ -133,8 +142,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const [showActionMenu, setShowActionMenu] = useState(false);
   const [justCopiedShare, setJustCopiedShare] = useState(false);
+  const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
+  const [noVideoNotice, setNoVideoNotice] = useState(false);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
 
-  // Favoris (cœur synchronisé avec StudyMarket)
+  useEffect(() => {
+    setIsVideoModalOpen(false);
+    setNoVideoNotice(false);
+    const vars = Array.isArray(product.variants) ? product.variants : [];
+    setSelectedVariantId(vars.length > 0 ? String(vars[0].id || '') : '');
+  }, [product.id]);
+
+  // Favoris (cœur synchronisé avec StudyMarket + D1 en temps réel)
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('studycloud_market_wishlist');
@@ -146,6 +165,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const isFavorited = wishlistIds.includes(product.id);
 
   const handleToggleItemFavorite = useCallback((itemId: string) => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
     setWishlistIds((prev) => {
       const exists = prev.includes(itemId);
       const next = exists ? prev.filter((id) => id !== itemId) : [...prev, itemId];
@@ -153,6 +173,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         localStorage.setItem('studycloud_market_wishlist', JSON.stringify(next));
         window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
+      StudyCloudAPI.trackProductInteraction(uid, itemId, exists ? 'unfavorite' : 'favorite').catch(() => {});
       triggerToast(exists ? 'Retiré des favoris' : 'Ajouté aux favoris');
       return next;
     });
@@ -534,9 +555,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     }
   };
 
-  // Partage du lien produit
+  // Partage du lien produit (comptabilisé en temps réel dans D1)
   const handleShareShop = async () => {
     const shareUrl = `${window.location.origin}/?product=${encodeURIComponent(product.id)}`;
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
+    StudyCloudAPI.trackProductInteraction(uid, product.id, 'share').catch(() => {});
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(shareUrl);
@@ -647,10 +670,36 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const isProductInCart = cartItemIds.includes(product.id);
   const currentPhoto = rawImages[activeImageIndex] || rawImages[0] || null;
   const hasMultiplePhotos = rawImages.length > 1;
-  const oldPrice = formatOldPrice(product.price);
-  const displayedAvgRating = reviews.length > 0 ? averageRating.toFixed(1).replace('.', ',') : '4,8';
+  const productVariants = Array.isArray(product.variants) ? product.variants : [];
+  const activeVariant = productVariants.find((v: any) => String(v.id || '') === selectedVariantId) || null;
+  const effectiveDisplayPrice =
+    activeVariant && Number(activeVariant.price) > 0
+      ? `${Math.round(Number(activeVariant.price)).toLocaleString('fr-FR')} ${product.currency || 'FCFA'}`
+      : product.price;
+  const effectiveStock =
+    activeVariant && activeVariant.stock !== undefined
+      ? Number(activeVariant.stock)
+      : product.stock_qty !== undefined
+      ? Number(product.stock_qty)
+      : 10;
+  const isOutOfStock = effectiveStock <= 0;
+  const realPromo = getRealProductPromo(product);
+  const oldPrice = !activeVariant ? realPromo?.oldPriceText || null : null;
+  const hasProductVideo = Boolean(product.video_url && product.video_url.trim());
+  const displayedAvgRating = reviews.length > 0 ? averageRating.toFixed(1).replace('.', ',') : '—';
 
-  // Rendu partagé d'une carte produit sobre (prix noir, bouton rectangle orange, zéro surcharge)
+  const handleOpenProductVideo = () => {
+    if (hasProductVideo) {
+      setNoVideoNotice(false);
+      setIsVideoModalOpen(true);
+    } else {
+      setNoVideoNotice(true);
+      triggerToast('Pas de vidéo pour cet article');
+      window.setTimeout(() => setNoVideoNotice(false), 3500);
+    }
+  };
+
+  // Rendu partagé d'une carte produit sobre (prix noir, promo RÉELLE uniquement, zéro surcharge)
   const renderCleanProductTile = (
     item: MarketplaceProductItem,
     idx: number,
@@ -666,8 +715,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     const isSelected = highlightSelected && item.id === product.id;
     const inCart = cartItemIds.includes(item.id);
     const isTileFav = wishlistIds.includes(item.id);
-    const percents = ['-24 %', '-18 %', '-20 %', '-15 %', '-22 %'];
-    const disc = percents[idx % percents.length];
+    const tilePromo = getRealProductPromo(item);
+    const tileHasVideo = Boolean(item.video_url && item.video_url.trim());
 
     return (
       <article
@@ -682,13 +731,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       >
         <div>
           <div className="relative w-full h-36 sm:h-44 bg-[#F3F2F0] dark:bg-[#192131] flex items-center justify-center pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 overflow-hidden">
-            {/* Mini logo ADN compact calé tout au coin haut-gauche sans masquer l'aperçu produit */}
-            <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1 py-[2px] rounded bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
-              <DnaLogo variant="badge" className="w-3 h-3 shrink-0" glow={false} />
-              <span className="text-[8.5px] sm:text-[9px] font-black text-stone-950 leading-none">
-                {disc}
-              </span>
-            </div>
+            {tilePromo && (
+              <div className="absolute top-1 left-1 z-10 inline-flex items-center px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
+                <span className="text-[8.5px] sm:text-[9px] font-black leading-none">
+                  -{tilePromo.discountPct} %
+                </span>
+              </div>
+            )}
+            {tileHasVideo && (
+              <div className={`absolute ${tilePromo ? 'top-6' : 'top-1.5'} left-1.5 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8px] font-extrabold`}>
+                <Video className="w-2.5 h-2.5 text-orange-400" />
+                <span>Vidéo</span>
+              </div>
+            )}
 
             {/* Bouton Cœur Favoris synchronisé (présent sur toutes les cartes similaires et boutique) */}
             <button
@@ -757,8 +812,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
 
         <div className="px-2 sm:px-2.5 pb-2.5 pt-1 space-y-2">
-          <div className="font-black text-sm sm:text-[15px] text-stone-950 dark:text-white truncate">
-            {item.price}
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span className="font-black text-sm sm:text-[15px] text-stone-950 dark:text-white truncate">
+              {item.price}
+            </span>
+            {tilePromo && (
+              <span className="text-[10px] text-stone-400 line-through font-medium">
+                {tilePromo.oldPriceText}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             {onOpenClipTok && (
@@ -1011,9 +1073,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         )}
       </div>
 
-      {/* Bandeau de miniatures horizontales (style épuré) */}
-      {rawImages.length > 0 && (
-        <div className="flex items-center gap-2 mt-3 overflow-x-auto pb-1 no-scrollbar">
+      {/* Bandeau de miniatures horizontales + Bouton Vidéo de l'article */}
+      <div className="flex items-center justify-between gap-2 mt-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar flex-1 min-w-0">
           {rawImages.map((imgUrl, idx) => (
             <button
               key={`${mode}-thumb-${product.id}-${idx}`}
@@ -1032,6 +1094,28 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               />
             </button>
           ))}
+        </div>
+
+        {/* Bouton Vidéo de l'article (lit la vidéo rattachée, sinon affiche « Pas de vidéo pour cet article ») */}
+        <button
+          type="button"
+          onClick={handleOpenProductVideo}
+          className={`h-11 px-3 rounded-xl font-extrabold text-xs flex items-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95 border ${
+            hasProductVideo
+              ? 'bg-stone-950 dark:bg-orange-500 text-white border-transparent shadow-sm hover:brightness-110'
+              : 'bg-[#F2F1EF] dark:bg-[#151C2B] text-stone-600 dark:text-slate-300 border-stone-200 dark:border-slate-700 hover:border-stone-400'
+          }`}
+          title={hasProductVideo ? 'Regarder la vidéo de démonstration' : 'Aucune vidéo disponible pour cet article'}
+        >
+          <Play className={`w-3.5 h-3.5 ${hasProductVideo ? 'fill-white text-white' : ''}`} />
+          <span>Vidéo</span>
+        </button>
+      </div>
+
+      {noVideoNotice && (
+        <div className="mt-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300/80 dark:border-amber-500/35 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center gap-2 animate-fadeIn">
+          <Video className="w-4 h-4 shrink-0" />
+          <span>Pas de vidéo pour cet article.</span>
         </div>
       )}
 
@@ -1055,17 +1139,90 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </button>
       </div>
 
-      {/* Prix en NOIR franc (jamais rouge ni orange) */}
-      <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
+      {/* Prix réel + Prix barré & badge -XX% UNIQUEMENT si prix baissé après publication + Stock réel */}
+      <div className="mt-1.5 flex items-center gap-2.5 flex-wrap">
         <span className="text-2xl sm:text-[26px] font-black text-stone-950 dark:text-white tracking-tight">
-          {product.price}
+          {effectiveDisplayPrice}
         </span>
         {oldPrice && (
           <span className="text-xs sm:text-sm text-stone-400 line-through font-medium">
             {oldPrice}
           </span>
         )}
+        {realPromo && !activeVariant && (
+          <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-xs font-black">
+            -{realPromo.discountPct} %
+          </span>
+        )}
+        <span
+          className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
+            isOutOfStock
+              ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+              : effectiveStock <= Number(product.low_stock_threshold || 5)
+              ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+              : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+          }`}
+        >
+          {isOutOfStock
+            ? 'Rupture de stock'
+            : effectiveStock <= Number(product.low_stock_threshold || 5)
+            ? `Plus que ${effectiveStock} en stock`
+            : `En stock (${effectiveStock})`}
+        </span>
       </div>
+
+      {/* Sélecteur de variantes (Couleur, Taille, Capacité) si configurées */}
+      {productVariants.length > 0 && (
+        <div className="mt-3.5 space-y-1.5">
+          <div className="text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-slate-400">
+            Choisir une variante
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {productVariants.map((v: any, vIdx: number) => {
+              const vId = String(v.id || vIdx);
+              const selected = vId === selectedVariantId;
+              const vOut = Number(v.stock ?? 0) <= 0;
+              const labelTxt = [v.label, v.color, v.size, v.capacity].filter(Boolean).join(' • ');
+              return (
+                <button
+                  key={vId}
+                  type="button"
+                  onClick={() => setSelectedVariantId(vId)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                    selected
+                      ? 'bg-stone-950 dark:bg-orange-500 text-white border-transparent shadow-xs'
+                      : 'bg-white dark:bg-[#151C2B] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-stone-400'
+                  } ${vOut ? 'opacity-50 line-through' : ''}`}
+                >
+                  {labelTxt || `Option ${vIdx + 1}`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Tarifs dégressifs / Prix de gros si définis par le vendeur */}
+      {((Array.isArray(product.tiered_pricing) && product.tiered_pricing.length > 0) ||
+        Number(product.wholesale_price || 0) > 0) && (
+        <div className="mt-3 p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 space-y-1">
+          <div className="text-[11px] font-black text-emerald-800 dark:text-emerald-300">
+            Tarifs dégressifs & Achat en gros
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px] font-bold text-stone-800 dark:text-slate-200">
+            {(product.tiered_pricing || []).map((t: any, idx: number) => (
+              <span key={idx} className="px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-500/30">
+                Dès {t.min_qty} u. : {Number(t.unit_price).toLocaleString('fr-FR')} {product.currency || 'FCFA'}/u
+              </span>
+            ))}
+            {Number(product.wholesale_price || 0) > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-500/30">
+                Prix de gros : {Number(product.wholesale_price).toLocaleString('fr-FR')} {product.currency || 'FCFA'}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Ligne professionnelle : Étoiles / Avis + Petit bouton S'abonner + Bouton Voir la boutique (mobile) */}
       <div className="mt-3.5 flex items-center flex-wrap gap-2">
@@ -1126,13 +1283,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         <div className="mt-5 flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onToggleCart(product.id, product.title)}
-            className={`h-11 px-3.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 active:scale-[0.98] ${
+            disabled={isOutOfStock && !isProductInCart}
+            onClick={() => {
+              if (isOutOfStock && !isProductInCart) return;
+              onToggleCart(product.id, product.title);
+            }}
+            className={`h-11 px-3.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
               isProductInCart
                 ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
                 : 'border border-stone-300 dark:border-slate-700 bg-transparent hover:border-stone-900 dark:hover:border-slate-400 text-stone-950 dark:text-white'
             }`}
-            title={isProductInCart ? 'Retirer du panier' : 'Ajouter au panier'}
+            title={isOutOfStock && !isProductInCart ? 'Rupture de stock' : isProductInCart ? 'Retirer du panier' : 'Ajouter au panier'}
           >
             {isProductInCart ? (
               <>
@@ -1161,10 +1322,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onOrderProduct(product)}
-            className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
+            disabled={isOutOfStock}
+            onClick={() => !isOutOfStock && onOrderProduct(product)}
+            className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] disabled:bg-stone-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
           >
-            Commander
+            {isOutOfStock ? 'Rupture de stock' : 'Commander'}
           </button>
         </div>
       )}
@@ -1196,6 +1358,47 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* Caractéristiques & Dimensions de l'article (si renseignées) */}
+      {(() => {
+        const metaChips: { label: string; val: string }[] = [];
+        if (product.brand) metaChips.push({ label: 'Marque', val: product.brand });
+        if (product.condition_state) {
+          const condMap: Record<string, string> = { neuf: 'Neuf', occasion: 'Occasion', reconditionne: 'Reconditionné' };
+          metaChips.push({ label: 'État', val: condMap[product.condition_state] || product.condition_state });
+        }
+        if (product.warranty) metaChips.push({ label: 'Garantie', val: product.warranty });
+        if (product.prep_delay) metaChips.push({ label: 'Préparation', val: product.prep_delay });
+        if (product.origin_country) metaChips.push({ label: 'Pays', val: product.origin_country });
+        if (product.shop_category_name) metaChips.push({ label: 'Rayon boutique', val: product.shop_category_name });
+        const dimUnits = (product.dimensions && product.dimensions._units) || {};
+        if (product.dimensions && typeof product.dimensions === 'object') {
+          Object.entries(product.dimensions).forEach(([k, v]) => {
+            if (k === '_units' || v === '' || v === null || v === undefined) return;
+            const unit = dimUnits[k] ? ` ${dimUnits[k]}` : '';
+            metaChips.push({ label: k.replace(/_/g, ' '), val: `${v}${unit}` });
+          });
+        }
+        (product.custom_specs || []).forEach((s) => {
+          if (s.key && s.value) metaChips.push({ label: s.key, val: `${s.value}${s.unit ? ` ${s.unit}` : ''}` });
+        });
+        if (metaChips.length === 0) return null;
+        return (
+          <div className="mt-4 pt-3.5 border-t border-stone-200/80 dark:border-slate-800 space-y-2">
+            <h3 className="text-xs font-black uppercase tracking-wider text-stone-900 dark:text-white">
+              Caractéristiques & Détails
+            </h3>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+              {metaChips.slice(0, 12).map((c, idx) => (
+                <div key={idx} className="px-2.5 py-1.5 rounded-lg bg-[#F2F1EF] dark:bg-[#131926] flex items-center justify-between gap-2">
+                  <span className="text-stone-500 dark:text-slate-400 capitalize truncate">{c.label}</span>
+                  <span className="font-bold text-stone-900 dark:text-white truncate">{c.val}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Avis & Commentaires (étoiles + commentaires réels D1) */}
       {renderReviewsBlock(mode === 'mobile' ? mobileReviewsSectionRef : desktopReviewsSectionRef)}
@@ -1409,10 +1612,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onOrderProduct(product)}
-                className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
+                disabled={isOutOfStock}
+                onClick={() => !isOutOfStock && onOrderProduct(product)}
+                className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] disabled:bg-stone-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
               >
-                Commander
+                {isOutOfStock ? 'Rupture de stock' : 'Commander'}
               </button>
             </div>
           </>
@@ -1834,6 +2038,42 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+      {/* Lecteur Vidéo de démonstration de l'article (<= 60s) */}
+      {isVideoModalOpen && hasProductVideo && (
+        <div
+          className="fixed inset-0 z-[100020] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-6 animate-fadeIn"
+          onClick={() => setIsVideoModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#0e111a] border border-white/15 shadow-2xl"
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 text-white">
+              <div className="flex items-center gap-2 min-w-0">
+                <Video className="w-4 h-4 text-orange-400 shrink-0" />
+                <span className="text-xs sm:text-sm font-black truncate">Vidéo : {product.title}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsVideoModalOpen(false)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                aria-label="Fermer la vidéo"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-black flex items-center justify-center">
+              <video
+                src={product.video_url}
+                controls
+                autoPlay
+                playsInline
+                className="w-full max-h-[75dvh] object-contain"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

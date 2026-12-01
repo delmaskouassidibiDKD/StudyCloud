@@ -55,7 +55,7 @@ function getAuthHeaders(): Record<string, string> {
   };
 }
 
-async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' = 'GET', body?: any): Promise<T> {
+async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: any): Promise<T> {
   const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
   const res = await fetch(`${baseUrl}${path}`, {
     method,
@@ -81,10 +81,20 @@ export const SellerCenterAPI = {
   },
 
   saveProduct: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string; sku: string; quality_score: number }>('/api/seller/products', 'POST', payload),
+    sellerFetch<{ success: boolean; id: string; sku: string; quality_score: number; compare_at_price?: number; discount_pct?: number }>('/api/seller/products', 'POST', payload),
 
   bulkProducts: (action: string, ids: string[], extra?: { mode?: string; value?: number }) =>
     sellerFetch<{ success: boolean; affected: number }>('/api/seller/products/bulk', 'POST', { action, ids, ...extra }),
+
+  saveShopCategory: (payload: { id?: string; name: string; description?: string; display_order?: number }) =>
+    sellerFetch<{ success: boolean; category: { id: string; name: string; description?: string; display_order?: number } }>(
+      '/api/seller/shop-categories',
+      'POST',
+      payload
+    ),
+
+  deleteShopCategory: (id: string) =>
+    sellerFetch<{ success: boolean }>(`/api/seller/shop-categories/${encodeURIComponent(id)}`, 'DELETE'),
 
   orderAction: (orderId: string, payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; status: string; tracking_number?: string; shipping_label_ref?: string; events?: any[] }>(
@@ -237,7 +247,7 @@ export async function uploadSellerFileToR2(
   if (uploaded?.url) {
     return { url: uploaded.url, key: uploaded.key || key };
   }
-  throw new Error('Échec upload Cloudflare R2');
+  throw new Error('Échec du téléversement du fichier');
 }
 
 export async function analyzeImageQuality(file: File): Promise<{
@@ -269,18 +279,28 @@ export async function analyzeImageQuality(file: File): Promise<{
 }
 
 export async function getVideoDurationSeconds(file: File): Promise<number> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
     v.preload = 'metadata';
-    v.onloadedmetadata = () => {
-      const dur = Number.isFinite(v.duration) ? Math.round(v.duration) : 30;
+    const timer = window.setTimeout(() => {
       URL.revokeObjectURL(url);
-      resolve(dur);
+      reject(new Error('Impossible de lire la durée de cette vidéo. Utilisez un fichier MP4/WebM valide de 60 secondes maximum.'));
+    }, 10000);
+    v.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const dur = v.duration;
+      URL.revokeObjectURL(url);
+      if (!Number.isFinite(dur) || dur <= 0) {
+        reject(new Error('Durée vidéo non lisible. Choisissez une vidéo MP4/WebM valide de 60 secondes maximum.'));
+        return;
+      }
+      resolve(Math.ceil(dur));
     };
     v.onerror = () => {
+      window.clearTimeout(timer);
       URL.revokeObjectURL(url);
-      resolve(30);
+      reject(new Error('Format vidéo non pris en charge. Utilisez un fichier MP4 ou WebM (60 secondes max).'));
     };
     v.src = url;
   });

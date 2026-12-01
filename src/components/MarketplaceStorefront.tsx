@@ -43,6 +43,7 @@ import {
   CheckCircle2,
   XCircle,
   Truck,
+  Video,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
@@ -84,6 +85,31 @@ export interface MarketplaceProductItem {
   shop_banner_pos_y?: number;
   shop_is_verified?: number;
   promo_price?: number;
+  compare_at_price?: number;
+  original_price?: number;
+  was_published?: number;
+  stock_qty?: number;
+  low_stock_threshold?: number;
+  video_url?: string;
+  brand?: string;
+  condition_state?: string;
+  warranty?: string;
+  prep_delay?: string;
+  origin_country?: string;
+  origin_type?: string;
+  sku?: string;
+  subcategory?: string;
+  shop_category_id?: string;
+  shop_category_name?: string;
+  wholesale_price?: number;
+  min_order_qty?: number;
+  variants?: any[];
+  tiered_pricing?: any[];
+  dimensions?: Record<string, any>;
+  custom_specs?: { key: string; value: string; unit?: string }[];
+  avg_rating?: number;
+  reviews_count?: number;
+  favorites_count?: number;
   title: string;
   description: string;
   price: string;
@@ -149,20 +175,7 @@ interface MarketplaceStorefrontProps {
 
 type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes';
 type OrderStatusFilter = 'all' | 'pending' | 'confirmed' | 'delivered' | 'cancelled';
-type MarketCategoryId =
-  | 'all'
-  | 'fournitures'
-  | 'electronique'
-  | 'livres'
-  | 'formations'
-  | 'services'
-  | 'accessoires'
-  | 'informatique'
-  | 'telephones'
-  | 'bagages'
-  | 'mode'
-  | 'maison'
-  | 'sport';
+type MarketCategoryId = string;
 type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
 type ShopViewMode = 'split' | 'expanded_shops' | 'favorite_shops';
 type ShopSpecialtyId =
@@ -442,12 +455,20 @@ const parseNumericPrice = (priceStr?: string): number | null => {
   return isNaN(num) || num <= 0 ? null : num;
 };
 
-const formatOldPrice = (priceStr?: string): string | null => {
-  const num = parseNumericPrice(priceStr);
-  if (!num) return null;
-  const old = Math.round((num * 1.25) / 50) * 50 || Math.round(num * 1.25);
-  const currency = priceStr?.replace(/[\d\s.,]+/g, '').trim() || 'FCFA';
-  return `${old.toLocaleString('fr-FR')} ${currency}`;
+// Règle promo réelle : prix barré + badge -XX% UNIQUEMENT si compare_at_price > prix actuel (baisse après publication)
+const getRealProductPromo = (
+  item: Pick<MarketplaceProductItem, 'price' | 'currency' | 'compare_at_price'>
+): { oldPriceText: string; discountPct: number } | null => {
+  const curNum = parseNumericPrice(item.price);
+  const compareAt = Math.round(Number(item.compare_at_price || 0));
+  if (!curNum || compareAt <= curNum) return null;
+  const discountPct = Math.round(((compareAt - curNum) / compareAt) * 100);
+  if (discountPct <= 0) return null;
+  const currency = item.currency || item.price?.replace(/[\d\s.,]+/g, '').trim() || 'FCFA';
+  return {
+    oldPriceText: `${compareAt.toLocaleString('fr-FR')} ${currency}`,
+    discountPct,
+  };
 };
 
 /**
@@ -792,6 +813,80 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [catFeedSearchQuery, setCatFeedSearchQuery] = useState('');
   const catFeedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
+  const [selectedShopCategoryId, setSelectedShopCategoryId] = useState<string>('all');
+  const [remoteOfficialCategories, setRemoteOfficialCategories] = useState<
+    { id: string; slug: string; name: string; description?: string; icon?: string; subcategories?: string[] }[]
+  >([]);
+  const [remoteShopCategories, setRemoteShopCategories] = useState<
+    { id: string; seller_id: string; name: string; description?: string; display_order?: number }[]
+  >([]);
+
+  // Charger en direct les catégories officielles Admin + les catégories personnalisées des boutiques
+  useEffect(() => {
+    let active = true;
+    const loadCats = async () => {
+      try {
+        const res = await StudyCloudAPI.getMarketplaceCategories();
+        if (!active || !res?.success) return;
+        if (Array.isArray(res.categories)) setRemoteOfficialCategories(res.categories);
+        if (Array.isArray(res.shopCategories)) setRemoteShopCategories(res.shopCategories);
+      } catch {}
+    };
+    loadCats();
+    window.addEventListener('studycloud_products_updated', loadCats);
+    return () => {
+      active = false;
+      window.removeEventListener('studycloud_products_updated', loadCats);
+    };
+  }, []);
+
+  // Réinitialiser le rayon boutique sélectionné quand on change de boutique
+  useEffect(() => {
+    setSelectedShopCategoryId('all');
+  }, [selectedShop?.id]);
+
+  // Fusionner les catégories StudyMarket avec toutes les catégories officielles créées par l'Admin
+  const effectiveMarketCategories = useMemo<MarketCategoryConfig[]>(() => {
+    const base = [...MARKET_CATEGORIES];
+    const existingLower = new Set(base.map((c) => c.label.toLowerCase()));
+    const extra: MarketCategoryConfig[] = [];
+    for (const rc of remoteOfficialCategories) {
+      const n = String(rc.name || '').trim();
+      if (!n) continue;
+      const nLow = n.toLowerCase();
+      const matchedExisting = base.find(
+        (b) =>
+          b.label.toLowerCase() === nLow ||
+          b.shortLabel.toLowerCase() === nLow ||
+          b.keywords.some((kw) => nLow.includes(kw))
+      );
+      if (matchedExisting) {
+        if (!matchedExisting.keywords.includes(nLow)) {
+          matchedExisting.keywords = [...matchedExisting.keywords, nLow];
+        }
+      } else if (!existingLower.has(nLow)) {
+        existingLower.add(nLow);
+        extra.push({
+          id: `adm_${rc.slug || rc.id}` as any,
+          label: n,
+          shortLabel: n.length > 18 ? `${n.slice(0, 16)}…` : n,
+          subtitle: rc.description || (rc.subcategories || []).slice(0, 3).join(', ') || 'Catégorie officielle StudyMarket',
+          keywords: [nLow, ...(rc.subcategories || []).map((s) => String(s).toLowerCase())],
+        });
+      }
+    }
+    return [...base, ...extra];
+  }, [remoteOfficialCategories]);
+
+  const matchesEffectiveCategory = (item: MarketplaceProductItem, catId: MarketCategoryId): boolean => {
+    if (catId === 'all') return true;
+    const cfg = effectiveMarketCategories.find((c) => c.id === catId);
+    if (!cfg) return matchesCategory(item, catId);
+    const itemCat = String(item.category || '').toLowerCase().trim();
+    if (itemCat && (itemCat === cfg.label.toLowerCase() || itemCat === cfg.shortLabel.toLowerCase())) return true;
+    const haystack = `${item.category || ''} ${item.subcategory || ''} ${item.title || ''} ${item.description || ''}`.toLowerCase();
+    return cfg.keywords.some((kw) => haystack.includes(kw));
+  };
 
   // Contraste automatique pour les couleurs d'accentuation claires (ex: Blanc, Jaune) vs foncées (Noir, Bleu, Orange)
   const getAccentContrastText = (hexColor?: string): string => {
@@ -1269,12 +1364,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   }, []);
 
   const toggleWishlist = (productId: string) => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
     setWishlistIds((prev) => {
-      const next = prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId];
+      const exists = prev.includes(productId);
+      const next = exists ? prev.filter((id) => id !== productId) : [...prev, productId];
       try {
         localStorage.setItem('studycloud_market_wishlist', JSON.stringify(next));
         window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
+      StudyCloudAPI.trackProductInteraction(uid, productId, exists ? 'unfavorite' : 'favorite').catch(() => {});
       return next;
     });
   };
@@ -1417,18 +1515,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    MARKET_CATEGORIES.forEach((cat) => {
-      counts[cat.id] = productsList.filter((p) => matchesCategory(p, cat.id)).length;
+    effectiveMarketCategories.forEach((cat) => {
+      counts[cat.id] = productsList.filter((p) => matchesEffectiveCategory(p, cat.id)).length;
     });
     return counts;
-  }, [productsList]);
+  }, [productsList, effectiveMarketCategories]);
 
   // Recherche globale appliquée à tous les produits
   const searchedProducts = useMemo(() => {
     if (!searchQuery.trim()) return productsList;
     const q = searchQuery.toLowerCase();
     return productsList.filter((item) => {
-      const hay = `${item.title} ${item.description} ${item.category} ${item.sellerName || ''} ${item.price}`.toLowerCase();
+      const hay = `${item.title} ${item.description} ${item.category} ${item.subcategory || ''} ${item.brand || ''} ${item.sku || ''} ${item.shop_category_name || ''} ${item.sellerName || ''} ${item.price}`.toLowerCase();
       return hay.includes(q);
     });
   }, [productsList, searchQuery]);
@@ -1436,8 +1534,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const homeProducts = useMemo(() => sortProducts(searchedProducts), [searchedProducts, sortMode]);
 
   const categoryProducts = useMemo(
-    () => sortProducts(searchedProducts.filter((p) => matchesCategory(p, activeCategory))),
-    [searchedProducts, activeCategory, sortMode]
+    () => sortProducts(searchedProducts.filter((p) => matchesEffectiveCategory(p, activeCategory))),
+    [searchedProducts, activeCategory, sortMode, effectiveMarketCategories]
   );
 
   const offerProducts = useMemo(() => {
@@ -1513,29 +1611,52 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const imgUrl = getProductImage(item);
     const isInCart = cartItemIds.includes(item.id);
     const isFav = wishlistIds.includes(item.id);
-    const oldPrice = formatOldPrice(item.price);
-    const percents = ['-24 %', '-18 %', '-20 %', '-15 %', '-22 %'];
-    const discountText = percents[idx % percents.length];
+    const realPromo = getRealProductPromo(item);
+    const oldPrice = realPromo?.oldPriceText || null;
+    const isOutOfStock = item.stock_qty !== undefined && Number(item.stock_qty) <= 0;
+    const hasVideo = Boolean(item.video_url && item.video_url.trim());
+    const realReviewsCount = Number(item.reviews_count || 0);
+    const realAvgRating = Number(item.avg_rating || 0);
     const sellerName = item.sellerName || item.seller_name || 'Boutique StudyCloud';
     const sellerId = String(item.sellerId || item.seller_id || sellerName);
 
     return (
       <div
         key={item.id}
-        onClick={() => onSelectProduct(item)}
+        onClick={() => {
+          const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
+          StudyCloudAPI.trackProductInteraction(uid, item.id, 'click').catch(() => {});
+          onSelectProduct(item);
+        }}
         style={{ animationDelay: `${Math.min(idx % 12, 10) * 50}ms` }}
         className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
       >
         <div>
-          {/* Zone image studio neutre avec mini logo ADN calé tout à gauche + cœur favoris + panier */}
+          {/* Zone image studio neutre avec badge promo RÉEL uniquement si prix baissé après publication */}
           <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 flex items-center justify-center overflow-hidden">
-            {/* Badge miniature logo ADN compact calé tout au coin haut-gauche sans masquer le produit */}
-            <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1 py-[2px] rounded bg-[#FFFFFF]/95 border border-stone-200/90 shadow-2xs">
-              <DnaLogo variant="badge" className="w-3 h-3 shrink-0" glow={false} />
-              <span className="text-[8.5px] sm:text-[9px] font-black text-stone-950 leading-none">
-                {discountText}
-              </span>
-            </div>
+            {realPromo && (
+              <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
+                <span className="text-[8.5px] sm:text-[9.5px] font-black leading-none">
+                  -{realPromo.discountPct} %
+                </span>
+              </div>
+            )}
+
+            {hasVideo && (
+              <div
+                className={`absolute ${realPromo ? 'top-6' : 'top-1.5'} left-1.5 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8.5px] font-extrabold backdrop-blur-xs`}
+                title="Vidéo de démonstration disponible"
+              >
+                <Video className="w-2.5 h-2.5 text-orange-400" />
+                <span>Vidéo</span>
+              </div>
+            )}
+
+            {isOutOfStock && (
+              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[8.5px] font-black uppercase">
+                Rupture
+              </div>
+            )}
 
             {/* Bouton Cœur Favoris */}
             <button
@@ -1564,16 +1685,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             {/* Bouton Panier compact — vert léger lorsqu'ajouté au panier */}
             <button
               type="button"
+              disabled={isOutOfStock && !isInCart}
               onClick={(e) => {
                 e.stopPropagation();
+                if (isOutOfStock && !isInCart) return;
                 onToggleCartItem(item.id, item.title);
               }}
-              className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-90 ${
+              className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-90 disabled:opacity-45 disabled:cursor-not-allowed ${
                 isInCart
                   ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300/90 dark:border-emerald-500/40'
                   : 'bg-[#FFFFFF]/95 dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300'
               }`}
-              title={isInCart ? 'Retirer du panier' : 'Ajouter au panier'}
+              title={isOutOfStock && !isInCart ? 'Rupture de stock' : isInCart ? 'Retirer du panier' : 'Ajouter au panier'}
             >
               {isInCart ? <Check className="w-4 h-4 stroke-[2.6]" /> : <ShoppingCart className="w-3.5 h-3.5 stroke-[2.1]" />}
             </button>
@@ -1603,19 +1726,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </button>
 
             <div className="flex items-center gap-1 pt-0.5">
-              <div className="flex items-center gap-0.5">
-                {[0, 1, 2, 3, 4].map((s) => (
-                  <Star key={s} className="w-3 h-3 fill-amber-400 text-amber-400" />
-                ))}
-              </div>
-              <span className="text-[10px] font-medium text-stone-400">
-                ({Math.max(8, item.views || 0)})
-              </span>
+              {realReviewsCount > 0 ? (
+                <>
+                  <div className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Star
+                        key={s}
+                        className={`w-3 h-3 ${s <= Math.round(realAvgRating) ? 'fill-amber-400 text-amber-400' : 'text-stone-300 dark:text-slate-600'}`}
+                      />
+                    ))}
+                  </div>
+                  <span className="text-[10px] font-semibold text-stone-500 dark:text-slate-400">
+                    {realAvgRating.toFixed(1)} ({realReviewsCount})
+                  </span>
+                </>
+              ) : (
+                <span className="text-[10px] font-medium text-stone-400">
+                  {item.views ? `${item.views} vue${item.views > 1 ? 's' : ''}` : 'Nouveau'}
+                </span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Prix en NOIR franc + Bouton Discuter (ClipTok) devant le bouton Commander orange */}
+        {/* Prix en NOIR franc + Prix barré RÉEL uniquement si promo active */}
         <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
@@ -2507,7 +2641,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             {/* Bandeau catégories — rapprochées à gauche (Mobile + PC), bouton "Tout" (...) FIXE au bord droit */}
             <div className="relative w-full">
               <div className="flex items-center justify-start overflow-x-auto no-scrollbar gap-2.5 sm:gap-3.5 md:gap-4 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5">
-                {MARKET_CATEGORIES.map((cat) => (
+                {effectiveMarketCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
@@ -2598,12 +2732,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {activeSection === 'categories' && (() => {
           const normalizedCatQ = catSearchQuery.trim().toLowerCase();
           const filteredCategories = normalizedCatQ
-            ? MARKET_CATEGORIES.filter((c) =>
+            ? effectiveMarketCategories.filter((c) =>
                 `${c.label} ${c.shortLabel} ${c.subtitle} ${c.keywords.join(' ')}`.toLowerCase().includes(normalizedCatQ)
               )
-            : MARKET_CATEGORIES;
+            : effectiveMarketCategories;
 
-          const activeCatObj = activeCategory === 'all' ? null : MARKET_CATEGORIES.find((c) => c.id === activeCategory) || null;
+          const activeCatObj = activeCategory === 'all' ? null : effectiveMarketCategories.find((c) => c.id === activeCategory) || null;
           const splitRightProducts = activeCategory === 'all' ? homeProducts : categoryProducts;
 
           // ===============================================================
@@ -3476,12 +3610,42 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 ? [...rawShopProducts].sort((a, b) => Number(b.promo_price || 0) - Number(a.promo_price || 0))
                 : sortProducts(rawShopProducts);
             const allShopProducts = orderedShopProducts;
+
+            // Catégories personnalisées créées par cette boutique (en base + produits rattachés)
+            const shopOwnCategories = (() => {
+              const map = new Map<string, { id: string; name: string; count: number }>();
+              for (const sc of remoteShopCategories) {
+                if (String(sc.seller_id) === String(selectedShop.id)) {
+                  map.set(String(sc.id), { id: String(sc.id), name: String(sc.name), count: 0 });
+                }
+              }
+              for (const p of allShopProducts) {
+                const cid = String(p.shop_category_id || '').trim();
+                const cname = String(p.shop_category_name || '').trim();
+                if (cid && cname) {
+                  const cur = map.get(cid);
+                  if (cur) cur.count += 1;
+                  else map.set(cid, { id: cid, name: cname, count: 1 });
+                }
+              }
+              return Array.from(map.values());
+            })();
+
             const normalizedInsideQ = shopInsideSearch.trim().toLowerCase();
-            const shopProducts = normalizedInsideQ
-              ? allShopProducts.filter((p) =>
-                  `${p.title} ${p.description || ''} ${p.category || ''} ${p.price || ''}`.toLowerCase().includes(normalizedInsideQ)
-                )
-              : allShopProducts;
+            const shopProducts = allShopProducts.filter((p) => {
+              if (
+                selectedShopCategoryId !== 'all' &&
+                String(p.shop_category_id || '') !== selectedShopCategoryId
+              ) {
+                return false;
+              }
+              if (normalizedInsideQ) {
+                return `${p.title} ${p.description || ''} ${p.category || ''} ${p.shop_category_name || ''} ${p.price || ''}`
+                  .toLowerCase()
+                  .includes(normalizedInsideQ);
+              }
+              return true;
+            });
             const accentColor = activeShopObj?.themeAccent || '#f97316';
             const accentText = getAccentContrastText(accentColor);
             const lightAccent = isVeryLightAccent(accentColor);
@@ -3769,6 +3933,58 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Sections / Catégories personnalisées de cette boutique (« Tout » + rayons créés par le vendeur) */}
+                {shopOwnCategories.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedShopCategoryId('all')}
+                      style={
+                        selectedShopCategoryId === 'all'
+                          ? {
+                              backgroundColor: accentColor,
+                              color: accentText,
+                              borderColor: lightAccent ? '#94a3b8' : accentColor,
+                            }
+                          : undefined
+                      }
+                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap border transition cursor-pointer shrink-0 ${
+                        selectedShopCategoryId === 'all'
+                          ? 'shadow-sm'
+                          : 'bg-white dark:bg-[#131926] border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-200 hover:border-stone-400'
+                      }`}
+                    >
+                      Tout ({allShopProducts.length})
+                    </button>
+                    {shopOwnCategories.map((sc) => {
+                      const active = selectedShopCategoryId === sc.id;
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => setSelectedShopCategoryId(sc.id)}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: accentColor,
+                                  color: accentText,
+                                  borderColor: lightAccent ? '#94a3b8' : accentColor,
+                                }
+                              : undefined
+                          }
+                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap border transition cursor-pointer shrink-0 ${
+                            active
+                              ? 'shadow-sm'
+                              : 'bg-white dark:bg-[#131926] border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-200 hover:border-stone-400'
+                          }`}
+                        >
+                          {sc.name} ({sc.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {renderSortFilterBar(shopProducts.length)}
 

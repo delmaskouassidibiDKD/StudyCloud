@@ -656,7 +656,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
         )}
       </SellerCenterShell>
 
-      {/* Formulaire Ultra-Complet 8 Sections (Création / Édition produit) */}
+      {/* Formulaire Simplifié 7 Sections (Création / Édition produit) */}
       {publisherOpen && (
         <ProductPublisherModal
           open={publisherOpen}
@@ -666,6 +666,8 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
           }}
           editingProduct={editingProduct}
           shopName={scopedData.shopProfile?.shop_name || props.shopNameFallback || 'Ma Boutique'}
+          marketplaceCategories={scopedData.marketplaceCategories || []}
+          shopCategories={scopedData.shopCategories || []}
           activeStoreId="primary"
           isDark={isDark}
           onSaved={() => loadBootstrap(true)}

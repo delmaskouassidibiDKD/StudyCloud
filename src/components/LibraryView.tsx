@@ -336,6 +336,31 @@ interface ProductItem {
   shop_banner_pos_y?: number;
   shop_is_verified?: number;
   promo_price?: number;
+  compare_at_price?: number;
+  original_price?: number;
+  was_published?: number;
+  stock_qty?: number;
+  low_stock_threshold?: number;
+  video_url?: string;
+  brand?: string;
+  condition_state?: string;
+  warranty?: string;
+  prep_delay?: string;
+  origin_country?: string;
+  origin_type?: string;
+  sku?: string;
+  subcategory?: string;
+  shop_category_id?: string;
+  shop_category_name?: string;
+  wholesale_price?: number;
+  min_order_qty?: number;
+  variants?: any[];
+  tiered_pricing?: any[];
+  dimensions?: Record<string, any>;
+  custom_specs?: { key: string; value: string; unit?: string }[];
+  avg_rating?: number;
+  reviews_count?: number;
+  favorites_count?: number;
   title: string;
   description: string;
   price: string;
@@ -891,6 +916,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       setCartItemIds(prev => [...prev, productId]);
       triggerToast(`"${productTitle}" ajouté au panier !`);
       StudyCloudAPI.addToCart(userId, productId, 1).catch(() => {});
+      StudyCloudAPI.trackProductInteraction(userId, productId, 'cart_add').catch(() => {});
     }
   };
 
@@ -998,6 +1024,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     shop_banner_pos_y: Number(row.shop_banner_pos_y ?? 50),
     shop_is_verified: Number(row.shop_is_verified || 0),
     promo_price: Number(row.promo_price || 0),
+    compare_at_price: Number(row.compare_at_price || 0),
+    original_price: Number(row.original_price || 0),
+    was_published: Number(row.was_published ?? 1),
+    stock_qty: row.stock_qty !== undefined && row.stock_qty !== null ? Number(row.stock_qty) : 10,
+    low_stock_threshold: Number(row.low_stock_threshold ?? 5),
+    video_url: row.video_url || '',
+    brand: row.brand || '',
+    condition_state: row.condition_state || 'neuf',
+    warranty: row.warranty || '',
+    prep_delay: row.prep_delay || '',
+    origin_country: row.origin_country || '',
+    origin_type: row.origin_type || '',
+    sku: row.sku || '',
+    subcategory: row.subcategory || '',
+    shop_category_id: row.shop_category_id || '',
+    shop_category_name: row.resolved_shop_category_name || row.shop_category_name || '',
+    wholesale_price: Number(row.wholesale_price || 0),
+    min_order_qty: Number(row.min_order_qty || 1),
+    variants: (() => {
+      try { return row.variants_json ? JSON.parse(row.variants_json) : []; } catch { return []; }
+    })(),
+    tiered_pricing: (() => {
+      try { return row.tiered_pricing_json ? JSON.parse(row.tiered_pricing_json) : []; } catch { return []; }
+    })(),
+    dimensions: (() => {
+      try { return row.dimensions_json ? JSON.parse(row.dimensions_json) : {}; } catch { return {}; }
+    })(),
+    custom_specs: (() => {
+      try { return row.custom_specs_json ? JSON.parse(row.custom_specs_json) : []; } catch { return []; }
+    })(),
+    avg_rating: Number(row.avg_rating || 0),
+    reviews_count: Number(row.reviews_count || 0),
+    favorites_count: Number(row.favorites_count || 0),
     title: row.title,
     description: row.description || '',
     price: row.price || '0 FCFA',

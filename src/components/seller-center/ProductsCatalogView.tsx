@@ -37,6 +37,9 @@ import {
   Monitor,
   Clock,
   TrendingUp,
+  TrendingDown,
+  Video,
+  FolderOpen,
 } from 'lucide-react';
 import { ActionOverflowMenu, EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
 import {
@@ -46,19 +49,29 @@ import {
   formatFcfa,
   generateDigitalCatalogPdf,
 } from '../../services/sellerCenterApi';
-import type { SellerBootstrapData, SellerProduct } from './types';
+import type { SellerBootstrapData, SellerProduct, SellerShopCategory } from './types';
+
+const STATUS_LABELS: Record<string, string> = {
+  published: 'Publié',
+  pending_review: 'En validation',
+  draft: 'Brouillon',
+  hidden: 'Masqué',
+  refused: 'Refusé',
+  suspended: 'Suspendu',
+  scheduled: 'Programmé',
+  archived: 'Archivé',
+};
 
 const STATUS_FILTERS: { id: string; label: string }[] = [
   { id: 'all', label: 'Tous les produits' },
   { id: 'published', label: 'Publiés' },
-  { id: 'pending_review', label: 'En attente de validation' },
   { id: 'draft', label: 'Brouillons' },
-  { id: 'refused', label: 'Refusés' },
-  { id: 'suspended', label: 'Suspendus' },
+  { id: 'hidden', label: 'Masqués' },
   { id: 'out_of_stock', label: 'Épuisés' },
   { id: 'on_promo', label: 'En promotion' },
   { id: 'scheduled', label: 'Programmés' },
   { id: 'archived', label: 'Archivés' },
+  { id: 'suspended', label: 'Suspendus' },
 ];
 
 interface Props {
@@ -93,11 +106,26 @@ export const ProductsCatalogView: React.FC<Props> = ({
   const [massMode, setMassMode] = useState<'percent' | 'fixed' | 'add' | 'set'>('percent');
   const [massValue, setMassValue] = useState('10');
 
+  // Gestion des catégories personnelles de la boutique
+  const [shopCatsModalOpen, setShopCatsModalOpen] = useState(false);
+  const [editingShopCat, setEditingShopCat] = useState<SellerShopCategory | null>(null);
+  const [shopCatName, setShopCatName] = useState('');
+  const [shopCatDesc, setShopCatDesc] = useState('');
+  const [savingShopCat, setSavingShopCat] = useState(false);
+  const [shopCatFilter, setShopCatFilter] = useState<string>('all');
+
+  // Réduction rapide du prix sur un produit déjà publié (active prix barré + -XX%)
+  const [quickPriceTarget, setQuickPriceTarget] = useState<SellerProduct | null>(null);
+  const [quickPriceVal, setQuickPriceVal] = useState('');
+  const [savingQuickPrice, setSavingQuickPrice] = useState(false);
+
   // Collections state (Catalogue & Variantes)
   const [colModalOpen, setColModalOpen] = useState(false);
   const [colName, setColName] = useState('');
   const [colDesc, setColDesc] = useState('');
   const [colProductIds, setColProductIds] = useState<string[]>([]);
+
+  const shopCategories = data.shopCategories || [];
 
   const inspectedProduct = useMemo(
     () => (inspectedProductId ? data.products.find((p) => p.id === inspectedProductId) || null : null),
@@ -107,15 +135,93 @@ export const ProductsCatalogView: React.FC<Props> = ({
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return data.products.filter((p) => {
-      if (q && !p.title.toLowerCase().includes(q) && !(p.sku || '').toLowerCase().includes(q) && !(p.category || '').toLowerCase().includes(q)) {
+      if (
+        q &&
+        !p.title.toLowerCase().includes(q) &&
+        !(p.sku || '').toLowerCase().includes(q) &&
+        !(p.category || '').toLowerCase().includes(q) &&
+        !(p.shop_category_name || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (shopCatFilter !== 'all' && String(p.shop_category_id || '') !== shopCatFilter) {
         return false;
       }
       if (statusFilter === 'all') return true;
       if (statusFilter === 'out_of_stock') return p.stock_qty <= 0;
-      if (statusFilter === 'on_promo') return Number(p.promo_price || 0) > 0 && Number(p.promo_price || 0) < p.price_num;
+      if (statusFilter === 'on_promo') return Number(p.compare_at_price || 0) > p.price_num;
       return p.status === statusFilter;
     });
-  }, [data.products, search, statusFilter]);
+  }, [data.products, search, statusFilter, shopCatFilter]);
+
+  const handleSaveShopCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (shopCatName.trim().length < 2) {
+      notify('Entrez un nom de catégorie (minimum 2 caractères).');
+      return;
+    }
+    setSavingShopCat(true);
+    try {
+      await SellerCenterAPI.saveShopCategory({
+        ...(editingShopCat ? { id: editingShopCat.id } : {}),
+        name: shopCatName.trim(),
+        description: shopCatDesc.trim(),
+      });
+      setEditingShopCat(null);
+      setShopCatName('');
+      setShopCatDesc('');
+      window.dispatchEvent(new Event('studycloud_products_updated'));
+      notify(editingShopCat ? 'Catégorie boutique renommée !' : 'Catégorie boutique créée !');
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Erreur lors de la sauvegarde.');
+    } finally {
+      setSavingShopCat(false);
+    }
+  };
+
+  const handleDeleteShopCategory = async (cat: SellerShopCategory) => {
+    if (!window.confirm(`Supprimer la catégorie boutique « ${cat.name} » ? Les produits resteront publiés dans « Tout ».`)) return;
+    try {
+      await SellerCenterAPI.deleteShopCategory(cat.id);
+      if (shopCatFilter === cat.id) setShopCatFilter('all');
+      window.dispatchEvent(new Event('studycloud_products_updated'));
+      notify(`Catégorie « ${cat.name} » supprimée.`);
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de supprimer cette catégorie.');
+    }
+  };
+
+  const handleApplyQuickPrice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickPriceTarget) return;
+    const nextNum = Math.round(Number(quickPriceVal) || 0);
+    if (nextNum <= 0) {
+      notify('Saisissez un prix valide supérieur à 0.');
+      return;
+    }
+    setSavingQuickPrice(true);
+    try {
+      await SellerCenterAPI.bulkProducts('mass_price', [quickPriceTarget.id], { mode: 'fixed', value: nextNum });
+      window.dispatchEvent(new Event('studycloud_products_updated'));
+      setQuickPriceTarget(null);
+      if (nextNum < quickPriceTarget.price_num) {
+        const refPrice = Math.max(Number(quickPriceTarget.compare_at_price || 0), quickPriceTarget.price_num);
+        const pct = Math.round(((refPrice - nextNum) / refPrice) * 100);
+        notify(`Prix réduit (-${pct}%) ! Le prix barré s’affiche maintenant sur StudyMarket.`);
+      } else if (nextNum > quickPriceTarget.price_num) {
+        notify('Prix augmenté — aucune promotion / aucun prix barré affiché.');
+      } else {
+        notify('Prix inchangé.');
+      }
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de modifier le prix.');
+    } finally {
+      setSavingQuickPrice(false);
+    }
+  };
 
   const runBulk = async (action: string, idsOverride?: string[], extra?: { mode?: string; value?: number }) => {
     const targetIds = idsOverride || selectedIds;
@@ -156,49 +262,59 @@ export const ProductsCatalogView: React.FC<Props> = ({
   };
 
   // ============================================================================
-  // SOUS-VUE 1 : PAGE « ANALYSE DU PRODUIT » (Pages 16–18 : 17 métriques + Funnel + Diagnostic IA)
+  // SOUS-VUE 1 : PAGE « ANALYSE DU PRODUIT » (100 % DONNÉES RÉELLES D1)
   // ============================================================================
   if (inspectedProduct) {
     const p = inspectedProduct;
     const pReviews = data.reviews.filter((r) => r.product_id === p.id);
     const pOrders = data.orders.filter((o) => o.product_id === p.id && !['cancelled', 'refunded'].includes(o.status));
-    const pCarts = data.abandonedCarts.filter((c) => c.product_id === p.id).length;
+    const an = p.analytics;
     const avgNote = pReviews.length
       ? +(pReviews.reduce((s, r) => s + r.rating, 0) / pReviews.length).toFixed(1)
-      : 5.0;
-    const uniqueVisitors = Math.max(1, Math.round(p.views * 0.71));
-    const clicks = Math.max(p.clicks_count, Math.round(p.views * 0.42));
-    const addToCart = Math.max(pCarts + pOrders.length, Math.round(clicks * 0.25));
-    const qtySold = Math.max(p.sales, pOrders.reduce((s, o) => s + o.quantity, 0));
-    const revGen = pOrders.length
-      ? pOrders.reduce((s, o) => s + o.total_amount, 0)
-      : qtySold * p.price_num;
-    const convRate = p.views > 0 ? +((qtySold / p.views) * 100).toFixed(2) : 0;
+      : Number(an?.avg_rating || p.avg_rating || 0);
+    const reviewsCount = Math.max(pReviews.length, Number(an?.reviews_count || p.reviews_count || 0));
+    const uniqueVisitors = Number(an?.unique_visitors ?? 0);
+    const clicks = Number(an?.clicks_count ?? p.clicks_count ?? 0);
+    const addToCart = Number(an?.cart_adds ?? 0);
+    const favoritesCount = Number(an?.favorites_count ?? p.favorites_count ?? 0);
+    const sharesCount = Number(an?.shares_count ?? p.shares_count ?? 0);
+    const messagesCount = Number(an?.messages_count ?? 0);
+    const qtySold = pOrders.length > 0 ? pOrders.reduce((s, o) => s + Number(o.quantity || 1), 0) : Number(p.sales || 0);
+    const revGen = pOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+    const convRate = p.views > 0 ? +(((pOrders.length || qtySold) / p.views) * 100).toFixed(2) : 0;
     const bench = data.priceBenchmarks[p.category];
     const priceDiffPct = bench && bench.avgPrice > 0 ? Math.round(((p.price_num - bench.avgPrice) / bench.avgPrice) * 100) : 0;
+    const hasDevices = Number(an?.mobile_count || 0) + Number(an?.desktop_count || 0) > 0;
+    const mobilePct = Number(an?.mobile_pct || 0);
+    const desktopPct = Number(an?.desktop_pct || 0);
 
     const funnel = [
-      { step: 'Vues produit', val: Math.max(p.views, 1) },
-      { step: 'Clics fiche', val: clicks },
-      { step: 'Ajouts panier', val: addToCart },
-      { step: 'Commandes', val: qtySold },
+      { step: 'Vues fiche produit', val: p.views },
+      { step: 'Clics carte produit', val: clicks },
+      { step: 'Ajouts au panier', val: addToCart },
+      { step: 'Commandes', val: pOrders.length || qtySold },
     ];
 
-    const hourlyData = [
-      { h: '08h', vues: Math.round(p.views * 0.08) },
-      { h: '11h', vues: Math.round(p.views * 0.14) },
-      { h: '14h', vues: Math.round(p.views * 0.18) },
-      { h: '17h', vues: Math.round(p.views * 0.22) },
-      { h: '20h', vues: Math.round(p.views * 0.26) },
-      { h: '23h', vues: Math.round(p.views * 0.12) },
-    ];
+    const hourlyData =
+      an?.hourly_views && an.hourly_views.length > 0
+        ? an.hourly_views
+        : [
+            { h: '00h-04h', vues: 0 },
+            { h: '04h-08h', vues: 0 },
+            { h: '08h-12h', vues: 0 },
+            { h: '12h-16h', vues: 0 },
+            { h: '16h-20h', vues: 0 },
+            { h: '20h-00h', vues: 0 },
+          ];
 
     const smartDiagnosis =
       p.views >= 25 && convRate < 2
-        ? 'Votre produit attire beaucoup de visiteurs, mais son taux de conversion est faible. Vérifiez le prix par rapport au marché, les frais de livraison, ajoutez des photos HD et répondez aux questions clients.'
+        ? 'Votre produit attire des visiteurs, mais son taux de conversion reste faible. Comparez votre prix avec le marché, ajoutez des photos nettes ou une courte vidéo démo (<= 60s).'
         : p.quality_score < 70
-        ? `Votre fiche produit a un score qualité de ${p.quality_score}/100. Complétez les photos, dimensions et la description pour multiplier vos ventes.`
-        : 'Bon équilibre trafic / conversion ! Vous pouvez accélérer ce produit avec une campagne DKD Ads ciblée ou un tarif dégressif.';
+        ? `Votre fiche produit a un score qualité de ${p.quality_score}/100. Complétez les photos, la description et les caractéristiques pour convertir davantage.`
+        : p.views === 0
+        ? 'Produit prêt en ligne ! Partagez le lien de votre boutique ou créez une réduction de prix pour attirer vos premières vues.'
+        : 'Bon suivi d’activité ! Toutes les statistiques ci-dessous reflètent en temps réel les vraies actions des clients sur StudyMarket.';
 
     return (
       <div className="space-y-4 animate-fadeIn">
@@ -212,22 +328,25 @@ export const ProductsCatalogView: React.FC<Props> = ({
             <span>Retour à Mes produits</span>
           </button>
           <div className="flex items-center gap-2">
+            {(Number(p.was_published || 0) === 1 || p.status === 'published') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickPriceTarget(p);
+                  setQuickPriceVal(String(p.price_num));
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+              >
+                <TrendingDown className="w-3.5 h-3.5" />
+                <span>Réduire prix / Promo</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenPublisher(p)}
               className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold cursor-pointer"
             >
               Modifier cette fiche
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenAi(`Analyse le produit "${p.title}" (${p.views} vues, ${qtySold} ventes, prix ${formatFcfa(p.price_num)}, score qualité ${p.quality_score}/100) et propose 4 actions concrètes pour augmenter les ventes.`)
-              }
-              className="px-3 py-1.5 rounded-xl bg-orange-500/15 border border-orange-500/35 text-orange-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Audit IA</span>
             </button>
           </div>
         </div>
@@ -244,22 +363,36 @@ export const ProductsCatalogView: React.FC<Props> = ({
             )}
             <div className="min-w-0">
               <h2 className="text-base font-black truncate">{p.title}</h2>
-              <div className="text-xs opacity-75 mt-0.5">
-                SKU : <span className="font-mono text-orange-400">{p.sku}</span> • {p.category} • {formatFcfa(p.price_num)} • Stock : {p.stock_qty}
+              <div className="text-xs opacity-75 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>SKU : <span className="font-mono text-orange-400">{p.sku}</span></span>
+                <span>• {p.category}</span>
+                {p.shop_category_name && <span className="text-sky-400 font-bold">• Rayon : {p.shop_category_name}</span>}
+                <span>• {formatFcfa(p.price_num)}</span>
+                {Number(p.compare_at_price || 0) > p.price_num && (
+                  <span className="text-emerald-400 font-black">
+                    (Barré {formatFcfa(Number(p.compare_at_price))} • -{p.discount_pct || Math.round(((Number(p.compare_at_price) - p.price_num) / Number(p.compare_at_price)) * 100)}%)
+                  </span>
+                )}
+                <span>• Stock : {p.stock_qty}</span>
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {p.video_url && (
+              <span className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 text-sky-400 font-black text-xs border border-sky-500/30 flex items-center gap-1">
+                <Video className="w-3.5 h-3.5" /> Vidéo active
+              </span>
+            )}
             <span className="px-3 py-1.5 rounded-xl bg-orange-500/15 text-orange-400 font-black text-xs border border-orange-500/30">
               Qualité {p.quality_score}/100
             </span>
           </div>
         </SellerCard>
 
-        {/* Diagnostic Intelligent (Page 18) */}
+        {/* Diagnostic basé sur les vraies métriques */}
         <div className="p-4 rounded-2xl bg-gradient-to-r from-orange-500/15 via-amber-500/10 to-transparent border border-orange-500/35 space-y-2">
           <div className="text-xs font-black text-orange-400 flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4" /> Analyse intelligente & Recommandations concrètes
+            <Sparkles className="w-4 h-4" /> Synthèse réelle & Conseils
           </div>
           <p className="text-xs leading-relaxed font-medium">{smartDiagnosis}</p>
           {p.quality_tips && p.quality_tips.length > 0 && (
@@ -271,26 +404,26 @@ export const ProductsCatalogView: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Grille des 17 métriques (Page 17) */}
+        {/* Grille des 15 métriques 100 % RÉELLES */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           {[
             { l: 'Total vues', v: p.views },
             { l: 'Visiteurs uniques', v: uniqueVisitors },
-            { l: 'Nombre de clics', v: clicks },
+            { l: 'Clics produit', v: clicks },
             { l: 'Ajouts au panier', v: addToCart },
-            { l: 'Ajouts aux favoris', v: p.favorites_count },
-            { l: 'Partages', v: p.shares_count },
-            { l: 'Messages reçus', v: Math.max(0, Math.round(clicks * 0.08)) },
-            { l: 'Commandes', v: pOrders.length || qtySold },
+            { l: 'Favoris (❤️)', v: favoritesCount },
+            { l: 'Partages', v: sharesCount },
+            { l: 'Discussions ClipTok', v: messagesCount },
+            { l: 'Commandes', v: pOrders.length },
             { l: 'Quantité vendue', v: qtySold },
             { l: 'CA généré', v: formatFcfa(revGen) },
             { l: 'Taux de conversion', v: `${convRate}%` },
-            { l: 'Note moyenne', v: `${avgNote} ★` },
-            { l: "Nombre d'avis", v: pReviews.length },
-            { l: 'Appareils (Mobile)', v: '78% Mobile / 22% PC' },
+            { l: 'Note moyenne', v: reviewsCount > 0 ? `${avgNote} ★` : 'Aucun avis' },
+            { l: "Nombre d'avis", v: reviewsCount },
+            { l: 'Appareils', v: hasDevices ? `${mobilePct}% Mobile / ${desktopPct}% PC` : 'Aucune donnée' },
             {
-              l: 'Vs produits similaires',
-              v: bench ? `${priceDiffPct >= 0 ? '+' : ''}${priceDiffPct}% (moy ${formatFcfa(bench.avgPrice)})` : 'Compétitif',
+              l: 'Vs marché catégorie',
+              v: bench && bench.sampleCount > 1 ? `${priceDiffPct >= 0 ? '+' : ''}${priceDiffPct}% (moy ${formatFcfa(bench.avgPrice)})` : 'Référence',
             },
           ].map((m, idx) => (
             <SellerCard key={idx} isDark={isDark} className="p-3">
@@ -300,58 +433,63 @@ export const ProductsCatalogView: React.FC<Props> = ({
           ))}
         </div>
 
-        {/* Entonnoir + Heures de pointe + Cycle de vie */}
+        {/* Entonnoir + Heures de pointe réelles */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <SellerCard isDark={isDark} className="lg:col-span-5 p-4 space-y-3">
             <h4 className="text-xs font-black flex items-center gap-1.5">
-              <TrendingUp className="w-4 h-4 text-orange-400" /> Entonnoir de conversion (Funnel)
+              <TrendingUp className="w-4 h-4 text-orange-400" /> Entonnoir de conversion réel
             </h4>
             <div className="space-y-2.5">
               {funnel.map((f, idx) => {
-                const pct = Math.max(6, Math.round((f.val / Math.max(1, funnel[0].val)) * 100));
+                const baseMax = Math.max(funnel[0].val, clicks, addToCart, 1);
+                const pct = f.val === 0 ? 0 : Math.max(6, Math.min(100, Math.round((f.val / baseMax) * 100)));
                 return (
                   <div key={idx} className="space-y-1">
                     <div className="flex justify-between text-xs font-bold">
                       <span>{f.step}</span>
-                      <span className="font-mono text-orange-400">{f.val} ({pct}%)</span>
+                      <span className="font-mono text-orange-400">{f.val}</span>
                     </div>
                     <div className="h-3 rounded-full bg-slate-700/35 overflow-hidden">
-                      <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400" style={{ width: `${pct}%` }} />
+                      <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400 transition-all" style={{ width: `${pct}%` }} />
                     </div>
                   </div>
                 );
               })}
             </div>
             <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] opacity-75">
-              <span className="inline-flex items-center gap-1"><Smartphone className="w-3.5 h-3.5" /> 78% Mobile</span>
-              <span className="inline-flex items-center gap-1"><Monitor className="w-3.5 h-3.5" /> 22% Desktop</span>
+              <span className="inline-flex items-center gap-1">
+                <Smartphone className="w-3.5 h-3.5" /> {hasDevices ? `${mobilePct}% Mobile (${an?.mobile_count || 0})` : '0 Mobile'}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Monitor className="w-3.5 h-3.5" /> {hasDevices ? `${desktopPct}% PC (${an?.desktop_count || 0})` : '0 PC'}
+              </span>
             </div>
           </SellerCard>
 
           <SellerCard isDark={isDark} className="lg:col-span-7 p-4 space-y-3">
             <h4 className="text-xs font-black flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-sky-400" /> Heures où le produit est le plus consulté
+              <Clock className="w-4 h-4 text-sky-400" /> Heures réelles de consultation (UTC)
             </h4>
             <div className="h-[190px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={hourlyData}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
                   <XAxis dataKey="h" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                  <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                   <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                  <Bar dataKey="vues" name="Vues" fill="#f97316" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="vues" name="Consultations" fill="#f97316" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </SellerCard>
         </div>
 
-        {/* Product Lifecycle (Page 42) */}
+        {/* Cycle de vie du produit */}
         <SellerCard isDark={isDark} className="p-4 space-y-2.5">
-          <h4 className="text-xs font-black">Cycle de vie du produit (Product Lifecycle)</h4>
+          <h4 className="text-xs font-black">Historique & Cycle de vie du produit</h4>
           <div className="space-y-2">
             {(p.lifecycle && p.lifecycle.length > 0
-              ? p.lifecycle
+              ? [...p.lifecycle].reverse()
               : [{ at: p.created_at || new Date().toISOString(), event: 'Création du produit', detail: `${p.title} • ${formatFcfa(p.price_num)}` }]
             ).map((ev, idx) => (
               <div key={idx} className="flex items-start gap-2.5 text-xs">
@@ -365,6 +503,65 @@ export const ProductsCatalogView: React.FC<Props> = ({
             ))}
           </div>
         </SellerCard>
+
+        {quickPriceTarget && (
+          <SellerModal
+            open={true}
+            onClose={() => setQuickPriceTarget(null)}
+            title="Modifier / Réduire le prix (Promo auto)"
+            subtitle={`${quickPriceTarget.title} • Prix actuel : ${formatFcfa(quickPriceTarget.price_num)}`}
+            isDark={isDark}
+            maxWidthClass="max-w-md"
+          >
+            <form onSubmit={handleApplyQuickPrice} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold mb-1">Nouveau prix ({quickPriceTarget.currency || 'FCFA'}) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={quickPriceVal}
+                  onChange={(e) => setQuickPriceVal(e.target.value)}
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+              {(() => {
+                const n = Math.round(Number(quickPriceVal) || 0);
+                const ref = Math.max(Number(quickPriceTarget.compare_at_price || 0), quickPriceTarget.price_num);
+                if (n > 0 && n < quickPriceTarget.price_num) {
+                  const pct = Math.round(((ref - n) / ref) * 100);
+                  return (
+                    <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
+                      Promo automatique : <span className="font-black">-{pct}%</span> — Prix affiché{' '}
+                      <span className="font-black">{formatFcfa(n)}</span> (barré{' '}
+                      <span className="line-through opacity-75">{formatFcfa(ref)}</span>)
+                    </div>
+                  );
+                }
+                if (n > quickPriceTarget.price_num) {
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                      Hausse de prix : aucun prix barré ni badge promotionnel ne s’affichera.
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setQuickPriceTarget(null)} className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer">
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickPrice}
+                  className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {savingQuickPrice ? 'Enregistrement...' : 'Appliquer le nouveau prix'}
+                </button>
+              </div>
+            </form>
+          </SellerModal>
+        )}
       </div>
     );
   }
@@ -564,10 +761,10 @@ export const ProductsCatalogView: React.FC<Props> = ({
         <div>
           <h2 className="text-base sm:text-lg font-black">Mes produits ({filteredProducts.length})</h2>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Gérez votre catalogue, vos stocks, vos promotions, vos actions en masse et l’analyse détaillée par produit
+            Gérez vos articles, vos catégories boutique, vos baisses de prix promo et les statistiques réelles
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => onOpenPublisher(null)}
@@ -575,6 +772,21 @@ export const ProductsCatalogView: React.FC<Props> = ({
           >
             <Plus className="w-4 h-4" />
             <span>Ajouter un produit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingShopCat(null);
+              setShopCatName('');
+              setShopCatDesc('');
+              setShopCatsModalOpen(true);
+            }}
+            className={`px-3 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
+              isDark ? 'bg-[#151a27] border-[#252e44] hover:border-orange-500/50' : 'bg-white border-slate-200 hover:border-orange-400'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-orange-400" />
+            <span>Catégories boutique ({shopCategories.length})</span>
           </button>
           <ActionOverflowMenu
             isDark={isDark}
@@ -588,7 +800,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 10 Filtres + Recherche */}
+      {/* Filtres Statuts + Filtre Catégories de MA boutique + Recherche */}
       <SellerCard isDark={isDark} className="p-3 space-y-3">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           <div className="relative flex-1">
@@ -597,10 +809,24 @@ export const ProductsCatalogView: React.FC<Props> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher par nom, SKU, catégorie..."
+              placeholder="Rechercher par nom, SKU, catégorie ou rayon boutique..."
               className={`${sellerInputClass(isDark)} pl-8`}
             />
           </div>
+          {shopCategories.length > 0 && (
+            <select
+              value={shopCatFilter}
+              onChange={(e) => setShopCatFilter(e.target.value)}
+              className={`${sellerInputClass(isDark)} sm:w-52`}
+            >
+              <option value="all">Tous mes rayons boutique</option>
+              {shopCategories.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name} ({sc.product_count || 0})
+                </option>
+              ))}
+            </select>
+          )}
           {selectedIds.length > 0 && (
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-xs font-black text-orange-400 px-2">{selectedIds.length} sélectionné(s)</span>
@@ -612,7 +838,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                   { label: 'Masquer', icon: <EyeOff className="w-3.5 h-3.5" />, onClick: () => runBulk('hide') },
                   { label: 'Dupliquer', icon: <Copy className="w-3.5 h-3.5 text-sky-400" />, onClick: () => runBulk('duplicate') },
                   { label: 'Archiver', icon: <Archive className="w-3.5 h-3.5 text-amber-400" />, onClick: () => runBulk('archive') },
-                  { label: 'Modifier les prix en masse', icon: <Edit3 className="w-3.5 h-3.5 text-orange-400" />, onClick: () => { setMassMode('percent'); setMassValue('10'); setMassModal('price'); } },
+                  { label: 'Modifier les prix en masse', icon: <Edit3 className="w-3.5 h-3.5 text-orange-400" />, onClick: () => { setMassMode('percent'); setMassValue('-15'); setMassModal('price'); } },
                   { label: 'Modifier les stocks en masse', icon: <Package className="w-3.5 h-3.5 text-violet-400" />, onClick: () => { setMassMode('add'); setMassValue('10'); setMassModal('stock'); } },
                   { label: 'Exporter la sélection (Excel)', icon: <Download className="w-3.5 h-3.5" />, onClick: () => handleExport('xlsx') },
                   { label: 'Supprimer', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onClick: () => runBulk('delete') },
@@ -647,7 +873,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
         <EmptySellerState
           icon={<Package className="w-6 h-6" />}
           title="Aucun produit dans ce filtre"
-          description="Publiez votre premier article avec le formulaire intelligent 8 sections pour démarrer vos ventes sur DKD-Market."
+          description="Publiez votre premier article pour démarrer vos ventes sur StudyMarket."
           actionLabel="Publier un produit"
           onAction={() => onOpenPublisher(null)}
           isDark={isDark}
@@ -669,7 +895,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                       />
                     </th>
                     <th className="p-3">Produit & SKU</th>
-                    <th className="p-3">Catégorie</th>
+                    <th className="p-3">Catégorie / Rayon</th>
                     <th className="p-3">Prix / Promo</th>
                     <th className="p-3">Stock</th>
                     <th className="p-3">Vues / Fav / ★</th>
@@ -682,6 +908,13 @@ export const ProductsCatalogView: React.FC<Props> = ({
                 <tbody className={`divide-y ${isDark ? 'divide-[#1b2232]' : 'divide-slate-100'}`}>
                   {filteredProducts.map((p) => {
                     const checked = selectedIds.includes(p.id);
+                    const hasRealPromo = Number(p.compare_at_price || 0) > p.price_num;
+                    const discPct = hasRealPromo
+                      ? Math.round(((Number(p.compare_at_price) - p.price_num) / Number(p.compare_at_price)) * 100)
+                      : 0;
+                    const isPubAlready = Number(p.was_published || 0) === 1 || p.status === 'published';
+                    const revCnt = Number(p.reviews_count || p.analytics?.reviews_count || 0);
+                    const avgStar = Number(p.avg_rating || p.analytics?.avg_rating || 0);
                     return (
                       <tr key={p.id} className={isDark ? 'hover:bg-white/[0.02]' : 'hover:bg-slate-50'}>
                         <td className="p-3">
@@ -713,20 +946,33 @@ export const ProductsCatalogView: React.FC<Props> = ({
                               >
                                 {p.title}
                               </button>
-                              <div className="text-[10px] font-mono opacity-60">
-                                {p.sku} {p.variants.length > 0 ? `• ${p.variants.length} var.` : ''}
+                              <div className="text-[10px] font-mono opacity-65 flex items-center gap-1.5 flex-wrap">
+                                <span>{p.sku}</span>
+                                {p.variants.length > 0 && <span>• {p.variants.length} var.</span>}
+                                {p.video_url && (
+                                  <span className="inline-flex items-center gap-0.5 text-sky-400 font-bold">
+                                    <Video className="w-2.5 h-2.5" /> Vidéo
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
                         </td>
                         <td className="p-3">
                           <div className="font-semibold">{p.category}</div>
-                          {p.subcategory && <div className="text-[10px] opacity-60">{p.subcategory}</div>}
+                          {p.shop_category_name ? (
+                            <div className="text-[10px] text-orange-400 font-bold">Rayon : {p.shop_category_name}</div>
+                          ) : (
+                            p.subcategory && <div className="text-[10px] opacity-60">{p.subcategory}</div>
+                          )}
                         </td>
                         <td className="p-3 font-mono">
                           <div className="font-black text-orange-400">{formatFcfa(p.price_num)}</div>
-                          {Number(p.promo_price || 0) > 0 && (
-                            <div className="text-[10px] text-emerald-400 font-bold">Promo : {formatFcfa(Number(p.promo_price))}</div>
+                          {hasRealPromo && (
+                            <div className="text-[10px] flex items-center gap-1">
+                              <span className="line-through opacity-55">{formatFcfa(Number(p.compare_at_price))}</span>
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-black">-{discPct}%</span>
+                            </div>
                           )}
                         </td>
                         <td className="p-3">
@@ -746,7 +992,10 @@ export const ProductsCatalogView: React.FC<Props> = ({
                           <div className="flex items-center gap-2">
                             <span className="inline-flex items-center gap-0.5"><Eye className="w-3 h-3 text-sky-400" />{p.views}</span>
                             <span className="inline-flex items-center gap-0.5"><Heart className="w-3 h-3 text-pink-400" />{p.favorites_count}</span>
-                            <span className="inline-flex items-center gap-0.5"><Star className="w-3 h-3 text-amber-400" />5.0</span>
+                            <span className="inline-flex items-center gap-0.5">
+                              <Star className="w-3 h-3 text-amber-400" />
+                              {revCnt > 0 ? avgStar.toFixed(1) : '—'}
+                            </span>
                           </div>
                         </td>
                         <td className="p-3 font-black font-mono">{p.sales}</td>
@@ -756,8 +1005,8 @@ export const ProductsCatalogView: React.FC<Props> = ({
                           </span>
                         </td>
                         <td className="p-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white/5 border border-white/10 uppercase">
-                            {p.status}
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white/5 border border-white/10">
+                            {STATUS_LABELS[p.status] || p.status}
                           </span>
                         </td>
                         <td className="p-3 text-right">
@@ -766,7 +1015,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                               type="button"
                               onClick={() => onInspectProduct(p.id)}
                               className="p-2 rounded-xl bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer"
-                              title="Analyse du produit"
+                              title="Analyse réelle du produit"
                             >
                               <BarChart3 className="w-3.5 h-3.5" />
                             </button>
@@ -774,6 +1023,18 @@ export const ProductsCatalogView: React.FC<Props> = ({
                               isDark={isDark}
                               actions={[
                                 { label: 'Modifier la fiche', icon: <Edit3 className="w-3.5 h-3.5 text-orange-400" />, onClick: () => onOpenPublisher(p) },
+                                ...(isPubAlready
+                                  ? [
+                                      {
+                                        label: 'Réduire le prix (Promo)',
+                                        icon: <TrendingDown className="w-3.5 h-3.5 text-emerald-400" />,
+                                        onClick: () => {
+                                          setQuickPriceTarget(p);
+                                          setQuickPriceVal(String(p.price_num));
+                                        },
+                                      },
+                                    ]
+                                  : []),
                                 { label: 'Analyse du produit', icon: <BarChart3 className="w-3.5 h-3.5 text-sky-400" />, onClick: () => onInspectProduct(p.id) },
                                 { label: 'Dupliquer', icon: <Copy className="w-3.5 h-3.5" />, onClick: () => runBulk('duplicate', [p.id]) },
                                 { label: p.status === 'published' ? 'Masquer' : 'Publier', icon: <EyeOff className="w-3.5 h-3.5" />, onClick: () => runBulk(p.status === 'published' ? 'hide' : 'publish', [p.id]) },
@@ -793,66 +1054,269 @@ export const ProductsCatalogView: React.FC<Props> = ({
 
           {/* Cartes Mobiles / Tablettes (Zéro débordement, bouton ⋯ propre) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 lg:hidden">
-            {filteredProducts.map((p) => (
-              <SellerCard key={p.id} isDark={isDark} className="p-3 space-y-2.5">
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(p.id)}
-                      onChange={(e) =>
-                        setSelectedIds((prev) =>
-                          e.target.checked ? [...prev, p.id] : prev.filter((x) => x !== p.id)
-                        )
-                      }
-                      className="accent-orange-500 shrink-0"
-                    />
-                    {p.imageUrl ? (
-                      <img src={p.imageUrl} alt="" className="w-12 h-12 rounded-xl object-cover shrink-0" />
-                    ) : (
-                      <div className="w-12 h-12 rounded-xl bg-orange-500/15 flex items-center justify-center text-orange-400 shrink-0">
-                        <Package className="w-5 h-5" />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => onInspectProduct(p.id)}
-                        className="text-xs font-black truncate block text-left w-full"
-                      >
-                        {p.title}
-                      </button>
-                      <div className="text-[10px] opacity-65 truncate">
-                        {p.sku} • {p.category}
+            {filteredProducts.map((p) => {
+              const hasRealPromo = Number(p.compare_at_price || 0) > p.price_num;
+              const discPct = hasRealPromo
+                ? Math.round(((Number(p.compare_at_price) - p.price_num) / Number(p.compare_at_price)) * 100)
+                : 0;
+              const isPubAlready = Number(p.was_published || 0) === 1 || p.status === 'published';
+              return (
+                <SellerCard key={p.id} isDark={isDark} className="p-3 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(p.id)}
+                        onChange={(e) =>
+                          setSelectedIds((prev) =>
+                            e.target.checked ? [...prev, p.id] : prev.filter((x) => x !== p.id)
+                          )
+                        }
+                        className="accent-orange-500 shrink-0"
+                      />
+                      {p.imageUrl ? (
+                        <img src={p.imageUrl} alt="" className="w-12 h-12 rounded-xl object-cover shrink-0" />
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-orange-500/15 flex items-center justify-center text-orange-400 shrink-0">
+                          <Package className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onInspectProduct(p.id)}
+                          className="text-xs font-black truncate block text-left w-full"
+                        >
+                          {p.title}
+                        </button>
+                        <div className="text-[10px] opacity-70 truncate">
+                          {p.category}{p.shop_category_name ? ` • ${p.shop_category_name}` : ''}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 text-[9.5px]">
+                          <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-bold">
+                            {STATUS_LABELS[p.status] || p.status}
+                          </span>
+                          {p.video_url && (
+                            <span className="text-sky-400 font-bold inline-flex items-center gap-0.5">
+                              <Video className="w-2.5 h-2.5" /> Vidéo
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
+                    <ActionOverflowMenu
+                      isDark={isDark}
+                      actions={[
+                        { label: 'Modifier', icon: <Edit3 className="w-3.5 h-3.5 text-orange-400" />, onClick: () => onOpenPublisher(p) },
+                        ...(isPubAlready
+                          ? [
+                              {
+                                label: 'Réduire le prix (Promo)',
+                                icon: <TrendingDown className="w-3.5 h-3.5 text-emerald-400" />,
+                                onClick: () => {
+                                  setQuickPriceTarget(p);
+                                  setQuickPriceVal(String(p.price_num));
+                                },
+                              },
+                            ]
+                          : []),
+                        { label: 'Analyse détaillée', icon: <BarChart3 className="w-3.5 h-3.5 text-sky-400" />, onClick: () => onInspectProduct(p.id) },
+                        { label: 'Dupliquer', icon: <Copy className="w-3.5 h-3.5" />, onClick: () => runBulk('duplicate', [p.id]) },
+                        { label: p.status === 'published' ? 'Masquer' : 'Publier', icon: <EyeOff className="w-3.5 h-3.5" />, onClick: () => runBulk(p.status === 'published' ? 'hide' : 'publish', [p.id]) },
+                        { label: 'Archiver', icon: <Archive className="w-3.5 h-3.5" />, onClick: () => runBulk('archive', [p.id]) },
+                        { label: 'Supprimer', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onClick: () => runBulk('delete', [p.id]) },
+                      ]}
+                    />
                   </div>
-                  <ActionOverflowMenu
-                    isDark={isDark}
-                    actions={[
-                      { label: 'Modifier', icon: <Edit3 className="w-3.5 h-3.5 text-orange-400" />, onClick: () => onOpenPublisher(p) },
-                      { label: 'Analyse détaillée', icon: <BarChart3 className="w-3.5 h-3.5 text-sky-400" />, onClick: () => onInspectProduct(p.id) },
-                      { label: 'Dupliquer', icon: <Copy className="w-3.5 h-3.5" />, onClick: () => runBulk('duplicate', [p.id]) },
-                      { label: p.status === 'published' ? 'Masquer' : 'Publier', icon: <EyeOff className="w-3.5 h-3.5" />, onClick: () => runBulk(p.status === 'published' ? 'hide' : 'publish', [p.id]) },
-                      { label: 'Archiver', icon: <Archive className="w-3.5 h-3.5" />, onClick: () => runBulk('archive', [p.id]) },
-                      { label: 'Supprimer', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onClick: () => runBulk('delete', [p.id]) },
-                    ]}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-xs pt-1 border-t border-white/10">
-                  <span className="font-black text-orange-400">{formatFcfa(p.price_num)}</span>
-                  <div className="flex items-center gap-2 text-[10.5px]">
-                    <span className={p.stock_qty <= 0 ? 'text-rose-400 font-black' : 'text-emerald-400 font-bold'}>
-                      Stock: {p.stock_qty}
-                    </span>
-                    <span className="opacity-70">{p.views} vues</span>
-                    <span className="opacity-70">{p.sales} v.</span>
+                  <div className="flex items-center justify-between text-xs pt-1 border-t border-white/10 gap-2">
+                    <div className="flex items-baseline gap-1.5 flex-wrap">
+                      <span className="font-black text-orange-400">{formatFcfa(p.price_num)}</span>
+                      {hasRealPromo && (
+                        <>
+                          <span className="text-[10px] line-through opacity-55">{formatFcfa(Number(p.compare_at_price))}</span>
+                          <span className="text-[10px] text-emerald-400 font-black">-{discPct}%</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[10.5px] shrink-0">
+                      <span className={p.stock_qty <= 0 ? 'text-rose-400 font-black' : 'text-emerald-400 font-bold'}>
+                        Stock: {p.stock_qty}
+                      </span>
+                      <span className="opacity-70">{p.views} vues</span>
+                    </div>
                   </div>
-                </div>
-              </SellerCard>
-            ))}
+                </SellerCard>
+              );
+            })}
           </div>
         </>
+      )}
+
+      {/* Modale Gestion des Catégories Personnelles de la Boutique */}
+      <SellerModal
+        open={shopCatsModalOpen}
+        onClose={() => setShopCatsModalOpen(false)}
+        title="Catégories de ma boutique"
+        subtitle="Créez des rayons personnalisés dans votre vitrine StudyMarket (en plus de l’onglet « Tout »)"
+        isDark={isDark}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4 text-xs">
+          <form onSubmit={handleSaveShopCategory} className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2.5">
+            <div className="font-black text-orange-400">
+              {editingShopCat ? `Modifier : ${editingShopCat.name}` : 'Créer une nouvelle catégorie boutique'}
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Nom de la catégorie *</label>
+              <input
+                type="text"
+                required
+                value={shopCatName}
+                onChange={(e) => setShopCatName(e.target.value)}
+                placeholder="Ex: Calculatrices Pro, Kits Géométrie, Packs Rentrée..."
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Description (optionnel)</label>
+              <input
+                type="text"
+                value={shopCatDesc}
+                onChange={(e) => setShopCatDesc(e.target.value)}
+                placeholder="Ex: Tous nos outils scientifiques pour les examens"
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              {editingShopCat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingShopCat(null);
+                    setShopCatName('');
+                    setShopCatDesc('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-white/15 font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={savingShopCat}
+                className="px-4 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingShopCat ? 'Enregistrement...' : editingShopCat ? 'Enregistrer' : '+ Créer la catégorie'}
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2 max-h-64 overflow-y-auto">
+            {shopCategories.length === 0 ? (
+              <div className="py-6 text-center opacity-65">
+                Aucune catégorie boutique créée pour le moment. Vos produits s’affichent dans « Tout ».
+              </div>
+            ) : (
+              shopCategories.map((sc) => (
+                <div
+                  key={sc.id}
+                  className="p-3 rounded-xl border border-white/10 bg-white/[0.03] flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-black truncate flex items-center gap-2">
+                      <span>{sc.name}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-400 text-[10px]">
+                        {sc.product_count || 0} produit(s)
+                      </span>
+                    </div>
+                    {sc.description && <div className="text-[10.5px] opacity-65 truncate mt-0.5">{sc.description}</div>}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingShopCat(sc);
+                        setShopCatName(sc.name);
+                        setShopCatDesc(sc.description || '');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 font-bold cursor-pointer"
+                    >
+                      Renommer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteShopCategory(sc)}
+                      className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 cursor-pointer"
+                      title="Supprimer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </SellerModal>
+
+      {/* Modale Réduction rapide du prix sur un produit publié */}
+      {quickPriceTarget && (
+        <SellerModal
+          open={true}
+          onClose={() => setQuickPriceTarget(null)}
+          title="Modifier / Réduire le prix (Promo auto)"
+          subtitle={`${quickPriceTarget.title} • Prix actuel : ${formatFcfa(quickPriceTarget.price_num)}`}
+          isDark={isDark}
+          maxWidthClass="max-w-md"
+        >
+          <form onSubmit={handleApplyQuickPrice} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-bold mb-1">Nouveau prix ({quickPriceTarget.currency || 'FCFA'}) *</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={quickPriceVal}
+                onChange={(e) => setQuickPriceVal(e.target.value)}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+            {(() => {
+              const n = Math.round(Number(quickPriceVal) || 0);
+              const ref = Math.max(Number(quickPriceTarget.compare_at_price || 0), quickPriceTarget.price_num);
+              if (n > 0 && n < quickPriceTarget.price_num) {
+                const pct = Math.round(((ref - n) / ref) * 100);
+                return (
+                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
+                    Promo automatique : <span className="font-black">-{pct}%</span> — Prix affiché{' '}
+                    <span className="font-black">{formatFcfa(n)}</span> (barré{' '}
+                    <span className="line-through opacity-75">{formatFcfa(ref)}</span>)
+                  </div>
+                );
+              }
+              if (n > quickPriceTarget.price_num) {
+                return (
+                  <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                    Hausse de prix : aucun prix barré ni badge promotionnel ne s’affichera.
+                  </div>
+                );
+              }
+              return null;
+            })()}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setQuickPriceTarget(null)} className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer">
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingQuickPrice}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingQuickPrice ? 'Enregistrement...' : 'Appliquer le nouveau prix'}
+              </button>
+            </div>
+          </form>
+        </SellerModal>
       )}
 
       {/* Modale Modification Prix / Stocks en masse */}
@@ -864,13 +1328,18 @@ export const ProductsCatalogView: React.FC<Props> = ({
         isDark={isDark}
         maxWidthClass="max-w-md"
       >
-        <div className="space-y-3">
+        <div className="space-y-3 text-xs">
+          {massModal === 'price' && (
+            <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/25 text-[11px] opacity-90">
+              Réduire le prix sur des produits déjà publiés active automatiquement le prix barré et le badge <strong>-%</strong>. L’augmenter retire la promo.
+            </div>
+          )}
           <div>
-            <label className="block text-xs font-bold mb-1">Mode d’application</label>
+            <label className="block font-bold mb-1">Mode d’application</label>
             <select value={massMode} onChange={(e) => setMassMode(e.target.value as any)} className={sellerInputClass(isDark)}>
               {massModal === 'price' ? (
                 <>
-                  <option value="percent">Variation en pourcentage (ex: +10 ou -15)</option>
+                  <option value="percent">Variation en pourcentage (ex: -15 pour promo, +10 pour hausse)</option>
                   <option value="fixed">Prix fixe identique (FCFA)</option>
                 </>
               ) : (
@@ -882,14 +1351,14 @@ export const ProductsCatalogView: React.FC<Props> = ({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-bold mb-1">Valeur</label>
+            <label className="block font-bold mb-1">Valeur</label>
             <input type="number" value={massValue} onChange={(e) => setMassValue(e.target.value)} className={sellerInputClass(isDark)} />
           </div>
           <div className="flex justify-end pt-2">
             <button
               type="button"
               onClick={() => runBulk(massModal === 'price' ? 'mass_price' : 'mass_stock', selectedIds, { mode: massMode, value: Number(massValue) })}
-              className="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-extrabold cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer"
             >
               Appliquer à la sélection
             </button>

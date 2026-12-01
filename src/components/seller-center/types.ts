@@ -177,6 +177,44 @@ export interface CustomSpecItem {
   unit?: string;
 }
 
+export interface MarketplaceOfficialCategory {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  subcategories: string[];
+  smart_profile?: string;
+  display_order?: number;
+  is_active?: number;
+}
+
+export interface SellerShopCategory {
+  id: string;
+  seller_id?: string;
+  name: string;
+  description?: string;
+  display_order?: number;
+  product_count?: number;
+  created_at?: string;
+}
+
+export interface ProductRealAnalytics {
+  unique_visitors: number;
+  clicks_count: number;
+  cart_adds: number;
+  favorites_count: number;
+  shares_count: number;
+  messages_count: number;
+  avg_rating: number;
+  reviews_count: number;
+  mobile_count: number;
+  desktop_count: number;
+  mobile_pct: number;
+  desktop_pct: number;
+  hourly_views: { h: string; vues: number }[];
+}
+
 export interface SellerProduct {
   id: string;
   seller_id?: string;
@@ -184,9 +222,15 @@ export interface SellerProduct {
   description: string;
   price: string;
   price_num: number;
+  compare_at_price?: number;
+  original_price?: number;
+  was_published?: number;
+  discount_pct?: number;
   currency: string;
   category: string;
   subcategory?: string;
+  shop_category_id?: string;
+  shop_category_name?: string;
   images: string[];
   imageUrl?: string;
   sku: string;
@@ -243,6 +287,9 @@ export interface SellerProduct {
   favorites_count: number;
   clicks_count: number;
   shares_count: number;
+  avg_rating?: number;
+  reviews_count?: number;
+  analytics?: ProductRealAnalytics;
   is_boosted?: number | boolean;
   boost_formula?: string;
   boost_end_date?: string;
@@ -554,6 +601,8 @@ export interface SellerBootstrapData {
   quickReplies: { id: string; shortcut: string; title: string; body: string }[];
   announcements: { id: string; title: string; body: string; kind: string; product_id?: string; reach_count: number; likes_count: number; created_at: string }[];
   collections: { id: string; name: string; description: string; cover_url?: string; product_ids: string[]; display_order: number }[];
+  marketplaceCategories?: MarketplaceOfficialCategory[];
+  shopCategories?: SellerShopCategory[];
   teamMembers: SellerTeamMemberItem[];
   activityLogs: { id: string; actor_user_id?: string; actor_name: string; action: string; details: string; menu_id?: string; event_type?: string; ip_hint: string; created_at: string }[];
   adminMessages?: SellerAdminMessage[];
@@ -618,6 +667,47 @@ export const SMART_PRODUCT_CATEGORIES: Record<
   string,
   { label: string; subcategories: string[]; fields: CategoryDimensionField[] }
 > = {
+  'Fournitures': {
+    label: 'Fournitures & Scolaire',
+    subcategories: ['Calculatrices', 'Instruments géométriques', 'Cahiers & Blocs', 'Stylos & Trousses', 'Matériel de bureau'],
+    fields: [
+      { key: 'length_cm', label: 'Longueur', type: 'number', unit: 'cm', convertibleTo: 'mm', placeholder: '18' },
+      { key: 'width_cm', label: 'Largeur', type: 'number', unit: 'cm', convertibleTo: 'mm', placeholder: '9' },
+      { key: 'weight_g', label: 'Poids', type: 'number', unit: 'g', convertibleTo: 'kg', placeholder: '150' },
+      { key: 'material', label: 'Matière', type: 'text', placeholder: 'Plastique ABS / Métal' },
+      { key: 'pack_qty', label: 'Nombre de pièces', type: 'number', placeholder: '1' },
+    ],
+  },
+  'Livres': {
+    label: 'Livres & Documents PDF',
+    subcategories: ['Livres imprimés', 'Fascicules & Annales', 'Documents PDF / Numériques', 'Manuels universitaires'],
+    fields: [
+      { key: 'pages_count', label: 'Nombre de pages', type: 'number', placeholder: '120' },
+      { key: 'format', label: 'Format', type: 'select', options: ['A4', 'A5', 'Poche', 'PDF Numérique', 'Relié'] },
+      { key: 'language', label: 'Langue', type: 'select', options: ['Français', 'Anglais', 'Bilingue'] },
+      { key: 'level', label: 'Niveau / Filière', type: 'text', placeholder: 'Licence / Terminale / Prépa' },
+    ],
+  },
+  'Sacs': {
+    label: 'Sacs & Bagages',
+    subcategories: ['Sacs à dos', 'Sacoches ordinateur', 'Sacs à main', 'Valises & Voyages'],
+    fields: [
+      { key: 'height_cm', label: 'Hauteur', type: 'number', unit: 'cm', convertibleTo: 'm', placeholder: '45' },
+      { key: 'width_cm', label: 'Largeur', type: 'number', unit: 'cm', convertibleTo: 'm', placeholder: '32' },
+      { key: 'depth_cm', label: 'Profondeur', type: 'number', unit: 'cm', convertibleTo: 'm', placeholder: '18' },
+      { key: 'capacity_l', label: 'Capacité', type: 'number', unit: 'L', placeholder: '25' },
+      { key: 'material', label: 'Matière', type: 'text', placeholder: 'Tissu imperméable / Cuir' },
+    ],
+  },
+  'Sport': {
+    label: 'Sport & Bien-être',
+    subcategories: ['Fitness & Musculation', 'Maillots & Tenues sport', 'Accessoires sport', 'Bien-être'],
+    fields: [
+      { key: 'size_range', label: 'Taille', type: 'select', options: ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'Unique'] },
+      { key: 'weight_kg', label: 'Poids', type: 'number', unit: 'kg', convertibleTo: 'g', placeholder: '1.5' },
+      { key: 'material', label: 'Matière', type: 'text', placeholder: 'Polyester respirant / Acier' },
+    ],
+  },
   'Vêtements': {
     label: 'Vêtements',
     subcategories: ['T-shirts & Chemises', 'Pantalons & Jeans', 'Robes & Ensembles', 'Vestes & Pulls', 'Tenues traditionnelles'],

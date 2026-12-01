@@ -28,7 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
-import { handleSellerCenterRoutes, ensureSellerCenterTables } from './sellerCenter';
+import { handleSellerCenterRoutes, ensureSellerCenterTables, ensureMarketplaceCategoriesSeeded } from './sellerCenter';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -16399,6 +16399,28 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
+      if (path === '/api/marketplace/categories' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const categories = await ensureMarketplaceCategoriesSeeded(env.DB);
+        const sellerIdParam = url.searchParams.get('sellerId');
+        let shopCategories: any[] = [];
+        try {
+          if (sellerIdParam) {
+            const scRes = await env.DB.prepare(
+              'SELECT id, seller_id, name, description, display_order FROM seller_shop_categories WHERE seller_id = ? ORDER BY display_order ASC, name ASC'
+            ).bind(sellerIdParam).all();
+            shopCategories = scRes.results || [];
+          } else {
+            const scRes = await env.DB.prepare(
+              'SELECT id, seller_id, name, description, display_order FROM seller_shop_categories ORDER BY display_order ASC, name ASC LIMIT 500'
+            ).all();
+            shopCategories = scRes.results || [];
+          }
+        } catch {}
+        return jsonResponse({ success: true, categories, shopCategories }, 200, origin);
+      }
+
       if (path === '/api/products') {
         if (method === 'GET') {
           await ensureShopAndProductTables(env.DB);
@@ -16413,6 +16435,18 @@ a:hover{transform:translateY(-2px)}
 
           await ensureModerationAndSupportTables(env.DB);
           await ensureSellerCenterTables(env.DB);
+
+          // Publier automatiquement tout produit programmé dont l'heure de mise en ligne est atteinte
+          try {
+            await env.DB.prepare(`
+              UPDATE products
+              SET status = 'published', was_published = 1, updated_at = CURRENT_TIMESTAMP
+              WHERE status = 'scheduled'
+                AND COALESCE(scheduled_publish_at, '') != ''
+                AND datetime(replace(scheduled_publish_at, 'T', ' ')) <= datetime('now')
+            `).run();
+          } catch {}
+
           let query = `SELECT products.*,
               COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
               COALESCE(shop_profiles.shop_category, '') AS shop_category,
@@ -16429,11 +16463,22 @@ a:hover{transform:translateY(-2px)}
               COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
               COALESCE(shop_profiles.banner_fit_mode, 'full') AS shop_banner_fit_mode,
               COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
-              COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified
+              COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified,
+              COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name,
+              COALESCE(pr_stats.avg_rating, 0) AS avg_rating,
+              COALESCE(pr_stats.reviews_count, 0) AS reviews_count
             FROM products
             LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
             LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
+            LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
+            LEFT JOIN (
+              SELECT product_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS reviews_count
+              FROM product_reviews
+              GROUP BY product_id
+            ) pr_stats ON pr_stats.product_id = products.id
             WHERE COALESCE(products.moderation_status, 'active') = 'active'
+              AND COALESCE(products.status, 'published') = 'published'
+              AND COALESCE(products.visibility, 'public') = 'public'
               AND COALESCE(shop_profiles.is_blocked, 0) = 0
               AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params: any[] = [];
@@ -16446,9 +16491,15 @@ a:hover{transform:translateY(-2px)}
             params.push(sellerId);
           }
           if (search) {
-            query += ' AND (products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ? OR products.seller_name LIKE ? OR products.seller_school LIKE ? OR products.seller_filiere LIKE ?)';
+            query += ` AND (
+              products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ?
+              OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.brand, '') LIKE ?
+              OR COALESCE(products.sku, '') LIKE ? OR COALESCE(products.keywords, '') LIKE ?
+              OR COALESCE(products.tags_json, '') LIKE ? OR COALESCE(products.shop_category_name, '') LIKE ?
+              OR products.seller_name LIKE ? OR products.seller_school LIKE ? OR products.seller_filiere LIKE ?
+            )`;
             const s = `%${search}%`;
-            params.push(s, s, s, s, s, s);
+            params.push(s, s, s, s, s, s, s, s, s, s, s, s);
           }
           query += ' ORDER BY products.created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();
@@ -17413,33 +17464,48 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/products/') && path.endsWith('/interact') && method === 'POST') {
         await ensureShopAndProductTables(env.DB);
-        const id = path.split('/')[3];
+        await ensureSellerCenterTables(env.DB);
+        const id = decodeURIComponent(path.split('/')[3] || '');
         const body: any = await request.json().catch(() => ({}));
-        const { userId, type } = body;
-        const interactionType = type || 'view';
+        const userId = String(body.userId || 'anonymous').slice(0, 120);
+        const allowedTypes = ['view', 'click', 'favorite', 'unfavorite', 'cart_add', 'share', 'order', 'click_order', 'sale'];
+        const interactionType = allowedTypes.includes(String(body.type || 'view')) ? String(body.type || 'view') : 'view';
+        const ua = String(request.headers.get('User-Agent') || '').toLowerCase();
+        const inferredDevice = /mobi|android|iphone|ipad|ipod/.test(ua) ? 'mobile' : 'desktop';
+        const deviceType = body.deviceType === 'desktop' || body.deviceType === 'mobile' ? body.deviceType : inferredDevice;
 
-        if (userId && id) {
+        if (id) {
           try {
-            await env.DB.prepare(`
-              INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, created_at)
-              VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-            `).bind(crypto.randomUUID(), userId, id, interactionType).run();
+            if (interactionType !== 'unfavorite') {
+              await env.DB.prepare(`
+                INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, device_type, created_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              `).bind(crypto.randomUUID(), userId, id, interactionType, deviceType).run();
+            }
 
-            // Purge auto des interactions de plus de 30 jours
+            // Purge auto des interactions de plus de 90 jours
             await env.DB.prepare(`
-              DELETE FROM user_product_interactions 
-              WHERE created_at < datetime('now', '-30 days')
+              DELETE FROM user_product_interactions
+              WHERE created_at < datetime('now', '-90 days')
             `).run();
           } catch (e) {}
-        }
 
-        try {
-          if (interactionType === 'order' || interactionType === 'click_order' || interactionType === 'sale') {
-            await env.DB.prepare('UPDATE products SET sales = sales + 1 WHERE id = ?').bind(id).run();
-          } else {
-            await env.DB.prepare('UPDATE products SET views = views + 1 WHERE id = ?').bind(id).run();
-          }
-        } catch (e) {}
+          try {
+            if (interactionType === 'order' || interactionType === 'click_order' || interactionType === 'sale') {
+              await env.DB.prepare('UPDATE products SET sales = COALESCE(sales, 0) + 1 WHERE id = ?').bind(id).run();
+            } else if (interactionType === 'click') {
+              await env.DB.prepare('UPDATE products SET clicks_count = COALESCE(clicks_count, 0) + 1 WHERE id = ?').bind(id).run();
+            } else if (interactionType === 'favorite') {
+              await env.DB.prepare('UPDATE products SET favorites_count = COALESCE(favorites_count, 0) + 1 WHERE id = ?').bind(id).run();
+            } else if (interactionType === 'unfavorite') {
+              await env.DB.prepare('UPDATE products SET favorites_count = MAX(0, COALESCE(favorites_count, 0) - 1) WHERE id = ?').bind(id).run();
+            } else if (interactionType === 'share') {
+              await env.DB.prepare('UPDATE products SET shares_count = COALESCE(shares_count, 0) + 1 WHERE id = ?').bind(id).run();
+            } else if (interactionType === 'view') {
+              await env.DB.prepare('UPDATE products SET views = COALESCE(views, 0) + 1 WHERE id = ?').bind(id).run();
+            }
+          } catch (e) {}
+        }
 
         return jsonResponse({ success: true, message: 'Interaction produit enregistrée' }, 200, origin);
       }

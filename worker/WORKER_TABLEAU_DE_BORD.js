@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-01-v71';
+const DASHBOARD_BUILD_VERSION = '2026-12-01-v72';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -8844,14 +8844,17 @@ function renderDashboardHtml(data) {
           <button type="button" onclick="switchGbTab('all_shops')" id="gb-tab-all_shops" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
             🏪 Toutes les boutiques
           </button>
-          <button type="button" onclick="loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
+          <button type="button" onclick="switchGbTab('categories')" id="gb-tab-categories" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
+            📂 Catégories Produits
+          </button>
+          <button type="button" onclick="gbState.tab === 'categories' ? loadGbCategories() : loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
             🔄 Actualiser
           </button>
         </div>
       </div>
 
       <!-- Corps Split-View : Liste à gauche + Dossier Complet 360° & Décision à droite -->
-      <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
+      <div id="gb-shops-split-body" class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
         <!-- Colonne Gauche : Liste filtrable des demandes / boutiques -->
         <div class="lg:col-span-4 xl:col-span-4 bg-[#0d1322] border border-slate-800 rounded-2xl flex flex-col min-h-0 overflow-hidden">
           <div class="p-3 border-b border-slate-800 space-y-2 shrink-0">
@@ -8883,6 +8886,85 @@ function renderDashboardHtml(data) {
             <p class="text-xs max-w-md">
               Vous verrez toutes ses informations (étoiles, cœurs, produits, avis, collaborateurs, stockage, abonnement) et pourrez accepter, refuser ou envoyer un message personnel.
             </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Onglet 3 : Gestion des Catégories Officielles StudyMarket (obligatoires pour les vendeurs) -->
+      <div id="gb-categories-body" class="hidden flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
+        <!-- Formulaire Création / Modification Catégorie Officielle -->
+        <div class="lg:col-span-4 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 overflow-y-auto space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 id="gb-cat-form-title" class="text-sm font-black text-white">➕ Nouvelle catégorie officielle</h3>
+            <button type="button" onclick="resetGbCategoryForm()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-300 cursor-pointer">
+              Réinitialiser
+            </button>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            Les catégories créées ici s’affichent immédiatement sur StudyMarket et sont <strong>obligatoires</strong> lors de la publication d’un produit par les vendeurs.
+          </p>
+          <input type="hidden" id="gb-cat-id" value="" />
+          <div class="space-y-2.5 text-xs">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom de la catégorie *</label>
+              <input type="text" id="gb-cat-name" data-no-autofill="1" placeholder="Ex: Fournitures & Scolaire" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Icône</label>
+                <input type="text" id="gb-cat-icon" data-no-autofill="1" value="📦" maxlength="6" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white text-center outline-none focus:border-orange-500" />
+              </div>
+              <div class="col-span-2">
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Ordre d’affichage</label>
+                <input type="number" id="gb-cat-order" value="0" min="0" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-300 mb-1">Description courte (côté acheteur)</label>
+              <input type="text" id="gb-cat-desc" data-no-autofill="1" placeholder="Ex: Calculatrices, règles, cahiers, stylos" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-300 mb-1">Sous-catégories proposées (séparées par virgules)</label>
+              <textarea id="gb-cat-subs" rows="2" placeholder="Ex: Calculatrices, Géométrie, Cahiers, Trousses" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500"></textarea>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-300 mb-1">Profil de dimensions intelligent (formulaire vendeur)</label>
+              <select id="gb-cat-profile" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500">
+                <option value="Fournitures">Fournitures & Scolaire</option>
+                <option value="Livres">Livres & Documents PDF</option>
+                <option value="Électronique">Électronique & Informatique</option>
+                <option value="Vêtements">Mode & Vêtements</option>
+                <option value="Chaussures">Chaussures</option>
+                <option value="Cosmétiques">Cosmétiques & Beauté</option>
+                <option value="Sacs">Sacs & Bagages</option>
+                <option value="Meubles">Maison & Mobilier</option>
+                <option value="Alimentation">Alimentation & Boissons</option>
+                <option value="Sport">Sport & Bien-être</option>
+                <option value="Services">Services & Formations</option>
+              </select>
+            </div>
+            <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer pt-1">
+              <input type="checkbox" id="gb-cat-active" checked class="accent-orange-500" />
+              <span>Catégorie active (visible aux vendeurs et acheteurs)</span>
+            </label>
+            <div id="gb-cat-feedback" class="hidden text-[11px] p-2.5 rounded-xl"></div>
+            <button type="button" onclick="saveGbCategory()" id="gb-cat-save-btn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black cursor-pointer shadow-lg shadow-orange-500/20">
+              💾 Enregistrer la catégorie officielle
+            </button>
+          </div>
+        </div>
+
+        <!-- Liste des catégories officielles existantes -->
+        <div class="lg:col-span-8 bg-[#0d1322] border border-slate-800 rounded-2xl flex flex-col min-h-0 overflow-hidden">
+          <div class="p-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div>
+              <h3 class="text-sm font-black text-white">Catégories officielles StudyMarket (<span id="gb-cat-count">0</span>)</h3>
+              <p class="text-[11px] text-slate-400">Chaque vendeur choisit obligatoirement l’une de ces catégories pour publier ses articles.</p>
+            </div>
+            <input type="text" id="gb-cat-search" data-no-autofill="1" oninput="renderGbCategories()" placeholder="Filtrer les catégories..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
+          </div>
+          <div id="gb-categories-list" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+            <div class="py-10 text-center text-xs text-slate-400">Chargement des catégories...</div>
           </div>
         </div>
       </div>
@@ -26045,6 +26127,7 @@ function formatBytes(bytes, decimals = 2) {
       statusFilter: 'pending',
       requests: [],
       shops: [],
+      categories: [],
       selectedSellerId: null,
       selectedRequestId: null,
       detail: null,
@@ -26104,13 +26187,23 @@ function formatBytes(bytes, decimals = 2) {
 
     function switchGbTab(tab) {
       gbState.tab = tab;
-      ['requests', 'all_shops'].forEach(function(t) {
+      ['requests', 'all_shops', 'categories'].forEach(function(t) {
         const btn = document.getElementById('gb-tab-' + t);
         if (!btn) return;
         btn.className = t === tab
           ? 'px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition'
           : 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition';
       });
+      const splitBody = document.getElementById('gb-shops-split-body');
+      const catBody = document.getElementById('gb-categories-body');
+      if (tab === 'categories') {
+        if (splitBody) splitBody.classList.add('hidden');
+        if (catBody) catBody.classList.remove('hidden');
+        loadGbCategories();
+        return;
+      }
+      if (catBody) catBody.classList.add('hidden');
+      if (splitBody) splitBody.classList.remove('hidden');
       if (tab === 'all_shops' && gbState.statusFilter === 'pending') {
         gbState.statusFilter = 'all';
       }
@@ -26118,6 +26211,154 @@ function formatBytes(bytes, decimals = 2) {
       renderGbLeftList();
     }
     window.switchGbTab = switchGbTab;
+
+    async function loadGbCategories() {
+      const listEl = document.getElementById('gb-categories-list');
+      if (listEl) listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Chargement des catégories officielles...</div>';
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/categories?_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement catégories');
+        gbState.categories = Array.isArray(data.categories) ? data.categories : [];
+        renderGbCategories();
+      } catch (err) {
+        if (listEl) {
+          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+        }
+      }
+    }
+    window.loadGbCategories = loadGbCategories;
+
+    function renderGbCategories() {
+      const listEl = document.getElementById('gb-categories-list');
+      const countEl = document.getElementById('gb-cat-count');
+      if (!listEl) return;
+      const q = String((document.getElementById('gb-cat-search') && document.getElementById('gb-cat-search').value) || '').trim().toLowerCase();
+      const rows = (gbState.categories || []).filter(function(c) {
+        if (!q) return true;
+        return String(c.name || '').toLowerCase().indexOf(q) !== -1 || String(c.description || '').toLowerCase().indexOf(q) !== -1;
+      });
+      if (countEl) countEl.textContent = String((gbState.categories || []).length);
+      if (rows.length === 0) {
+        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune catégorie trouvée.</div>';
+        return;
+      }
+      listEl.innerHTML = rows.map(function(c) {
+        const isAct = Number(c.is_active) === 1;
+        const subs = Array.isArray(c.subcategories) ? c.subcategories : [];
+        return '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">'
+          + '<div class="min-w-0 space-y-1">'
+          + '<div class="flex items-center gap-2 flex-wrap">'
+          + '<span class="text-base">' + escapeHtml(c.icon || '📦') + '</span>'
+          + '<span class="text-xs font-black text-white">' + escapeHtml(c.name) + '</span>'
+          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-black ' + (isAct ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-700 text-slate-400') + '">' + (isAct ? 'Active' : 'Masquée') + '</span>'
+          + '<span class="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 text-[10px] font-bold">' + Number(c.product_count || 0) + ' produit(s)</span>'
+          + '<span class="text-[10px] text-slate-500 font-mono">Ordre #' + Number(c.display_order || 0) + ' • Profil: ' + escapeHtml(c.smart_profile || 'Électronique') + '</span>'
+          + '</div>'
+          + (c.description ? '<div class="text-[11px] text-slate-400">' + escapeHtml(c.description) + '</div>' : '')
+          + (subs.length ? '<div class="flex flex-wrap gap-1 pt-0.5">' + subs.map(function(s) { return '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(s) + '</span>'; }).join('') + '</div>' : '')
+          + '</div>'
+          + '<div class="flex items-center gap-1.5 shrink-0">'
+          + '<button type="button" onclick="editGbCategory(\'' + escapeHtml(c.id) + '\')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-bold cursor-pointer">✏️ Modifier</button>'
+          + '<button type="button" onclick="deleteGbCategory(\'' + escapeHtml(c.id) + '\', \'' + escapeHtml(String(c.name || '').replace(/\'/g, '')) + '\')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-bold cursor-pointer">🗑️</button>'
+          + '</div>'
+          + '</div>';
+      }).join('');
+    }
+    window.renderGbCategories = renderGbCategories;
+
+    function resetGbCategoryForm() {
+      var el;
+      if ((el = document.getElementById('gb-cat-id'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-name'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-icon'))) el.value = '📦';
+      if ((el = document.getElementById('gb-cat-order'))) el.value = String((gbState.categories || []).length + 1);
+      if ((el = document.getElementById('gb-cat-desc'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-subs'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-profile'))) el.value = 'Électronique';
+      if ((el = document.getElementById('gb-cat-active'))) el.checked = true;
+      if ((el = document.getElementById('gb-cat-form-title'))) el.textContent = '➕ Nouvelle catégorie officielle';
+      if ((el = document.getElementById('gb-cat-feedback'))) { el.className = 'hidden'; el.textContent = ''; }
+    }
+    window.resetGbCategoryForm = resetGbCategoryForm;
+
+    function editGbCategory(id) {
+      const cat = (gbState.categories || []).find(function(c) { return c.id === id; });
+      if (!cat) return;
+      document.getElementById('gb-cat-id').value = cat.id;
+      document.getElementById('gb-cat-name').value = cat.name || '';
+      document.getElementById('gb-cat-icon').value = cat.icon || '📦';
+      document.getElementById('gb-cat-order').value = String(cat.display_order || 0);
+      document.getElementById('gb-cat-desc').value = cat.description || '';
+      document.getElementById('gb-cat-subs').value = Array.isArray(cat.subcategories) ? cat.subcategories.join(', ') : '';
+      document.getElementById('gb-cat-profile').value = cat.smart_profile || 'Électronique';
+      document.getElementById('gb-cat-active').checked = Number(cat.is_active) === 1;
+      document.getElementById('gb-cat-form-title').textContent = '✏️ Modifier : ' + cat.name;
+    }
+    window.editGbCategory = editGbCategory;
+
+    async function saveGbCategory() {
+      const fb = document.getElementById('gb-cat-feedback');
+      const btn = document.getElementById('gb-cat-save-btn');
+      const payload = {
+        id: (document.getElementById('gb-cat-id').value || '').trim(),
+        name: (document.getElementById('gb-cat-name').value || '').trim(),
+        icon: (document.getElementById('gb-cat-icon').value || '📦').trim(),
+        display_order: parseInt(document.getElementById('gb-cat-order').value || '0', 10) || 0,
+        description: (document.getElementById('gb-cat-desc').value || '').trim(),
+        subcategories: (document.getElementById('gb-cat-subs').value || '').split(',').map(function(s) { return s.trim(); }).filter(Boolean),
+        smart_profile: document.getElementById('gb-cat-profile').value || 'Électronique',
+        is_active: document.getElementById('gb-cat-active').checked ? 1 : 0,
+      };
+      if (!payload.name || payload.name.length < 2) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
+          fb.textContent = 'Saisissez un nom de catégorie valide (minimum 2 caractères).';
+        }
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/categories', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Échec sauvegarde');
+        resetGbCategoryForm();
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+          fb.textContent = '✅ Catégorie officielle enregistrée et synchronisée en direct sur StudyMarket !';
+        }
+        await loadGbCategories();
+      } catch (err) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
+          fb.textContent = 'Erreur : ' + (err.message || String(err));
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    window.saveGbCategory = saveGbCategory;
+
+    async function deleteGbCategory(id, name) {
+      if (!confirm('Supprimer définitivement la catégorie officielle « ' + name + ' » ?')) return;
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/categories', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Impossible de supprimer');
+        await loadGbCategories();
+      } catch (err) {
+        alert('Erreur : ' + (err.message || String(err)));
+      }
+    }
+    window.deleteGbCategory = deleteGbCategory;
 
     function setGbStatusFilter(st) {
       gbState.statusFilter = st;
@@ -32582,6 +32823,127 @@ self.addEventListener('fetch', (event) => {
             status: 200,
             headers: gbSecHeaders
           });
+        }
+
+        // ── GESTION DES CATÉGORIES PRODUITS OFFICIELLES (OBLIGATOIRES POUR LES VENDEURS) ──
+        if (path === '/api/admin/gestion-boutiques/categories') {
+          await db.prepare(`
+            CREATE TABLE IF NOT EXISTS marketplace_categories (
+              id TEXT PRIMARY KEY,
+              slug TEXT UNIQUE NOT NULL,
+              name TEXT UNIQUE NOT NULL,
+              description TEXT DEFAULT '',
+              icon TEXT DEFAULT '📦',
+              subcategories_json TEXT DEFAULT '[]',
+              smart_profile TEXT DEFAULT 'Électronique',
+              display_order INTEGER DEFAULT 0,
+              is_active INTEGER DEFAULT 1,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `).run().catch(() => {});
+
+          const cntRow = await db.prepare('SELECT COUNT(*) AS cnt FROM marketplace_categories').first().catch(() => ({ cnt: 0 }));
+          if (!cntRow || Number(cntRow.cnt || 0) === 0) {
+            const defaultCats = [
+              ['mcat_fournitures', 'fournitures-scolaire', 'Fournitures & Scolaire', 'Calculatrices, règles, géométrie, cahiers, stylos', '📐', ['Calculatrices', 'Instruments géométriques', 'Cahiers & Blocs', 'Stylos & Trousses', 'Matériel de bureau'], 'Fournitures', 1],
+              ['mcat_livres', 'livres-documents-pdf', 'Livres & Documents PDF', 'Cours, annales, fascicules, manuels, e-books', '📚', ['Livres imprimés', 'Fascicules & Annales', 'Documents PDF / Numériques', 'Manuels universitaires'], 'Livres', 2],
+              ['mcat_electronique', 'electronique-tech', 'Électronique & Tech', 'Casques, gadgets, montres, chargeurs, accessoires tech', '🎧', ['Audio & Casques', 'Accessoires & Câbles', 'Montres connectées', 'Gadgets & High-Tech'], 'Électronique', 3],
+              ['mcat_informatique', 'informatique-pc', 'Informatique & PC', 'Ordinateurs portables, souris, claviers, SSD, imprimantes', '💻', ['Ordinateurs portables', 'Souris & Claviers', 'Stockage & SSD / USB', 'Imprimantes & Écrans'], 'Électronique', 4],
+              ['mcat_telephones', 'telephones-audio', 'Téléphones & Audio', 'Smartphones, écouteurs Bluetooth, powerbanks, coques', '📱', ['Smartphones', 'Écouteurs Bluetooth', 'Powerbanks & Chargeurs', 'Coques & Protections'], 'Électronique', 5],
+              ['mcat_mode', 'mode-vetements', 'Mode & Vêtements', 'T-shirts, chemises, robes, pantalons, tenues campus', '👕', ['T-shirts & Chemises', 'Pantalons & Jeans', 'Robes & Ensembles', 'Vestes & Pulls', 'Tenues traditionnelles'], 'Vêtements', 6],
+              ['mcat_chaussures', 'chaussures', 'Chaussures', 'Baskets, sneakers, chaussures habillées, sandales', '👟', ['Baskets & Sneakers', 'Chaussures habillées', 'Sandales & Claquettes', 'Bottes'], 'Chaussures', 7],
+              ['mcat_cosmetiques', 'cosmetiques-beaute', 'Cosmétiques & Beauté', 'Parfums, crèmes, soins visage/corps, cheveux, maquillage', '💄', ['Soins visage & corps', 'Parfums', 'Cheveux', 'Maquillage & Hygiène'], 'Cosmétiques', 8],
+              ['mcat_bagages', 'sacs-bagages', 'Sacs & Bagages', 'Sacs à dos, sacoches PC, cartables, pochettes, valises', '🎒', ['Sacs à dos', 'Sacoches ordinateur', 'Sacs à main', 'Valises & Voyages'], 'Sacs', 9],
+              ['mcat_maison', 'maison-bureau', 'Maison & Bureau', 'Lampes, bureaux, chaises, rangement, électroménager', '🪑', ['Bureaux & Chaises', 'Lampes & Éclairage', 'Rangement', 'Petit électroménager'], 'Meubles', 10],
+              ['mcat_formations', 'formations-cours', 'Formations & Cours', 'Cours particuliers, coaching, ateliers, formations en ligne', '🎓', ['Cours particuliers', 'Formations vidéo', 'Coaching & Prépa examens', 'Ateliers pratiques'], 'Services', 11],
+              ['mcat_services', 'services-campus', 'Services', 'Impression, reliure, rédaction, saisie, réparation, livraison', '🛠️', ['Impression & Reliure', 'Rédaction & Traduction', 'Réparation & Maintenance', 'Livraison & Courses'], 'Services', 12],
+              ['mcat_sport', 'sport-bien-etre', 'Sport & Bien-être', 'Équipements sportifs, maillots, fitness, santé', '⚽', ['Fitness & Musculation', 'Maillots & Tenues sport', 'Accessoires sport', 'Bien-être'], 'Sport', 13],
+              ['mcat_alimentation', 'alimentation', 'Alimentation', 'Snacks, boissons, jus naturels, pâtisserie, produits bio', '🍎', ['Épicerie & Snacks', 'Boissons & Jus', 'Pâtisserie', 'Produits frais & Bio'], 'Alimentation', 14],
+            ];
+            for (const c of defaultCats) {
+              await db.prepare(
+                'INSERT OR IGNORE INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)'
+              ).bind(c[0], c[1], c[2], c[3], c[4], JSON.stringify(c[5]), c[6], c[7]).run().catch(() => {});
+            }
+          }
+
+          if (request.method === 'GET') {
+            const [catRes, prodCountsRes] = await Promise.all([
+              db.prepare('SELECT * FROM marketplace_categories ORDER BY display_order ASC, name ASC').all().catch(() => ({ results: [] })),
+              db.prepare('SELECT category, COUNT(*) AS cnt FROM products GROUP BY category').all().catch(() => ({ results: [] })),
+            ]);
+            const countMap = new Map();
+            for (const pc of (prodCountsRes.results || [])) {
+              countMap.set(String(pc.category || '').toLowerCase(), Number(pc.cnt || 0));
+            }
+            const categories = (catRes.results || []).map((r) => {
+              let subs = [];
+              try { subs = JSON.parse(r.subcategories_json || '[]'); } catch (_) { subs = []; }
+              return {
+                id: r.id,
+                slug: r.slug,
+                name: r.name,
+                description: r.description || '',
+                icon: r.icon || '📦',
+                subcategories: Array.isArray(subs) ? subs : [],
+                smart_profile: r.smart_profile || 'Électronique',
+                display_order: Number(r.display_order || 0),
+                is_active: Number(r.is_active ?? 1),
+                product_count: countMap.get(String(r.name || '').toLowerCase()) || 0,
+              };
+            });
+            return new Response(JSON.stringify({ success: true, categories }), { status: 200, headers: gbSecHeaders });
+          }
+
+          if (request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const id = cleanAdminStr(b.id, 80) || ('mcat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+            const name = cleanAdminStr(b.name, 90);
+            if (!name || name.length < 2) {
+              return new Response(JSON.stringify({ success: false, error: 'Nom de catégorie requis (min. 2 caractères).' }), { status: 400, headers: gbSecHeaders });
+            }
+            const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || id;
+            const icon = cleanAdminStr(b.icon || '📦', 8) || '📦';
+            const description = cleanAdminStr(b.description, 220);
+            const subs = Array.isArray(b.subcategories) ? b.subcategories.map((s) => cleanAdminStr(s, 70)).filter(Boolean).slice(0, 25) : [];
+            const smartProfile = cleanAdminStr(b.smart_profile || 'Électronique', 40) || 'Électronique';
+            const displayOrder = Math.max(0, Math.min(999, parseInt(b.display_order ?? 0, 10) || 0));
+            const isActive = Number(b.is_active ?? 1) === 1 ? 1 : 0;
+
+            const existing = await db.prepare('SELECT id, name FROM marketplace_categories WHERE id = ?').bind(id).first().catch(() => null);
+            const dup = await db.prepare('SELECT id FROM marketplace_categories WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?').bind(name, id).first().catch(() => null);
+            if (dup) {
+              return new Response(JSON.stringify({ success: false, error: 'Une catégorie officielle porte déjà ce nom.' }), { status: 409, headers: gbSecHeaders });
+            }
+
+            if (existing) {
+              await db.prepare(`
+                UPDATE marketplace_categories
+                SET slug = ?, name = ?, description = ?, icon = ?, subcategories_json = ?, smart_profile = ?, display_order = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+              `).bind(slug, name, description, icon, JSON.stringify(subs), smartProfile, displayOrder, isActive, id).run();
+              if (existing.name && existing.name !== name) {
+                await db.prepare('UPDATE products SET category = ? WHERE category = ?').bind(name, existing.name).run().catch(() => {});
+              }
+            } else {
+              await db.prepare(`
+                INSERT INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `).bind(id, slug + '-' + id.slice(-4), name, description, icon, JSON.stringify(subs), smartProfile, displayOrder, isActive).run();
+            }
+            return new Response(JSON.stringify({ success: true, id }), { status: existing ? 200 : 201, headers: gbSecHeaders });
+          }
+
+          if (request.method === 'DELETE') {
+            const b = await request.json().catch(() => ({}));
+            const id = cleanAdminStr(b.id, 80);
+            if (!id) {
+              return new Response(JSON.stringify({ success: false, error: 'Identifiant requis.' }), { status: 400, headers: gbSecHeaders });
+            }
+            await db.prepare('DELETE FROM marketplace_categories WHERE id = ?').bind(id).run();
+            return new Response(JSON.stringify({ success: true }), { status: 200, headers: gbSecHeaders });
+          }
         }
       }
 

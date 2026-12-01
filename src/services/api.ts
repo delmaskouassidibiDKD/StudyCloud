@@ -2369,10 +2369,36 @@ export const StudyCloudAPI = {
   },
 
   async trackProductInteraction(userId: string, productId: string, type = 'view') {
+    const deviceType =
+      typeof window !== 'undefined' && window.innerWidth >= 768 ? 'desktop' : 'mobile';
     return request<{ success: boolean }>(`/api/products/${encodeURIComponent(productId)}/interact`, {
       method: 'POST',
-      body: JSON.stringify({ userId, type }),
+      body: JSON.stringify({ userId, type, deviceType }),
     });
+  },
+
+  async getMarketplaceCategories(sellerId?: string) {
+    const q = sellerId ? `?sellerId=${encodeURIComponent(sellerId)}` : '';
+    return request<{
+      success: boolean;
+      categories: {
+        id: string;
+        slug: string;
+        name: string;
+        description?: string;
+        icon?: string;
+        subcategories?: string[];
+        smart_profile?: string;
+        display_order?: number;
+      }[];
+      shopCategories: {
+        id: string;
+        seller_id: string;
+        name: string;
+        description?: string;
+        display_order?: number;
+      }[];
+    }>(`/api/marketplace/categories${q}`, { method: 'GET' });
   },
 
   async getProductReviews(productId: string) {

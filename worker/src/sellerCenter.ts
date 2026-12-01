@@ -72,52 +72,246 @@ function computeProductQualityScore(p: any): { score: number; tips: string[] } {
   let score = 0;
   const tips: string[] = [];
   const imgs = parseJsonSafe<string[]>(p.image_urls_json, []);
-  if (imgs.length >= 3) score += 20;
+  if (imgs.length >= 3) score += 22;
   else if (imgs.length >= 1) {
-    score += 10;
-    tips.push('Ajoutez au moins 3 photos HD pour augmenter la conversion (+24%).');
+    score += 12;
+    tips.push('Ajoutez au moins 3 photos nettes pour augmenter les ventes.');
   } else {
     tips.push('Ajoutez des photos nettes du produit.');
   }
 
   const titleLen = String(p.title || '').trim().length;
-  if (titleLen >= 15) score += 12;
-  else tips.push('Rédigez un titre plus descriptif (au moins 15 caractères).');
+  if (titleLen >= 12) score += 14;
+  else tips.push('Rédigez un titre plus descriptif (au moins 12 caractères).');
 
   const descLen = String(p.description || '').trim().length;
-  if (descLen >= 120) score += 16;
-  else if (descLen >= 40) {
-    score += 8;
-    tips.push('Enrichissez la description (bénéfices, matériaux, utilisation — min. 120 caractères).');
+  if (descLen >= 100) score += 18;
+  else if (descLen >= 35) {
+    score += 10;
+    tips.push('Enrichissez la description (bénéfices, matériaux, utilisation — min. 100 caractères).');
   } else {
     tips.push('Ajoutez une description détaillée du produit.');
   }
 
-  if (parsePriceNumber(p.price) > 0) score += 10;
+  if (parsePriceNumber(p.price) > 0) score += 12;
   else tips.push('Renseignez un prix de vente valide.');
 
   const dims = parseJsonSafe<Record<string, any>>(p.dimensions_json, {});
   const specs = parseJsonSafe<any[]>(p.custom_specs_json, []);
-  if (Object.keys(dims).length > 0 || specs.length > 0) score += 12;
-  else tips.push('Ajoutez les dimensions ou caractéristiques techniques adaptées à la catégorie.');
+  const hasDimVal = Object.entries(dims).some(([k, v]) => k !== '_units' && String(v || '').trim() !== '');
+  if (hasDimVal || specs.length > 0) score += 12;
+  else tips.push('Optionnel : ajoutez les dimensions ou caractéristiques techniques.');
 
   const pkgDims = parseJsonSafe<Record<string, any>>(p.package_dimensions_json, {});
-  if (Object.keys(pkgDims).length > 0) score += 6;
-  else tips.push('Renseignez les dimensions du colis pour le calcul automatique de la livraison.');
+  if (Number(pkgDims?.weight_kg || 0) > 0 || Number(pkgDims?.length_cm || 0) > 0) score += 6;
+  else tips.push('Optionnel : renseignez le poids ou les dimensions du colis.');
 
-  if (Number(p.stock_qty ?? 1) > 0) score += 8;
+  if (Number(p.stock_qty ?? 0) > 0) score += 8;
   else tips.push('Mettez à jour le stock disponible (actuellement en rupture).');
 
-  if (String(p.sku || '').trim().length > 0) score += 6;
-  else tips.push('Attribuez une référence SKU unique pour le suivi inventaire.');
-
-  if (String(p.seo_title || '').trim().length > 0 || String(p.keywords || '').trim().length > 0) score += 5;
-  else tips.push('Optimisez les mots-clés et le titre SEO pour apparaître en tête des recherches.');
+  if (String(p.sku || '').trim().length > 0) score += 3;
 
   if (String(p.video_url || '').trim().length > 0) score += 5;
-  else tips.push('Ajoutez une courte vidéo de démonstration (max 60s) pour booster les ventes.');
+  else tips.push('Optionnel : ajoutez une courte vidéo de démonstration (max 60s).');
 
   return { score: Math.min(100, score), tips };
+}
+
+export const DEFAULT_MARKETPLACE_CATEGORIES: {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  icon: string;
+  subcategories: string[];
+  smart_profile: string;
+  display_order: number;
+}[] = [
+  {
+    id: 'mcat_fournitures',
+    slug: 'fournitures-scolaire',
+    name: 'Fournitures & Scolaire',
+    description: 'Calculatrices, règles, géométrie, cahiers, stylos',
+    icon: '📐',
+    subcategories: ['Calculatrices', 'Instruments géométriques', 'Cahiers & Blocs', 'Stylos & Trousses', 'Matériel de bureau'],
+    smart_profile: 'Fournitures',
+    display_order: 1,
+  },
+  {
+    id: 'mcat_livres',
+    slug: 'livres-documents-pdf',
+    name: 'Livres & Documents PDF',
+    description: 'Cours, annales, fascicules, manuels, e-books',
+    icon: '📚',
+    subcategories: ['Livres imprimés', 'Fascicules & Annales', 'Documents PDF / Numériques', 'Manuels universitaires'],
+    smart_profile: 'Livres',
+    display_order: 2,
+  },
+  {
+    id: 'mcat_electronique',
+    slug: 'electronique-tech',
+    name: 'Électronique & Tech',
+    description: 'Casques, gadgets, montres, chargeurs, accessoires tech',
+    icon: '🎧',
+    subcategories: ['Audio & Casques', 'Accessoires & Câbles', 'Montres connectées', 'Gadgets & High-Tech'],
+    smart_profile: 'Électronique',
+    display_order: 3,
+  },
+  {
+    id: 'mcat_informatique',
+    slug: 'informatique-pc',
+    name: 'Informatique & PC',
+    description: 'Ordinateurs portables, souris, claviers, SSD, imprimantes',
+    icon: '💻',
+    subcategories: ['Ordinateurs portables', 'Souris & Claviers', 'Stockage & SSD / USB', 'Imprimantes & Écrans'],
+    smart_profile: 'Électronique',
+    display_order: 4,
+  },
+  {
+    id: 'mcat_telephones',
+    slug: 'telephones-audio',
+    name: 'Téléphones & Audio',
+    description: 'Smartphones, écouteurs Bluetooth, powerbanks, coques',
+    icon: '📱',
+    subcategories: ['Smartphones', 'Écouteurs Bluetooth', 'Powerbanks & Chargeurs', 'Coques & Protections'],
+    smart_profile: 'Électronique',
+    display_order: 5,
+  },
+  {
+    id: 'mcat_mode',
+    slug: 'mode-vetements',
+    name: 'Mode & Vêtements',
+    description: 'T-shirts, chemises, robes, pantalons, tenues campus',
+    icon: '👕',
+    subcategories: ['T-shirts & Chemises', 'Pantalons & Jeans', 'Robes & Ensembles', 'Vestes & Pulls', 'Tenues traditionnelles'],
+    smart_profile: 'Vêtements',
+    display_order: 6,
+  },
+  {
+    id: 'mcat_chaussures',
+    slug: 'chaussures',
+    name: 'Chaussures',
+    description: 'Baskets, sneakers, chaussures habillées, sandales',
+    icon: '👟',
+    subcategories: ['Baskets & Sneakers', 'Chaussures habillées', 'Sandales & Claquettes', 'Bottes'],
+    smart_profile: 'Chaussures',
+    display_order: 7,
+  },
+  {
+    id: 'mcat_cosmetiques',
+    slug: 'cosmetiques-beaute',
+    name: 'Cosmétiques & Beauté',
+    description: 'Parfums, crèmes, soins visage/corps, cheveux, maquillage',
+    icon: '💄',
+    subcategories: ['Soins visage & corps', 'Parfums', 'Cheveux', 'Maquillage & Hygiène'],
+    smart_profile: 'Cosmétiques',
+    display_order: 8,
+  },
+  {
+    id: 'mcat_bagages',
+    slug: 'sacs-bagages',
+    name: 'Sacs & Bagages',
+    description: 'Sacs à dos, sacoches PC, cartables, pochettes, valises',
+    icon: '🎒',
+    subcategories: ['Sacs à dos', 'Sacoches ordinateur', 'Sacs à main', 'Valises & Voyages'],
+    smart_profile: 'Sacs',
+    display_order: 9,
+  },
+  {
+    id: 'mcat_maison',
+    slug: 'maison-bureau',
+    name: 'Maison & Bureau',
+    description: 'Lampes, bureaux, chaises, rangement, électroménager',
+    icon: '🪑',
+    subcategories: ['Bureaux & Chaises', 'Lampes & Éclairage', 'Rangement', 'Petit électroménager'],
+    smart_profile: 'Meubles',
+    display_order: 10,
+  },
+  {
+    id: 'mcat_formations',
+    slug: 'formations-cours',
+    name: 'Formations & Cours',
+    description: 'Cours particuliers, coaching, ateliers, formations en ligne',
+    icon: '🎓',
+    subcategories: ['Cours particuliers', 'Formations vidéo', 'Coaching & Prépa examens', 'Ateliers pratiques'],
+    smart_profile: 'Services',
+    display_order: 11,
+  },
+  {
+    id: 'mcat_services',
+    slug: 'services-campus',
+    name: 'Services',
+    description: 'Impression, reliure, rédaction, saisie, réparation, livraison',
+    icon: '🛠️',
+    subcategories: ['Impression & Reliure', 'Rédaction & Traduction', 'Réparation & Maintenance', 'Livraison & Courses'],
+    smart_profile: 'Services',
+    display_order: 12,
+  },
+  {
+    id: 'mcat_sport',
+    slug: 'sport-bien-etre',
+    name: 'Sport & Bien-être',
+    description: 'Équipements sportifs, maillots, fitness, santé',
+    icon: '⚽',
+    subcategories: ['Fitness & Musculation', 'Maillots & Tenues sport', 'Accessoires sport', 'Bien-être'],
+    smart_profile: 'Sport',
+    display_order: 13,
+  },
+  {
+    id: 'mcat_alimentation',
+    slug: 'alimentation',
+    name: 'Alimentation',
+    description: 'Snacks, boissons, jus naturels, pâtisserie, produits bio',
+    icon: '🍎',
+    subcategories: ['Épicerie & Snacks', 'Boissons & Jus', 'Pâtisserie', 'Produits frais & Bio'],
+    smart_profile: 'Alimentation',
+    display_order: 14,
+  },
+];
+
+export async function ensureMarketplaceCategoriesSeeded(db: any): Promise<any[]> {
+  await safeExec(
+    db,
+    `CREATE TABLE IF NOT EXISTS marketplace_categories (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT UNIQUE NOT NULL,
+      description TEXT DEFAULT '',
+      icon TEXT DEFAULT '📦',
+      subcategories_json TEXT DEFAULT '[]',
+      smart_profile TEXT DEFAULT 'Électronique',
+      display_order INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`
+  );
+  const cntRow = await safeFirst(db, 'SELECT COUNT(*) AS cnt FROM marketplace_categories');
+  if (!cntRow || Number(cntRow.cnt || 0) === 0) {
+    for (const c of DEFAULT_MARKETPLACE_CATEGORIES) {
+      await safeExec(
+        db,
+        `INSERT OR IGNORE INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [c.id, c.slug, c.name, c.description, c.icon, JSON.stringify(c.subcategories), c.smart_profile, c.display_order]
+      );
+    }
+  }
+  const rows = await safeAll(
+    db,
+    `SELECT * FROM marketplace_categories WHERE COALESCE(is_active, 1) = 1 ORDER BY display_order ASC, name ASC`
+  );
+  return rows.map((r: any) => ({
+    id: String(r.id),
+    slug: String(r.slug || ''),
+    name: String(r.name || ''),
+    description: String(r.description || ''),
+    icon: String(r.icon || '📦'),
+    subcategories: parseJsonSafe<string[]>(r.subcategories_json, []),
+    smart_profile: String(r.smart_profile || 'Électronique'),
+    display_order: Number(r.display_order || 0),
+    is_active: Number(r.is_active ?? 1),
+  }));
 }
 
 export async function ensureSellerCenterTables(db: any): Promise<void> {
@@ -199,6 +393,12 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE products ADD COLUMN shares_count INTEGER DEFAULT 0",
     "ALTER TABLE products ADD COLUMN store_id TEXT DEFAULT ''",
     "ALTER TABLE products ADD COLUMN lifecycle_json TEXT DEFAULT '[]'",
+    "ALTER TABLE products ADD COLUMN compare_at_price REAL DEFAULT 0",
+    "ALTER TABLE products ADD COLUMN original_price REAL DEFAULT 0",
+    "ALTER TABLE products ADD COLUMN was_published INTEGER DEFAULT 0",
+    "ALTER TABLE products ADD COLUMN shop_category_id TEXT DEFAULT ''",
+    "ALTER TABLE products ADD COLUMN shop_category_name TEXT DEFAULT ''",
+    "ALTER TABLE user_product_interactions ADD COLUMN device_type TEXT DEFAULT 'mobile'",
   ];
   for (const sql of productAlters) await safeExec(db, sql);
 
@@ -549,11 +749,36 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       calendar_events_json TEXT DEFAULT '[]',
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
+    `CREATE TABLE IF NOT EXISTS marketplace_categories (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT UNIQUE NOT NULL,
+      description TEXT DEFAULT '',
+      icon TEXT DEFAULT '📦',
+      subcategories_json TEXT DEFAULT '[]',
+      smart_profile TEXT DEFAULT 'Électronique',
+      display_order INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_shop_categories (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      display_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(seller_id, name)
+    )`,
   ];
 
   for (const sql of createTables) {
     await safeExec(db, sql);
   }
+
+  await ensureMarketplaceCategoriesSeeded(db);
 
   // Colonnes ajoutées sur tables existantes (migrations idempotentes)
   const teamAndLogAlters = [
@@ -577,6 +802,9 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "CREATE INDEX IF NOT EXISTS idx_team_sessions_member ON seller_team_sessions(member_id, login_at)",
     "CREATE INDEX IF NOT EXISTS idx_verif_req_seller ON shop_verification_requests(seller_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_admin_msg_seller ON seller_admin_messages(seller_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_shop_cat_seller ON seller_shop_categories(seller_id, display_order)",
+    "CREATE INDEX IF NOT EXISTS idx_prod_shop_cat ON products(seller_id, shop_category_id)",
+    "UPDATE products SET was_published = 1 WHERE COALESCE(status, 'published') = 'published' AND COALESCE(was_published, 0) = 0",
   ];
   for (const sql of teamAndLogAlters) {
     await safeExec(db, sql);
@@ -624,6 +852,7 @@ async function generateUniqueInviteCode(db: any): Promise<string> {
 
 function resolveRequiredMenuForRoute(path: string): string | null {
   if (path.startsWith('/api/seller/products')) return 'products';
+  if (path.startsWith('/api/seller/shop-categories')) return 'products';
   if (path.startsWith('/api/seller/orders')) return 'orders';
   if (path.startsWith('/api/seller/inventory')) return 'inventory';
   if (path.startsWith('/api/seller/ads')) return 'ads';
@@ -1321,6 +1550,18 @@ export async function handleSellerCenterRoutes(
     const customStart = url.searchParams.get('start') || '';
     const customEnd = url.searchParams.get('end') || '';
 
+    // Auto-publier les produits programmés dont l'heure de publication est arrivée
+    await safeExec(
+      db,
+      `UPDATE products
+       SET status = 'published', was_published = 1, updated_at = CURRENT_TIMESTAMP
+       WHERE seller_id = ?
+         AND status = 'scheduled'
+         AND scheduled_publish_at != ''
+         AND datetime(replace(scheduled_publish_at, 'T', ' ')) <= datetime('now')`,
+      [sellerId]
+    );
+
     const [
       shopProfile,
       productsRaw,
@@ -1351,6 +1592,9 @@ export async function handleSellerCenterRoutes(
       unreadMsgsRow,
       adminMessagesRaw,
       verificationRequestsRaw,
+      marketplaceCategories,
+      shopCategoriesRaw,
+      productMessagesRows,
     ] = await Promise.all([
       safeFirst(db, 'SELECT * FROM shop_profiles WHERE user_id = ?', [sellerId]),
       safeAll(db, 'SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
@@ -1358,12 +1602,12 @@ export async function handleSellerCenterRoutes(
       safeAll(db, 'SELECT user_id, created_at FROM seller_follows WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(
         db,
-        `SELECT i.product_id, i.user_id, i.interaction_type, i.created_at
+        `SELECT i.product_id, i.user_id, i.interaction_type, COALESCE(i.device_type, 'mobile') AS device_type, i.created_at
          FROM user_product_interactions i
          INNER JOIN products p ON p.id = i.product_id
          WHERE p.seller_id = ?
          ORDER BY i.created_at DESC
-         LIMIT 500`,
+         LIMIT 2000`,
         [sellerId]
       ),
       safeAll(
@@ -1449,6 +1693,20 @@ export async function handleSellerCenterRoutes(
             'SELECT * FROM shop_verification_requests WHERE seller_id = ? ORDER BY created_at DESC LIMIT 15',
             [sellerId]
           ),
+      ensureMarketplaceCategoriesSeeded(db),
+      safeAll(
+        db,
+        'SELECT * FROM seller_shop_categories WHERE seller_id = ? ORDER BY display_order ASC, name ASC',
+        [sellerId]
+      ),
+      safeAll(
+        db,
+        `SELECT product_id, COUNT(*) AS cnt
+         FROM cliptok_conversations
+         WHERE (participant_a = ? OR participant_b = ?) AND COALESCE(product_id, '') != ''
+         GROUP BY product_id`,
+        [sellerId, sellerId]
+      ),
     ]);
 
     // Auto-initialiser un entrepôt par défaut & des réponses rapides si vide
@@ -1502,13 +1760,95 @@ export async function handleSellerCenterRoutes(
       }
     }
 
-    // Normalisation produits + quality score
+    // Agrégation 100 % réelle des interactions, avis, messages et catégories boutique par produit
+    const shopCatMap = new Map<string, string>();
+    for (const sc of shopCategoriesRaw) {
+      shopCatMap.set(String(sc.id), String(sc.name || ''));
+    }
+
+    const interactionsByProd = new Map<string, any[]>();
+    for (const inter of interactionsRows) {
+      const pid = String(inter.product_id || '');
+      if (!interactionsByProd.has(pid)) interactionsByProd.set(pid, []);
+      interactionsByProd.get(pid)!.push(inter);
+    }
+
+    const reviewsByProd = new Map<string, { sum: number; count: number }>();
+    for (const rv of reviewsRaw) {
+      const pid = String(rv.product_id || '');
+      const cur = reviewsByProd.get(pid) || { sum: 0, count: 0 };
+      cur.sum += Number(rv.rating || 0);
+      cur.count += 1;
+      reviewsByProd.set(pid, cur);
+    }
+
+    const messagesByProd = new Map<string, number>();
+    for (const pm of productMessagesRows) {
+      messagesByProd.set(String(pm.product_id || ''), Number(pm.cnt || 0));
+    }
+
+    const cartsByProd = new Map<string, number>();
+    for (const ci of abandonedCartsRows) {
+      const pid = String(ci.product_id || '');
+      cartsByProd.set(pid, (cartsByProd.get(pid) || 0) + 1);
+    }
+
+    // Normalisation produits + quality score + métriques 100 % réelles
     const products = productsRaw.map((p: any) => {
+      const pid = String(p.id);
       const images = parseJsonSafe<string[]>(p.image_urls_json, []);
       const q = computeProductQualityScore(p);
+      const priceNum = parsePriceNumber(p.price);
+      const compareAt = Number(p.compare_at_price || 0);
+      const discountPct =
+        compareAt > priceNum && priceNum > 0
+          ? Math.round(((compareAt - priceNum) / compareAt) * 100)
+          : 0;
+
+      const pInters = interactionsByProd.get(pid) || [];
+      const uniqueVisitorSet = new Set<string>();
+      let realClicksFromInter = 0;
+      let realCartAddsFromInter = 0;
+      let mobileCount = 0;
+      let desktopCount = 0;
+      const hourlyBuckets = [0, 0, 0, 0, 0, 0]; // 00-04, 04-08, 08-12, 12-16, 16-20, 20-24
+      for (const it of pInters) {
+        const itType = String(it.interaction_type || 'view');
+        const uKey = String(it.user_id || '').trim();
+        if (uKey && (itType === 'view' || itType === 'click')) uniqueVisitorSet.add(uKey);
+        if (itType === 'click') realClicksFromInter += 1;
+        if (itType === 'cart_add') realCartAddsFromInter += 1;
+        if (itType === 'view' || itType === 'click') {
+          if (String(it.device_type || 'mobile') === 'desktop') desktopCount += 1;
+          else mobileCount += 1;
+          try {
+            const rawTs = String(it.created_at || '');
+            const iso = rawTs.includes('T') ? rawTs : rawTs.replace(' ', 'T') + (rawTs.endsWith('Z') ? '' : 'Z');
+            const dt = new Date(iso);
+            if (!isNaN(dt.getTime())) {
+              const bucket = Math.min(5, Math.floor(dt.getUTCHours() / 4));
+              hourlyBuckets[bucket] += 1;
+            }
+          } catch {}
+        }
+      }
+      const revStat = reviewsByProd.get(pid);
+      const avgRating = revStat && revStat.count > 0 ? +(revStat.sum / revStat.count).toFixed(1) : 0;
+      const reviewsCount = revStat ? revStat.count : 0;
+      const totalDevices = mobileCount + desktopCount;
+      const shopCatId = String(p.shop_category_id || '');
+      const resolvedShopCatName = (shopCatId && shopCatMap.get(shopCatId)) || String(p.shop_category_name || '');
+
       return {
         ...p,
-        price_num: parsePriceNumber(p.price),
+        price_num: priceNum,
+        compare_at_price: compareAt > priceNum ? compareAt : 0,
+        original_price: Number(p.original_price || priceNum),
+        was_published: Number(p.was_published || (p.status === 'published' ? 1 : 0)),
+        discount_pct: discountPct,
+        promo_price: compareAt > priceNum ? priceNum : 0,
+        shop_category_id: shopCatId,
+        shop_category_name: resolvedShopCatName,
         images,
         imageUrl: images[0] || '',
         tags: parseJsonSafe<string[]>(p.tags_json, []),
@@ -1529,8 +1869,32 @@ export async function handleSellerCenterRoutes(
         views: Number(p.views || 0),
         sales: Number(p.sales || 0),
         favorites_count: Number(p.favorites_count || 0),
-        clicks_count: Number(p.clicks_count || 0),
+        clicks_count: Math.max(Number(p.clicks_count || 0), realClicksFromInter),
         shares_count: Number(p.shares_count || 0),
+        avg_rating: avgRating,
+        reviews_count: reviewsCount,
+        analytics: {
+          unique_visitors: uniqueVisitorSet.size,
+          clicks_count: Math.max(Number(p.clicks_count || 0), realClicksFromInter),
+          cart_adds: Math.max(realCartAddsFromInter, cartsByProd.get(pid) || 0),
+          favorites_count: Number(p.favorites_count || 0),
+          shares_count: Number(p.shares_count || 0),
+          messages_count: messagesByProd.get(pid) || 0,
+          avg_rating: avgRating,
+          reviews_count: reviewsCount,
+          mobile_count: mobileCount,
+          desktop_count: desktopCount,
+          mobile_pct: totalDevices > 0 ? Math.round((mobileCount / totalDevices) * 100) : 0,
+          desktop_pct: totalDevices > 0 ? Math.round((desktopCount / totalDevices) * 100) : 0,
+          hourly_views: [
+            { h: '00h-04h', vues: hourlyBuckets[0] },
+            { h: '04h-08h', vues: hourlyBuckets[1] },
+            { h: '08h-12h', vues: hourlyBuckets[2] },
+            { h: '12h-16h', vues: hourlyBuckets[3] },
+            { h: '16h-20h', vues: hourlyBuckets[4] },
+            { h: '20h-00h', vues: hourlyBuckets[5] },
+          ],
+        },
         status: p.moderation_status === 'rejected'
           ? 'refused'
           : p.moderation_status === 'suspended'
@@ -1754,6 +2118,19 @@ export async function handleSellerCenterRoutes(
               product_ids: parseJsonSafe<string[]>(c.product_ids_json, []),
             }))
           : [],
+        marketplaceCategories,
+        shopCategories:
+          hasPerm('products') || hasPerm('catalog_variants') || hasPerm('overview')
+            ? shopCategoriesRaw.map((sc: any) => ({
+                id: String(sc.id),
+                seller_id: String(sc.seller_id),
+                name: String(sc.name || ''),
+                description: String(sc.description || ''),
+                display_order: Number(sc.display_order || 0),
+                product_count: products.filter((p: any) => String(p.shop_category_id || '') === String(sc.id)).length,
+                created_at: sc.created_at,
+              }))
+            : [],
         teamMembers: enrichedTeamMembers,
         activityLogs: isCollaborator
           ? activityLogsRaw.filter((a: any) => String(a.actor_user_id || '') === actorUserId)
@@ -1793,79 +2170,360 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 2. PRODUITS (CRÉATION / ÉDITION COMPLÈTE / ACTIONS EN MASSE / ANALYSE)
+  // 2A. CATÉGORIES PERSONNELLES DE LA BOUTIQUE (CRÉATION / ÉDITION / SUPPRESSION)
+  // ==========================================================================
+  if (path === '/api/seller/shop-categories' && method === 'POST') {
+    const catId = cleanPlainText(body.id || '', 80) || `scat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const catName = cleanPlainText(body.name, 60);
+    const catDesc = cleanPlainText(body.description, 220);
+    const displayOrder = Math.max(0, Math.min(999, parseInt(body.display_order ?? 0, 10) || 0));
+
+    if (!catName || catName.length < 2) {
+      return errorResponse('Le nom de la catégorie boutique doit contenir au moins 2 caractères.', 400, origin);
+    }
+
+    const existing = await safeFirst(
+      db,
+      'SELECT id, seller_id FROM seller_shop_categories WHERE id = ?',
+      [catId]
+    );
+    if (existing && String(existing.seller_id) !== sellerId) {
+      return errorResponse('Accès refusé à cette catégorie boutique.', 403, origin);
+    }
+
+    const dup = await safeFirst(
+      db,
+      'SELECT id FROM seller_shop_categories WHERE seller_id = ? AND LOWER(TRIM(name)) = LOWER(?) AND id != ?',
+      [sellerId, catName, catId]
+    );
+    if (dup) {
+      return errorResponse('Une catégorie de votre boutique porte déjà ce nom.', 409, origin);
+    }
+
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE seller_shop_categories
+           SET name = ?, description = ?, display_order = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND seller_id = ?`
+        )
+        .bind(catName, catDesc, displayOrder, catId, sellerId)
+        .run();
+      await safeExec(
+        db,
+        'UPDATE products SET shop_category_name = ? WHERE seller_id = ? AND shop_category_id = ?',
+        [catName, sellerId, catId]
+      );
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO seller_shop_categories (id, seller_id, name, description, display_order)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .bind(catId, sellerId, catName, catDesc, displayOrder)
+        .run();
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      existing ? 'Catégorie boutique modifiée' : 'Catégorie boutique créée',
+      catName,
+      actorUserId,
+      'products'
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        category: {
+          id: catId,
+          seller_id: sellerId,
+          name: catName,
+          description: catDesc,
+          display_order: displayOrder,
+        },
+      },
+      existing ? 200 : 201,
+      origin
+    );
+  }
+
+  const delShopCatMatch = path.match(/^\/api\/seller\/shop-categories\/([^/]+)$/);
+  if (delShopCatMatch && method === 'DELETE') {
+    const catId = decodeURIComponent(delShopCatMatch[1]);
+    const existing = await safeFirst(
+      db,
+      'SELECT id, name FROM seller_shop_categories WHERE id = ? AND seller_id = ?',
+      [catId, sellerId]
+    );
+    if (!existing) return errorResponse('Catégorie boutique introuvable.', 404, origin);
+
+    await safeExec(db, 'DELETE FROM seller_shop_categories WHERE id = ? AND seller_id = ?', [catId, sellerId]);
+    await safeExec(
+      db,
+      `UPDATE products SET shop_category_id = '', shop_category_name = '' WHERE seller_id = ? AND shop_category_id = ?`,
+      [sellerId, catId]
+    );
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      'Catégorie boutique supprimée',
+      String(existing.name || catId),
+      actorUserId,
+      'products'
+    );
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // ==========================================================================
+  // 2B. PRODUITS (CRÉATION / ÉDITION COMPLÈTE / PROMO AUTO POST-PUBLICATION / BULK)
   // ==========================================================================
   if (path === '/api/seller/products' && method === 'POST') {
     const shop = await safeFirst(db, 'SELECT * FROM shop_profiles WHERE user_id = ?', [sellerId]);
     if (shop?.is_blocked === 1) {
       return errorResponse(shop.block_reason || 'Votre boutique est suspendue.', 403, origin);
     }
-    const id = String(body.id || `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).trim();
-    const existing = await safeFirst(db, 'SELECT id, seller_id, lifecycle_json FROM products WHERE id = ?', [id]);
-    if (existing && existing.seller_id !== sellerId) {
+    const id = cleanPlainText(body.id || '', 90) || `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = await safeFirst(
+      db,
+      'SELECT id, seller_id, price, compare_at_price, original_price, was_published, status, video_url, lifecycle_json FROM products WHERE id = ?',
+      [id]
+    );
+    if (existing && String(existing.seller_id) !== sellerId) {
       return errorResponse('Accès refusé à ce produit.', 403, origin);
     }
 
-    const title = String(body.title || '').trim();
-    if (!title) return errorResponse('Nom du produit requis.', 400, origin);
+    // Validation & nettoyage stricts des champs obligatoires
+    const title = cleanPlainText(body.title, 180);
+    if (!title || title.length < 3) {
+      return errorResponse('Le nom du produit est obligatoire (minimum 3 caractères).', 400, origin);
+    }
+    const description = cleanPlainText(body.description, 4000);
+    if (!description || description.length < 10) {
+      return errorResponse('La description détaillée du produit est obligatoire (minimum 10 caractères).', 400, origin);
+    }
 
-    const currency = String(body.currency || 'FCFA').trim();
-    const priceNum = parsePriceNumber(body.price);
-    const priceText = String(body.price || `${priceNum} ${currency}`).includes(currency)
-      ? String(body.price)
-      : `${priceNum} ${currency}`;
-    const imagesArr = Array.isArray(body.images) ? body.images : parseJsonSafe<string[]>(body.imageUrlsJson, []);
+    const currency = ['FCFA', 'EUR', 'USD'].includes(String(body.currency || 'FCFA').trim())
+      ? String(body.currency || 'FCFA').trim()
+      : 'FCFA';
+    const priceNum = Math.round(parsePriceNumber(body.price));
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 500_000_000) {
+      return errorResponse('Veuillez renseigner un prix de vente valide (> 0).', 400, origin);
+    }
+    const priceText = `${priceNum} ${currency}`;
+
+    // Validation stricte des photos (au moins 1 photo obligatoire + URL sécurisée)
+    const rawImagesArr = Array.isArray(body.images) ? body.images : parseJsonSafe<string[]>(body.imageUrlsJson, []);
+    const imagesArr = rawImagesArr
+      .map((u: any) => sanitizeSafeMediaUrl(u))
+      .filter(Boolean)
+      .slice(0, 12);
+    if (imagesArr.length === 0) {
+      return errorResponse('Ajoutez au moins une photo valide du produit.', 400, origin);
+    }
     const imagesJson = JSON.stringify(imagesArr);
-    const nowIso = new Date().toISOString();
 
+    // Validation catégorie officielle Admin (OBLIGATOIRE)
+    const officialCategories = await ensureMarketplaceCategoriesSeeded(db);
+    const requestedCategory = cleanPlainText(body.category, 100);
+    if (!requestedCategory) {
+      return errorResponse('Veuillez choisir obligatoirement une catégorie officielle de la plateforme.', 400, origin);
+    }
+    const matchedOfficial = officialCategories.find(
+      (c: any) => c.name.toLowerCase() === requestedCategory.toLowerCase()
+    );
+    // Autoriser les anciens produits déjà existants à conserver leur ancienne catégorie si non modifiée, mais imposer une catégorie officielle active pour les nouveaux
+    if (!matchedOfficial && !existing && officialCategories.length > 0) {
+      return errorResponse('Catégorie non reconnue. Choisissez obligatoirement une catégorie officielle proposée.', 400, origin);
+    }
+    const safeCategory = matchedOfficial ? matchedOfficial.name : requestedCategory;
+    const safeSubcategory = cleanPlainText(body.subcategory, 100);
+
+    // Catégorie personnelle de la boutique (OPTIONNELLE, strictement scopée sellerId)
+    let safeShopCatId = cleanPlainText(body.shop_category_id, 80);
+    let safeShopCatName = '';
+    if (safeShopCatId) {
+      const shopCatRow = await safeFirst(
+        db,
+        'SELECT id, name FROM seller_shop_categories WHERE id = ? AND seller_id = ?',
+        [safeShopCatId, sellerId]
+      );
+      if (shopCatRow) {
+        safeShopCatId = String(shopCatRow.id);
+        safeShopCatName = String(shopCatRow.name || '');
+      } else {
+        safeShopCatId = '';
+      }
+    }
+
+    // Vidéo optionnelle (<= 60s vérifié côté client, URL sécurisée, suppression propre si clear_video ou vide)
+    const safeVideoUrl = body.clear_video ? '' : sanitizeSafeMediaUrl(body.video_url);
+
+    // Statut & Visibilité validés
+    const allowedStatuses = ['published', 'draft', 'scheduled', 'hidden', 'archived'];
+    const rawStatus = String(body.status || 'published').trim();
+    const safeStatus = allowedStatuses.includes(rawStatus) ? rawStatus : 'published';
+    const safeVisibility = String(body.visibility || 'public').trim() === 'private' ? 'private' : 'public';
+    const safeScheduledAt = safeStatus === 'scheduled' ? cleanPlainText(body.scheduled_publish_at, 40) : '';
+
+    const safeStockQty = Math.max(0, Math.min(999999, parseInt(String(body.stock_qty ?? 10), 10) || 0));
+    const safeLowStock = Math.max(1, Math.min(10000, parseInt(String(body.low_stock_threshold ?? 5), 10) || 5));
+
+    // =========================================================================
+    // RÈGLE MÉTIER STRICTE PRIX BARRÉ / PROMO (-XX%) :
+    // - JAMAIS lors de la première publication (création / brouillon jamais publié)
+    // - UNIQUEMENT quand un produit DÉJÀ PUBLIÉ voit son prix RÉDUIT
+    // - Si le vendeur AUGMENTE le prix -> promo supprimée (aucun prix barré / -%)
+    // =========================================================================
+    let nextWasPublished = safeStatus === 'published' ? 1 : 0;
+    let nextOriginalPrice = priceNum;
+    let nextCompareAtPrice = 0;
+    let nextPromoPrice = 0;
+    let priceEventNote = '';
+
+    if (existing) {
+      const alreadyPublished =
+        Number(existing.was_published || 0) === 1 || String(existing.status || 'published') === 'published';
+      const prevPrice = Math.round(parsePriceNumber(existing.price));
+      const prevCompareAt = Math.round(Number(existing.compare_at_price || 0));
+      const prevOriginal = Math.round(Number(existing.original_price || 0)) || prevPrice;
+      nextWasPublished = alreadyPublished || safeStatus === 'published' ? 1 : 0;
+
+      if (!alreadyPublished) {
+        // Toujours en brouillon jamais publié : aucun prix barré / promo
+        nextOriginalPrice = priceNum;
+        nextCompareAtPrice = 0;
+        nextPromoPrice = 0;
+      } else if (priceNum < prevPrice) {
+        // RÉDUCTION DE PRIX sur un produit déjà publié -> active le prix barré + -XX% !
+        nextCompareAtPrice = prevCompareAt > prevPrice ? prevCompareAt : prevPrice;
+        nextOriginalPrice = prevOriginal > 0 ? prevOriginal : nextCompareAtPrice;
+        nextPromoPrice = priceNum;
+        const pct = Math.round(((nextCompareAtPrice - priceNum) / nextCompareAtPrice) * 100);
+        priceEventNote = `Baisse de prix (-${pct}%) : ${nextCompareAtPrice} → ${priceNum} ${currency}`;
+      } else if (priceNum > prevPrice) {
+        // AUGMENTATION DE PRIX -> aucune promo / aucun prix barré !
+        nextCompareAtPrice = 0;
+        nextPromoPrice = 0;
+        nextOriginalPrice = priceNum;
+        priceEventNote = `Hausse de prix : ${prevPrice} → ${priceNum} ${currency} (aucune promo)`;
+      } else {
+        // Prix inchangé -> conserver exactement l'état promo actuel
+        nextCompareAtPrice = prevCompareAt > priceNum ? prevCompareAt : 0;
+        nextOriginalPrice = prevOriginal > 0 ? prevOriginal : priceNum;
+        nextPromoPrice = nextCompareAtPrice > priceNum ? priceNum : 0;
+      }
+    }
+
+    // Nettoyage des variantes, tarifs dégressifs et caractéristiques personnalisées
+    const cleanVariants = (Array.isArray(body.variants) ? body.variants : []).slice(0, 60).map((v: any, idx: number) => ({
+      id: cleanPlainText(v?.id || `var_${idx + 1}`, 60),
+      label: cleanPlainText(v?.label || `Variante #${idx + 1}`, 80),
+      color: cleanPlainText(v?.color || '', 40),
+      size: cleanPlainText(v?.size || '', 40),
+      capacity: cleanPlainText(v?.capacity || '', 50),
+      material: cleanPlainText(v?.material || '', 50),
+      model: cleanPlainText(v?.model || '', 50),
+      price: Math.max(0, Math.round(Number(v?.price) || priceNum)),
+      promo_price: 0,
+      stock: Math.max(0, Math.min(999999, parseInt(String(v?.stock ?? 0), 10) || 0)),
+      sku: cleanPlainText(v?.sku || '', 60),
+      weight_kg: Math.max(0, Number(v?.weight_kg) || 0),
+      image_url: sanitizeSafeMediaUrl(v?.image_url || ''),
+    }));
+
+    const cleanTiered = (Array.isArray(body.tiered_pricing) ? body.tiered_pricing : [])
+      .slice(0, 15)
+      .map((t: any) => ({
+        min_qty: Math.max(2, parseInt(String(t?.min_qty || 0), 10) || 0),
+        unit_price: Math.max(1, Math.round(Number(t?.unit_price || 0))),
+      }))
+      .filter((t: any) => t.min_qty >= 2 && t.unit_price > 0)
+      .sort((a: any, b: any) => a.min_qty - b.min_qty);
+
+    const cleanCustomSpecs = (Array.isArray(body.custom_specs) ? body.custom_specs : [])
+      .slice(0, 25)
+      .map((s: any) => ({
+        key: cleanPlainText(s?.key, 60),
+        value: cleanPlainText(s?.value, 140),
+        unit: cleanPlainText(s?.unit, 20),
+      }))
+      .filter((s: any) => s.key && s.value);
+
+    const cleanTags = (Array.isArray(body.tags) ? body.tags : [])
+      .map((t: any) => cleanPlainText(t, 40))
+      .filter(Boolean)
+      .slice(0, 15);
+
+    const nowIso = new Date().toISOString();
     const prevLifecycle = existing ? parseJsonSafe<any[]>(existing.lifecycle_json, []) : [];
     const nextLifecycle = [
       ...prevLifecycle,
       {
         at: nowIso,
-        event: existing ? 'Modification de la fiche produit' : 'Création du produit',
-        detail: `${title} • ${priceText} • Stock: ${Number(body.stock_qty ?? 10)}`,
+        event: existing
+          ? priceEventNote || 'Modification de la fiche produit'
+          : safeStatus === 'draft'
+          ? 'Enregistré en brouillon'
+          : safeStatus === 'scheduled'
+          ? 'Publication programmée'
+          : 'Produit publié',
+        detail: `${actorLabel} • ${title} • ${priceText} • Stock: ${safeStockQty}`,
       },
     ].slice(-40);
 
+    const sku = cleanPlainText(body.sku, 60) || `DKD-${id.slice(-6).toUpperCase()}`;
+    const safeBrand = cleanPlainText(body.brand, 80);
+    const safeOriginCountry = cleanPlainText(body.origin_country, 80) || "Côte d'Ivoire";
+    const safeCondition = ['neuf', 'occasion', 'reconditionne'].includes(String(body.condition_state || 'neuf'))
+      ? String(body.condition_state)
+      : 'neuf';
+    const safeWarranty = cleanPlainText(body.warranty, 80);
+    const safePrepDelay = cleanPlainText(body.prep_delay, 60) || '24h';
+    const safeOriginType = String(body.origin_type || 'local') === 'importe' ? 'importe' : 'local';
+    const safeKeywords = cleanPlainText(body.keywords, 300);
+    const safeTargetAudience = cleanPlainText(body.target_audience, 100) || 'Tous publics';
+    const safeAvailableCountries = cleanPlainText(body.available_countries, 220) || "Côte d'Ivoire";
+
     const productObjForScore = {
       title,
-      description: body.description || '',
+      description,
       price: priceText,
       image_urls_json: imagesJson,
       dimensions_json: JSON.stringify(body.dimensions || {}),
       package_dimensions_json: JSON.stringify(body.package_dimensions || {}),
-      custom_specs_json: JSON.stringify(body.custom_specs || []),
-      stock_qty: Number(body.stock_qty ?? 10),
-      sku: body.sku || '',
-      seo_title: body.seo_title || '',
-      keywords: body.keywords || '',
-      video_url: body.video_url || '',
+      custom_specs_json: JSON.stringify(cleanCustomSpecs),
+      stock_qty: safeStockQty,
+      sku,
+      video_url: safeVideoUrl,
     };
     const qScore = computeProductQualityScore(productObjForScore).score;
-
-    const sku = String(body.sku || `DKD-${id.slice(-6).toUpperCase()}`).trim();
 
     await db
       .prepare(
         `INSERT INTO products (
           id, seller_id, seller_name, seller_phone, seller_whatsapp, seller_avatar_url, seller_country,
-          title, description, price, currency, category, subcategory, image_urls_json,
+          title, description, price, currency, category, subcategory, shop_category_id, shop_category_name, image_urls_json,
           sku, barcode, brand, manufacturer, origin_country, condition_state, warranty, prep_delay, origin_type,
-          promo_price, promo_start, promo_end, wholesale_price, min_order_qty, cost_price, extra_fees, commission_rate,
+          promo_price, compare_at_price, original_price, was_published, promo_start, promo_end,
+          wholesale_price, min_order_qty, cost_price, extra_fees, commission_rate,
           stock_qty, low_stock_threshold, tags_json, keywords, target_audience, available_countries,
           visibility, status, scheduled_publish_at, seo_title, seo_description, custom_slug,
           dimensions_json, package_dimensions_json, custom_specs_json, variants_json, tiered_pricing_json,
           video_url, quality_score, store_id, lifecycle_json, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?,
+          ?, '', ?, '', ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, '', '',
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, CURRENT_TIMESTAMP
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, '', '', '',
+          ?, ?, ?, ?, ?,
+          ?, ?, '', ?, CURRENT_TIMESTAMP
         )
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
@@ -1874,19 +2532,20 @@ export async function handleSellerCenterRoutes(
           currency = excluded.currency,
           category = excluded.category,
           subcategory = excluded.subcategory,
+          shop_category_id = excluded.shop_category_id,
+          shop_category_name = excluded.shop_category_name,
           image_urls_json = excluded.image_urls_json,
           sku = excluded.sku,
-          barcode = excluded.barcode,
           brand = excluded.brand,
-          manufacturer = excluded.manufacturer,
           origin_country = excluded.origin_country,
           condition_state = excluded.condition_state,
           warranty = excluded.warranty,
           prep_delay = excluded.prep_delay,
           origin_type = excluded.origin_type,
           promo_price = excluded.promo_price,
-          promo_start = excluded.promo_start,
-          promo_end = excluded.promo_end,
+          compare_at_price = excluded.compare_at_price,
+          original_price = excluded.original_price,
+          was_published = excluded.was_published,
           wholesale_price = excluded.wholesale_price,
           min_order_qty = excluded.min_order_qty,
           cost_price = excluded.cost_price,
@@ -1901,9 +2560,6 @@ export async function handleSellerCenterRoutes(
           visibility = excluded.visibility,
           status = excluded.status,
           scheduled_publish_at = excluded.scheduled_publish_at,
-          seo_title = excluded.seo_title,
-          seo_description = excluded.seo_description,
-          custom_slug = excluded.custom_slug,
           dimensions_json = excluded.dimensions_json,
           package_dimensions_json = excluded.package_dimensions_json,
           custom_specs_json = excluded.custom_specs_json,
@@ -1911,74 +2567,91 @@ export async function handleSellerCenterRoutes(
           tiered_pricing_json = excluded.tiered_pricing_json,
           video_url = excluded.video_url,
           quality_score = excluded.quality_score,
-          store_id = excluded.store_id,
           lifecycle_json = excluded.lifecycle_json,
           updated_at = CURRENT_TIMESTAMP`
       )
       .bind(
         id,
         sellerId,
-        shop?.shop_name || body.sellerName || 'Ma Boutique',
-        shop?.shop_phone || body.sellerPhone || '',
-        shop?.shop_whatsapp || body.sellerWhatsapp || '',
-        shop?.shop_avatar_url || body.sellerAvatarUrl || '',
+        shop?.shop_name || 'Ma Boutique',
+        shop?.shop_phone || '',
+        shop?.shop_whatsapp || '',
+        shop?.shop_avatar_url || '',
         shop?.country || "Côte d'Ivoire",
         title,
-        String(body.description || ''),
+        description,
         priceText,
         currency,
-        String(body.category || shop?.shop_category || 'Électronique'),
-        String(body.subcategory || ''),
+        safeCategory,
+        safeSubcategory,
+        safeShopCatId,
+        safeShopCatName,
         imagesJson,
         sku,
-        String(body.barcode || ''),
-        String(body.brand || ''),
-        String(body.manufacturer || ''),
-        String(body.origin_country || "Côte d'Ivoire"),
-        String(body.condition_state || 'neuf'),
-        String(body.warranty || ''),
-        String(body.prep_delay || '24h'),
-        String(body.origin_type || 'local'),
-        Number(body.promo_price || 0),
-        String(body.promo_start || ''),
-        String(body.promo_end || ''),
-        Number(body.wholesale_price || 0),
-        Math.max(1, parseInt(body.min_order_qty || 1, 10)),
-        Number(body.cost_price || 0),
-        Number(body.extra_fees || 0),
-        Number(body.commission_rate ?? 5.0),
-        Math.max(0, parseInt(body.stock_qty ?? 10, 10)),
-        Math.max(1, parseInt(body.low_stock_threshold ?? 5, 10)),
-        JSON.stringify(Array.isArray(body.tags) ? body.tags : []),
-        String(body.keywords || ''),
-        String(body.target_audience || 'Tous'),
-        String(body.available_countries || "Côte d'Ivoire"),
-        String(body.visibility || 'public'),
-        String(body.status || 'published'),
-        String(body.scheduled_publish_at || ''),
-        String(body.seo_title || title),
-        String(body.seo_description || String(body.description || '').slice(0, 160)),
-        String(body.custom_slug || ''),
+        safeBrand,
+        safeOriginCountry,
+        safeCondition,
+        safeWarranty,
+        safePrepDelay,
+        safeOriginType,
+        nextPromoPrice,
+        nextCompareAtPrice,
+        nextOriginalPrice,
+        nextWasPublished,
+        Math.max(0, Math.round(Number(body.wholesale_price || 0))),
+        Math.max(1, parseInt(String(body.min_order_qty || 1), 10) || 1),
+        Math.max(0, Math.round(Number(body.cost_price || 0))),
+        Math.max(0, Math.round(Number(body.extra_fees || 0))),
+        Math.max(0, Math.min(50, Number(body.commission_rate ?? 5.0))),
+        safeStockQty,
+        safeLowStock,
+        JSON.stringify(cleanTags),
+        safeKeywords,
+        safeTargetAudience,
+        safeAvailableCountries,
+        safeVisibility,
+        safeStatus,
+        safeScheduledAt,
         JSON.stringify(body.dimensions || {}),
         JSON.stringify(body.package_dimensions || {}),
-        JSON.stringify(Array.isArray(body.custom_specs) ? body.custom_specs : []),
-        JSON.stringify(Array.isArray(body.variants) ? body.variants : []),
-        JSON.stringify(Array.isArray(body.tiered_pricing) ? body.tiered_pricing : []),
-        String(body.video_url || ''),
+        JSON.stringify(cleanCustomSpecs),
+        JSON.stringify(cleanVariants),
+        JSON.stringify(cleanTiered),
+        safeVideoUrl,
         qScore,
-        String(body.store_id || ''),
         JSON.stringify(nextLifecycle)
       )
       .run();
 
-    await logSellerAction(db, sellerId, shop?.shop_name || 'Vendeur', existing ? 'Produit modifié' : 'Produit publié', title);
-    return jsonResponse({ success: true, id, sku, quality_score: qScore }, 201, origin);
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      existing ? (priceEventNote ? 'Prix produit modifié' : 'Produit modifié') : 'Produit publié',
+      priceEventNote ? `${title} — ${priceEventNote}` : `${title} (${priceText})`,
+      actorUserId,
+      'products'
+    );
+    const savedDiscountPct =
+      nextCompareAtPrice > priceNum ? Math.round(((nextCompareAtPrice - priceNum) / nextCompareAtPrice) * 100) : 0;
+    return jsonResponse(
+      {
+        success: true,
+        id,
+        sku,
+        quality_score: qScore,
+        compare_at_price: nextCompareAtPrice,
+        discount_pct: savedDiscountPct,
+      },
+      201,
+      origin
+    );
   }
 
   // Actions multiples en masse sur les produits
   if (path === '/api/seller/products/bulk' && method === 'POST') {
     const action = String(body.action || '').trim();
-    const ids: string[] = Array.isArray(body.ids) ? body.ids.map(String) : [];
+    const ids: string[] = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 100) : [];
     if (ids.length === 0) return errorResponse('Aucun produit sélectionné.', 400, origin);
 
     let affected = 0;
@@ -1988,27 +2661,32 @@ export async function handleSellerCenterRoutes(
 
       if (action === 'delete') {
         await safeExec(db, 'DELETE FROM products WHERE id = ? AND seller_id = ?', [pid, sellerId]);
+        await safeExec(db, 'DELETE FROM cart_items WHERE product_id = ?', [pid]);
+        await safeExec(db, 'DELETE FROM user_product_interactions WHERE product_id = ?', [pid]);
         affected++;
       } else if (action === 'publish' || action === 'hide' || action === 'archive' || action === 'draft') {
         const nextStatus = action === 'publish' ? 'published' : action === 'hide' ? 'hidden' : action === 'archive' ? 'archived' : 'draft';
         const nextVis = action === 'hide' ? 'private' : 'public';
+        const markPublished = action === 'publish' ? 1 : Number(row.was_published || 0);
         await safeExec(
           db,
-          `UPDATE products SET status = ?, visibility = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?`,
-          [nextStatus, nextVis, pid, sellerId]
+          `UPDATE products SET status = ?, visibility = ?, was_published = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?`,
+          [nextStatus, nextVis, markPublished, pid, sellerId]
         );
         affected++;
       } else if (action === 'duplicate') {
         const dupId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const curNum = Math.round(parsePriceNumber(row.price));
         await safeExec(
           db,
           `INSERT INTO products (
             id, seller_id, seller_name, seller_phone, seller_whatsapp, seller_avatar_url, seller_country,
-            title, description, price, currency, category, subcategory, image_urls_json,
-            sku, brand, condition_state, cost_price, promo_price, stock_qty, low_stock_threshold,
+            title, description, price, currency, category, subcategory, shop_category_id, shop_category_name, image_urls_json,
+            sku, brand, condition_state, warranty, prep_delay, origin_type, origin_country,
+            cost_price, promo_price, compare_at_price, original_price, was_published, stock_qty, low_stock_threshold,
             dimensions_json, package_dimensions_json, custom_specs_json, variants_json, tiered_pricing_json,
-            status, visibility, quality_score
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
+            video_url, status, visibility, quality_score
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
           [
             dupId,
             sellerId,
@@ -2023,12 +2701,18 @@ export async function handleSellerCenterRoutes(
             row.currency,
             row.category,
             row.subcategory || '',
+            row.shop_category_id || '',
+            row.shop_category_name || '',
             row.image_urls_json || '[]',
             `${row.sku || 'DKD'}-COPY`,
             row.brand || '',
             row.condition_state || 'neuf',
+            row.warranty || '',
+            row.prep_delay || '24h',
+            row.origin_type || 'local',
+            row.origin_country || "Côte d'Ivoire",
             Number(row.cost_price || 0),
-            Number(row.promo_price || 0),
+            curNum,
             Number(row.stock_qty ?? 10),
             Number(row.low_stock_threshold ?? 5),
             row.dimensions_json || '{}',
@@ -2036,6 +2720,7 @@ export async function handleSellerCenterRoutes(
             row.custom_specs_json || '[]',
             row.variants_json || '[]',
             row.tiered_pricing_json || '[]',
+            row.video_url || '',
             Number(row.quality_score || 0),
           ]
         );
@@ -2043,16 +2728,50 @@ export async function handleSellerCenterRoutes(
       } else if (action === 'mass_price') {
         const mode = String(body.mode || 'percent');
         const val = Number(body.value || 0);
-        const curPrice = parsePriceNumber(row.price);
+        const curPrice = Math.round(parsePriceNumber(row.price));
         const nextNum =
           mode === 'fixed'
-            ? Math.max(0, Math.round(val))
-            : Math.max(0, Math.round(curPrice * (1 + val / 100)));
+            ? Math.max(1, Math.round(val))
+            : Math.max(1, Math.round(curPrice * (1 + val / 100)));
         const nextPriceStr = `${nextNum} ${row.currency || 'FCFA'}`;
+
+        // Appliquer exactement la même règle promo post-publication !
+        const alreadyPub = Number(row.was_published || 0) === 1 || String(row.status || 'published') === 'published';
+        const prevCompareAt = Math.round(Number(row.compare_at_price || 0));
+        let nextCompareAt = prevCompareAt;
+        let nextPromo = Number(row.promo_price || 0);
+        let nextOrig = Math.round(Number(row.original_price || curPrice));
+
+        if (!alreadyPub) {
+          nextCompareAt = 0;
+          nextPromo = 0;
+          nextOrig = nextNum;
+        } else if (nextNum < curPrice) {
+          nextCompareAt = prevCompareAt > curPrice ? prevCompareAt : curPrice;
+          nextPromo = nextNum;
+          if (!nextOrig) nextOrig = nextCompareAt;
+        } else if (nextNum > curPrice) {
+          nextCompareAt = 0;
+          nextPromo = 0;
+          nextOrig = nextNum;
+        }
+
+        const prevLc = parseJsonSafe<any[]>(row.lifecycle_json, []);
+        const lcEvent =
+          alreadyPub && nextNum < curPrice
+            ? `Baisse de prix (-${Math.round(((nextCompareAt - nextNum) / nextCompareAt) * 100)}%) : ${nextCompareAt} → ${nextNum} ${row.currency || 'FCFA'}`
+            : `Mise à jour prix : ${curPrice} → ${nextNum} ${row.currency || 'FCFA'}`;
+        const nextLc = [
+          ...prevLc,
+          { at: new Date().toISOString(), event: lcEvent, detail: `${actorLabel} • Action prix` },
+        ].slice(-40);
+
         await safeExec(
           db,
-          `UPDATE products SET price = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?`,
-          [nextPriceStr, pid, sellerId]
+          `UPDATE products
+           SET price = ?, compare_at_price = ?, promo_price = ?, original_price = ?, lifecycle_json = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND seller_id = ?`,
+          [nextPriceStr, nextCompareAt, nextPromo, nextOrig, JSON.stringify(nextLc), pid, sellerId]
         );
         affected++;
       } else if (action === 'mass_stock') {
@@ -2069,7 +2788,15 @@ export async function handleSellerCenterRoutes(
       }
     }
 
-    await logSellerAction(db, sellerId, 'Vendeur', `Action en masse : ${action}`, `${affected} produit(s)`);
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Action en masse : ${action}`,
+      `${affected} produit(s)`,
+      actorUserId,
+      'products'
+    );
     return jsonResponse({ success: true, affected }, 200, origin);
   }
 
