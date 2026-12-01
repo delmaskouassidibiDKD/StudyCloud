@@ -791,6 +791,16 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     }
   }, [onClose]);
 
+  const handleOpenAiCreditsPurchase = useCallback(() => {
+    resetViewerExpand();
+    onClose();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab: 'ai' } })
+      );
+    }
+  }, [onClose]);
+
   const getMessageTokens = (msg: UiChatMessage): number => {
     if (typeof msg.tokens === 'number' && msg.tokens > 0) return msg.tokens;
     if (typeof msg.credits === 'number' && msg.credits > 20) return msg.credits;
@@ -4139,7 +4149,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                 </div>
 
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/25 text-amber-300 text-[9.5px] font-black tracking-wider uppercase mb-2">
-                  Mode Puissant • Crédit acheté
+                  Mode Puissant
                 </span>
 
                 <h3
@@ -4180,7 +4190,7 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                   type="button"
                   onClick={() => {
                     setShowPaidCreditsModal(false);
-                    handleOpenAiSubscriptions();
+                    handleOpenAiCreditsPurchase();
                   }}
                   className="w-full py-2.5 sm:py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-violet-600 hover:brightness-110 active:scale-[0.98] text-white font-extrabold text-[12px] sm:text-[12.5px] shadow-[0_10px_24px_-6px_rgba(249,115,22,0.55)] flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >

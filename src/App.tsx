@@ -1196,11 +1196,25 @@ export default function App() {
       setIsStudySpaceOpen(false);
       handleSetTab('ai-subscriptions');
     };
+    const handleOpenAuthenticPricingEvent = (e: any) => {
+      const rawTab = e?.detail?.tab;
+      const targetTab: 'storage' | 'ai' | 'renewal' =
+        rawTab === 'storage' ? 'storage' : rawTab === 'renewal' ? 'renewal' : 'ai';
+      setActivePreviewItem(null);
+      setIsStudySpaceOpen(false);
+      try {
+        localStorage.setItem('studycloud_pricing_initial_tab', targetTab === 'storage' ? 'storage' : 'ai');
+        localStorage.setItem('unifolder_view_mode', 'abondamment');
+      } catch {}
+      handleOpenAuthenticPricing(targetTab);
+    };
     window.addEventListener('studycloud_open_ai_subscriptions', handleOpenAiSubs);
+    window.addEventListener('studycloud_open_authentic_pricing', handleOpenAuthenticPricingEvent);
     return () => {
       window.removeEventListener('open-assistant-chat', handleOpenChat);
       window.removeEventListener('studycloud-trigger-creation', handleOpenChat);
       window.removeEventListener('studycloud_open_ai_subscriptions', handleOpenAiSubs);
+      window.removeEventListener('studycloud_open_authentic_pricing', handleOpenAuthenticPricingEvent);
     };
   }, []);
 
