@@ -161,7 +161,7 @@ export const SellerCenterAPI = {
       collaborations: CollabWorkspaceItem[];
     }>('/api/seller/collab/workspaces', 'GET'),
 
-  joinCollabShop: (payload: { shop_name: string; email: string; user_name: string; secret_code: string }) =>
+  joinCollabShop: (payload: { shop_name: string; owner_email: string; owner_name: string; secret_code: string }) =>
     sellerFetch<{
       success: boolean;
       message: string;

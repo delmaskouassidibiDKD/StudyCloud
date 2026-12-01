@@ -114,9 +114,34 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   });
   const logoRef = useRef<HTMLInputElement>(null);
   const bannerRef = useRef<HTMLInputElement>(null);
+  const [clearBannerFlag, setClearBannerFlag] = useState(false);
+  const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'banner' | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const spSyncSig = JSON.stringify({
+    n: sp?.shop_name,
+    p: sp?.shop_phone,
+    w: sp?.shop_whatsapp,
+    c: sp?.shop_category,
+    d: sp?.shop_description,
+    a: sp?.shop_avatar_url,
+    b: sp?.shop_banner_url,
+    ad: sp?.address,
+    co: sp?.country,
+    ci: sp?.city,
+    em: sp?.email,
+    h: sp?.hours?.text,
+    t: sp?.terms_of_sale,
+    r: sp?.return_policy,
+    ac: sp?.theme_accent,
+    pb: sp?.promo_banner_text,
+    do: sp?.display_order_mode,
+    u: sp?.updated_at,
+  });
 
   useEffect(() => {
     if (!sp?.shop_name) return;
+    setClearBannerFlag(false);
     setProfileForm({
       shop_name: sp.shop_name || '',
       shop_phone: sp.shop_phone || '',
@@ -136,7 +161,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
       promo_banner_text: sp.promo_banner_text || '',
       display_order_mode: sp.display_order_mode || 'newest',
     });
-  }, [sp?.shop_name, sp?.updated_at]);
+  }, [spSyncSig]);
 
   // Équipe & Collaborateurs (Compte StudyCloud obligatoire + permissions granulaires + code secret unique)
   const [teamModal, setTeamModal] = useState(false);
@@ -159,11 +184,17 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   const [activityDetail, setActivityDetail] = useState<any | null>(null);
   const [selectedActivityMonth, setSelectedActivityMonth] = useState<string>('all');
 
-  // Sécurité & Demande de vérification (2FA supprimé)
+  // Sécurité & Demande de vérification (2FA supprimé — synchronisé en direct avec D1)
   const [secForm, setSecForm] = useState({
     loginAlerts: data.metaSettings.security?.loginAlerts !== false,
     newOrderAlerts: data.metaSettings.security?.newOrderAlerts !== false,
   });
+  useEffect(() => {
+    setSecForm({
+      loginAlerts: data.metaSettings.security?.loginAlerts !== false,
+      newOrderAlerts: data.metaSettings.security?.newOrderAlerts !== false,
+    });
+  }, [data.metaSettings.security?.loginAlerts, data.metaSettings.security?.newOrderAlerts]);
   const [verifNote, setVerifNote] = useState('');
   const [submittingVerif, setSubmittingVerif] = useState(false);
 
@@ -357,11 +388,14 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   // ============================================================================
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSavingProfile(true);
     try {
       await SellerCenterAPI.saveShopSettings({
         ...profileForm,
+        clear_banner: clearBannerFlag,
         hours: { text: profileForm.hours_text },
       });
+      setClearBannerFlag(false);
       if (!isCollaborator) {
         localStorage.setItem('unifolder_shop_name', profileForm.shop_name);
         localStorage.setItem('unifolder_shop_phone', profileForm.shop_phone);
@@ -369,21 +403,41 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         if (profileForm.shop_avatar_url) localStorage.setItem('unifolder_shop_avatar', profileForm.shop_avatar_url);
         localStorage.setItem('unifolder_shop_category', profileForm.shop_category);
       }
-      notify('Paramètres & spécialité de la boutique enregistrés dans D1 !');
+      notify('Tous les paramètres & visuels ont été enregistrés dans Cloudflare D1 !');
       onRefresh();
     } catch (err: any) {
       notify(err.message);
+    } finally {
+      setSavingProfile(false);
     }
   };
 
   const handleUploadBrandAsset = async (file: File | null, target: 'shop_avatar_url' | 'shop_banner_url') => {
     if (!file) return;
+    setUploadingAsset(target === 'shop_avatar_url' ? 'logo' : 'banner');
     try {
       const up = await uploadSellerFileToR2(file, 'branding');
-      setProfileForm((p) => ({ ...p, [target]: up.url }));
-      notify('Visuel importé sur Cloudflare R2 — pensez à enregistrer !');
+      if (target === 'shop_banner_url') setClearBannerFlag(false);
+      const nextForm = { ...profileForm, [target]: up.url };
+      setProfileForm(nextForm);
+      // Sauvegarde immédiate de l'URL R2 dans Cloudflare D1 pour ne jamais perdre l'image importée !
+      await SellerCenterAPI.saveShopSettings({
+        ...nextForm,
+        hours: { text: nextForm.hours_text },
+      });
+      if (!isCollaborator && target === 'shop_avatar_url') {
+        localStorage.setItem('unifolder_shop_avatar', up.url);
+      }
+      notify(
+        target === 'shop_avatar_url'
+          ? 'Logo importé sur R2 et enregistré immédiatement dans D1 !'
+          : 'Bannière importée sur R2 et enregistrée immédiatement dans D1 !'
+      );
+      onRefresh();
     } catch (err: any) {
       notify(err.message || 'Échec upload image');
+    } finally {
+      setUploadingAsset(null);
     }
   };
 
@@ -711,10 +765,16 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
                     )}
                     <button
                       type="button"
+                      disabled={uploadingAsset === 'logo'}
                       onClick={() => logoRef.current?.click()}
-                      className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
-                      <Upload className="w-3.5 h-3.5 text-orange-400" /> Importer un logo (R2)
+                      {uploadingAsset === 'logo' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-orange-400" />
+                      )}
+                      <span>{uploadingAsset === 'logo' ? 'Import R2 & D1...' : 'Importer un logo (R2)'}</span>
                     </button>
                     <input
                       ref={logoRef}
@@ -729,13 +789,34 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
                     {profileForm.shop_banner_url && (
                       <img src={profileForm.shop_banner_url} alt="" className="w-full h-20 rounded-xl object-cover" />
                     )}
-                    <button
-                      type="button"
-                      onClick={() => bannerRef.current?.click()}
-                      className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-orange-400" /> Importer une bannière (R2)
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={uploadingAsset === 'banner'}
+                        onClick={() => bannerRef.current?.click()}
+                        className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingAsset === 'banner' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 text-orange-400" />
+                        )}
+                        <span>{uploadingAsset === 'banner' ? 'Import R2 & D1...' : 'Importer une bannière (R2)'}</span>
+                      </button>
+                      {profileForm.shop_banner_url && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileForm((p) => ({ ...p, shop_banner_url: '' }));
+                            setClearBannerFlag(true);
+                            notify('Bannière retirée — cliquez sur Enregistrer les paramètres pour confirmer.');
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-bold cursor-pointer"
+                        >
+                          Retirer
+                        </button>
+                      )}
+                    </div>
                     <input
                       ref={bannerRef}
                       type="file"
@@ -791,9 +872,11 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-black cursor-pointer"
+                disabled={savingProfile}
+                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-black flex items-center gap-1.5 cursor-pointer"
               >
-                Enregistrer les paramètres
+                {savingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{savingProfile ? 'Enregistrement D1...' : 'Enregistrer les paramètres'}</span>
               </button>
             </div>
           </form>
@@ -1451,41 +1534,71 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         isDark={isDark}
         maxWidthClass="max-w-md"
       >
-        {generatedCodeModal && (
-          <div className="space-y-4 text-xs text-center">
-            <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-              <KeyRound className="w-6 h-6" />
+        {generatedCodeModal && (() => {
+          const ownerEmailDisplay = data.accessContext?.actorEmail || sp.email || '';
+          const ownerNameDisplay = data.accessContext?.actorName || '';
+          const fullInviteMsg = [
+            `Invitation Collaborateur — Boutique ${shopName}`,
+            `• Nom exact de la boutique : ${shopName}`,
+            `• Email du propriétaire : ${ownerEmailDisplay}`,
+            `• Nom d'utilisateur du propriétaire : ${ownerNameDisplay}`,
+            `• Code secret unique : ${generatedCodeModal.code}`,
+            `(Connectez-vous sur StudyCloud avec votre compte ${generatedCodeModal.email} puis cliquez sur Collaboration → Rejoindre une boutique.)`,
+          ].join('\n');
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="text-center space-y-1.5">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+                  <KeyRound className="w-6 h-6" />
+                </div>
+                <div className="font-black text-sm">Transmettez ces 4 informations à {generatedCodeModal.name}</div>
+                <p className="opacity-75">
+                  Ce code est <strong>unique</strong> et protégé : seul le compte StudyCloud <strong>{generatedCodeModal.email}</strong> pourra l’utiliser.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-1.5 text-[11.5px]">
+                <div><span className="opacity-65">Nom de la boutique :</span> <strong className="text-orange-400">{shopName}</strong></div>
+                <div><span className="opacity-65">Email propriétaire :</span> <strong>{ownerEmailDisplay || '(Votre email StudyCloud)'}</strong></div>
+                <div><span className="opacity-65">Nom d’utilisateur propriétaire :</span> <strong>{ownerNameDisplay || '(Votre nom StudyCloud)'}</strong></div>
+                <div className="pt-1 border-t border-white/10">
+                  <span className="opacity-65 block mb-1">Code secret unique :</span>
+                  <div className="p-2.5 rounded-xl bg-black/35 border border-amber-500/40 font-mono text-base font-black tracking-widest text-amber-400 text-center select-all">
+                    {generatedCodeModal.code}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(fullInviteMsg);
+                    notify('Les 4 informations d’invitation ont été copiées !');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-orange-500 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" /> Copier les 4 infos à envoyer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(generatedCodeModal.code);
+                    notify('Code secret copié !');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-white/10 font-bold cursor-pointer"
+                >
+                  Code seul
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedCodeModal(null)}
+                  className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
+                >
+                  Fermer
+                </button>
+              </div>
             </div>
-            <div className="space-y-1">
-              <div className="font-black text-sm">Transmettez ce code à {generatedCodeModal.name}</div>
-              <p className="opacity-75">
-                Ce code est <strong>unique</strong> et lié exclusivement au compte <strong>{generatedCodeModal.email}</strong> ainsi qu’aux menus que vous venez de cocher. Il ne peut jamais servir pour deux personnes.
-              </p>
-            </div>
-            <div className="p-4 rounded-2xl bg-black/30 border border-amber-500/40 font-mono text-lg font-black tracking-widest text-amber-400 select-all">
-              {generatedCodeModal.code}
-            </div>
-            <div className="flex justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(generatedCodeModal.code);
-                  notify('Code secret copié dans le presse-papiers !');
-                }}
-                className="px-4 py-2 rounded-xl bg-orange-500 text-white font-black flex items-center gap-1.5 cursor-pointer"
-              >
-                <Copy className="w-4 h-4" /> Copier le code
-              </button>
-              <button
-                type="button"
-                onClick={() => setGeneratedCodeModal(null)}
-                className="px-4 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
-              >
-                Fermer
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </SellerModal>
 
       {/* MODALE SUIVI & ACTIVITÉS COMPLÈTES D'UN COLLABORATEUR (JOURS, MOIS, CONNEXIONS, MENUS VISITÉS) */}

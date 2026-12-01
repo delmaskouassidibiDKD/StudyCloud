@@ -515,6 +515,7 @@ export interface SellerBootstrapData {
     isCollaborator: boolean;
     actorUserId: string;
     actorName: string;
+    actorEmail?: string;
     shopOwnerId: string;
     role: string;
     permissions: string[];

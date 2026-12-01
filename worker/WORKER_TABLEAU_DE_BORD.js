@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-01-v70';
+const DASHBOARD_BUILD_VERSION = '2026-12-01-v71';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -26050,6 +26050,13 @@ function formatBytes(bytes, decimals = 2) {
       detail: null,
     };
 
+    function safeGbImg(u) {
+      const s = String(u || '').trim();
+      if (!s || /[<>"'\s]/.test(s)) return '';
+      if (/^https?:\/\//i.test(s) || /^\/api\//i.test(s)) return escapeHtml(s);
+      return '';
+    }
+
     function updateGbSidebarBadge(pendingCount) {
       const badge = document.getElementById('sidebar-gestion-boutiques-badge');
       const pill = document.getElementById('gb-pending-pill');
@@ -26161,7 +26168,7 @@ function formatBytes(bytes, decimals = 2) {
             '<div class="flex items-center justify-between gap-2">' +
               '<div class="flex items-center gap-2 min-w-0">' +
                 '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                  (r.shop_avatar_url ? '<img src="' + escapeHtml(r.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+                  (safeGbImg(r.shop_avatar_url) ? '<img src="' + safeGbImg(r.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase())) +
                 '</div>' +
                 '<div class="min-w-0">' +
                   '<div class="text-xs font-black text-white truncate">' + escapeHtml(r.shop_name || 'Boutique') + '</div>' +
@@ -26205,7 +26212,7 @@ function formatBytes(bytes, decimals = 2) {
           '<div class="flex items-center justify-between gap-2">' +
             '<div class="flex items-center gap-2 min-w-0">' +
               '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
-                (s.shop_avatar_url ? '<img src="' + escapeHtml(s.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+                (safeGbImg(s.shop_avatar_url) ? '<img src="' + safeGbImg(s.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase())) +
               '</div>' +
               '<div class="min-w-0">' +
                 '<div class="text-xs font-black text-white truncate">' + escapeHtml(s.shop_name || 'Boutique') + (Number(s.is_blocked || 0) === 1 ? ' 🚫' : '') + '</div>' +
@@ -26276,13 +26283,13 @@ function formatBytes(bytes, decimals = 2) {
 
       // 1. Bannière + En-tête identité boutique
       html += '<div class="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden">';
-      if (shop.shop_banner_url) {
-        html += '<div class="h-32 w-full relative overflow-hidden"><img src="' + escapeHtml(shop.shop_banner_url) + '" class="w-full h-full object-cover" /></div>';
+      if (safeGbImg(shop.shop_banner_url)) {
+        html += '<div class="h-32 w-full relative overflow-hidden"><img src="' + safeGbImg(shop.shop_banner_url) + '" class="w-full h-full object-cover" /></div>';
       }
       html += '<div class="p-4 flex flex-wrap items-start justify-between gap-3">' +
         '<div class="flex items-start gap-3 min-w-0">' +
           '<div class="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center text-lg font-black text-orange-400 shrink-0">' +
-            (shop.shop_avatar_url ? '<img src="' + escapeHtml(shop.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+            (safeGbImg(shop.shop_avatar_url) ? '<img src="' + safeGbImg(shop.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase())) +
           '</div>' +
           '<div class="min-w-0 space-y-1">' +
             '<div class="flex flex-wrap items-center gap-2">' +
@@ -26415,7 +26422,7 @@ function formatBytes(bytes, decimals = 2) {
           products.map(function(p) {
             return '<div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center gap-2.5">' +
               '<div class="w-12 h-12 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-500">' +
-                (p.image ? '<img src="' + escapeHtml(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
+                (safeGbImg(p.image) ? '<img src="' + safeGbImg(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
               '</div>' +
               '<div class="min-w-0 flex-1">' +
                 '<div class="font-bold text-white truncate">' + escapeHtml(p.title) + '</div>' +
@@ -32147,6 +32154,34 @@ self.addEventListener('fetch', (event) => {
       // GRAND MENU : GESTION DES BOUTIQUES (VÉRIFICATION, DOSSIER 360° & MESSAGES)
       // ----------------------------------------------------------------------
       if (path.startsWith('/api/admin/gestion-boutiques/')) {
+        // Sécurité stricte Same-Origin : interdit tout appel cross-origin tiers depuis un autre site
+        const reqOrigin = request.headers.get('Origin');
+        if (reqOrigin && reqOrigin !== url.origin) {
+          return new Response(
+            JSON.stringify({ success: false, error: 'Origine non autorisée pour Gestion des Boutiques.' }),
+            {
+              status: 403,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            }
+          );
+        }
+        const gbSecHeaders = {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        };
+        const cleanAdminStr = (v, max = 1000) =>
+          String(v ?? '')
+            .replace(/\u0000/g, '')
+            .replace(/<\s*\/?\s*(script|iframe|object|embed|style|svg)[^>]*>/gi, '')
+            .replace(/javascript\s*:/gi, '')
+            .trim()
+            .slice(0, max);
+
         // S'assurer que les colonnes & tables nécessaires existent
         const gbMigrations = [
           "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
@@ -32290,7 +32325,7 @@ self.addEventListener('fetch', (event) => {
 
           return new Response(JSON.stringify({ success: true, pendingCount, requests, shops }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: gbSecHeaders
           });
         }
 
@@ -32367,16 +32402,16 @@ self.addEventListener('fetch', (event) => {
             adminMessages: msgsRes?.results || [],
           }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: gbSecHeaders
           });
         }
 
         if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/decision') {
           const b = await request.json().catch(() => ({}));
-          const sellerId = String(b.sellerId || '').trim();
-          const requestId = String(b.requestId || '').trim();
-          const decision = String(b.decision || '').trim();
-          const justification = String(b.justification || '').trim();
+          const sellerId = cleanAdminStr(b.sellerId, 120);
+          const requestId = cleanAdminStr(b.requestId, 120);
+          const decision = cleanAdminStr(b.decision, 30);
+          const justification = cleanAdminStr(b.justification, 1500);
           const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
 
           if (!sellerId || !['approved', 'rejected', 'revoke'].includes(decision)) {
@@ -32474,15 +32509,15 @@ self.addEventListener('fetch', (event) => {
 
           return new Response(JSON.stringify({ success: true, status: nextStatus, emailSent, emailError, inAppSent }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: gbSecHeaders
           });
         }
 
         if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/message') {
           const b = await request.json().catch(() => ({}));
-          const sellerId = String(b.sellerId || '').trim();
-          const subject = String(b.subject || 'Message de l’Administration StudyCloud').trim();
-          const message = String(b.message || '').trim();
+          const sellerId = cleanAdminStr(b.sellerId, 120);
+          const subject = cleanAdminStr(b.subject || 'Message de l’Administration StudyCloud', 180) || 'Message de l’Administration StudyCloud';
+          const message = cleanAdminStr(b.message, 2500);
           const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
           if (!sellerId || !message) {
             return new Response(JSON.stringify({ success: false, error: 'Destinataire et message requis.' }), {
@@ -32530,14 +32565,14 @@ self.addEventListener('fetch', (event) => {
 
           return new Response(JSON.stringify({ success: true, emailSent, inAppSent }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: gbSecHeaders
           });
         }
 
         if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/toggle-block') {
           const b = await request.json().catch(() => ({}));
-          const sellerId = String(b.sellerId || '').trim();
-          const reason = String(b.reason || '').trim();
+          const sellerId = cleanAdminStr(b.sellerId, 120);
+          const reason = cleanAdminStr(b.reason, 400);
           const shop = await db.prepare('SELECT is_blocked FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null);
           const nextBlocked = Number(shop?.is_blocked || 0) === 1 ? 0 : 1;
           await db.prepare(`UPDATE shop_profiles SET is_blocked = ?, block_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
@@ -32545,7 +32580,7 @@ self.addEventListener('fetch', (event) => {
             .run();
           return new Response(JSON.stringify({ success: true, blocked: nextBlocked === 1 }), {
             status: 200,
-            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            headers: gbSecHeaders
           });
         }
       }

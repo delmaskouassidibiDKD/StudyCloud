@@ -16132,18 +16132,43 @@ a:hover{transform:translateY(-2px)}
           }, 200, origin);
         }
         if (method === 'PUT' || method === 'POST') {
-          const body: any = await request.json();
-          if (body.userId) {
-            const shopBlock = await isUserShopBlocked(env.DB, String(body.userId));
-            if (shopBlock.blocked) {
-              return jsonResponse({
-                success: false,
-                shopBlocked: true,
-                blockReason: shopBlock.reason,
-                error: shopBlock.reason,
-              }, 403, origin);
-            }
+          // Sécurité JWT stricte : seul le propriétaire authentifié du compte peut créer/modifier sa boutique
+          const authUser = await getAuthUser(request);
+          const verifiedUserId = String(authUser?.userId || '').trim();
+          if (!verifiedUserId || verifiedUserId === 'default-user') {
+            return errorResponse('Authentification JWT requise pour modifier le profil boutique.', 401, origin);
           }
+
+          const body: any = await request.json().catch(() => ({}));
+          const shopBlock = await isUserShopBlocked(env.DB, verifiedUserId);
+          if (shopBlock.blocked) {
+            return jsonResponse({
+              success: false,
+              shopBlocked: true,
+              blockReason: shopBlock.reason,
+              error: shopBlock.reason,
+            }, 403, origin);
+          }
+
+          const cleanStr = (v: any, max = 120) =>
+            String(v ?? '')
+              .replace(/\u0000/g, '')
+              .replace(/<\s*\/?\s*(script|iframe|object|embed|style|svg)[^>]*>/gi, '')
+              .replace(/javascript\s*:/gi, '')
+              .trim()
+              .slice(0, max);
+          const rawAv = String(body.shopAvatarUrl || '').trim();
+          const safeAvatar =
+            rawAv && !/[<>"'\s]/.test(rawAv) && (/^https:\/\//i.test(rawAv) || /^\/api\/cloud\/file\//i.test(rawAv))
+              ? rawAv.slice(0, 2048)
+              : null;
+
+          const safeName = cleanStr(body.shopName, 100);
+          const safePhone = cleanStr(body.shopPhone, 40);
+          const safeWhatsapp = cleanStr(body.shopWhatsapp, 40);
+          const safeCategory = cleanStr(body.shopCategory || 'Vente de produits électriques & Tech', 120);
+          if (!safeName) return errorResponse('Le nom de la boutique est requis.', 400, origin);
+
           await env.DB.prepare(`
             INSERT INTO shop_profiles (user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -16151,10 +16176,10 @@ a:hover{transform:translateY(-2px)}
               shop_name = excluded.shop_name,
               shop_phone = excluded.shop_phone,
               shop_whatsapp = excluded.shop_whatsapp,
-              shop_avatar_url = excluded.shop_avatar_url,
+              shop_avatar_url = COALESCE(excluded.shop_avatar_url, shop_profiles.shop_avatar_url),
               shop_category = excluded.shop_category,
               updated_at = CURRENT_TIMESTAMP
-          `).bind(body.userId, body.shopName, body.shopPhone, body.shopWhatsapp, body.shopAvatarUrl || null, body.shopCategory || 'Vente digital (PDF)').run();
+          `).bind(verifiedUserId, safeName, safePhone, safeWhatsapp, safeAvatar, safeCategory).run();
           return jsonResponse({ success: true, message: 'Profil boutique mis à jour' }, 200, origin);
         }
       }

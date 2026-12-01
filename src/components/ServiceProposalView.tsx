@@ -99,11 +99,11 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
   const [isSubmittingSetup, setIsSubmittingSetup] = useState(false);
   const setupAvatarInputRef = useRef<HTMLInputElement>(null);
 
-  // Onboarding Rejoindre une boutique (Collaborateur)
+  // Onboarding Rejoindre une boutique (Collaborateur) — Informations du PROPRIÉTAIRE de la boutique à rejoindre
   const [joinCollabForm, setJoinCollabForm] = useState({
     shop_name: '',
-    email: (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_email')) || '',
-    user_name: (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_name')) || '',
+    owner_email: '',
+    owner_name: '',
     secret_code: '',
   });
   const [joiningCollab, setJoiningCollab] = useState(false);
@@ -339,8 +339,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     try {
       const res = await SellerCenterAPI.joinCollabShop({
         shop_name: joinCollabForm.shop_name.trim(),
-        email: joinCollabForm.email.trim(),
-        user_name: joinCollabForm.user_name.trim(),
+        owner_email: joinCollabForm.owner_email.trim(),
+        owner_name: joinCollabForm.owner_name.trim(),
         secret_code: joinCollabForm.secret_code.trim().toUpperCase(),
       });
       setActiveSellerShopContext(res.shop.shop_id, res.sessionToken);
@@ -505,13 +505,6 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     SellerCenterAPI.getCollabWorkspaces()
       .then((ws) => {
         if (ws?.success) {
-          if (ws.actor) {
-            setJoinCollabForm((prev) => ({
-              ...prev,
-              email: prev.email || ws.actor.email || '',
-              user_name: prev.user_name || ws.actor.name || '',
-            }));
-          }
           if (ws.ownShop?.shop_name) {
             setHasCreatedShop(true);
             localStorage.setItem('unifolder_shop_created', 'true');
@@ -1087,7 +1080,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
                         Rejoindre une boutique (Collaborateur)
                       </h2>
                       <p className="text-xs text-stone-500 dark:text-slate-400">
-                        Saisissez les informations et le code secret unique remis par le propriétaire
+                        Saisissez les coordonnées du propriétaire de la boutique à rejoindre et le code secret unique qu’il vous a transmis
                       </p>
                     </div>
                   </div>
@@ -1115,11 +1108,12 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
 
                   <div>
                     <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
-                      Nom exact de la boutique *
+                      Nom exact de la boutique à rejoindre *
                     </label>
                     <input
                       type="text"
                       required
+                      autoComplete="off"
                       value={joinCollabForm.shop_name}
                       onChange={(e) => setJoinCollabForm({ ...joinCollabForm, shop_name: e.target.value })}
                       placeholder="Ex: DKD"
@@ -1129,28 +1123,30 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
 
                   <div>
                     <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
-                      Email de votre compte StudyCloud *
+                      Email du propriétaire de la boutique *
                     </label>
                     <input
                       type="email"
                       required
-                      value={joinCollabForm.email}
-                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, email: e.target.value })}
-                      placeholder="votre@email.com"
+                      autoComplete="off"
+                      value={joinCollabForm.owner_email}
+                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, owner_email: e.target.value })}
+                      placeholder="Email StudyCloud du vendeur qui vous invite"
                       className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none"
                     />
                   </div>
 
                   <div>
                     <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
-                      Nom d’utilisateur de votre compte *
+                      Nom d’utilisateur du propriétaire de la boutique *
                     </label>
                     <input
                       type="text"
                       required
-                      value={joinCollabForm.user_name}
-                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, user_name: e.target.value })}
-                      placeholder="Votre nom sur StudyCloud"
+                      autoComplete="off"
+                      value={joinCollabForm.owner_name}
+                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, owner_name: e.target.value })}
+                      placeholder="Nom d’utilisateur StudyCloud du vendeur"
                       className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none"
                     />
                   </div>
@@ -1158,11 +1154,12 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
                   <div>
                     <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5 flex items-center gap-1.5">
                       <KeyRound className="w-4 h-4 text-amber-500" />
-                      <span>Code secret unique donné par le vendeur *</span>
+                      <span>Code secret unique donné par le propriétaire *</span>
                     </label>
                     <input
                       type="text"
                       required
+                      autoComplete="off"
                       value={joinCollabForm.secret_code}
                       onChange={(e) =>
                         setJoinCollabForm({ ...joinCollabForm, secret_code: e.target.value.toUpperCase() })

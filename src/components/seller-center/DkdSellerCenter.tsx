@@ -98,8 +98,6 @@ function buildFallbackBootstrap(props: Props): SellerBootstrapData {
 
 export const DkdSellerCenter: React.FC<Props> = (props) => {
   const actorUserId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
-  const actorNameDefault = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_name')) || '';
-  const actorEmailDefault = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_email')) || '';
 
   const [activeMenu, setActiveMenu] = useState<SellerMenuId>('overview');
   const [subFilter, setSubFilter] = useState<string | undefined>(undefined);
@@ -118,12 +116,12 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
   const [workspaceBlockedError, setWorkspaceBlockedError] = useState<string | null>(null);
   const [checkingMenuAccess, setCheckingMenuAccess] = useState(false);
 
-  // Modale Rejoindre une boutique (Collaborateur)
+  // Modale Rejoindre une boutique (Collaborateur) — Champs du PROPRIÉTAIRE de la boutique à rejoindre (jamais préremplis avec ceux du visiteur !)
   const [joinModalOpen, setJoinModalOpen] = useState(false);
   const [joinForm, setJoinForm] = useState({
     shop_name: '',
-    email: actorEmailDefault,
-    user_name: actorNameDefault,
+    owner_email: '',
+    owner_name: '',
     secret_code: '',
   });
   const [joinLoading, setJoinLoading] = useState(false);
@@ -169,13 +167,6 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
       if (ws?.success) {
         setOwnShop(ws.ownShop || null);
         setCollaborations(Array.isArray(ws.collaborations) ? ws.collaborations : []);
-        if (ws.actor) {
-          setJoinForm((prev) => ({
-            ...prev,
-            email: prev.email || ws.actor.email || '',
-            user_name: prev.user_name || ws.actor.name || '',
-          }));
-        }
         // Si l'utilisateur n'a pas sa propre boutique mais a une collaboration, basculer dessus
         if (!ws.ownShop && ws.collaborations?.length > 0 && (!activeShopId || activeShopId === actorUserId)) {
           const firstShopId = ws.collaborations[0].shop_id;
@@ -375,8 +366,8 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
     try {
       const res = await SellerCenterAPI.joinCollabShop({
         shop_name: joinForm.shop_name.trim(),
-        email: joinForm.email.trim(),
-        user_name: joinForm.user_name.trim(),
+        owner_email: joinForm.owner_email.trim(),
+        owner_name: joinForm.owner_name.trim(),
         secret_code: joinForm.secret_code.trim().toUpperCase(),
       });
       if (res.sessionToken) {
@@ -388,7 +379,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
       setTimeout(() => {
         setJoinModalOpen(false);
         setJoinSuccessMsg('');
-        setJoinForm((p) => ({ ...p, shop_name: '', secret_code: '' }));
+        setJoinForm({ shop_name: '', owner_email: '', owner_name: '', secret_code: '' });
       }, 1400);
     } catch (err: any) {
       setJoinError(err?.message || 'Informations ou code secret incorrects.');
@@ -692,7 +683,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
       >
         <form onSubmit={handleJoinCollabSubmit} className="space-y-3 text-xs">
           <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-sky-400 text-[11px] leading-relaxed">
-            Saisissez les informations exactes et le <strong>code secret unique</strong> remis par le propriétaire de la boutique.
+            Saisissez les <strong>informations du propriétaire de la boutique</strong> que vous souhaitez rejoindre ainsi que le <strong>code secret unique</strong> qu’il vous a remis. Votre compte StudyCloud actuellement connecté sera également vérifié automatiquement.
           </div>
 
           {joinError && (
@@ -709,9 +700,10 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
           )}
 
           <div>
-            <label className="block font-bold mb-1">Nom exact de la boutique *</label>
+            <label className="block font-bold mb-1">Nom exact de la boutique à rejoindre *</label>
             <input
               required
+              autoComplete="off"
               value={joinForm.shop_name}
               onChange={(e) => setJoinForm({ ...joinForm, shop_name: e.target.value })}
               placeholder="Ex: DKD"
@@ -719,30 +711,33 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Votre email StudyCloud *</label>
+            <label className="block font-bold mb-1">Email du propriétaire de la boutique *</label>
             <input
               required
               type="email"
-              value={joinForm.email}
-              onChange={(e) => setJoinForm({ ...joinForm, email: e.target.value })}
-              placeholder="exemple@email.com"
+              autoComplete="off"
+              value={joinForm.owner_email}
+              onChange={(e) => setJoinForm({ ...joinForm, owner_email: e.target.value })}
+              placeholder="Email StudyCloud du vendeur qui vous invite"
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Nom d’utilisateur de votre compte *</label>
+            <label className="block font-bold mb-1">Nom d’utilisateur du propriétaire de la boutique *</label>
             <input
               required
-              value={joinForm.user_name}
-              onChange={(e) => setJoinForm({ ...joinForm, user_name: e.target.value })}
-              placeholder="Votre nom sur StudyCloud"
+              autoComplete="off"
+              value={joinForm.owner_name}
+              onChange={(e) => setJoinForm({ ...joinForm, owner_name: e.target.value })}
+              placeholder="Nom d’utilisateur StudyCloud du vendeur"
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Code secret donné par le vendeur *</label>
+            <label className="block font-bold mb-1">Code secret unique donné par le propriétaire *</label>
             <input
               required
+              autoComplete="off"
               value={joinForm.secret_code}
               onChange={(e) => setJoinForm({ ...joinForm, secret_code: e.target.value.toUpperCase() })}
               placeholder="Ex: DKD-A7B9-K4M2-P8Q3"

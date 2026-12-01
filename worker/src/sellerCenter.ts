@@ -531,6 +531,12 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       is_read INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
+    `CREATE TABLE IF NOT EXISTS seller_security_rate_limits (
+      bucket_key TEXT PRIMARY KEY,
+      hits INTEGER DEFAULT 0,
+      window_start_ms INTEGER NOT NULL,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
     `CREATE TABLE IF NOT EXISTS seller_meta_settings (
       seller_id TEXT PRIMARY KEY,
       loyalty_json TEXT DEFAULT '{}',
@@ -630,6 +636,79 @@ function resolveRequiredMenuForRoute(path: string): string | null {
   return null;
 }
 
+function cleanPlainText(val: any, maxLen = 500): string {
+  return String(val ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/<\s*\/?\s*(script|iframe|object|embed|style|svg|math)[^>]*>/gi, '')
+    .replace(/\bon\w+\s*=\s*(['"]?)[^'"\s>]+\1/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeSafeMediaUrl(val: any): string {
+  const s = String(val ?? '').trim();
+  if (!s) return '';
+  if (s.length > 2048 || /[<>"'\s]/.test(s)) return '';
+  if (/^https:\/\//i.test(s) || /^\/api\/cloud\/file\//i.test(s) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
+function sanitizeHexColor(val: any, fallback = '#f97316'): string {
+  const s = String(val ?? '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+}
+
+function sanitizeDisplayOrderMode(val: any): string {
+  const s = String(val ?? '').trim();
+  return ['newest', 'best_sellers', 'price_asc', 'promos'].includes(s) ? s : 'newest';
+}
+
+async function isRateLimited(db: any, bucketKey: string, maxHits: number, windowMs: number): Promise<boolean> {
+  const row = await safeFirst(
+    db,
+    'SELECT hits, window_start_ms FROM seller_security_rate_limits WHERE bucket_key = ?',
+    [bucketKey]
+  );
+  if (!row) return false;
+  const now = Date.now();
+  if (now - Number(row.window_start_ms || 0) > windowMs) {
+    await safeExec(db, 'DELETE FROM seller_security_rate_limits WHERE bucket_key = ?', [bucketKey]);
+    return false;
+  }
+  return Number(row.hits || 0) >= maxHits;
+}
+
+async function recordRateLimitHit(db: any, bucketKey: string, windowMs: number): Promise<void> {
+  const now = Date.now();
+  const row = await safeFirst(
+    db,
+    'SELECT hits, window_start_ms FROM seller_security_rate_limits WHERE bucket_key = ?',
+    [bucketKey]
+  );
+  if (!row || now - Number(row.window_start_ms || 0) > windowMs) {
+    await safeExec(
+      db,
+      `INSERT INTO seller_security_rate_limits (bucket_key, hits, window_start_ms, updated_at)
+       VALUES (?, 1, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(bucket_key) DO UPDATE SET hits = 1, window_start_ms = excluded.window_start_ms, updated_at = CURRENT_TIMESTAMP`,
+      [bucketKey, now]
+    );
+  } else {
+    await safeExec(
+      db,
+      `UPDATE seller_security_rate_limits SET hits = hits + 1, updated_at = CURRENT_TIMESTAMP WHERE bucket_key = ?`,
+      [bucketKey]
+    );
+  }
+}
+
+async function clearRateLimit(db: any, bucketKey: string): Promise<void> {
+  await safeExec(db, 'DELETE FROM seller_security_rate_limits WHERE bucket_key = ?', [bucketKey]);
+}
+
 function isOnlineRecent(lastSeenAt?: string, lastLogoutAt?: string): boolean {
   if (!lastSeenAt) return false;
   const seenMs = Date.parse(lastSeenAt);
@@ -674,28 +753,29 @@ export async function handleSellerCenterRoutes(
 
   await ensureSellerCenterTables(db);
 
-  // Authentification stricte du compte utilisateur StudyCloud
+  // Authentification JWT cryptographique STRICTE (ZÉRO confiance en x-user-id ou ?userId= falsifiables !)
   let body: any = {};
   if (method !== 'GET' && method !== 'HEAD') {
     body = await request.json().catch(() => ({}));
   }
 
-  let actorUserId = await ctx.extractUserId(request, ctx.rawEnv, body);
-  if (!actorUserId) {
-    const authUser = await ctx.getAuthUser(request, ctx.rawEnv);
-    if (authUser?.id) actorUserId = String(authUser.id);
-  }
+  const authPayload = await ctx.getAuthUser(request, ctx.rawEnv);
+  const actorUserId = String(authPayload?.userId || authPayload?.id || '').trim();
   if (!actorUserId || actorUserId === 'default-user') {
-    return errorResponse('Authentification utilisateur requise.', 401, origin);
+    return errorResponse('Authentification JWT requise. Veuillez vous reconnecter à votre compte StudyCloud.', 401, origin);
   }
 
   const actorUserRow = await safeFirst(
     db,
-    'SELECT id, name, email, phone, avatar_url FROM users WHERE id = ?',
+    'SELECT id, name, email, phone, avatar_url, is_blocked FROM users WHERE id = ?',
     [actorUserId]
   );
-  const actorDisplayName = String(actorUserRow?.name || 'Utilisateur').trim();
-  const actorEmailLower = String(actorUserRow?.email || '').trim().toLowerCase();
+  if (!actorUserRow || Number(actorUserRow.is_blocked || 0) === 1) {
+    return errorResponse('Compte utilisateur introuvable ou suspendu.', 403, origin);
+  }
+  const actorDisplayName = String(actorUserRow.name || 'Utilisateur').trim();
+  const actorEmailLower = String(actorUserRow.email || '').trim().toLowerCase();
+  const clientIp = String(request.headers.get('CF-Connecting-IP') || 'unknown').slice(0, 64);
 
   // ==========================================================================
   // 0. ROUTES COLLABORATION (INDÉPENDANTES DU PROPRIÉTAIRE DE LA BOUTIQUE)
@@ -772,39 +852,53 @@ export async function handleSellerCenterRoutes(
   }
 
   if (path === '/api/seller/collab/join' && method === 'POST') {
-    const inputShopName = String(body.shop_name || '').trim();
-    const inputEmail = String(body.email || '').trim().toLowerCase();
-    const inputUserName = String(body.user_name || '').trim();
-    const inputCode = String(body.secret_code || '').trim().toUpperCase();
-
-    if (!inputShopName || !inputEmail || !inputUserName || !inputCode) {
+    // Protection anti-brute-force : max 5 tentatives échouées par 15 minutes par compte et par IP
+    const rlUserKey = `join_u_${actorUserId}`;
+    const rlIpKey = `join_ip_${clientIp}`;
+    const window15m = 15 * 60 * 1000;
+    if ((await isRateLimited(db, rlUserKey, 5, window15m)) || (await isRateLimited(db, rlIpKey, 10, window15m))) {
       return errorResponse(
-        'Veuillez renseigner le nom de la boutique, votre email, votre nom d’utilisateur et le code secret.',
+        'Trop de tentatives incorrectes détectées. Par mesure de sécurité, veuillez patienter 15 minutes avant de réessayer.',
+        429,
+        origin
+      );
+    }
+
+    const inputShopName = cleanPlainText(body.shop_name, 120);
+    const inputOwnerEmail = cleanPlainText(body.owner_email || body.email, 160).toLowerCase();
+    const inputOwnerName = cleanPlainText(body.owner_name || body.user_name, 120);
+    const inputCode = cleanPlainText(body.secret_code, 48).toUpperCase();
+
+    if (!inputShopName || !inputOwnerEmail || !inputOwnerName || !inputCode) {
+      return errorResponse(
+        'Veuillez renseigner le nom de la boutique, l’email du propriétaire, le nom d’utilisateur du propriétaire et le code secret.',
         400,
         origin
       );
     }
 
-    // 1. Vérifier que l'email correspond au compte StudyCloud connecté
-    if (actorEmailLower && inputEmail !== actorEmailLower) {
-      return errorResponse(
-        'L’email saisi ne correspond pas à votre compte StudyCloud actuellement connecté.',
-        403,
-        origin
-      );
-    }
+    const recordJoinFail = async () => {
+      await Promise.all([
+        recordRateLimitHit(db, rlUserKey, window15m),
+        recordRateLimitHit(db, rlIpKey, window15m),
+      ]);
+    };
 
-    // 2. Rechercher le code secret unique en base de données
+    // 1. Rechercher le code secret unique + infos du PROPRIÉTAIRE de la boutique en base D1
     const matchingMembers = await safeAll(
       db,
-      `SELECT tm.*, sp.shop_name, sp.shop_avatar_url, sp.shop_category, sp.is_blocked
+      `SELECT tm.*,
+              sp.shop_name, sp.shop_avatar_url, sp.shop_category, sp.email AS shop_pro_email, sp.is_blocked,
+              owner_u.name AS owner_user_name, owner_u.email AS owner_user_email
        FROM seller_team_members tm
        INNER JOIN shop_profiles sp ON sp.user_id = tm.seller_id
+       INNER JOIN users owner_u ON owner_u.id = tm.seller_id
        WHERE UPPER(TRIM(tm.invite_code)) = ?`,
       [inputCode]
     );
 
     if (matchingMembers.length === 0) {
+      await recordJoinFail();
       return errorResponse('Code secret invalide, supprimé ou inexistant.', 404, origin);
     }
 
@@ -824,12 +918,29 @@ export async function handleSellerCenterRoutes(
       return errorResponse('Cette boutique est actuellement suspendue par la modération.', 403, origin);
     }
 
-    // 3. Vérifier l'exactitude du nom de la boutique
+    // 2. Vérifier le NOM EXACT de la boutique
     if (String(member.shop_name || '').trim().toLowerCase() !== inputShopName.toLowerCase()) {
+      await recordJoinFail();
       return errorResponse('Le nom de la boutique ne correspond pas à ce code secret.', 400, origin);
     }
 
-    // 4. Vérifier que le collaborateur n'est pas bloqué
+    // 3. Vérifier l'EMAIL DU PROPRIÉTAIRE de la boutique (compte StudyCloud du propriétaire ou email pro boutique)
+    const ownerAccountEmail = String(member.owner_user_email || '').trim().toLowerCase();
+    const shopProEmail = String(member.shop_pro_email || '').trim().toLowerCase();
+    if (inputOwnerEmail !== ownerAccountEmail && (!shopProEmail || inputOwnerEmail !== shopProEmail)) {
+      await recordJoinFail();
+      return errorResponse('L’email du propriétaire de la boutique est incorrect.', 400, origin);
+    }
+
+    // 4. Vérifier le NOM D'UTILISATEUR DU PROPRIÉTAIRE de la boutique
+    const normInputOwnerName = inputOwnerName.toLowerCase().replace(/\s+/g, ' ');
+    const normActualOwnerName = String(member.owner_user_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!normActualOwnerName || normInputOwnerName !== normActualOwnerName) {
+      await recordJoinFail();
+      return errorResponse('Le nom d’utilisateur du propriétaire de la boutique est incorrect.', 400, origin);
+    }
+
+    // 5. Vérifier que le collaborateur n'est pas bloqué
     if (String(member.status || 'active') === 'blocked') {
       return errorResponse(
         'Votre accès collaborateur sur cette boutique a été bloqué par l’administrateur de la boutique.',
@@ -838,15 +949,40 @@ export async function handleSellerCenterRoutes(
       );
     }
 
-    // 5. Vérifier l'email invité & l'identité (un code est strictement réservé à UN seul utilisateur)
+    // 6. Double sécurité anti-usurpation : vérifier que le COMPTE STUDYCLOUD CONNECTÉ est bien le collaborateur invité !
     const invitedEmail = String(member.email || '').trim().toLowerCase();
-    if (invitedEmail && invitedEmail !== inputEmail) {
-      return errorResponse('Cet email n’est pas autorisé à utiliser ce code secret.', 403, origin);
-    }
     if (member.employee_user_id && String(member.employee_user_id) !== actorUserId) {
-      return errorResponse('Ce code secret est attribué à un autre compte StudyCloud et ne peut pas être partagé.', 403, origin);
+      await recordJoinFail();
+      await logSellerAction(
+        db,
+        String(member.seller_id),
+        actorDisplayName,
+        'Tentative bloquée : mauvais compte StudyCloud',
+        `Un autre compte (${actorEmailLower}) a tenté d’utiliser le code de ${member.name}`,
+        actorUserId,
+        'settings',
+        'security'
+      );
+      return errorResponse(
+        'Ce code secret est strictement attribué à un autre compte StudyCloud et ne peut pas être utilisé par votre compte.',
+        403,
+        origin
+      );
     }
-    if (Number(member.invite_code_claimed || 0) === 1 && member.invite_code_claimed_by && String(member.invite_code_claimed_by) !== actorUserId) {
+    if (invitedEmail && actorEmailLower && invitedEmail !== actorEmailLower) {
+      await recordJoinFail();
+      return errorResponse(
+        'Votre compte StudyCloud connecté ne correspond pas à l’email du collaborateur autorisé pour ce code.',
+        403,
+        origin
+      );
+    }
+    if (
+      Number(member.invite_code_claimed || 0) === 1 &&
+      member.invite_code_claimed_by &&
+      String(member.invite_code_claimed_by) !== actorUserId
+    ) {
+      await recordJoinFail();
       return errorResponse(
         'Ce code secret a déjà été utilisé par un autre utilisateur. Un code ne peut jamais servir pour deux personnes.',
         409,
@@ -854,17 +990,7 @@ export async function handleSellerCenterRoutes(
       );
     }
 
-    // 6. Vérifier le nom d'utilisateur (correspondance avec le compte ou le nom invité)
-    const normInputName = inputUserName.toLowerCase().replace(/\s+/g, ' ');
-    const normActorName = actorDisplayName.toLowerCase().replace(/\s+/g, ' ');
-    const normMemberName = String(member.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    if (normInputName !== normActorName && normInputName !== normMemberName) {
-      return errorResponse(
-        'Le nom d’utilisateur saisi ne correspond pas à votre compte StudyCloud ni à l’invitation.',
-        400,
-        origin
-      );
-    }
+    await Promise.all([clearRateLimit(db, rlUserKey), clearRateLimit(db, rlIpKey)]);
 
     // 7. Fermer toute autre session active pour ce collaborateur (unicité de session)
     const nowIso = new Date().toISOString();
@@ -1504,6 +1630,7 @@ export async function handleSellerCenterRoutes(
           isCollaborator,
           actorUserId,
           actorName: actorDisplayName,
+          actorEmail: String(actorUserRow.email || ''),
           shopOwnerId: sellerId,
           role: isCollaborator ? String(collabMember?.role || 'Collaborateur') : 'Propriétaire',
           permissions: activePermissions,
@@ -2460,9 +2587,34 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 10. PARAMÈTRES BOUTIQUE, MULTI-STORES, ÉQUIPE, SÉCURITÉ, WIDGETS, OBJECTIFS
+  // 10. PARAMÈTRES BOUTIQUE, ÉQUIPE, SÉCURITÉ, WIDGETS, OBJECTIFS
   // ==========================================================================
   if (path === '/api/seller/settings/profile' && method === 'POST') {
+    const blockedCheck = await safeFirst(db, 'SELECT is_blocked, block_reason FROM shop_profiles WHERE user_id = ?', [sellerId]);
+    if (Number(blockedCheck?.is_blocked || 0) === 1) {
+      return errorResponse(blockedCheck?.block_reason || 'Boutique suspendue par la modération.', 403, origin);
+    }
+
+    const safeShopName = cleanPlainText(body.shop_name || 'Ma Boutique', 100) || 'Ma Boutique';
+    const safeShopPhone = cleanPlainText(body.shop_phone, 40);
+    const safeShopWhatsapp = cleanPlainText(body.shop_whatsapp, 40);
+    const safeAvatarUrl = body.clear_avatar ? '' : sanitizeSafeMediaUrl(body.shop_avatar_url);
+    const safeBannerUrl = body.clear_banner ? '' : sanitizeSafeMediaUrl(body.shop_banner_url);
+    const safeCategory = cleanPlainText(body.shop_category || 'Vente de produits électriques & Tech', 120);
+    const safeDescription = cleanPlainText(body.shop_description, 2000);
+    const safeAddress = cleanPlainText(body.address, 250);
+    const safeCountry = cleanPlainText(body.country || "Côte d'Ivoire", 80);
+    const safeCity = cleanPlainText(body.city || 'Abidjan', 80);
+    const safeEmail = cleanPlainText(body.email, 160);
+    const safeHoursText = cleanPlainText(body.hours?.text ?? body.hours_text ?? '', 160);
+    const safeTerms = cleanPlainText(body.terms_of_sale, 2000);
+    const safeReturnPolicy = cleanPlainText(body.return_policy, 2000);
+    const safeAccent = sanitizeHexColor(body.theme_accent, '#f97316');
+    const safePromoBanner = cleanPlainText(body.promo_banner_text, 220);
+    const safeDisplayOrder = sanitizeDisplayOrderMode(body.display_order_mode);
+    const clearAvatarFlag = body.clear_avatar ? 1 : 0;
+    const clearBannerFlag = body.clear_banner ? 1 : 0;
+
     await db
       .prepare(
         `INSERT INTO shop_profiles (
@@ -2474,10 +2626,10 @@ export async function handleSellerCenterRoutes(
           shop_name = excluded.shop_name,
           shop_phone = excluded.shop_phone,
           shop_whatsapp = excluded.shop_whatsapp,
-          shop_avatar_url = CASE WHEN excluded.shop_avatar_url != '' THEN excluded.shop_avatar_url ELSE shop_profiles.shop_avatar_url END,
+          shop_avatar_url = CASE WHEN ? = 1 THEN '' WHEN excluded.shop_avatar_url != '' THEN excluded.shop_avatar_url ELSE shop_profiles.shop_avatar_url END,
           shop_category = excluded.shop_category,
           shop_description = excluded.shop_description,
-          shop_banner_url = CASE WHEN excluded.shop_banner_url != '' THEN excluded.shop_banner_url ELSE shop_profiles.shop_banner_url END,
+          shop_banner_url = CASE WHEN ? = 1 THEN '' WHEN excluded.shop_banner_url != '' THEN excluded.shop_banner_url ELSE shop_profiles.shop_banner_url END,
           address = excluded.address,
           country = excluded.country,
           city = excluded.city,
@@ -2493,33 +2645,47 @@ export async function handleSellerCenterRoutes(
       )
       .bind(
         sellerId,
-        String(body.shop_name || 'Ma Boutique').trim(),
-        String(body.shop_phone || ''),
-        String(body.shop_whatsapp || ''),
-        String(body.shop_avatar_url || ''),
-        String(body.shop_category || 'Électronique'),
-        String(body.shop_description || ''),
-        String(body.shop_banner_url || ''),
-        String(body.address || ''),
-        String(body.country || "Côte d'Ivoire"),
-        String(body.city || 'Abidjan'),
-        String(body.email || ''),
-        JSON.stringify(body.hours || {}),
-        String(body.terms_of_sale || ''),
-        String(body.return_policy || ''),
-        String(body.theme_accent || '#f97316'),
-        JSON.stringify(Array.isArray(body.featured_product_ids) ? body.featured_product_ids : []),
-        String(body.promo_banner_text || ''),
-        String(body.display_order_mode || 'newest')
+        safeShopName,
+        safeShopPhone,
+        safeShopWhatsapp,
+        safeAvatarUrl,
+        safeCategory,
+        safeDescription,
+        safeBannerUrl,
+        safeAddress,
+        safeCountry,
+        safeCity,
+        safeEmail,
+        JSON.stringify({ text: safeHoursText }),
+        safeTerms,
+        safeReturnPolicy,
+        safeAccent,
+        JSON.stringify(Array.isArray(body.featured_product_ids) ? body.featured_product_ids.slice(0, 50) : []),
+        safePromoBanner,
+        safeDisplayOrder,
+        clearAvatarFlag,
+        clearBannerFlag
       )
       .run();
+
+    // Synchroniser immédiatement l'identité de la boutique sur tous les produits déjà publiés de ce compte
+    await safeExec(
+      db,
+      `UPDATE products
+       SET seller_name = ?,
+           seller_phone = CASE WHEN ? != '' THEN ? ELSE seller_phone END,
+           seller_whatsapp = CASE WHEN ? != '' THEN ? ELSE seller_whatsapp END,
+           seller_avatar_url = CASE WHEN ? = 1 THEN '' WHEN ? != '' THEN ? ELSE seller_avatar_url END
+       WHERE seller_id = ?`,
+      [safeShopName, safeShopPhone, safeShopPhone, safeShopWhatsapp, safeShopWhatsapp, clearAvatarFlag, safeAvatarUrl, safeAvatarUrl, sellerId]
+    );
 
     await logSellerAction(
       db,
       sellerId,
       actorLabel,
       'Paramètres boutique mis à jour',
-      `${String(body.shop_name || '')} (${String(body.shop_category || '')})`,
+      `${safeShopName} (${safeCategory})`,
       actorUserId,
       'settings',
       'action'
@@ -2527,10 +2693,19 @@ export async function handleSellerCenterRoutes(
     return jsonResponse({ success: true }, 200, origin);
   }
 
-  // Vérification de compte StudyCloud par email avant ajout collaborateur
+  // Vérification de compte StudyCloud par email avant ajout collaborateur (avec anti-énumération)
   if (path === '/api/seller/settings/team/lookup-user' && method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase();
-    if (!email) return errorResponse('Email requis pour vérifier le compte StudyCloud.', 400, origin);
+    const rlLookupKey = `lookup_${actorUserId}`;
+    const window15m = 15 * 60 * 1000;
+    if (await isRateLimited(db, rlLookupKey, 20, window15m)) {
+      return errorResponse('Trop de recherches effectuées. Veuillez patienter quelques minutes.', 429, origin);
+    }
+    await recordRateLimitHit(db, rlLookupKey, window15m);
+
+    const email = cleanPlainText(body.email, 160).toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return errorResponse('Format d’email invalide.', 400, origin);
+    }
     const userRow = await safeFirst(
       db,
       'SELECT id, name, email, phone, avatar_url FROM users WHERE LOWER(TRIM(email)) = ?',
@@ -2569,12 +2744,18 @@ export async function handleSellerCenterRoutes(
 
   // Ajout ou modification d'un collaborateur (compte StudyCloud obligatoire + numéro live + code secret unique)
   if (path === '/api/seller/settings/team' && method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase();
-    const inputName = String(body.name || '').trim();
-    const inputPhone = String(body.phone || '').trim();
-    const role = String(body.role || 'Gestionnaire commandes').trim();
+    const email = cleanPlainText(body.email, 160).toLowerCase();
+    const inputName = cleanPlainText(body.name, 100);
+    const inputPhone = cleanPlainText(body.phone, 40);
+    const role = cleanPlainText(body.role || 'Gestionnaire commandes', 80) || 'Gestionnaire commandes';
     const permissions = Array.isArray(body.permissions)
-      ? Array.from(new Set(body.permissions.map((p: any) => String(p).trim()).filter(Boolean)))
+      ? Array.from(
+          new Set(
+            body.permissions
+              .map((p: any) => String(p).trim())
+              .filter((p: string) => ALL_SELLER_MENU_PERMISSIONS.includes(p))
+          )
+        )
       : ['overview', 'orders', 'messages_crm'];
 
     if (!email) return errorResponse('L’email StudyCloud du collaborateur est obligatoire.', 400, origin);
@@ -2845,7 +3026,7 @@ export async function handleSellerCenterRoutes(
       return errorResponse('Votre boutique est déjà vérifiée !', 400, origin);
     }
 
-    const requestNote = String(body.note || '').trim().slice(0, 600);
+    const requestNote = cleanPlainText(body.note, 600);
     const reqId = `vreq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
 
