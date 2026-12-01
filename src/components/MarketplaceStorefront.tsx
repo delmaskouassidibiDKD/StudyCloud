@@ -67,6 +67,21 @@ export interface MarketplaceProductItem {
   seller_whatsapp?: string;
   sellerAvatarUrl?: string;
   seller_avatar_url?: string;
+  shop_name?: string;
+  shop_category?: string;
+  shop_avatar_url?: string;
+  shop_banner_url?: string;
+  shop_description?: string;
+  shop_city?: string;
+  shop_country?: string;
+  shop_hours_json?: string;
+  shop_terms_of_sale?: string;
+  shop_return_policy?: string;
+  shop_theme_accent?: string;
+  shop_promo_banner_text?: string;
+  shop_display_order_mode?: string;
+  shop_is_verified?: number;
+  promo_price?: number;
   title: string;
   description: string;
   price: string;
@@ -1282,7 +1297,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         school?: string;
         filiere?: string;
         country?: string;
+        city?: string;
         avatar?: string;
+        shopCategory?: string;
+        bannerUrl?: string;
+        description?: string;
+        hoursText?: string;
+        termsOfSale?: string;
+        returnPolicy?: string;
+        themeAccent?: string;
+        promoBannerText?: string;
+        displayOrderMode?: string;
+        isVerified: boolean;
         count: number;
         totalViews: number;
         isFollowed: boolean;
@@ -1291,20 +1317,47 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     >();
     productsList.forEach((p) => {
       const sId = String(p.sellerId || p.seller_id || p.sellerName || 'boutique');
-      const sName = p.sellerName || p.seller_name || 'Boutique StudyCloud';
+      const sName = p.shop_name || p.sellerName || p.seller_name || 'Boutique StudyCloud';
+      let parsedHours = '';
+      if (p.shop_hours_json) {
+        try {
+          const hObj = JSON.parse(p.shop_hours_json);
+          parsedHours = String(hObj?.text || '').trim();
+        } catch {}
+      }
       const existing = map.get(sId);
       if (existing) {
         existing.count += 1;
         existing.totalViews += p.views || 0;
         existing.products.push(p);
+        if (!existing.shopCategory && p.shop_category) existing.shopCategory = p.shop_category;
+        if (!existing.bannerUrl && p.shop_banner_url) existing.bannerUrl = p.shop_banner_url;
+        if (!existing.description && p.shop_description) existing.description = p.shop_description;
+        if (!existing.city && p.shop_city) existing.city = p.shop_city;
+        if (!existing.hoursText && parsedHours) existing.hoursText = parsedHours;
+        if (!existing.termsOfSale && p.shop_terms_of_sale) existing.termsOfSale = p.shop_terms_of_sale;
+        if (!existing.returnPolicy && p.shop_return_policy) existing.returnPolicy = p.shop_return_policy;
+        if (!existing.promoBannerText && p.shop_promo_banner_text) existing.promoBannerText = p.shop_promo_banner_text;
+        if (Number(p.shop_is_verified || 0) === 1) existing.isVerified = true;
       } else {
         map.set(sId, {
           id: sId,
           name: sName,
           school: p.sellerSchool || p.seller_school,
           filiere: p.sellerFiliere || p.seller_filiere,
-          country: p.sellerCountry || p.seller_country,
-          avatar: p.sellerAvatarUrl || p.seller_avatar_url,
+          country: p.shop_country || p.sellerCountry || p.seller_country,
+          city: p.shop_city || '',
+          avatar: p.shop_avatar_url || p.sellerAvatarUrl || p.seller_avatar_url,
+          shopCategory: p.shop_category || '',
+          bannerUrl: p.shop_banner_url || '',
+          description: p.shop_description || '',
+          hoursText: parsedHours,
+          termsOfSale: p.shop_terms_of_sale || '',
+          returnPolicy: p.shop_return_policy || '',
+          themeAccent: p.shop_theme_accent || '#f97316',
+          promoBannerText: p.shop_promo_banner_text || '',
+          displayOrderMode: p.shop_display_order_mode || 'newest',
+          isVerified: Number(p.shop_is_verified || 0) === 1,
           count: 1,
           totalViews: p.views || 0,
           isFollowed: followedSellerIds.includes(sId),
@@ -1646,12 +1699,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return cards;
   }, [productsList, countdown.hours, countdown.mins, flashDealProduct]);
 
-  // Helper de correspondance Boutique <-> Spécialité (produits électriques, cosmétiques, etc.)
+  // Helper de correspondance Boutique <-> Spécialité (priorité à la spécialité officielle choisie par le vendeur !)
   const shopMatchesSpecialty = (shop: (typeof shopsList)[number], specId: ShopSpecialtyId): boolean => {
     if (specId === 'all') return true;
     const spec = SHOP_SPECIALTIES.find((s) => s.id === specId);
     if (!spec) return true;
+    const declared = String(shop.shopCategory || '').trim().toLowerCase();
+    if (declared) {
+      // Si la boutique a explicitement choisi une des 12 spécialités officielles, on respecte strictement son choix
+      const matchedDeclaredSpec = SHOP_SPECIALTIES.find(
+        (s) =>
+          s.label.toLowerCase() === declared ||
+          s.shortLabel.toLowerCase() === declared ||
+          s.id.toLowerCase() === declared
+      );
+      if (matchedDeclaredSpec) {
+        return matchedDeclaredSpec.id === specId;
+      }
+    }
     const hay = [
+      shop.shopCategory || '',
       shop.name,
       shop.school || '',
       shop.filiere || '',
@@ -3225,11 +3292,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         >
                           {shop.name}
                         </h3>
-                        <BadgeCheck
-                          className={`text-blue-600 dark:text-blue-400 shrink-0 ${
-                            compactInSplit ? 'w-2.5 h-2.5 sm:w-3.5 sm:h-3.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5'
-                          }`}
-                        />
+                        {shop.isVerified && (
+                          <BadgeCheck
+                            className={`text-blue-600 dark:text-blue-400 shrink-0 ${
+                              compactInSplit ? 'w-2.5 h-2.5 sm:w-3.5 sm:h-3.5' : 'w-3 h-3 sm:w-3.5 sm:h-3.5'
+                            }`}
+                          />
+                        )}
                       </div>
                       <p
                         className={`text-stone-500 dark:text-slate-400 flex items-center gap-0.5 sm:gap-1 truncate mt-0.5 ${
@@ -3340,20 +3409,57 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           // ===============================================================
           if (selectedShop) {
             const isSelectedShopFav = favoriteShopIds.includes(selectedShop.id);
-            const allShopProducts = sortProducts(
-              searchedProducts.filter((p) => String(p.sellerId || p.seller_id || p.sellerName || 'boutique') === selectedShop.id)
+            const rawShopProducts = searchedProducts.filter(
+              (p) => String(p.sellerId || p.seller_id || p.sellerName || 'boutique') === selectedShop.id
             );
+            const orderMode = activeShopObj?.displayOrderMode || 'newest';
+            const orderedShopProducts =
+              orderMode === 'best_sellers'
+                ? [...rawShopProducts].sort((a, b) => Number(b.sales || 0) - Number(a.sales || 0))
+                : orderMode === 'price_asc'
+                ? [...rawShopProducts].sort(
+                    (a, b) => (parseNumericPrice(a.price) ?? 999999999) - (parseNumericPrice(b.price) ?? 999999999)
+                  )
+                : orderMode === 'promos'
+                ? [...rawShopProducts].sort((a, b) => Number(b.promo_price || 0) - Number(a.promo_price || 0))
+                : sortProducts(rawShopProducts);
+            const allShopProducts = orderedShopProducts;
             const normalizedInsideQ = shopInsideSearch.trim().toLowerCase();
             const shopProducts = normalizedInsideQ
               ? allShopProducts.filter((p) =>
                   `${p.title} ${p.description || ''} ${p.category || ''} ${p.price || ''}`.toLowerCase().includes(normalizedInsideQ)
                 )
               : allShopProducts;
+            const accentColor = activeShopObj?.themeAccent || '#f97316';
 
             return (
               <div className="space-y-4 animate-fadeIn">
-                {/* En-tête boutique compact : Retour + Identité + Étoile jaune + ClipTok + Recherche produits */}
+                {/* En-tête boutique connecté à D1/R2 : Bannière, Bandeau promo, Identité, Badge Vérifié réel, Horaires & Politique */}
                 <div className="pb-4 border-b border-stone-200/80 dark:border-slate-800 space-y-3.5">
+                  {activeShopObj?.bannerUrl && (
+                    <div className="relative w-full h-32 sm:h-44 rounded-2xl overflow-hidden border border-stone-200 dark:border-slate-800 shadow-xs">
+                      <img
+                        src={activeShopObj.bannerUrl}
+                        alt={selectedShop.name}
+                        className="w-full h-full object-cover"
+                      />
+                      <div
+                        className="absolute inset-x-0 bottom-0 h-1.5"
+                        style={{ backgroundColor: accentColor }}
+                      />
+                    </div>
+                  )}
+
+                  {activeShopObj?.promoBannerText && (
+                    <div
+                      className="px-3.5 py-2 rounded-xl text-white text-xs font-extrabold flex items-center gap-2 shadow-xs"
+                      style={{ backgroundColor: accentColor }}
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>{activeShopObj.promoBannerText}</span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
@@ -3427,10 +3533,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <h1 className="text-lg sm:text-2xl font-black text-stone-950 dark:text-white truncate">
                             {selectedShop.name}
                           </h1>
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-200/80 dark:bg-slate-800 text-stone-800 dark:text-slate-200 text-[10px] font-bold">
-                            <BadgeCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                            <span>Vérifiée</span>
-                          </span>
+                          {activeShopObj?.isVerified && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-bold">
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>Vérifiée</span>
+                            </span>
+                          )}
+                          {activeShopObj?.shopCategory && (
+                            <span className="px-2 py-0.5 rounded-md bg-orange-500/10 text-orange-600 dark:text-orange-400 text-[10px] font-bold">
+                              {activeShopObj.shopCategory}
+                            </span>
+                          )}
                           {activeShopObj?.isFollowed && (
                             <span className="px-2 py-0.5 rounded-md bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-[10px] font-bold">
                               Abonné ✓
@@ -3440,10 +3553,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         <p className="text-xs text-stone-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                           <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0" />
                           <span className="truncate">
-                            {[activeShopObj?.school, activeShopObj?.filiere, activeShopObj?.country].filter(Boolean).join(' • ') ||
-                              'Boutique StudyCloud'}
+                            {[activeShopObj?.city, activeShopObj?.country, activeShopObj?.school, activeShopObj?.hoursText]
+                              .filter(Boolean)
+                              .join(' • ') || 'Boutique StudyCloud'}
                           </span>
                         </p>
+                        {activeShopObj?.description && (
+                          <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                            {activeShopObj.description}
+                          </p>
+                        )}
+                        {(activeShopObj?.termsOfSale || activeShopObj?.returnPolicy) && (
+                          <div className="flex flex-wrap gap-2 pt-1 text-[10.5px] text-stone-500 dark:text-slate-400">
+                            {activeShopObj.returnPolicy && (
+                              <span className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-slate-800/80">
+                                ↩ {activeShopObj.returnPolicy}
+                              </span>
+                            )}
+                            {activeShopObj.termsOfSale && (
+                              <span className="px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-slate-800/80">
+                                📋 {activeShopObj.termsOfSale}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 

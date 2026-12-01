@@ -5,6 +5,122 @@
 export const SELLER_BRAND_NAME = 'DKD-Market';
 export const SELLER_CENTER_TITLE = 'DKD Seller Center';
 
+export interface ShopSpecialtyOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+}
+
+/**
+ * 12 Spécialités officielles partagées entre Création Boutique, Paramètres Boutique et le menu Boutiques (StudyMarket)
+ */
+export const SHOP_SPECIALTIES_CATALOG: ShopSpecialtyOption[] = [
+  { id: 'electrique', label: 'Vente de produits électriques & Tech', shortLabel: 'Produits électriques' },
+  { id: 'cosmetiques', label: 'Vente de produits cosmétiques & Beauté', shortLabel: 'Produits cosmétiques' },
+  { id: 'fournitures', label: 'Fournitures scolaires & Bureau', shortLabel: 'Fournitures scolaires' },
+  { id: 'informatique', label: 'Informatique, PC & Accessoires', shortLabel: 'Informatique & PC' },
+  { id: 'telephones', label: 'Téléphones, Smartphones & Audio', shortLabel: 'Téléphones & Audio' },
+  { id: 'livres', label: 'Librairie, Cours & Documents PDF', shortLabel: 'Livres & PDF' },
+  { id: 'mode', label: 'Mode, Vêtements & Chaussures', shortLabel: 'Mode & Vêtements' },
+  { id: 'bagages', label: 'Sacs, Bagages & Maroquinerie', shortLabel: 'Sacs & Bagages' },
+  { id: 'maison', label: 'Maison, Bureau & Électroménager', shortLabel: 'Maison & Électro.' },
+  { id: 'formations', label: 'Formations, Cours & Coaching', shortLabel: 'Formations & Cours' },
+  { id: 'services', label: 'Services, Impression & Reliure', shortLabel: 'Services Campus' },
+  { id: 'sport', label: 'Sport, Fitness & Bien-être', shortLabel: 'Sport & Bien-être' },
+];
+
+export interface SellerPermissionOption {
+  id: string;
+  label: string;
+  group: string;
+  desc: string;
+}
+
+export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
+  { id: 'overview', label: "Vue d'ensemble (Tableau de bord)", group: 'Pilotage', desc: 'Indicateurs clés et résumé de la boutique' },
+  { id: 'orders', label: 'Commandes', group: 'Pilotage', desc: 'Voir, confirmer, préparer et suivre les commandes' },
+  { id: 'products', label: 'Mes produits', group: 'Catalogue', desc: 'Publier, modifier, dupliquer ou archiver les produits' },
+  { id: 'catalog_variants', label: 'Catalogue & variantes', group: 'Catalogue', desc: 'Gérer les déclinaisons (tailles, couleurs) et collections' },
+  { id: 'inventory', label: 'Inventaire & stocks', group: 'Catalogue', desc: 'Gérer les stocks, entrepôts, réapprovisionnements et fournisseurs' },
+  { id: 'statistics', label: 'Statistiques & Outils IA', group: 'Croissance', desc: 'Consulter les analyses avancées et simulateurs' },
+  { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', desc: 'Créer et piloter les campagnes DKD Ads' },
+  { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo, ventes flash et bundles' },
+  { id: 'messages_crm', label: 'Messages & clients', group: 'Relation client', desc: 'Répondre aux clients ClipTok et gérer le CRM' },
+  { id: 'reviews', label: 'Avis & évaluations', group: 'Relation client', desc: 'Consulter et répondre aux avis clients' },
+  { id: 'loyalty', label: 'Fidélisation', group: 'Relation client', desc: 'Annonces boutique, abonnés et programme fidélité' },
+  { id: 'videos_lives', label: 'Vidéos & lives', group: 'Contenu', desc: 'Publier des vidéos produits et animer des lives' },
+  { id: 'finances', label: 'Finances & portefeuille', group: 'Opérations', desc: 'Consulter les soldes, transactions et retraits' },
+  { id: 'shipping_returns', label: 'Livraisons & retours', group: 'Opérations', desc: 'Expéditions, numéros de suivi, retours et litiges' },
+  { id: 'invoices_docs', label: 'Factures & documents', group: 'Administration', desc: 'Télécharger factures, rapports, QR et catalogue PDF' },
+  { id: 'settings', label: 'Paramètres boutique (infos & visuels)', group: 'Administration', desc: 'Modifier les infos et visuels (hors gestion équipe/suppression)' },
+];
+
+export interface CollabWorkspaceItem {
+  member_id?: string;
+  shop_id: string;
+  shop_name: string;
+  shop_avatar_url?: string;
+  shop_category?: string;
+  is_verified?: number;
+  verification_status?: string;
+  is_blocked?: number;
+  role?: string;
+  permissions?: string[];
+  status?: string;
+  joined_at?: string;
+}
+
+export interface SellerTeamMemberItem {
+  id: string;
+  seller_id?: string;
+  employee_user_id?: string;
+  name: string;
+  phone?: string;
+  email: string;
+  avatar_url?: string;
+  role: string;
+  permissions: string[];
+  invite_code?: string;
+  invite_code_claimed?: number;
+  invite_code_claimed_at?: string;
+  joined_at?: string;
+  status: string;
+  is_online?: boolean;
+  last_login_at?: string;
+  last_seen_at?: string;
+  last_logout_at?: string;
+  blocked_at?: string;
+  blocked_reason?: string;
+  created_at?: string;
+  sessions_count?: number;
+}
+
+export interface SellerAdminMessage {
+  id: string;
+  seller_id: string;
+  title: string;
+  message: string;
+  justification?: string;
+  category: string;
+  delivery_channel: string;
+  email_sent: number;
+  is_read: number;
+  created_at: string;
+}
+
+export interface ShopVerificationRequestItem {
+  id: string;
+  seller_id: string;
+  shop_name: string;
+  request_note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  justification: string;
+  admin_message: string;
+  delivery_channel: string;
+  created_at: string;
+  reviewed_at: string;
+}
+
 export type SellerMenuId =
   | 'overview'
   | 'orders'
@@ -395,6 +511,15 @@ export interface SellerBootstrapData {
   sellerId: string;
   period: SellerPeriodId;
   unreadMessages: number;
+  accessContext?: {
+    isCollaborator: boolean;
+    actorUserId: string;
+    actorName: string;
+    shopOwnerId: string;
+    role: string;
+    permissions: string[];
+    memberId?: string;
+  };
   shopProfile: Record<string, any> | null;
   stores: any[];
   products: SellerProduct[];
@@ -428,8 +553,10 @@ export interface SellerBootstrapData {
   quickReplies: { id: string; shortcut: string; title: string; body: string }[];
   announcements: { id: string; title: string; body: string; kind: string; product_id?: string; reach_count: number; likes_count: number; created_at: string }[];
   collections: { id: string; name: string; description: string; cover_url?: string; product_ids: string[]; display_order: number }[];
-  teamMembers: { id: string; name: string; email: string; role: string; permissions: string[]; status: string; last_login_at?: string }[];
-  activityLogs: { id: string; actor_name: string; action: string; details: string; ip_hint: string; created_at: string }[];
+  teamMembers: SellerTeamMemberItem[];
+  activityLogs: { id: string; actor_user_id?: string; actor_name: string; action: string; details: string; menu_id?: string; event_type?: string; ip_hint: string; created_at: string }[];
+  adminMessages?: SellerAdminMessage[];
+  verificationRequests?: ShopVerificationRequestItem[];
   metaSettings: {
     loyalty: {
       enabled: boolean;
@@ -439,10 +566,13 @@ export interface SellerBootstrapData {
       referralBonusFcfa: number;
     };
     security: {
-      twoFactorEnabled: boolean;
+      twoFactorEnabled?: boolean;
       loginAlerts: boolean;
       newOrderAlerts: boolean;
-      verificationStatus: 'unverified' | 'pending' | 'verified';
+      verificationStatus: 'unverified' | 'pending' | 'verified' | 'rejected';
+      verificationJustification?: string;
+      verificationRequestedAt?: string;
+      verificationReviewedAt?: string;
     };
     dashboardWidgets: { id: string; label: string; visible: boolean }[];
     salesGoals: { dailyTarget: number; weeklyTarget: number; monthlyTarget: number };

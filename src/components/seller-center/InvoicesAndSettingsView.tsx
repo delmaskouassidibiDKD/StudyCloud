@@ -2,7 +2,7 @@
  * Factures, Documents, Rapports, Catalogue Digital & QR Boutique (Pages 35–36, 42–43)
  * + Paramètres Boutique, Personnalisation, Multi-Store Manager, Équipe & Sécurité (Pages 36–37, 42)
  */
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   FileText,
   Download,
@@ -16,11 +16,31 @@ import {
   Plus,
   Trash2,
   CheckCircle2,
-  Building,
   Lock,
+  KeyRound,
+  RefreshCw,
+  Ban,
+  Unlock,
+  Activity,
+  Phone,
+  Mail,
+  Search,
+  BadgeCheck,
+  Clock,
+  Calendar,
+  Eye,
+  MessageSquare,
+  Edit3,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import { SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
-import type { SellerBootstrapData } from './types';
+import {
+  SELLER_PERMISSION_CATALOG,
+  SHOP_SPECIALTIES_CATALOG,
+  type SellerBootstrapData,
+  type SellerTeamMemberItem,
+} from './types';
 import {
   SellerCenterAPI,
   buildDeterministicQrSvg,
@@ -67,16 +87,17 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
 }) => {
   const sp = data.shopProfile || {};
   const shopName = sp.shop_name || 'Ma Boutique';
+  const isCollaborator = Boolean(data.accessContext?.isCollaborator);
   const [docStart, setDocStart] = useState(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
   const [docEnd, setDocEnd] = useState(new Date().toISOString().slice(0, 10));
 
-  // Paramètres Boutique Tabs
-  const [setTab, setSetTab] = useState<'info' | 'branding' | 'stores' | 'team' | 'security'>('info');
+  // Paramètres Boutique Tabs (Multi-Store supprimé)
+  const [setTab, setSetTab] = useState<'info' | 'branding' | 'team' | 'security'>('info');
   const [profileForm, setProfileForm] = useState({
     shop_name: sp.shop_name || '',
     shop_phone: sp.shop_phone || '',
     shop_whatsapp: sp.shop_whatsapp || '',
-    shop_category: sp.shop_category || 'Électronique',
+    shop_category: sp.shop_category || SHOP_SPECIALTIES_CATALOG[0].label,
     shop_description: sp.shop_description || '',
     shop_avatar_url: sp.shop_avatar_url || '',
     shop_banner_url: sp.shop_banner_url || '',
@@ -94,16 +115,64 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   const logoRef = useRef<HTMLInputElement>(null);
   const bannerRef = useRef<HTMLInputElement>(null);
 
-  // Multi-Store
-  const [storeModal, setStoreModal] = useState(false);
-  const [newStore, setNewStore] = useState({ name: '', category: 'Vêtements', city: 'Abidjan', description: '' });
+  useEffect(() => {
+    if (!sp?.shop_name) return;
+    setProfileForm({
+      shop_name: sp.shop_name || '',
+      shop_phone: sp.shop_phone || '',
+      shop_whatsapp: sp.shop_whatsapp || '',
+      shop_category: sp.shop_category || SHOP_SPECIALTIES_CATALOG[0].label,
+      shop_description: sp.shop_description || '',
+      shop_avatar_url: sp.shop_avatar_url || '',
+      shop_banner_url: sp.shop_banner_url || '',
+      address: sp.address || '',
+      country: sp.country || "Côte d'Ivoire",
+      city: sp.city || 'Abidjan',
+      email: sp.email || '',
+      hours_text: sp.hours?.text || 'Lun–Sam : 08h00 – 19h00',
+      terms_of_sale: sp.terms_of_sale || 'Paiement sécurisé Mobile Money / Livraison sous 24-72h.',
+      return_policy: sp.return_policy || 'Retour accepté sous 7 jours dans son emballage d’origine.',
+      theme_accent: sp.theme_accent || '#f97316',
+      promo_banner_text: sp.promo_banner_text || '',
+      display_order_mode: sp.display_order_mode || 'newest',
+    });
+  }, [sp?.shop_name, sp?.updated_at]);
 
-  // Équipe
+  // Équipe & Collaborateurs (Compte StudyCloud obligatoire + permissions granulaires + code secret unique)
   const [teamModal, setTeamModal] = useState(false);
-  const [empForm, setEmpForm] = useState({ name: '', email: '', role: 'Gestionnaire commandes', permissions: ['orders', 'messages'] });
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [empForm, setEmpForm] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    role: 'Gestionnaire commandes',
+    permissions: ['overview', 'orders', 'messages_crm'] as string[],
+  });
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResult, setLookupResult] = useState<{ found: boolean; message: string; phone?: string; name?: string } | null>(null);
+  const [savingMember, setSavingMember] = useState(false);
+  const [generatedCodeModal, setGeneratedCodeModal] = useState<{ name: string; email: string; code: string } | null>(null);
 
-  // Sécurité
-  const [secForm, setSecForm] = useState(data.metaSettings.security);
+  // Inspection d'activité d'un collaborateur (en ligne, connexions, jours/mois, menus visités)
+  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityDetail, setActivityDetail] = useState<any | null>(null);
+  const [selectedActivityMonth, setSelectedActivityMonth] = useState<string>('all');
+
+  // Sécurité & Demande de vérification (2FA supprimé)
+  const [secForm, setSecForm] = useState({
+    loginAlerts: data.metaSettings.security?.loginAlerts !== false,
+    newOrderAlerts: data.metaSettings.security?.newOrderAlerts !== false,
+  });
+  const [verifNote, setVerifNote] = useState('');
+  const [submittingVerif, setSubmittingVerif] = useState(false);
+
+  const verificationStatus =
+    sp.verification_status ||
+    data.metaSettings.security?.verificationStatus ||
+    (Number(sp.is_verified || 0) === 1 ? 'verified' : 'unverified');
+  const verificationJustification =
+    sp.verification_justification || data.metaSettings.security?.verificationJustification || '';
 
   const shopPublicUrl = `https://studycloud.dkd-technologies.com/?shop=${encodeURIComponent(data.sellerId)}`;
   const qrSvg = buildDeterministicQrSvg(shopPublicUrl, 210);
@@ -284,7 +353,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   }
 
   // ============================================================================
-  // MODE PARAMÈTRES & PERSONNALISATION BOUTIQUE + MULTI-STORE + ÉQUIPE + SÉCURITÉ
+  // MODE PARAMÈTRES & PERSONNALISATION BOUTIQUE + COLLABORATEURS + SÉCURITÉ
   // ============================================================================
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,12 +362,14 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         ...profileForm,
         hours: { text: profileForm.hours_text },
       });
-      localStorage.setItem('unifolder_shop_name', profileForm.shop_name);
-      localStorage.setItem('unifolder_shop_phone', profileForm.shop_phone);
-      localStorage.setItem('unifolder_shop_whatsapp', profileForm.shop_whatsapp);
-      if (profileForm.shop_avatar_url) localStorage.setItem('unifolder_shop_avatar', profileForm.shop_avatar_url);
-      localStorage.setItem('unifolder_shop_category', profileForm.shop_category);
-      notify('Paramètres & personnalisation de la boutique enregistrés dans D1 !');
+      if (!isCollaborator) {
+        localStorage.setItem('unifolder_shop_name', profileForm.shop_name);
+        localStorage.setItem('unifolder_shop_phone', profileForm.shop_phone);
+        localStorage.setItem('unifolder_shop_whatsapp', profileForm.shop_whatsapp);
+        if (profileForm.shop_avatar_url) localStorage.setItem('unifolder_shop_avatar', profileForm.shop_avatar_url);
+        localStorage.setItem('unifolder_shop_category', profileForm.shop_category);
+      }
+      notify('Paramètres & spécialité de la boutique enregistrés dans D1 !');
       onRefresh();
     } catch (err: any) {
       notify(err.message);
@@ -316,29 +387,192 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     }
   };
 
+  const handleLookupEmployee = async () => {
+    const email = empForm.email.trim();
+    if (!email) {
+      setLookupResult({ found: false, message: 'Entrez d’abord l’email StudyCloud du collaborateur.' });
+      return;
+    }
+    setLookupLoading(true);
+    setLookupResult(null);
+    try {
+      const res = await SellerCenterAPI.lookupStudyCloudUser(email);
+      if (res.found && res.user) {
+        setEmpForm((prev) => ({
+          ...prev,
+          name: prev.name || res.user.name || '',
+          phone: res.user.phone || prev.phone || '',
+          email: res.user.email || prev.email,
+        }));
+        setLookupResult({
+          found: true,
+          message: `Compte StudyCloud trouvé : ${res.user.name}${res.user.phone ? ` • ${res.user.phone}` : ''}`,
+          phone: res.user.phone,
+          name: res.user.name,
+        });
+      }
+    } catch (err: any) {
+      setLookupResult({
+        found: false,
+        message: err?.message || 'Aucun compte StudyCloud trouvé avec cet email.',
+      });
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const openAddCollaboratorModal = () => {
+    setEditingMemberId(null);
+    setLookupResult(null);
+    setEmpForm({
+      name: '',
+      email: '',
+      phone: '',
+      role: 'Gestionnaire commandes',
+      permissions: ['overview', 'orders', 'messages_crm'],
+    });
+    setTeamModal(true);
+  };
+
+  const openEditCollaboratorModal = (tm: SellerTeamMemberItem) => {
+    setEditingMemberId(tm.id);
+    setLookupResult({
+      found: true,
+      message: `Compte StudyCloud lié${tm.phone ? ` • Numéro live : ${tm.phone}` : ''}`,
+      phone: tm.phone,
+      name: tm.name,
+    });
+    setEmpForm({
+      name: tm.name || '',
+      email: tm.email || '',
+      phone: tm.phone || '',
+      role: tm.role || 'Gestionnaire commandes',
+      permissions: Array.isArray(tm.permissions) ? tm.permissions : [],
+    });
+    setTeamModal(true);
+  };
+
+  const handleSaveCollaborator = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (empForm.permissions.length === 0) {
+      notify('Cochez au moins un menu autorisé pour ce collaborateur.');
+      return;
+    }
+    setSavingMember(true);
+    try {
+      const res = await SellerCenterAPI.saveTeamMember({
+        ...(editingMemberId ? { id: editingMemberId } : {}),
+        name: empForm.name.trim(),
+        email: empForm.email.trim(),
+        phone: empForm.phone.trim(),
+        role: empForm.role,
+        permissions: empForm.permissions,
+      });
+      setTeamModal(false);
+      if (!editingMemberId && res.invite_code) {
+        setGeneratedCodeModal({
+          name: empForm.name.trim(),
+          email: empForm.email.trim(),
+          code: res.invite_code,
+        });
+      } else {
+        notify('Autorisations du collaborateur mises à jour en base D1 !');
+      }
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible d’enregistrer ce collaborateur.');
+    } finally {
+      setSavingMember(false);
+    }
+  };
+
+  const openCollaboratorActivity = async (tm: SellerTeamMemberItem) => {
+    setActivityModalOpen(true);
+    setActivityLoading(true);
+    setActivityDetail(null);
+    setSelectedActivityMonth('all');
+    try {
+      const res = await SellerCenterAPI.getTeamMemberActivity(tm.id);
+      setActivityDetail(res);
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de charger l’historique du collaborateur.');
+      setActivityModalOpen(false);
+    } finally {
+      setActivityLoading(false);
+    }
+  };
+
+  const handleRequestVerification = async () => {
+    setSubmittingVerif(true);
+    try {
+      await SellerCenterAPI.requestShopVerification(verifNote.trim());
+      setVerifNote('');
+      notify('Demande de vérification envoyée à l’Administrateur (Gestion des Boutiques) !');
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible d’envoyer la demande.');
+    } finally {
+      setSubmittingVerif(false);
+    }
+  };
+
+  const permGroups = Array.from(new Set(SELLER_PERMISSION_CATALOG.map((p) => p.group)));
+  const isCustomSpecialty =
+    profileForm.shop_category &&
+    !SHOP_SPECIALTIES_CATALOG.some((s) => s.label === profileForm.shop_category);
+
+  const settingsTabs = [
+    { id: 'info', label: 'Infos boutique', icon: <Store className="w-3.5 h-3.5" /> },
+    { id: 'branding', label: 'Personnalisation', icon: <Palette className="w-3.5 h-3.5" /> },
+    ...(!isCollaborator
+      ? [
+          {
+            id: 'team',
+            label: `Équipe & Collaborateurs (${data.teamMembers.length})`,
+            icon: <Users className="w-3.5 h-3.5" />,
+          },
+          { id: 'security', label: 'Sécurité, Journal & Vérification', icon: <Shield className="w-3.5 h-3.5" /> },
+        ]
+      : []),
+  ];
+
+  const formatDateTime = (iso?: string) => {
+    if (!iso) return 'Jamais';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const getMenuLabel = (id: string) =>
+    SELLER_PERMISSION_CATALOG.find((p) => p.id === id)?.label || id;
+
   return (
     <div className="space-y-4 animate-fadeIn">
       <div>
         <h2 className="text-base sm:text-lg font-black">Paramètres & Personnalisation de la Boutique</h2>
         <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-          Informations légales, identité visuelle, multi-boutiques, gestion d’équipe, journal des actions et sécurité
+          Identité, spécialité publique, visuels R2, collaborateurs avec codes uniques, journal d’activité et vérification officielle
         </p>
       </div>
 
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {[
-          { id: 'info', label: 'Infos boutique', icon: <Store className="w-3.5 h-3.5" /> },
-          { id: 'branding', label: 'Personnalisation', icon: <Palette className="w-3.5 h-3.5" /> },
-          { id: 'stores', label: `Multi-Store (${data.stores.length + 1})`, icon: <Building className="w-3.5 h-3.5" /> },
-          { id: 'team', label: `Équipe & Journal (${data.teamMembers.length})`, icon: <Users className="w-3.5 h-3.5" /> },
-          { id: 'security', label: 'Sécurité & Vérification', icon: <Shield className="w-3.5 h-3.5" /> },
-        ].map((t) => (
+        {settingsTabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setSetTab(t.id as any)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-              setTab === t.id ? 'bg-orange-500 text-white' : isDark ? 'bg-[#161b29] text-slate-400' : 'bg-white border border-slate-200'
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition ${
+              setTab === t.id
+                ? 'bg-orange-500 text-white shadow-sm'
+                : isDark
+                ? 'bg-[#161b29] text-slate-400 hover:text-white'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
             }`}
           >
             {t.icon}
@@ -347,53 +581,181 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         ))}
       </div>
 
+      {/* ONGLET 1 & 2 : INFOS BOUTIQUE & PERSONNALISATION */}
       {(setTab === 'info' || setTab === 'branding') && (
         <SellerCard isDark={isDark} className="p-4 sm:p-5">
           <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
             {setTab === 'info' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div><label className="block font-bold mb-1">Nom commercial *</label><input required value={profileForm.shop_name} onChange={(e) => setProfileForm({ ...profileForm, shop_name: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Catégorie principale</label><input value={profileForm.shop_category} onChange={(e) => setProfileForm({ ...profileForm, shop_category: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Téléphone</label><input value={profileForm.shop_phone} onChange={(e) => setProfileForm({ ...profileForm, shop_phone: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">WhatsApp</label><input value={profileForm.shop_whatsapp} onChange={(e) => setProfileForm({ ...profileForm, shop_whatsapp: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Email pro</label><input type="email" value={profileForm.email} onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Horaires d’activité</label><input value={profileForm.hours_text} onChange={(e) => setProfileForm({ ...profileForm, hours_text: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Pays</label><input value={profileForm.country} onChange={(e) => setProfileForm({ ...profileForm, country: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div><label className="block font-bold mb-1">Ville</label><input value={profileForm.city} onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div className="sm:col-span-2"><label className="block font-bold mb-1">Adresse physique</label><input value={profileForm.address} onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div className="sm:col-span-2"><label className="block font-bold mb-1">Description de la boutique</label><textarea rows={3} value={profileForm.shop_description} onChange={(e) => setProfileForm({ ...profileForm, shop_description: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div className="sm:col-span-2"><label className="block font-bold mb-1">Conditions générales de vente</label><textarea rows={2} value={profileForm.terms_of_sale} onChange={(e) => setProfileForm({ ...profileForm, terms_of_sale: e.target.value })} className={sellerInputClass(isDark)} /></div>
-                <div className="sm:col-span-2"><label className="block font-bold mb-1">Politique de retour & remboursement</label><textarea rows={2} value={profileForm.return_policy} onChange={(e) => setProfileForm({ ...profileForm, return_policy: e.target.value })} className={sellerInputClass(isDark)} /></div>
+                <div>
+                  <label className="block font-bold mb-1">Nom commercial *</label>
+                  <input
+                    required
+                    value={profileForm.shop_name}
+                    onChange={(e) => setProfileForm({ ...profileForm, shop_name: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Spécialité de la boutique * (visible côté acheteur)</label>
+                  <select
+                    value={profileForm.shop_category}
+                    onChange={(e) => setProfileForm({ ...profileForm, shop_category: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  >
+                    {SHOP_SPECIALTIES_CATALOG.map((spOpt) => (
+                      <option key={spOpt.id} value={spOpt.label}>
+                        {spOpt.label}
+                      </option>
+                    ))}
+                    {isCustomSpecialty && (
+                      <option value={profileForm.shop_category}>{profileForm.shop_category}</option>
+                    )}
+                  </select>
+                  <div className="text-[10px] opacity-65 mt-1">
+                    Permet aux acheteurs de trouver votre boutique dans le bon rayon sur StudyMarket.
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Téléphone</label>
+                  <input
+                    value={profileForm.shop_phone}
+                    onChange={(e) => setProfileForm({ ...profileForm, shop_phone: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">WhatsApp</label>
+                  <input
+                    value={profileForm.shop_whatsapp}
+                    onChange={(e) => setProfileForm({ ...profileForm, shop_whatsapp: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Email pro</label>
+                  <input
+                    type="email"
+                    value={profileForm.email}
+                    onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Horaires d’activité</label>
+                  <input
+                    value={profileForm.hours_text}
+                    onChange={(e) => setProfileForm({ ...profileForm, hours_text: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Pays</label>
+                  <input
+                    value={profileForm.country}
+                    onChange={(e) => setProfileForm({ ...profileForm, country: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Ville</label>
+                  <input
+                    value={profileForm.city}
+                    onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Adresse physique</label>
+                  <input
+                    value={profileForm.address}
+                    onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Description de la boutique</label>
+                  <textarea
+                    rows={3}
+                    value={profileForm.shop_description}
+                    onChange={(e) => setProfileForm({ ...profileForm, shop_description: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Conditions générales de vente</label>
+                  <textarea
+                    rows={2}
+                    value={profileForm.terms_of_sale}
+                    onChange={(e) => setProfileForm({ ...profileForm, terms_of_sale: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold mb-1">Politique de retour & remboursement</label>
+                  <textarea
+                    rows={2}
+                    value={profileForm.return_policy}
+                    onChange={(e) => setProfileForm({ ...profileForm, return_policy: e.target.value })}
+                    className={sellerInputClass(isDark)}
+                  />
+                </div>
               </div>
             ) : (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2">
                     <div className="font-black">Logo de la boutique</div>
-                    {profileForm.shop_avatar_url && <img src={profileForm.shop_avatar_url} alt="" className="w-16 h-16 rounded-2xl object-cover" />}
-                    <button type="button" onClick={() => logoRef.current?.click()} className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer">
+                    {profileForm.shop_avatar_url && (
+                      <img src={profileForm.shop_avatar_url} alt="" className="w-16 h-16 rounded-2xl object-cover" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => logoRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
                       <Upload className="w-3.5 h-3.5 text-orange-400" /> Importer un logo (R2)
                     </button>
-                    <input ref={logoRef} type="file" accept="image/*" className="hidden" onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_avatar_url')} />
+                    <input
+                      ref={logoRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_avatar_url')}
+                    />
                   </div>
                   <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2">
-                    <div className="font-black">Bannière de couverture</div>
-                    {profileForm.shop_banner_url && <img src={profileForm.shop_banner_url} alt="" className="w-full h-16 rounded-xl object-cover" />}
-                    <button type="button" onClick={() => bannerRef.current?.click()} className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer">
+                    <div className="font-black">Bannière de couverture (vitrine acheteur)</div>
+                    {profileForm.shop_banner_url && (
+                      <img src={profileForm.shop_banner_url} alt="" className="w-full h-20 rounded-xl object-cover" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => bannerRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
                       <Upload className="w-3.5 h-3.5 text-orange-400" /> Importer une bannière (R2)
                     </button>
-                    <input ref={bannerRef} type="file" accept="image/*" className="hidden" onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_banner_url')} />
+                    <input
+                      ref={bannerRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadBrandAsset(e.target.files?.[0] || null, 'shop_banner_url')}
+                    />
                   </div>
                 </div>
                 <div>
-                  <label className="block font-bold mb-1.5">Couleur d’accentuation (dans les limites du thème DKD)</label>
+                  <label className="block font-bold mb-1.5">Couleur d’accentuation de votre vitrine</label>
                   <div className="flex items-center gap-2">
                     {THEME_SWATCHES.map((c) => (
                       <button
                         key={c}
                         type="button"
                         onClick={() => setProfileForm({ ...profileForm, theme_accent: c })}
-                        className={`w-8 h-8 rounded-xl cursor-pointer transition ${profileForm.theme_accent === c ? 'ring-2 ring-white scale-110' : ''}`}
+                        className={`w-8 h-8 rounded-xl cursor-pointer transition ${
+                          profileForm.theme_accent === c ? 'ring-2 ring-white scale-110' : ''
+                        }`}
                         style={{ backgroundColor: c }}
                       />
                     ))}
@@ -401,8 +763,12 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold mb-1">Ordre d’affichage des produits</label>
-                    <select value={profileForm.display_order_mode} onChange={(e) => setProfileForm({ ...profileForm, display_order_mode: e.target.value })} className={sellerInputClass(isDark)}>
+                    <label className="block font-bold mb-1">Ordre d’affichage des produits côté acheteur</label>
+                    <select
+                      value={profileForm.display_order_mode}
+                      onChange={(e) => setProfileForm({ ...profileForm, display_order_mode: e.target.value })}
+                      className={sellerInputClass(isDark)}
+                    >
                       <option value="newest">Nouveautés d’abord</option>
                       <option value="best_sellers">Meilleures ventes d’abord</option>
                       <option value="price_asc">Prix croissant</option>
@@ -410,15 +776,23 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold mb-1">Bannière promotionnelle (texte bandeau)</label>
-                    <input value={profileForm.promo_banner_text} onChange={(e) => setProfileForm({ ...profileForm, promo_banner_text: e.target.value })} placeholder="Ex: Livraison offerte dès 20 000 FCFA !" className={sellerInputClass(isDark)} />
+                    <label className="block font-bold mb-1">Bandeau promotionnel (visible en haut de votre boutique)</label>
+                    <input
+                      value={profileForm.promo_banner_text}
+                      onChange={(e) => setProfileForm({ ...profileForm, promo_banner_text: e.target.value })}
+                      placeholder="Ex: Livraison offerte dès 20 000 FCFA !"
+                      className={sellerInputClass(isDark)}
+                    />
                   </div>
                 </div>
               </div>
             )}
 
             <div className="flex justify-end pt-2">
-              <button type="submit" className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-black cursor-pointer">
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-black cursor-pointer"
+              >
                 Enregistrer les paramètres
               </button>
             </div>
@@ -426,199 +800,848 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         </SellerCard>
       )}
 
-      {setTab === 'stores' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-black">Multi-Store Manager — Vos boutiques</h3>
-            <button type="button" onClick={() => setStoreModal(true)} className="px-3.5 py-1.5 rounded-xl bg-orange-500 text-white text-xs font-extrabold flex items-center gap-1 cursor-pointer">
-              <Plus className="w-3.5 h-3.5" /> Créer une autre boutique
-            </button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <SellerCard isDark={isDark} className="p-4 border-orange-500/40">
-              <div className="flex justify-between items-center"><span className="font-black text-sm">{shopName}</span><span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 text-[10px] font-black">PRINCIPALE</span></div>
-              <div className="text-xs opacity-70 mt-1">{sp.shop_category} • {sp.city || 'Abidjan'}</div>
-            </SellerCard>
-            {data.stores.map((st: any) => (
-              <SellerCard key={st.id} isDark={isDark} className="p-4">
-                <div className="font-black text-sm">{st.name}</div>
-                <div className="text-xs opacity-70 mt-1">{st.category} • {st.city}</div>
-              </SellerCard>
-            ))}
-          </div>
+      {/* ONGLET 3 : ÉQUIPE & COLLABORATEURS (PRO — CODES UNIQUES, PRÉSENCE LIVE, BLOCAGE, HISTORIQUE COMPLET) */}
+      {setTab === 'team' && !isCollaborator && (
+        <div className="space-y-4">
+          <SellerCard isDark={isDark} className="p-4 sm:p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black flex items-center gap-2">
+                  <Users className="w-4 h-4 text-orange-400" />
+                  <span>Gestion des Collaborateurs & Accès par Menu</span>
+                </h3>
+                <p className="opacity-70 mt-0.5">
+                  Ajoutez un compte StudyCloud, cochez ses menus autorisés, remettez-lui son code secret unique et suivez son activité en direct.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openAddCollaboratorModal}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-black flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <Plus className="w-4 h-4" /> Ajouter un collaborateur
+              </button>
+            </div>
+
+            {data.teamMembers.length === 0 ? (
+              <div className="p-8 rounded-2xl border border-dashed border-white/15 text-center space-y-2 opacity-75">
+                <Users className="w-8 h-8 mx-auto text-orange-400 opacity-80" />
+                <div className="font-black text-sm">Aucun collaborateur connecté à votre boutique</div>
+                <p className="text-[11px] max-w-md mx-auto">
+                  Ajoutez un membre possédant un compte StudyCloud, choisissez exactement les menus auxquels il a accès et transmettez-lui son code secret unique.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {data.teamMembers.map((tm) => {
+                  const isBlocked = tm.status === 'blocked';
+                  const isJoined = Boolean(tm.joined_at);
+                  return (
+                    <div
+                      key={tm.id}
+                      className={`p-4 rounded-2xl border space-y-3 ${
+                        isBlocked
+                          ? 'bg-rose-500/5 border-rose-500/35'
+                          : isDark
+                          ? 'bg-white/[0.03] border-white/10'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      {/* En-tête Collaborateur : Identité + Présence En Ligne + Numéro Synchronisé */}
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="relative w-11 h-11 rounded-2xl bg-orange-500/20 text-orange-400 font-black text-sm flex items-center justify-center overflow-hidden shrink-0">
+                            {tm.avatar_url ? (
+                              <img src={tm.avatar_url} alt="" className="w-full h-full object-cover" />
+                            ) : (
+                              (tm.name || 'CO').slice(0, 2).toUpperCase()
+                            )}
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 ${
+                                isDark ? 'border-[#121622]' : 'border-white'
+                              } ${tm.is_online && !isBlocked ? 'bg-emerald-500 animate-pulse' : 'bg-slate-500'}`}
+                              title={tm.is_online ? 'En ligne maintenant' : 'Hors ligne'}
+                            />
+                          </div>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-black text-sm">{tm.name}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-400 text-[10px] font-black">
+                                {tm.role}
+                              </span>
+                              {isBlocked ? (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 text-[10px] font-black">
+                                  Bloqué
+                                </span>
+                              ) : tm.is_online ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-black">
+                                  ● En ligne
+                                </span>
+                              ) : isJoined ? (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-400 text-[10px] font-bold">
+                                  Hors ligne
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 text-[10px] font-bold">
+                                  En attente de 1ʳᵉ connexion
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] opacity-80">
+                              <span className="flex items-center gap-1">
+                                <Mail className="w-3 h-3 text-sky-400" /> {tm.email}
+                              </span>
+                              <span className="flex items-center gap-1 font-bold text-emerald-400" title="Numéro synchronisé automatiquement avec le compte StudyCloud">
+                                <Phone className="w-3 h-3" /> {tm.phone || 'Numéro non renseigné'} <span className="text-[9.5px] opacity-75">(live)</span>
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] opacity-65">
+                              <span className="flex items-center gap-1">
+                                <Clock className="w-3 h-3" /> Dernière connexion : <strong>{formatDateTime(tm.last_login_at)}</strong>
+                              </span>
+                              <span className="flex items-center gap-1">
+                                Déconnexion : <strong>{formatDateTime(tm.last_logout_at)}</strong>
+                              </span>
+                              <span>Sessions : <strong>{tm.sessions_count || 0}</strong></span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Boutons rapides de gestion */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openCollaboratorActivity(tm)}
+                            className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Activity className="w-3.5 h-3.5" /> Activités & Connexions
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditCollaboratorModal(tm)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-orange-400" /> Accès ({tm.permissions.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await SellerCenterAPI.toggleTeamBlock(tm.id);
+                                notify(res.status === 'blocked' ? `${tm.name} a été bloqué.` : `${tm.name} a été débloqué.`);
+                                onRefresh();
+                              } catch (e: any) {
+                                notify(e.message);
+                              }
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1 cursor-pointer ${
+                              isBlocked
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400'
+                                : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-400'
+                            }`}
+                          >
+                            {isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                            <span>{isBlocked ? 'Débloquer' : 'Bloquer'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Supprimer définitivement ${tm.name} de votre équipe ?`)) return;
+                              await SellerCenterAPI.deleteTeamMember(tm.id);
+                              notify('Collaborateur supprimé.');
+                              onRefresh();
+                            }}
+                            className="p-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                            title="Supprimer définitivement"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Zone Code Secret Unique */}
+                      <div className="p-2.5 rounded-xl bg-black/15 border border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                          <div className="text-[11px] min-w-0">
+                            <span className="opacity-70 mr-1.5">Code secret unique :</span>
+                            {tm.invite_code ? (
+                              <span className="font-mono font-black tracking-wider text-amber-400">{tm.invite_code}</span>
+                            ) : (
+                              <span className="italic opacity-60">Code supprimé (n’affecte pas le collaborateur déjà connecté)</span>
+                            )}
+                            {tm.invite_code && Number(tm.invite_code_claimed || 0) === 1 && (
+                              <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9.5px] font-black">
+                                Déjà utilisé par ce compte
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {tm.invite_code && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(tm.invite_code || '');
+                                notify('Code secret copié !');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" /> Copier
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await SellerCenterAPI.manageTeamCode(tm.id, 'regenerate');
+                              notify(`Nouveau code généré : ${res.invite_code}`);
+                              onRefresh();
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-400 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Générer un code
+                          </button>
+                          {tm.invite_code && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await SellerCenterAPI.manageTeamCode(tm.id, 'delete');
+                                notify('Code secret supprimé (le collaborateur connecté reste actif).');
+                                onRefresh();
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10.5px] font-bold cursor-pointer"
+                            >
+                              Supprimer le code
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Menus autorisés */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {tm.permissions.map((perm) => (
+                          <span
+                            key={perm}
+                            className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-[10px] font-bold opacity-85"
+                          >
+                            ✓ {getMenuLabel(perm)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </SellerCard>
         </div>
       )}
 
-      {setTab === 'team' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <SellerCard isDark={isDark} className="lg:col-span-7 p-4 space-y-3 text-xs">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-black">Membres de l’équipe & Rôles</h3>
-              <button type="button" onClick={() => setTeamModal(true)} className="px-3 py-1.5 rounded-xl bg-orange-500 text-white font-extrabold flex items-center gap-1 cursor-pointer">
-                <Plus className="w-3.5 h-3.5" /> Ajouter employé
-              </button>
+      {/* ONGLET 4 : SÉCURITÉ, VÉRIFICATION OFFICIELLE, MESSAGES ADMIN & JOURNAL DES ACTIONS (2FA SUPPRIMÉ) */}
+      {setTab === 'security' && !isCollaborator && (
+        <div className="space-y-4">
+          {/* Bloc Vérification Officielle connectée au menu Admin « Gestion des Boutiques » */}
+          <SellerCard isDark={isDark} className="p-4 sm:p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                  <BadgeCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black">Vérification Officielle de la Boutique</h3>
+                  <p className="opacity-65">
+                    Demandez la certification de votre boutique : l’administrateur examine votre dossier complet et valide votre badge bleu vérifié.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full font-black flex items-center gap-1.5 text-[11px] ${
+                  verificationStatus === 'verified'
+                    ? 'bg-emerald-500/20 text-emerald-400'
+                    : verificationStatus === 'pending'
+                    ? 'bg-amber-500/20 text-amber-400'
+                    : verificationStatus === 'rejected'
+                    ? 'bg-rose-500/20 text-rose-400'
+                    : 'bg-slate-500/20 text-slate-400'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {verificationStatus === 'verified'
+                  ? 'Boutique Vérifiée ✓'
+                  : verificationStatus === 'pending'
+                  ? 'Demande en attente de validation'
+                  : verificationStatus === 'rejected'
+                  ? 'Demande refusée'
+                  : 'Non vérifiée'}
+              </span>
             </div>
-            {data.teamMembers.length === 0 ? (
-              <div className="opacity-60 py-6 text-center">Aucun collaborateur ajouté. Déléguez commandes, stocks ou messagerie avec rôles précis.</div>
-            ) : (
-              data.teamMembers.map((tm) => (
-                <div key={tm.id} className="p-3 rounded-xl bg-white/5 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-black">{tm.name} <span className="text-orange-400 font-bold">({tm.role})</span></div>
-                    <div className="opacity-65">{tm.email} • Permissions : {tm.permissions.join(', ')}</div>
-                  </div>
-                  <button type="button" onClick={async () => { await SellerCenterAPI.deleteTeamMember(tm.id); notify('Collaborateur retiré.'); onRefresh(); }} className="p-2 text-rose-400 cursor-pointer">
-                    <Trash2 className="w-3.5 h-3.5" />
+
+            {verificationJustification && (
+              <div
+                className={`p-3 rounded-xl border text-xs ${
+                  verificationStatus === 'verified'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}
+              >
+                <div className="font-black mb-0.5">Décision & justification de l’administration :</div>
+                <p className="opacity-90 leading-relaxed">{verificationJustification}</p>
+              </div>
+            )}
+
+            {verificationStatus !== 'verified' && (
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-white/5 border border-white/10">
+                <label className="block font-bold">
+                  Message ou précision à joindre à votre demande (optionnel)
+                </label>
+                <textarea
+                  rows={2}
+                  value={verifNote}
+                  onChange={(e) => setVerifNote(e.target.value)}
+                  placeholder="Ex: Boutique active à Cocody, livraison rapide, tous mes produits sont conformes..."
+                  className={sellerInputClass(isDark)}
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={submittingVerif || verificationStatus === 'pending'}
+                    onClick={handleRequestVerification}
+                    className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {submittingVerif ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BadgeCheck className="w-4 h-4" />}
+                    <span>
+                      {verificationStatus === 'pending'
+                        ? 'Demande déjà envoyée (en cours d’examen)'
+                        : verificationStatus === 'rejected'
+                        ? 'Renvoyer une demande de vérification'
+                        : 'Demander la vérification de ma boutique'}
+                    </span>
                   </button>
                 </div>
-              ))
+              </div>
             )}
           </SellerCard>
 
-          <SellerCard isDark={isDark} className="lg:col-span-5 p-4 space-y-2.5 text-xs">
-            <h3 className="text-sm font-black">Journal des actions & Connexions</h3>
-            <div className="space-y-2 max-h-72 overflow-y-auto">
-              {data.activityLogs.slice(0, 20).map((al) => (
-                <div key={al.id} className="p-2 rounded-xl bg-white/5">
-                  <div className="font-bold">{al.action}</div>
-                  <div className="text-[10.5px] opacity-65">{al.actor_name} • {al.details} • {new Date(al.created_at).toLocaleString('fr-FR')}</div>
+          {/* Messages personnels reçus de l'Administration (Gestion des Boutiques) */}
+          {(data.adminMessages || []).length > 0 && (
+            <SellerCard isDark={isDark} className="p-4 sm:p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-violet-400" />
+                  <span>Messages de l’Administration ({data.adminMessages?.length})</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await SellerCenterAPI.markAdminMessageRead();
+                    notify('Messages marqués comme lus.');
+                    onRefresh();
+                  }}
+                  className="text-[11px] font-bold text-orange-400 hover:underline cursor-pointer"
+                >
+                  Tout marquer comme lu
+                </button>
+              </div>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {(data.adminMessages || []).map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`p-3 rounded-xl border space-y-1 ${
+                      !msg.is_read
+                        ? 'bg-violet-500/10 border-violet-500/35'
+                        : 'bg-white/5 border-white/10'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-xs">{msg.title}</span>
+                      <span className="text-[10px] opacity-60">{formatDateTime(msg.created_at)}</span>
+                    </div>
+                    <p className="opacity-85 whitespace-pre-line leading-relaxed">{msg.message}</p>
+                    {msg.justification && (
+                      <div className="text-[11px] opacity-75 pt-1 border-t border-white/10">
+                        <strong>Justification :</strong> {msg.justification}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </SellerCard>
+          )}
+
+          {/* Alertes de sécurité + Journal des actions (déplacé ici) + Suppression */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <SellerCard isDark={isDark} className="lg:col-span-6 p-4 sm:p-5 space-y-4 text-xs">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-orange-400" />
+                <div>
+                  <h3 className="text-sm font-black">Préférences d’alertes & Protection</h3>
+                  <p className="opacity-65">Notifications temps réel liées à votre boutique</p>
                 </div>
-              ))}
-            </div>
-          </SellerCard>
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
+                  <div>
+                    <div className="font-bold">Alertes de sécurité & connexions collaborateurs</div>
+                    <div className="opacity-65 text-[11px]">Être alerté des connexions sur votre espace boutique</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={secForm.loginAlerts}
+                    onChange={(e) => setSecForm({ ...secForm, loginAlerts: e.target.checked })}
+                    className="w-4 h-4 accent-orange-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
+                  <div>
+                    <div className="font-bold">Notifications temps réel nouvelles commandes</div>
+                    <div className="opacity-65 text-[11px]">Alerte immédiate dès qu’une nouvelle commande arrive</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={secForm.newOrderAlerts}
+                    onChange={(e) => setSecForm({ ...secForm, newOrderAlerts: e.target.checked })}
+                    className="w-4 h-4 accent-orange-500"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={onDeleteShopRequest}
+                  className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 font-bold cursor-pointer"
+                >
+                  Supprimer la boutique
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await SellerCenterAPI.saveMetaSettings({ security: secForm });
+                    notify('Préférences d’alertes enregistrées !');
+                    onRefresh();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold cursor-pointer"
+                >
+                  Enregistrer sécurité
+                </button>
+              </div>
+            </SellerCard>
+
+            {/* Journal des actions & Connexions (déplacé ici comme demandé) */}
+            <SellerCard isDark={isDark} className="lg:col-span-6 p-4 sm:p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-orange-400" />
+                  <span>Journal des actions & Connexions</span>
+                </h3>
+                <span className="text-[10.5px] opacity-60">{data.activityLogs.length} événement(s)</span>
+              </div>
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {data.activityLogs.length === 0 ? (
+                  <div className="opacity-60 py-6 text-center">Aucune activité enregistrée pour l’instant.</div>
+                ) : (
+                  data.activityLogs.slice(0, 40).map((al) => (
+                    <div key={al.id} className="p-2.5 rounded-xl bg-white/5 border border-white/5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold">{al.action}</span>
+                        {al.menu_id && (
+                          <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-400 text-[9.5px] font-bold">
+                            {al.menu_id}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10.5px] opacity-70 mt-0.5">
+                        <strong>{al.actor_name}</strong>
+                        {al.details ? ` • ${al.details}` : ''} • {formatDateTime(al.created_at)}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </SellerCard>
+          </div>
         </div>
       )}
 
-      {setTab === 'security' && (
-        <SellerCard isDark={isDark} className="p-4 sm:p-5 space-y-4 text-xs">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-orange-400" />
-              <div>
-                <h3 className="text-sm font-black">Sécurité du compte vendeur & Vérification DKD</h3>
-                <p className="opacity-65">Protégez vos accès, activez la 2FA et demandez le badge Vendeur Vérifié</p>
+      {/* MODALE AJOUTER / MODIFIER UN COLLABORATEUR (CHECKLIST COMPLÈTE DES 16 MENUS + COMPTE STUDYCLOUD) */}
+      <SellerModal
+        open={teamModal}
+        onClose={() => !savingMember && setTeamModal(false)}
+        title={editingMemberId ? 'Modifier les accès du collaborateur' : 'Ajouter un collaborateur StudyCloud'}
+        isDark={isDark}
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={handleSaveCollaborator} className="space-y-4 text-xs">
+          <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-[11px] leading-relaxed">
+            Le collaborateur doit posséder un <strong>compte StudyCloud existant</strong>. Son numéro de téléphone reste synchronisé en temps réel : s’il le modifie un jour sur son compte, il se mettra à jour automatiquement ici.
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block font-bold mb-1">Email du compte StudyCloud *</label>
+              <div className="flex gap-2">
+                <input
+                  required
+                  type="email"
+                  disabled={Boolean(editingMemberId)}
+                  placeholder="collaborateur@email.com"
+                  value={empForm.email}
+                  onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
+                  className={`${sellerInputClass(isDark)} flex-1`}
+                />
+                {!editingMemberId && (
+                  <button
+                    type="button"
+                    disabled={lookupLoading}
+                    onClick={handleLookupEmployee}
+                    className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-black flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {lookupLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    <span>Vérifier compte</span>
+                  </button>
+                )}
+              </div>
+              {lookupResult && (
+                <div
+                  className={`mt-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${
+                    lookupResult.found ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                  }`}
+                >
+                  {lookupResult.message}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Nom complet du collaborateur *</label>
+              <input
+                required
+                placeholder="Ex: Kouadio Marc"
+                value={empForm.name}
+                onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Numéro de téléphone (synchronisé live)</label>
+              <input
+                placeholder="Auto-rempli depuis le compte StudyCloud"
+                value={empForm.phone}
+                onChange={(e) => setEmpForm({ ...empForm, phone: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold mb-1">Poste / Rôle</label>
+              <select
+                value={empForm.role}
+                onChange={(e) => setEmpForm({ ...empForm, role: e.target.value })}
+                className={sellerInputClass(isDark)}
+              >
+                <option>Administrateur Boutique</option>
+                <option>Gestionnaire commandes</option>
+                <option>Catalogue & stocks</option>
+                <option>Service client & avis</option>
+                <option>Marketing & Publicités</option>
+                <option>Livreur / Logistique</option>
+                <option>Comptable / Finances</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Checklist complète de tous les menus & fonctionnalités */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-black text-xs">
+                Cochez les menus & fonctionnalités autorisés ({empForm.permissions.length}/{SELLER_PERMISSION_CATALOG.length})
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setEmpForm((p) => ({ ...p, permissions: SELLER_PERMISSION_CATALOG.map((x) => x.id) }))}
+                  className="text-orange-400 font-bold hover:underline cursor-pointer"
+                >
+                  Tout cocher
+                </button>
+                <span className="opacity-40">•</span>
+                <button
+                  type="button"
+                  onClick={() => setEmpForm((p) => ({ ...p, permissions: [] }))}
+                  className="text-slate-400 font-bold hover:underline cursor-pointer"
+                >
+                  Tout décocher
+                </button>
               </div>
             </div>
-            <span className="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 font-black flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Statut : {secForm.verificationStatus}
-            </span>
-          </div>
 
-          <div className="space-y-2.5">
-            <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
-              <div><div className="font-bold">Vérification en deux étapes (2FA)</div><div className="opacity-65 text-[11px]">Code de sécurité supplémentaire à chaque connexion ou retrait</div></div>
-              <input type="checkbox" checked={secForm.twoFactorEnabled} onChange={(e) => setSecForm({ ...secForm, twoFactorEnabled: e.target.checked })} className="w-4 h-4 accent-orange-500" />
-            </label>
-            <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
-              <div><div className="font-bold">Notifications de sécurité & nouvelles connexions</div><div className="opacity-65 text-[11px]">Alerte immédiate en cas de nouvel appareil détecté</div></div>
-              <input type="checkbox" checked={secForm.loginAlerts} onChange={(e) => setSecForm({ ...secForm, loginAlerts: e.target.checked })} className="w-4 h-4 accent-orange-500" />
-            </label>
-            <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
-              <div><div className="font-bold">Notifications temps réel nouvelles commandes</div><div className="opacity-65 text-[11px]">Alerte sonore & visuelle dès qu’une commande arrive</div></div>
-              <input type="checkbox" checked={secForm.newOrderAlerts} onChange={(e) => setSecForm({ ...secForm, newOrderAlerts: e.target.checked })} className="w-4 h-4 accent-orange-500" />
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-            <button
-              type="button"
-              onClick={async () => {
-                const next = { ...secForm, verificationStatus: 'pending' as const };
-                setSecForm(next);
-                await SellerCenterAPI.saveMetaSettings({ security: next });
-                notify('Demande de vérification du compte vendeur envoyée à DKD !');
-                onRefresh();
-              }}
-              className="px-3.5 py-2 rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/35 font-bold cursor-pointer"
-            >
-              Demander la vérification DKD
-            </button>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  await SellerCenterAPI.saveMetaSettings({ security: secForm });
-                  notify('Préférences de sécurité enregistrées !');
-                  onRefresh();
-                }}
-                className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer"
-              >
-                Enregistrer sécurité
-              </button>
-              <button
-                type="button"
-                onClick={onDeleteShopRequest}
-                className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 font-bold cursor-pointer"
-              >
-                Supprimer la boutique
-              </button>
+            <div className="max-h-64 overflow-y-auto pr-1 space-y-3">
+              {permGroups.map((grp) => (
+                <div key={grp} className="space-y-1.5">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-orange-400 px-1">{grp}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {SELLER_PERMISSION_CATALOG.filter((p) => p.group === grp).map((perm) => {
+                      const checked = empForm.permissions.includes(perm.id);
+                      return (
+                        <label
+                          key={perm.id}
+                          className={`flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer transition ${
+                            checked
+                              ? 'bg-orange-500/15 border-orange-500/45'
+                              : isDark
+                              ? 'bg-white/[0.03] border-white/10 hover:bg-white/5'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setEmpForm((p) => ({
+                                ...p,
+                                permissions: e.target.checked
+                                  ? [...p.permissions, perm.id]
+                                  : p.permissions.filter((x) => x !== perm.id),
+                              }))
+                            }
+                            className="w-4 h-4 mt-0.5 accent-orange-500 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold leading-tight">{perm.label}</div>
+                            <div className="text-[10px] opacity-65 mt-0.5">{perm.desc}</div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
-        </SellerCard>
-      )}
 
-      {/* Modales Nouvelle Boutique & Nouvel Employé */}
-      <SellerModal open={storeModal} onClose={() => setStoreModal(false)} title="Créer une boutique supplémentaire" isDark={isDark} maxWidthClass="max-w-md">
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await SellerCenterAPI.saveStore(newStore);
-            setStoreModal(false);
-            setNewStore({ name: '', category: 'Vêtements', city: 'Abidjan', description: '' });
-            notify('Nouvelle boutique créée !');
-            onRefresh();
-          }}
-          className="space-y-3 text-xs"
-        >
-          <input required placeholder="Nom de la boutique *" value={newStore.name} onChange={(e) => setNewStore({ ...newStore, name: e.target.value })} className={sellerInputClass(isDark)} />
-          <input placeholder="Catégorie" value={newStore.category} onChange={(e) => setNewStore({ ...newStore, category: e.target.value })} className={sellerInputClass(isDark)} />
-          <input placeholder="Ville" value={newStore.city} onChange={(e) => setNewStore({ ...newStore, city: e.target.value })} className={sellerInputClass(isDark)} />
-          <textarea rows={2} placeholder="Description" value={newStore.description} onChange={(e) => setNewStore({ ...newStore, description: e.target.value })} className={sellerInputClass(isDark)} />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">Créer</button></div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
+            <button
+              type="button"
+              onClick={() => setTeamModal(false)}
+              className="px-4 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={savingMember}
+              className="px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-black flex items-center gap-1.5 cursor-pointer"
+            >
+              {savingMember && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{editingMemberId ? 'Enregistrer les accès' : 'Ajouter & Générer le code secret'}</span>
+            </button>
+          </div>
         </form>
       </SellerModal>
 
-      <SellerModal open={teamModal} onClose={() => setTeamModal(false)} title="Ajouter un membre à l’équipe" isDark={isDark} maxWidthClass="max-w-md">
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await SellerCenterAPI.saveTeamMember(empForm);
-            setTeamModal(false);
-            setEmpForm({ name: '', email: '', role: 'Gestionnaire commandes', permissions: ['orders', 'messages'] });
-            notify('Collaborateur ajouté avec ses autorisations !');
-            onRefresh();
-          }}
-          className="space-y-3 text-xs"
-        >
-          <input required placeholder="Nom complet *" value={empForm.name} onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })} className={sellerInputClass(isDark)} />
-          <input required type="email" placeholder="Email *" value={empForm.email} onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })} className={sellerInputClass(isDark)} />
-          <select value={empForm.role} onChange={(e) => setEmpForm({ ...empForm, role: e.target.value })} className={sellerInputClass(isDark)}>
-            <option>Administrateur Boutique</option>
-            <option>Gestionnaire commandes</option>
-            <option>Catalogue & stocks</option>
-            <option>Service client & avis</option>
-            <option>Marketing & Publicités</option>
-          </select>
-          <div className="flex flex-wrap gap-2">
-            {['products', 'orders', 'inventory', 'messages', 'finances', 'ads'].map((perm) => (
-              <label key={perm} className="flex items-center gap-1.5 cursor-pointer bg-white/5 px-2.5 py-1 rounded-lg">
-                <input
-                  type="checkbox"
-                  checked={empForm.permissions.includes(perm)}
-                  onChange={(e) =>
-                    setEmpForm((p) => ({
-                      ...p,
-                      permissions: e.target.checked ? [...p.permissions, perm] : p.permissions.filter((x) => x !== perm),
-                    }))
-                  }
-                  className="accent-orange-500"
-                />
-                <span>{perm}</span>
-              </label>
-            ))}
+      {/* MODALE CODE SECRET GÉNÉRÉ (APRÈS AJOUT) */}
+      <SellerModal
+        open={Boolean(generatedCodeModal)}
+        onClose={() => setGeneratedCodeModal(null)}
+        title="Code secret unique généré !"
+        isDark={isDark}
+        maxWidthClass="max-w-md"
+      >
+        {generatedCodeModal && (
+          <div className="space-y-4 text-xs text-center">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+              <KeyRound className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <div className="font-black text-sm">Transmettez ce code à {generatedCodeModal.name}</div>
+              <p className="opacity-75">
+                Ce code est <strong>unique</strong> et lié exclusivement au compte <strong>{generatedCodeModal.email}</strong> ainsi qu’aux menus que vous venez de cocher. Il ne peut jamais servir pour deux personnes.
+              </p>
+            </div>
+            <div className="p-4 rounded-2xl bg-black/30 border border-amber-500/40 font-mono text-lg font-black tracking-widest text-amber-400 select-all">
+              {generatedCodeModal.code}
+            </div>
+            <div className="flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(generatedCodeModal.code);
+                  notify('Code secret copié dans le presse-papiers !');
+                }}
+                className="px-4 py-2 rounded-xl bg-orange-500 text-white font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4" /> Copier le code
+              </button>
+              <button
+                type="button"
+                onClick={() => setGeneratedCodeModal(null)}
+                className="px-4 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
           </div>
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">Ajouter</button></div>
-        </form>
+        )}
+      </SellerModal>
+
+      {/* MODALE SUIVI & ACTIVITÉS COMPLÈTES D'UN COLLABORATEUR (JOURS, MOIS, CONNEXIONS, MENUS VISITÉS) */}
+      <SellerModal
+        open={activityModalOpen}
+        onClose={() => setActivityModalOpen(false)}
+        title="Suivi détaillé du collaborateur"
+        isDark={isDark}
+        maxWidthClass="max-w-2xl"
+      >
+        {activityLoading ? (
+          <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs">
+            <Loader2 className="w-6 h-6 animate-spin text-orange-500" />
+            <span>Chargement des connexions et activités...</span>
+          </div>
+        ) : activityDetail ? (
+          <div className="space-y-4 text-xs">
+            {/* Résumé présence live */}
+            <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-black text-sm flex items-center gap-2">
+                  <span>{activityDetail.member?.name}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                      activityDetail.member?.is_online
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'bg-slate-500/20 text-slate-400'
+                    }`}
+                  >
+                    {activityDetail.member?.is_online ? '● En ligne maintenant' : 'Hors ligne'}
+                  </span>
+                </div>
+                <div className="opacity-75 mt-1">
+                  {activityDetail.member?.email} • Tél live : <strong>{activityDetail.member?.phone || '-'}</strong>
+                </div>
+              </div>
+              <div className="text-right text-[11px] opacity-80">
+                <div>Dernière connexion : <strong>{formatDateTime(activityDetail.member?.last_login_at)}</strong></div>
+                <div>Dernière déconnexion : <strong>{formatDateTime(activityDetail.member?.last_logout_at)}</strong></div>
+              </div>
+            </div>
+
+            {/* Jours & Mois actifs + Menus visités */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10">
+                <div className="text-[10px] uppercase font-black opacity-60 flex items-center gap-1">
+                  <Calendar className="w-3 h-3 text-orange-400" /> Mois actifs
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedActivityMonth('all')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                      selectedActivityMonth === 'all' ? 'bg-orange-500 text-white' : 'bg-white/10'
+                    }`}
+                  >
+                    Tous
+                  </button>
+                  {(activityDetail.summary?.monthsActive || []).map((m: string) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setSelectedActivityMonth(m)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                        selectedActivityMonth === m ? 'bg-orange-500 text-white' : 'bg-white/10'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10">
+                <div className="text-[10px] uppercase font-black opacity-60">Jours connectés</div>
+                <div className="text-lg font-black text-emerald-400 mt-0.5">
+                  {(activityDetail.summary?.daysActive || []).length} jour(s)
+                </div>
+                <div className="text-[10px] opacity-65 truncate">
+                  {(activityDetail.summary?.daysActive || []).slice(0, 4).join(', ') || 'Aucun'}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10">
+                <div className="text-[10px] uppercase font-black opacity-60 flex items-center gap-1">
+                  <Eye className="w-3 h-3 text-sky-400" /> Menus visités
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {(activityDetail.summary?.menusVisited || []).length === 0 ? (
+                    <span className="opacity-60 text-[10.5px]">Aucun</span>
+                  ) : (
+                    (activityDetail.summary?.menusVisited || []).map((mid: string) => (
+                      <span key={mid} className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[10px] font-bold">
+                        {mid}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Historique des Sessions (Connexions / Déconnexions) */}
+            <div className="space-y-1.5">
+              <div className="font-black text-xs">Historique des connexions & déconnexions</div>
+              <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                {(activityDetail.sessions || [])
+                  .filter((s: any) => selectedActivityMonth === 'all' || String(s.month_key || '') === selectedActivityMonth)
+                  .map((s: any) => (
+                    <div key={s.id} className="p-2.5 rounded-xl bg-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span>
+                        <strong>{s.day_key || String(s.login_at).slice(0, 10)}</strong> • Entrée : {formatDateTime(s.login_at)}
+                      </span>
+                      <span className={s.is_active ? 'text-emerald-400 font-black' : 'opacity-70'}>
+                        {s.is_active ? '● Session en cours' : `Sortie : ${formatDateTime(s.logout_at || s.last_seen_at)}`}
+                      </span>
+                    </div>
+                  ))}
+                {(activityDetail.sessions || []).length === 0 && (
+                  <div className="opacity-60 py-3 text-center">Aucune session enregistrée.</div>
+                )}
+              </div>
+            </div>
+
+            {/* Actions réalisées & Menus ouverts */}
+            <div className="space-y-1.5">
+              <div className="font-black text-xs">Activités & Menus ouverts</div>
+              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                {(activityDetail.activities || [])
+                  .filter((a: any) => selectedActivityMonth === 'all' || String(a.created_at || '').startsWith(selectedActivityMonth))
+                  .map((a: any) => (
+                    <div key={a.id} className="p-2.5 rounded-xl bg-white/5 flex items-start justify-between gap-2 text-[11px]">
+                      <div>
+                        <div className="font-bold">{a.action}</div>
+                        <div className="opacity-70">{a.details}</div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        {a.menu_id && (
+                          <div className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-400 text-[9.5px] font-bold mb-0.5">
+                            {a.menu_id}
+                          </div>
+                        )}
+                        <div className="text-[10px] opacity-60">{formatDateTime(a.created_at)}</div>
+                      </div>
+                    </div>
+                  ))}
+                {(activityDetail.activities || []).length === 0 && (
+                  <div className="opacity-60 py-3 text-center">Aucune activité enregistrée.</div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="py-6 text-center opacity-60 text-xs flex items-center justify-center gap-2">
+            <AlertTriangle className="w-4 h-4" /> Aucune donnée disponible.
+          </div>
+        )}
       </SellerModal>
     </div>
   );

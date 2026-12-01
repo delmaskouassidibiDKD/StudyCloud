@@ -34,10 +34,17 @@ import {
   Calendar,
   Plus,
   RefreshCw,
+  Handshake,
+  ChevronDown,
+  Lock,
+  CheckCircle2,
+  UserPlus,
+  BadgeCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { ActionOverflowMenu } from './SellerUiPrimitives';
 import { SELLER_CENTER_TITLE } from './types';
-import type { SellerBootstrapData, SellerMenuId, SellerPeriodId } from './types';
+import type { CollabWorkspaceItem, SellerBootstrapData, SellerMenuId, SellerPeriodId } from './types';
 
 export interface SellerMenuDefinition {
   id: SellerMenuId;
@@ -92,8 +99,14 @@ interface Props {
   onRefresh: () => void;
   isRefreshing: boolean;
   data: SellerBootstrapData;
-  activeStoreId: string;
-  onSelectStore: (id: string) => void;
+  ownShop: CollabWorkspaceItem | null;
+  collaborations: CollabWorkspaceItem[];
+  activeShopId: string;
+  isCollaboratorMode: boolean;
+  allowedMenus: string[];
+  onSwitchWorkspace: (shopId: string) => void;
+  onOpenJoinCollabModal: () => void;
+  onRequestCreateOwnShop?: () => void;
   onSelectSearchProduct: (productId: string) => void;
   children: React.ReactNode;
 }
@@ -114,8 +127,14 @@ export const SellerCenterShell: React.FC<Props> = ({
   onRefresh,
   isRefreshing,
   data,
-  activeStoreId,
-  onSelectStore,
+  ownShop,
+  collaborations,
+  activeShopId,
+  isCollaboratorMode,
+  allowedMenus,
+  onSwitchWorkspace,
+  onOpenJoinCollabModal,
+  onRequestCreateOwnShop,
   onSelectSearchProduct,
   children,
 }) => {
@@ -124,24 +143,21 @@ export const SellerCenterShell: React.FC<Props> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [collabMenuOpen, setCollabMenuOpen] = useState(false);
 
   const pendingOrdersCount = data.orders.filter((o) =>
     ['new', 'pending', 'to_confirm'].includes(o.status)
   ).length;
   const lowStockCount = data.products.filter((p) => p.stock_qty <= p.low_stock_threshold).length;
   const unansweredReviewsCount = data.reviews.filter((r) => !r.seller_reply).length;
-  const totalNotifications = pendingOrdersCount + lowStockCount + data.unreadMessages + unansweredReviewsCount;
+  const unreadAdminMsgs = (data.adminMessages || []).filter((m) => !m.is_read).length;
+  const totalNotifications =
+    pendingOrdersCount + lowStockCount + data.unreadMessages + unansweredReviewsCount + unreadAdminMsgs;
 
   const currentMenuMeta = SELLER_MENUS.find((m) => m.id === activeMenu) || SELLER_MENUS[0];
-
-  const storeOptions = useMemo(() => {
-    const primary = {
-      id: 'primary',
-      name: data.shopProfile?.shop_name || 'Ma Boutique',
-    };
-    const extra = (data.stores || []).map((s: any) => ({ id: s.id, name: s.name }));
-    return [primary, ...extra];
-  }, [data.shopProfile, data.stores]);
+  const activeShopName = data.shopProfile?.shop_name || ownShop?.shop_name || 'Ma Boutique';
+  const activeShopAvatar = data.shopProfile?.shop_avatar_url || ownShop?.shop_avatar_url || '';
+  const isMenuLocked = (id: SellerMenuId) => isCollaboratorMode && !allowedMenus.includes(id);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -247,6 +263,7 @@ export const SellerCenterShell: React.FC<Props> = ({
               {SELLER_MENUS.filter((m) => m.group === grp).map((m) => {
                 const active = activeMenu === m.id;
                 const badge = getBadge(m.id);
+                const locked = isMenuLocked(m.id);
                 return (
                   <button
                     key={m.id}
@@ -255,11 +272,15 @@ export const SellerCenterShell: React.FC<Props> = ({
                       onSelectMenu(m.id);
                       if (isMobile) setMobileMenuOpen(false);
                     }}
-                    title={m.label}
+                    title={locked ? `${m.label} (Accès restreint)` : m.label}
                     className={`w-full flex items-center ${
                       sidebarCollapsed && !isMobile ? 'justify-center px-2' : 'justify-between px-2.5'
                     } py-2 rounded-xl text-xs font-bold transition cursor-pointer relative ${
-                      active
+                      locked
+                        ? isDark
+                          ? 'text-slate-500 hover:bg-white/5 border border-transparent opacity-70'
+                          : 'text-slate-400 hover:bg-slate-100 border border-transparent opacity-75'
+                        : active
                         ? 'bg-orange-500/15 text-orange-400 border border-orange-500/35 shadow-xs'
                         : isDark
                         ? 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
@@ -267,16 +288,22 @@ export const SellerCenterShell: React.FC<Props> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className={`shrink-0 ${active ? 'text-orange-400' : 'opacity-75'}`}>{m.icon}</span>
+                      <span className={`shrink-0 ${active && !locked ? 'text-orange-400' : 'opacity-75'}`}>{m.icon}</span>
                       {(!sidebarCollapsed || isMobile) && <span className="truncate">{m.label}</span>}
                     </div>
-                    {badge > 0 && (!sidebarCollapsed || isMobile) && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[9.5px] font-black shrink-0">
-                        {badge}
-                      </span>
-                    )}
-                    {badge > 0 && sidebarCollapsed && !isMobile && (
-                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-orange-500" />
+                    {locked && (!sidebarCollapsed || isMobile) ? (
+                      <Lock className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                    ) : (
+                      <>
+                        {badge > 0 && (!sidebarCollapsed || isMobile) && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[9.5px] font-black shrink-0">
+                            {badge}
+                          </span>
+                        )}
+                        {badge > 0 && sidebarCollapsed && !isMobile && (
+                          <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-orange-500" />
+                        )}
+                      </>
                     )}
                   </button>
                 );
@@ -446,24 +473,195 @@ export const SellerCenterShell: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Droite : Contrôles Desktop + Overflow Mobile propre */}
+          {/* Droite : Collaboration (Sélecteur d'espace) + Contrôles Desktop + Overflow Mobile propre */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Sélecteur de boutique (Desktop) */}
-            <div className="hidden xl:flex items-center gap-1.5">
-              <Store className="w-3.5 h-3.5 text-orange-400" />
-              <select
-                value={activeStoreId}
-                onChange={(e) => onSelectStore(e.target.value)}
-                className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold outline-none cursor-pointer ${
-                  isDark ? 'bg-[#141927] border-[#252e44] text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-800'
+            {/* Bouton Collaboration & Sélecteur Boutique (Ma boutique <-> Boutiques en collaboration) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setCollabMenuOpen((v) => !v);
+                  setNotifOpen(false);
+                }}
+                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] font-extrabold cursor-pointer transition ${
+                  isCollaboratorMode
+                    ? 'bg-sky-500/15 border-sky-500/45 text-sky-400 hover:bg-sky-500/25'
+                    : isDark
+                    ? 'bg-[#141927] border-[#252e44] text-slate-100 hover:border-orange-500/50'
+                    : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-orange-400'
                 }`}
+                title="Collaboration & Changement d'espace boutique"
               >
-                {storeOptions.map((st) => (
-                  <option key={st.id} value={st.id}>
-                    {st.name}
-                  </option>
-                ))}
-              </select>
+                <div className="w-5 h-5 rounded-lg overflow-hidden bg-orange-500/20 text-orange-400 font-black text-[9px] flex items-center justify-center shrink-0">
+                  {activeShopAvatar ? (
+                    <img src={activeShopAvatar} alt="" className="w-full h-full object-cover" />
+                  ) : isCollaboratorMode ? (
+                    <Handshake className="w-3.5 h-3.5 text-sky-400" />
+                  ) : (
+                    <Store className="w-3.5 h-3.5 text-orange-400" />
+                  )}
+                </div>
+                <div className="flex flex-col items-start leading-tight max-w-[115px] sm:max-w-[165px]">
+                  <span className="truncate w-full text-left">{activeShopName}</span>
+                  <span
+                    className={`text-[9px] font-black uppercase tracking-wider ${
+                      isCollaboratorMode ? 'text-sky-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {isCollaboratorMode ? 'Collaboration' : 'Ma boutique'}
+                  </span>
+                </div>
+                <ChevronDown className={`w-3.5 h-3.5 opacity-70 transition-transform ${collabMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {collabMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setCollabMenuOpen(false)} />
+                  <div
+                    className={`absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border shadow-2xl p-2.5 z-50 space-y-2.5 animate-fadeIn ${
+                      isDark ? 'bg-[#121622] border-[#262f45] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                    }`}
+                  >
+                    {/* En haut du menu : Rejoindre une boutique comme collaborateur */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCollabMenuOpen(false);
+                        onOpenJoinCollabModal();
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md shadow-orange-500/20 cursor-pointer transition"
+                    >
+                      <UserPlus className="w-4 h-4 shrink-0" />
+                      <span>Rejoindre une boutique (Collaborateur)</span>
+                    </button>
+
+                    {/* Ma propre boutique */}
+                    <div className="space-y-1">
+                      <div className="px-2 text-[9.5px] font-black uppercase tracking-wider opacity-55">
+                        Ma propre boutique
+                      </div>
+                      {ownShop ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollabMenuOpen(false);
+                            onSwitchWorkspace(ownShop.shop_id);
+                          }}
+                          className={`w-full p-2 rounded-xl border flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                            !isCollaboratorMode
+                              ? 'bg-orange-500/15 border-orange-500/45'
+                              : isDark
+                              ? 'bg-white/5 border-white/10 hover:bg-white/10'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-orange-500/20 text-orange-400 font-black text-xs flex items-center justify-center overflow-hidden shrink-0">
+                              {ownShop.shop_avatar_url ? (
+                                <img src={ownShop.shop_avatar_url} alt="" className="w-full h-full object-cover" />
+                              ) : (
+                                (ownShop.shop_name || 'MB').slice(0, 2).toUpperCase()
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-black truncate flex items-center gap-1">
+                                <span>{ownShop.shop_name}</span>
+                                {Number(ownShop.is_verified || 0) === 1 && (
+                                  <BadgeCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[10px] opacity-65 truncate">Propriétaire • Ma boutique</div>
+                            </div>
+                          </div>
+                          {!isCollaboratorMode && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[9.5px] font-black shrink-0 flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Connecté
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollabMenuOpen(false);
+                            onRequestCreateOwnShop?.();
+                          }}
+                          className={`w-full p-2.5 rounded-xl border border-dashed text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                            isDark ? 'border-white/15 hover:bg-white/5 text-slate-300' : 'border-slate-300 hover:bg-slate-50 text-slate-600'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5 text-orange-400" />
+                          <span>Créer ma propre boutique</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Liste des boutiques où je suis collaborateur */}
+                    <div className="space-y-1">
+                      <div className="px-2 text-[9.5px] font-black uppercase tracking-wider opacity-55 flex items-center justify-between">
+                        <span>Boutiques en collaboration</span>
+                        <span>{collaborations.length}</span>
+                      </div>
+                      {collaborations.length === 0 ? (
+                        <div className="p-3 rounded-xl bg-white/5 text-[11px] opacity-65 text-center">
+                          Aucune boutique rejointe. Cliquez sur « Rejoindre une boutique » avec votre code secret.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                          {collaborations.map((col) => {
+                            const isActive = isCollaboratorMode && activeShopId === col.shop_id;
+                            const isBlocked = col.status === 'blocked';
+                            return (
+                              <button
+                                key={col.shop_id}
+                                type="button"
+                                onClick={() => {
+                                  setCollabMenuOpen(false);
+                                  onSwitchWorkspace(col.shop_id);
+                                }}
+                                className={`w-full p-2 rounded-xl border flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                                  isActive
+                                    ? 'bg-sky-500/15 border-sky-500/45'
+                                    : isDark
+                                    ? 'bg-white/5 border-white/10 hover:bg-white/10'
+                                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-9 h-9 rounded-xl bg-sky-500/20 text-sky-400 font-black text-xs flex items-center justify-center overflow-hidden shrink-0">
+                                    {col.shop_avatar_url ? (
+                                      <img src={col.shop_avatar_url} alt="" className="w-full h-full object-cover" />
+                                    ) : (
+                                      (col.shop_name || 'BT').slice(0, 2).toUpperCase()
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-black truncate">{col.shop_name}</div>
+                                    <div className="text-[10px] opacity-65 truncate">
+                                      {col.role || 'Collaborateur'} • {(col.permissions || []).length} accès
+                                    </div>
+                                  </div>
+                                </div>
+                                {isBlocked ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 text-[9.5px] font-black shrink-0">
+                                    Bloqué
+                                  </span>
+                                ) : isActive ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 text-[9.5px] font-black shrink-0 flex items-center gap-1">
+                                    <CheckCircle2 className="w-3 h-3" /> Actif
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-orange-400 shrink-0">Ouvrir →</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Sélecteur de période (Desktop/Tablette) */}
@@ -563,6 +761,22 @@ export const SellerCenterShell: React.FC<Props> = ({
                       >
                         <div className="font-bold text-sky-400">{data.unreadMessages} message(s) client non lus</div>
                         <div className="text-[10.5px] opacity-75">Ouvrir la messagerie vendeur</div>
+                      </button>
+                    )}
+                    {unreadAdminMsgs > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          onSelectMenu('settings');
+                        }}
+                        className="w-full p-2 rounded-xl bg-violet-500/10 border border-violet-500/25 text-left cursor-pointer"
+                      >
+                        <div className="font-bold text-violet-400 flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          <span>{unreadAdminMsgs} message(s) de l’Administration</span>
+                        </div>
+                        <div className="text-[10.5px] opacity-75">Voir dans Paramètres → Sécurité & Vérification</div>
                       </button>
                     )}
                     {totalNotifications === 0 && (

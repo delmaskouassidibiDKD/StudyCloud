@@ -8,15 +8,50 @@ import {
   StudyCloudAPI,
   sendChatMessageToAi,
 } from './api';
-import type { SellerBootstrapData, SellerOrder, SellerPeriodId, SellerProduct } from '../components/seller-center/types';
+import type {
+  CollabWorkspaceItem,
+  SellerBootstrapData,
+  SellerOrder,
+  SellerPeriodId,
+  SellerProduct,
+} from '../components/seller-center/types';
+
+let _activeSellerShopId = '';
+let _activeCollabSessionToken = '';
+
+export function setActiveSellerShopContext(shopId: string, sessionToken?: string) {
+  _activeSellerShopId = String(shopId || '').trim();
+  if (sessionToken !== undefined) {
+    _activeCollabSessionToken = String(sessionToken || '').trim();
+  }
+  try {
+    if (_activeSellerShopId) localStorage.setItem('dkd_active_seller_shop_id', _activeSellerShopId);
+    else localStorage.removeItem('dkd_active_seller_shop_id');
+    if (_activeCollabSessionToken) localStorage.setItem('dkd_collab_session_token', _activeCollabSessionToken);
+    else if (sessionToken !== undefined) localStorage.removeItem('dkd_collab_session_token');
+  } catch {}
+}
+
+export function getActiveSellerShopContext(): { shopId: string; sessionToken: string } {
+  if (!_activeSellerShopId && typeof localStorage !== 'undefined') {
+    _activeSellerShopId = localStorage.getItem('dkd_active_seller_shop_id') || '';
+  }
+  if (!_activeCollabSessionToken && typeof localStorage !== 'undefined') {
+    _activeCollabSessionToken = localStorage.getItem('dkd_collab_session_token') || '';
+  }
+  return { shopId: _activeSellerShopId, sessionToken: _activeCollabSessionToken };
+}
 
 function getAuthHeaders(): Record<string, string> {
   const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
   const userId = typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '') : '';
+  const ctx = getActiveSellerShopContext();
   return {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(userId ? { 'x-user-id': userId } : {}),
+    ...(ctx.shopId ? { 'X-Seller-Shop-Id': ctx.shopId } : {}),
+    ...(ctx.sessionToken ? { 'X-Collab-Session-Token': ctx.sessionToken } : {}),
   };
 }
 
@@ -29,7 +64,10 @@ async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' = 'GET'
   });
   const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data?.success === false) {
-    throw new Error(data?.error || `Erreur serveur (${res.status})`);
+    const err: any = new Error(data?.error || `Erreur serveur (${res.status})`);
+    err.status = res.status;
+    err.code = data?.code || '';
+    throw err;
   }
   return data as T;
 }
@@ -115,14 +153,70 @@ export const SellerCenterAPI = {
   saveShopSettings: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean }>('/api/seller/settings/profile', 'POST', payload),
 
-  saveStore: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/settings/stores', 'POST', payload),
+  getCollabWorkspaces: () =>
+    sellerFetch<{
+      success: boolean;
+      actor: { id: string; name: string; email: string; phone: string };
+      ownShop: CollabWorkspaceItem | null;
+      collaborations: CollabWorkspaceItem[];
+    }>('/api/seller/collab/workspaces', 'GET'),
+
+  joinCollabShop: (payload: { shop_name: string; email: string; user_name: string; secret_code: string }) =>
+    sellerFetch<{
+      success: boolean;
+      message: string;
+      sessionToken: string;
+      shop: CollabWorkspaceItem;
+    }>('/api/seller/collab/join', 'POST', payload),
+
+  checkCollabMenu: (menu_id: string, menu_label: string) =>
+    sellerFetch<{ success: boolean; allowed: boolean; permissions: string[] }>('/api/seller/collab/check-menu', 'POST', {
+      menu_id,
+      menu_label,
+    }),
+
+  collabHeartbeat: () =>
+    sellerFetch<{ success: boolean; isCollaborator: boolean; permissions: string[]; status: string }>(
+      '/api/seller/collab/heartbeat',
+      'POST',
+      {}
+    ),
+
+  collabLogout: () => sellerFetch<{ success: boolean }>('/api/seller/collab/logout', 'POST', {}),
+
+  lookupStudyCloudUser: (email: string) =>
+    sellerFetch<{
+      success: boolean;
+      found: boolean;
+      user: { id: string; name: string; email: string; phone: string; avatar_url: string };
+    }>('/api/seller/settings/team/lookup-user', 'POST', { email }),
 
   saveTeamMember: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/settings/team', 'POST', payload),
+    sellerFetch<{ success: boolean; id: string; invite_code: string; live_phone?: string }>('/api/seller/settings/team', 'POST', payload),
+
+  manageTeamCode: (id: string, action: 'regenerate' | 'delete') =>
+    sellerFetch<{ success: boolean; invite_code: string }>('/api/seller/settings/team/code', 'POST', { id, action }),
+
+  toggleTeamBlock: (id: string, reason = '') =>
+    sellerFetch<{ success: boolean; status: string }>('/api/seller/settings/team/toggle-block', 'POST', { id, reason }),
 
   deleteTeamMember: (id: string) =>
     sellerFetch<{ success: boolean }>('/api/seller/settings/team/delete', 'POST', { id }),
+
+  getTeamMemberActivity: (memberId: string) =>
+    sellerFetch<{
+      success: boolean;
+      member: any;
+      summary: { totalSessions: number; daysActive: string[]; monthsActive: string[]; menusVisited: string[] };
+      sessions: any[];
+      activities: any[];
+    }>(`/api/seller/settings/team/activity?memberId=${encodeURIComponent(memberId)}`, 'GET'),
+
+  requestShopVerification: (note = '') =>
+    sellerFetch<{ success: boolean; id: string; status: string }>('/api/seller/settings/verification-request', 'POST', { note }),
+
+  markAdminMessageRead: (id?: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/admin-messages/read', 'POST', id ? { id } : {}),
 
   saveMetaSettings: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean }>('/api/seller/settings/meta', 'POST', payload),

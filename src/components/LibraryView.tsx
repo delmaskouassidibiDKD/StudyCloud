@@ -319,6 +319,21 @@ interface ProductItem {
   seller_whatsapp?: string;
   sellerAvatarUrl?: string;
   seller_avatar_url?: string;
+  shop_name?: string;
+  shop_category?: string;
+  shop_avatar_url?: string;
+  shop_banner_url?: string;
+  shop_description?: string;
+  shop_city?: string;
+  shop_country?: string;
+  shop_hours_json?: string;
+  shop_terms_of_sale?: string;
+  shop_return_policy?: string;
+  shop_theme_accent?: string;
+  shop_promo_banner_text?: string;
+  shop_display_order_mode?: string;
+  shop_is_verified?: number;
+  promo_price?: number;
   title: string;
   description: string;
   price: string;
@@ -950,20 +965,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     id: String(row.id),
     sellerId: row.seller_id,
     seller_id: row.seller_id,
-    sellerName: row.seller_name || 'Étudiant',
-    seller_name: row.seller_name || 'Étudiant',
+    sellerName: row.shop_name || row.seller_name || 'Étudiant',
+    seller_name: row.shop_name || row.seller_name || 'Étudiant',
     sellerSchool: row.seller_school || '',
     seller_school: row.seller_school || '',
     sellerFiliere: row.seller_filiere || '',
     seller_filiere: row.seller_filiere || '',
-    sellerCountry: row.seller_country || "Côte d'Ivoire",
-    seller_country: row.seller_country || "Côte d'Ivoire",
+    sellerCountry: row.shop_country || row.seller_country || "Côte d'Ivoire",
+    seller_country: row.shop_country || row.seller_country || "Côte d'Ivoire",
     sellerPhone: row.seller_phone || '',
     seller_phone: row.seller_phone || '',
     sellerWhatsapp: row.seller_whatsapp || '',
     seller_whatsapp: row.seller_whatsapp || '',
-    sellerAvatarUrl: row.seller_avatar_url || '',
-    seller_avatar_url: row.seller_avatar_url || '',
+    sellerAvatarUrl: row.shop_avatar_url || row.seller_avatar_url || '',
+    seller_avatar_url: row.shop_avatar_url || row.seller_avatar_url || '',
+    shop_name: row.shop_name || '',
+    shop_category: row.shop_category || '',
+    shop_avatar_url: row.shop_avatar_url || '',
+    shop_banner_url: row.shop_banner_url || '',
+    shop_description: row.shop_description || '',
+    shop_city: row.shop_city || '',
+    shop_country: row.shop_country || '',
+    shop_hours_json: row.shop_hours_json || '{}',
+    shop_terms_of_sale: row.shop_terms_of_sale || '',
+    shop_return_policy: row.shop_return_policy || '',
+    shop_theme_accent: row.shop_theme_accent || '#f97316',
+    shop_promo_banner_text: row.shop_promo_banner_text || '',
+    shop_display_order_mode: row.shop_display_order_mode || 'newest',
+    shop_is_verified: Number(row.shop_is_verified || 0),
+    promo_price: Number(row.promo_price || 0),
     title: row.title,
     description: row.description || '',
     price: row.price || '0 FCFA',

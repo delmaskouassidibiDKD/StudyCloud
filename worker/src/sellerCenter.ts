@@ -141,6 +141,11 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE shop_profiles ADD COLUMN display_order_mode TEXT DEFAULT 'newest'",
     "ALTER TABLE shop_profiles ADD COLUMN is_verified INTEGER DEFAULT 0",
     "ALTER TABLE shop_profiles ADD COLUMN active_store_id TEXT DEFAULT ''",
+    "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
+    "ALTER TABLE shop_profiles ADD COLUMN verification_requested_at TEXT DEFAULT ''",
+    "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
+    "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
+    "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
   ];
   for (const sql of shopAlters) await safeExec(db, sql);
 
@@ -455,21 +460,75 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     `CREATE TABLE IF NOT EXISTS seller_team_members (
       id TEXT PRIMARY KEY,
       seller_id TEXT NOT NULL,
+      employee_user_id TEXT DEFAULT '',
       name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
       email TEXT NOT NULL,
       role TEXT DEFAULT 'Gestionnaire commandes',
       permissions_json TEXT DEFAULT '[]',
+      invite_code TEXT DEFAULT '',
+      invite_code_claimed INTEGER DEFAULT 0,
+      invite_code_claimed_by TEXT DEFAULT '',
+      invite_code_claimed_at TEXT DEFAULT '',
+      joined_at TEXT DEFAULT '',
+      active_session_token TEXT DEFAULT '',
       status TEXT DEFAULT 'active',
       last_login_at TEXT DEFAULT '',
+      last_seen_at TEXT DEFAULT '',
+      last_logout_at TEXT DEFAULT '',
+      blocked_at TEXT DEFAULT '',
+      blocked_reason TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_team_sessions (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      employee_user_id TEXT NOT NULL,
+      session_token TEXT NOT NULL,
+      login_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      last_seen_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      logout_at TEXT DEFAULT '',
+      day_key TEXT DEFAULT '',
+      month_key TEXT DEFAULT '',
+      is_active INTEGER DEFAULT 1
     )`,
     `CREATE TABLE IF NOT EXISTS seller_activity_logs (
       id TEXT PRIMARY KEY,
       seller_id TEXT NOT NULL,
+      actor_user_id TEXT DEFAULT '',
       actor_name TEXT NOT NULL,
       action TEXT NOT NULL,
       details TEXT DEFAULT '',
+      menu_id TEXT DEFAULT '',
+      event_type TEXT DEFAULT 'action',
       ip_hint TEXT DEFAULT 'Web / App',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS shop_verification_requests (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      shop_name TEXT DEFAULT '',
+      request_note TEXT DEFAULT '',
+      status TEXT DEFAULT 'pending',
+      justification TEXT DEFAULT '',
+      admin_message TEXT DEFAULT '',
+      delivery_channel TEXT DEFAULT 'both',
+      email_sent INTEGER DEFAULT 0,
+      in_app_sent INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at TEXT DEFAULT ''
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_admin_messages (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      justification TEXT DEFAULT '',
+      category TEXT DEFAULT 'shop_management',
+      delivery_channel TEXT DEFAULT 'both',
+      email_sent INTEGER DEFAULT 0,
+      is_read INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
     `CREATE TABLE IF NOT EXISTS seller_meta_settings (
@@ -487,14 +546,117 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
   for (const sql of createTables) {
     await safeExec(db, sql);
   }
+
+  // Colonnes ajoutées sur tables existantes (migrations idempotentes)
+  const teamAndLogAlters = [
+    "ALTER TABLE seller_team_members ADD COLUMN employee_user_id TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN phone TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN invite_code TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed INTEGER DEFAULT 0",
+    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_by TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_at TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN joined_at TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN active_session_token TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN last_seen_at TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN last_logout_at TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN blocked_at TEXT DEFAULT ''",
+    "ALTER TABLE seller_team_members ADD COLUMN blocked_reason TEXT DEFAULT ''",
+    "ALTER TABLE seller_activity_logs ADD COLUMN actor_user_id TEXT DEFAULT ''",
+    "ALTER TABLE seller_activity_logs ADD COLUMN menu_id TEXT DEFAULT ''",
+    "ALTER TABLE seller_activity_logs ADD COLUMN event_type TEXT DEFAULT 'action'",
+    "CREATE INDEX IF NOT EXISTS idx_team_seller_emp ON seller_team_members(seller_id, employee_user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_team_code ON seller_team_members(invite_code)",
+    "CREATE INDEX IF NOT EXISTS idx_team_sessions_member ON seller_team_sessions(member_id, login_at)",
+    "CREATE INDEX IF NOT EXISTS idx_verif_req_seller ON shop_verification_requests(seller_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_admin_msg_seller ON seller_admin_messages(seller_id, created_at)",
+  ];
+  for (const sql of teamAndLogAlters) {
+    await safeExec(db, sql);
+  }
 }
 
-async function logSellerAction(db: any, sellerId: string, actorName: string, action: string, details = '') {
+const ALL_SELLER_MENU_PERMISSIONS = [
+  'overview',
+  'orders',
+  'products',
+  'catalog_variants',
+  'inventory',
+  'statistics',
+  'ads',
+  'promotions',
+  'messages_crm',
+  'reviews',
+  'loyalty',
+  'videos_lives',
+  'finances',
+  'shipping_returns',
+  'invoices_docs',
+  'settings',
+];
+
+function generateSecretToken(prefix = 'sess'): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+async function generateUniqueInviteCode(db: any): Promise<string> {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+    const code = `DKD-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+    const exists = await safeFirst(db, 'SELECT id FROM seller_team_members WHERE invite_code = ?', [code]);
+    if (!exists) return code;
+  }
+  return `DKD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function resolveRequiredMenuForRoute(path: string): string | null {
+  if (path.startsWith('/api/seller/products')) return 'products';
+  if (path.startsWith('/api/seller/orders')) return 'orders';
+  if (path.startsWith('/api/seller/inventory')) return 'inventory';
+  if (path.startsWith('/api/seller/ads')) return 'ads';
+  if (path.startsWith('/api/seller/promotions')) return 'promotions';
+  if (path.startsWith('/api/seller/wallet')) return 'finances';
+  if (path.startsWith('/api/seller/reviews')) return 'reviews';
+  if (path.startsWith('/api/seller/crm')) return 'messages_crm';
+  if (path.startsWith('/api/seller/community')) return 'loyalty';
+  if (path.startsWith('/api/seller/collections')) return 'catalog_variants';
+  if (path.startsWith('/api/seller/media')) return 'videos_lives';
+  if (path.startsWith('/api/seller/settings')) return 'settings';
+  return null;
+}
+
+function isOnlineRecent(lastSeenAt?: string, lastLogoutAt?: string): boolean {
+  if (!lastSeenAt) return false;
+  const seenMs = Date.parse(lastSeenAt);
+  if (!Number.isFinite(seenMs)) return false;
+  if (lastLogoutAt) {
+    const outMs = Date.parse(lastLogoutAt);
+    if (Number.isFinite(outMs) && outMs >= seenMs) return false;
+  }
+  return Date.now() - seenMs <= 95 * 1000;
+}
+
+async function logSellerAction(
+  db: any,
+  sellerId: string,
+  actorName: string,
+  action: string,
+  details = '',
+  actorUserId = '',
+  menuId = '',
+  eventType = 'action'
+) {
   const id = `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   await safeExec(
     db,
-    `INSERT INTO seller_activity_logs (id, seller_id, actor_name, action, details) VALUES (?, ?, ?, ?, ?)`,
-    [id, sellerId, actorName || 'Propriétaire', action, details.slice(0, 300)]
+    `INSERT INTO seller_activity_logs (id, seller_id, actor_user_id, actor_name, action, details, menu_id, event_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, sellerId, actorUserId || '', actorName || 'Propriétaire', action, details.slice(0, 350), menuId || '', eventType || 'action']
   );
 }
 
@@ -512,19 +674,515 @@ export async function handleSellerCenterRoutes(
 
   await ensureSellerCenterTables(db);
 
-  // Authentification stricte du vendeur (isolation absolue)
+  // Authentification stricte du compte utilisateur StudyCloud
   let body: any = {};
   if (method !== 'GET' && method !== 'HEAD') {
     body = await request.json().catch(() => ({}));
   }
 
-  let sellerId = await ctx.extractUserId(request, ctx.rawEnv, body);
-  if (!sellerId) {
+  let actorUserId = await ctx.extractUserId(request, ctx.rawEnv, body);
+  if (!actorUserId) {
     const authUser = await ctx.getAuthUser(request, ctx.rawEnv);
-    if (authUser?.id) sellerId = String(authUser.id);
+    if (authUser?.id) actorUserId = String(authUser.id);
   }
-  if (!sellerId || sellerId === 'default-user') {
-    return errorResponse('Authentification vendeur requise.', 401, origin);
+  if (!actorUserId || actorUserId === 'default-user') {
+    return errorResponse('Authentification utilisateur requise.', 401, origin);
+  }
+
+  const actorUserRow = await safeFirst(
+    db,
+    'SELECT id, name, email, phone, avatar_url FROM users WHERE id = ?',
+    [actorUserId]
+  );
+  const actorDisplayName = String(actorUserRow?.name || 'Utilisateur').trim();
+  const actorEmailLower = String(actorUserRow?.email || '').trim().toLowerCase();
+
+  // ==========================================================================
+  // 0. ROUTES COLLABORATION (INDÉPENDANTES DU PROPRIÉTAIRE DE LA BOUTIQUE)
+  // ==========================================================================
+  if (path === '/api/seller/collab/workspaces' && method === 'GET') {
+    const [ownShop, collabRows] = await Promise.all([
+      safeFirst(
+        db,
+        'SELECT user_id, shop_name, shop_avatar_url, shop_category, is_verified, verification_status, is_blocked FROM shop_profiles WHERE user_id = ?',
+        [actorUserId]
+      ),
+      safeAll(
+        db,
+        `SELECT tm.id AS member_id, tm.seller_id AS shop_id, tm.role, tm.permissions_json, tm.status, tm.joined_at, tm.last_seen_at,
+                sp.shop_name, sp.shop_avatar_url, sp.shop_category, sp.is_verified, sp.is_blocked
+         FROM seller_team_members tm
+         INNER JOIN shop_profiles sp ON sp.user_id = tm.seller_id
+         WHERE tm.employee_user_id = ? AND tm.joined_at != ''
+         ORDER BY tm.joined_at DESC`,
+        [actorUserId]
+      ),
+    ]);
+
+    // Anti-doublon automatique : si par erreur deux lignes existent pour la même boutique + utilisateur, on supprime le doublon
+    const seenShopIds = new Set<string>();
+    const collaborations: any[] = [];
+    for (const row of collabRows) {
+      const sid = String(row.shop_id || '');
+      if (seenShopIds.has(sid)) {
+        await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ?', [row.member_id]);
+        continue;
+      }
+      seenShopIds.add(sid);
+      collaborations.push({
+        member_id: row.member_id,
+        shop_id: sid,
+        shop_name: row.shop_name || 'Boutique',
+        shop_avatar_url: row.shop_avatar_url || '',
+        shop_category: row.shop_category || '',
+        is_verified: Number(row.is_verified || 0),
+        is_blocked: Number(row.is_blocked || 0),
+        role: row.role || 'Collaborateur',
+        permissions: parseJsonSafe<string[]>(row.permissions_json, []),
+        status: row.status || 'active',
+        joined_at: row.joined_at || '',
+      });
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        actor: {
+          id: actorUserId,
+          name: actorDisplayName,
+          email: String(actorUserRow?.email || ''),
+          phone: String(actorUserRow?.phone || ''),
+        },
+        ownShop: ownShop
+          ? {
+              shop_id: ownShop.user_id,
+              shop_name: ownShop.shop_name,
+              shop_avatar_url: ownShop.shop_avatar_url || '',
+              shop_category: ownShop.shop_category || '',
+              is_verified: Number(ownShop.is_verified || 0),
+              verification_status: ownShop.verification_status || (ownShop.is_verified ? 'verified' : 'unverified'),
+              is_blocked: Number(ownShop.is_blocked || 0),
+            }
+          : null,
+        collaborations,
+      },
+      200,
+      origin
+    );
+  }
+
+  if (path === '/api/seller/collab/join' && method === 'POST') {
+    const inputShopName = String(body.shop_name || '').trim();
+    const inputEmail = String(body.email || '').trim().toLowerCase();
+    const inputUserName = String(body.user_name || '').trim();
+    const inputCode = String(body.secret_code || '').trim().toUpperCase();
+
+    if (!inputShopName || !inputEmail || !inputUserName || !inputCode) {
+      return errorResponse(
+        'Veuillez renseigner le nom de la boutique, votre email, votre nom d’utilisateur et le code secret.',
+        400,
+        origin
+      );
+    }
+
+    // 1. Vérifier que l'email correspond au compte StudyCloud connecté
+    if (actorEmailLower && inputEmail !== actorEmailLower) {
+      return errorResponse(
+        'L’email saisi ne correspond pas à votre compte StudyCloud actuellement connecté.',
+        403,
+        origin
+      );
+    }
+
+    // 2. Rechercher le code secret unique en base de données
+    const matchingMembers = await safeAll(
+      db,
+      `SELECT tm.*, sp.shop_name, sp.shop_avatar_url, sp.shop_category, sp.is_blocked
+       FROM seller_team_members tm
+       INNER JOIN shop_profiles sp ON sp.user_id = tm.seller_id
+       WHERE UPPER(TRIM(tm.invite_code)) = ?`,
+      [inputCode]
+    );
+
+    if (matchingMembers.length === 0) {
+      return errorResponse('Code secret invalide, supprimé ou inexistant.', 404, origin);
+    }
+
+    // Sécurité anti-doublon : si deux enregistrements partagent par erreur le même code, supprimer le doublon automatiquement
+    if (matchingMembers.length > 1) {
+      for (const extra of matchingMembers.slice(1)) {
+        await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ?', [extra.id]);
+      }
+    }
+    const member = matchingMembers[0];
+
+    if (String(member.seller_id) === actorUserId) {
+      return errorResponse('Vous êtes déjà propriétaire de cette boutique.', 400, origin);
+    }
+
+    if (Number(member.is_blocked || 0) === 1) {
+      return errorResponse('Cette boutique est actuellement suspendue par la modération.', 403, origin);
+    }
+
+    // 3. Vérifier l'exactitude du nom de la boutique
+    if (String(member.shop_name || '').trim().toLowerCase() !== inputShopName.toLowerCase()) {
+      return errorResponse('Le nom de la boutique ne correspond pas à ce code secret.', 400, origin);
+    }
+
+    // 4. Vérifier que le collaborateur n'est pas bloqué
+    if (String(member.status || 'active') === 'blocked') {
+      return errorResponse(
+        'Votre accès collaborateur sur cette boutique a été bloqué par l’administrateur de la boutique.',
+        403,
+        origin
+      );
+    }
+
+    // 5. Vérifier l'email invité & l'identité (un code est strictement réservé à UN seul utilisateur)
+    const invitedEmail = String(member.email || '').trim().toLowerCase();
+    if (invitedEmail && invitedEmail !== inputEmail) {
+      return errorResponse('Cet email n’est pas autorisé à utiliser ce code secret.', 403, origin);
+    }
+    if (member.employee_user_id && String(member.employee_user_id) !== actorUserId) {
+      return errorResponse('Ce code secret est attribué à un autre compte StudyCloud et ne peut pas être partagé.', 403, origin);
+    }
+    if (Number(member.invite_code_claimed || 0) === 1 && member.invite_code_claimed_by && String(member.invite_code_claimed_by) !== actorUserId) {
+      return errorResponse(
+        'Ce code secret a déjà été utilisé par un autre utilisateur. Un code ne peut jamais servir pour deux personnes.',
+        409,
+        origin
+      );
+    }
+
+    // 6. Vérifier le nom d'utilisateur (correspondance avec le compte ou le nom invité)
+    const normInputName = inputUserName.toLowerCase().replace(/\s+/g, ' ');
+    const normActorName = actorDisplayName.toLowerCase().replace(/\s+/g, ' ');
+    const normMemberName = String(member.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (normInputName !== normActorName && normInputName !== normMemberName) {
+      return errorResponse(
+        'Le nom d’utilisateur saisi ne correspond pas à votre compte StudyCloud ni à l’invitation.',
+        400,
+        origin
+      );
+    }
+
+    // 7. Fermer toute autre session active pour ce collaborateur (unicité de session)
+    const nowIso = new Date().toISOString();
+    const dayKey = nowIso.slice(0, 10);
+    const monthKey = nowIso.slice(0, 7);
+    const sessionToken = generateSecretToken('csess');
+
+    await safeExec(
+      db,
+      `UPDATE seller_team_sessions SET is_active = 0, logout_at = CASE WHEN logout_at = '' THEN ? ELSE logout_at END
+       WHERE member_id = ? AND is_active = 1`,
+      [nowIso, member.id]
+    );
+
+    // 8. Valider la jonction en base D1
+    await db
+      .prepare(
+        `UPDATE seller_team_members
+         SET employee_user_id = ?,
+             phone = COALESCE(NULLIF(?, ''), phone),
+             invite_code_claimed = 1,
+             invite_code_claimed_by = ?,
+             invite_code_claimed_at = CASE WHEN invite_code_claimed_at = '' THEN ? ELSE invite_code_claimed_at END,
+             joined_at = CASE WHEN joined_at = '' THEN ? ELSE joined_at END,
+             active_session_token = ?,
+             last_login_at = ?,
+             last_seen_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        actorUserId,
+        String(actorUserRow?.phone || ''),
+        actorUserId,
+        nowIso,
+        nowIso,
+        sessionToken,
+        nowIso,
+        nowIso,
+        member.id
+      )
+      .run();
+
+    // 9. Enregistrer la session datée (jour / mois / heure)
+    const sessId = `tsess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await safeExec(
+      db,
+      `INSERT INTO seller_team_sessions (id, seller_id, member_id, employee_user_id, session_token, login_at, last_seen_at, day_key, month_key, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      [sessId, member.seller_id, member.id, actorUserId, sessionToken, nowIso, nowIso, dayKey, monthKey]
+    );
+
+    await logSellerAction(
+      db,
+      String(member.seller_id),
+      actorDisplayName,
+      'Connexion collaborateur réussie',
+      `A rejoint la boutique « ${member.shop_name} » (${member.role})`,
+      actorUserId,
+      'overview',
+      'login'
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        message: `Boutique « ${member.shop_name} » rejointe avec succès !`,
+        sessionToken,
+        shop: {
+          shop_id: String(member.seller_id),
+          shop_name: member.shop_name,
+          shop_avatar_url: member.shop_avatar_url || '',
+          shop_category: member.shop_category || '',
+          role: member.role,
+          permissions: parseJsonSafe<string[]>(member.permissions_json, []),
+        },
+      },
+      200,
+      origin
+    );
+  }
+
+  // ==========================================================================
+  // RÉSOLUTION STRICTE DU CONTEXTE BOUTIQUE (PROPRIÉTAIRE VS COLLABORATEUR)
+  // ==========================================================================
+  const requestedShopId = String(
+    request.headers.get('X-Seller-Shop-Id') ||
+      request.headers.get('x-seller-shop-id') ||
+      url.searchParams.get('shopId') ||
+      ''
+  ).trim();
+  const collabSessionToken = String(
+    request.headers.get('X-Collab-Session-Token') ||
+      request.headers.get('x-collab-session-token') ||
+      ''
+  ).trim();
+
+  let sellerId = actorUserId;
+  let isCollaborator = false;
+  let collabMember: any = null;
+  let activePermissions: string[] = [...ALL_SELLER_MENU_PERMISSIONS];
+  let actorLabel = actorDisplayName || 'Propriétaire';
+
+  if (requestedShopId && requestedShopId !== actorUserId) {
+    // Vérifier en base de données l'accès collaborateur réel
+    const memberRows = await safeAll(
+      db,
+      `SELECT tm.*, COALESCE(NULLIF(u.phone, ''), tm.phone) AS live_phone,
+              COALESCE(NULLIF(u.name, ''), tm.name) AS live_name
+       FROM seller_team_members tm
+       LEFT JOIN users u ON u.id = tm.employee_user_id
+       WHERE tm.seller_id = ? AND tm.employee_user_id = ? AND tm.joined_at != ''
+       ORDER BY tm.joined_at ASC`,
+      [requestedShopId, actorUserId]
+    );
+
+    if (memberRows.length === 0) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'COLLAB_REMOVED',
+          error: "Vous n'avez plus accès à cette boutique. Contactez l'administrateur de la boutique.",
+        },
+        403,
+        origin
+      );
+    }
+
+    // Sécurité anti-doublon : supprimer tout doublon si présent
+    if (memberRows.length > 1) {
+      for (const dup of memberRows.slice(1)) {
+        await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ?', [dup.id]);
+      }
+    }
+
+    collabMember = memberRows[0];
+
+    if (String(collabMember.status || 'active') === 'blocked') {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'COLLAB_BLOCKED',
+          error: "Votre accès collaborateur a été bloqué par l'administrateur de la boutique.",
+        },
+        403,
+        origin
+      );
+    }
+
+    // Vérifier aussi qu'aucun deuxième utilisateur n'est connecté avec le même code secret
+    if (collabMember.invite_code) {
+      const duplicateCodeUsers = await safeAll(
+        db,
+        `SELECT id, employee_user_id FROM seller_team_members
+         WHERE invite_code = ? AND id != ?`,
+        [collabMember.invite_code, collabMember.id]
+      );
+      if (duplicateCodeUsers.length > 0) {
+        for (const extra of duplicateCodeUsers) {
+          await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ?', [extra.id]);
+        }
+      }
+    }
+
+    // Maintenir une seule session active par collaborateur et mettre à jour la présence
+    const nowIso = new Date().toISOString();
+    let effectiveToken = collabSessionToken || String(collabMember.active_session_token || '');
+    if (!effectiveToken) {
+      effectiveToken = generateSecretToken('csess');
+    }
+    if (collabMember.active_session_token && collabSessionToken && collabMember.active_session_token !== collabSessionToken) {
+      // Fermer l'ancienne session concurrente
+      await safeExec(
+        db,
+        `UPDATE seller_team_sessions SET is_active = 0, logout_at = ? WHERE member_id = ? AND session_token != ? AND is_active = 1`,
+        [nowIso, collabMember.id, collabSessionToken]
+      );
+    }
+    await safeExec(
+      db,
+      `UPDATE seller_team_members SET last_seen_at = ?, active_session_token = ? WHERE id = ?`,
+      [nowIso, effectiveToken, collabMember.id]
+    );
+    const activeSess = await safeFirst(
+      db,
+      `SELECT id FROM seller_team_sessions WHERE member_id = ? AND is_active = 1 ORDER BY login_at DESC LIMIT 1`,
+      [collabMember.id]
+    );
+    if (activeSess) {
+      await safeExec(db, `UPDATE seller_team_sessions SET last_seen_at = ? WHERE id = ?`, [nowIso, activeSess.id]);
+    } else {
+      const sessId = `tsess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await safeExec(
+        db,
+        `INSERT INTO seller_team_sessions (id, seller_id, member_id, employee_user_id, session_token, login_at, last_seen_at, day_key, month_key, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [sessId, requestedShopId, collabMember.id, actorUserId, effectiveToken, nowIso, nowIso, nowIso.slice(0, 10), nowIso.slice(0, 7)]
+      );
+      await safeExec(db, `UPDATE seller_team_members SET last_login_at = ? WHERE id = ?`, [nowIso, collabMember.id]);
+    }
+
+    sellerId = requestedShopId;
+    isCollaborator = true;
+    activePermissions = parseJsonSafe<string[]>(collabMember.permissions_json, []);
+    actorLabel = `${collabMember.live_name || actorDisplayName} (${collabMember.role || 'Collaborateur'})`;
+
+    // Bloquer les routes réservées au propriétaire (gestion équipe, codes, vérification)
+    if (
+      path.startsWith('/api/seller/settings/team') ||
+      path === '/api/seller/settings/verification-request' ||
+      path === '/api/seller/admin-messages/read'
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'OWNER_ONLY',
+          error: "Cette section est strictement réservée à l'administrateur propriétaire de la boutique.",
+        },
+        403,
+        origin
+      );
+    }
+
+    // Vérification stricte par menu avant toute action API
+    const requiredMenu = resolveRequiredMenuForRoute(path);
+    if (requiredMenu && !activePermissions.includes(requiredMenu)) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'MENU_FORBIDDEN',
+          menu: requiredMenu,
+          error: "Vous n'êtes pas autorisé à accéder à ce menu. Demandez l'accès à l'administrateur de la boutique.",
+        },
+        403,
+        origin
+      );
+    }
+  }
+
+  // Endpoints de présence / vérification menu / déconnexion collaborateur
+  if (path === '/api/seller/collab/check-menu' && method === 'POST') {
+    const menuId = String(body.menu_id || 'overview').trim();
+    const menuLabel = String(body.menu_label || menuId).trim();
+    if (isCollaborator && !activePermissions.includes(menuId)) {
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        'Tentative accès menu non autorisé',
+        `Menu refusé : ${menuLabel}`,
+        actorUserId,
+        menuId,
+        'security'
+      );
+      return jsonResponse(
+        {
+          success: false,
+          allowed: false,
+          code: 'MENU_FORBIDDEN',
+          error: "Vous n'êtes pas autorisé à accéder à ce menu. Demandez l'accès à l'administrateur de la boutique.",
+        },
+        403,
+        origin
+      );
+    }
+    if (isCollaborator) {
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        `Menu ouvert : ${menuLabel}`,
+        `Accès vérifié par la base de données`,
+        actorUserId,
+        menuId,
+        'menu_visit'
+      );
+    }
+    return jsonResponse({ success: true, allowed: true, permissions: activePermissions }, 200, origin);
+  }
+
+  if (path === '/api/seller/collab/heartbeat' && method === 'POST') {
+    return jsonResponse(
+      {
+        success: true,
+        isCollaborator,
+        permissions: activePermissions,
+        status: collabMember?.status || 'active',
+        serverTime: new Date().toISOString(),
+      },
+      200,
+      origin
+    );
+  }
+
+  if (path === '/api/seller/collab/logout' && method === 'POST') {
+    if (isCollaborator && collabMember) {
+      const nowIso = new Date().toISOString();
+      await safeExec(
+        db,
+        `UPDATE seller_team_sessions SET is_active = 0, logout_at = ? WHERE member_id = ? AND is_active = 1`,
+        [nowIso, collabMember.id]
+      );
+      await safeExec(
+        db,
+        `UPDATE seller_team_members SET last_logout_at = ?, active_session_token = '' WHERE id = ?`,
+        [nowIso, collabMember.id]
+      );
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        'Déconnexion collaborateur',
+        'A quitté l’espace de la boutique',
+        actorUserId,
+        '',
+        'logout'
+      );
+    }
+    return jsonResponse({ success: true }, 200, origin);
   }
 
   // ==========================================================================
@@ -543,7 +1201,6 @@ export async function handleSellerCenterRoutes(
       interactionsRows,
       abandonedCartsRows,
       reviewsRaw,
-      storesRaw,
       warehousesRaw,
       stockMovementsRaw,
       suppliersRaw,
@@ -560,9 +1217,12 @@ export async function handleSellerCenterRoutes(
       announcementsRaw,
       collectionsRaw,
       teamMembersRaw,
+      teamSessionsRaw,
       activityLogsRaw,
       metaSettingsRaw,
       unreadMsgsRow,
+      adminMessagesRaw,
+      verificationRequestsRaw,
     ] = await Promise.all([
       safeFirst(db, 'SELECT * FROM shop_profiles WHERE user_id = ?', [sellerId]),
       safeAll(db, 'SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
@@ -601,7 +1261,6 @@ export async function handleSellerCenterRoutes(
          LIMIT 200`,
         [sellerId]
       ),
-      safeAll(db, 'SELECT * FROM seller_stores WHERE seller_id = ? ORDER BY is_primary DESC, created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_warehouses WHERE seller_id = ? ORDER BY is_default DESC, created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_stock_movements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 150', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_suppliers WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
@@ -617,8 +1276,29 @@ export async function handleSellerCenterRoutes(
       safeAll(db, 'SELECT * FROM seller_quick_replies WHERE seller_id = ? ORDER BY created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_announcements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 60', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_collections WHERE seller_id = ? ORDER BY display_order ASC, created_at DESC', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_team_members WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_activity_logs WHERE seller_id = ? ORDER BY created_at DESC LIMIT 100', [sellerId]),
+      isCollaborator
+        ? Promise.resolve([])
+        : safeAll(
+            db,
+            `SELECT tm.*,
+                    COALESCE(NULLIF(u.name, ''), tm.name) AS live_name,
+                    COALESCE(NULLIF(u.phone, ''), tm.phone) AS live_phone,
+                    COALESCE(NULLIF(u.email, ''), tm.email) AS live_email,
+                    COALESCE(u.avatar_url, '') AS live_avatar_url
+             FROM seller_team_members tm
+             LEFT JOIN users u ON u.id = tm.employee_user_id
+             WHERE tm.seller_id = ?
+             ORDER BY tm.created_at DESC`,
+            [sellerId]
+          ),
+      isCollaborator
+        ? Promise.resolve([])
+        : safeAll(
+            db,
+            'SELECT * FROM seller_team_sessions WHERE seller_id = ? ORDER BY login_at DESC LIMIT 300',
+            [sellerId]
+          ),
+      safeAll(db, 'SELECT * FROM seller_activity_logs WHERE seller_id = ? ORDER BY created_at DESC LIMIT 200', [sellerId]),
       safeFirst(db, 'SELECT * FROM seller_meta_settings WHERE seller_id = ?', [sellerId]),
       safeFirst(
         db,
@@ -627,6 +1307,20 @@ export async function handleSellerCenterRoutes(
          WHERE participant_a = ? OR participant_b = ?`,
         [sellerId, sellerId, sellerId]
       ),
+      isCollaborator
+        ? Promise.resolve([])
+        : safeAll(
+            db,
+            'SELECT * FROM seller_admin_messages WHERE seller_id = ? ORDER BY created_at DESC LIMIT 40',
+            [sellerId]
+          ),
+      isCollaborator
+        ? Promise.resolve([])
+        : safeAll(
+            db,
+            'SELECT * FROM shop_verification_requests WHERE seller_id = ? ORDER BY created_at DESC LIMIT 15',
+            [sellerId]
+          ),
     ]);
 
     // Auto-initialiser un entrepôt par défaut & des réponses rapides si vide
@@ -753,6 +1447,52 @@ export async function handleSellerCenterRoutes(
       .reduce((acc: number, t: any) => acc + Number(t.net_amount || 0), 0);
     const availableBalance = Math.max(0, Math.round(deliveredNet + manualCredits - withdrawnTotal - totalAdSpend));
 
+    const hasPerm = (m: string) => !isCollaborator || activePermissions.includes(m);
+    const verifStatus =
+      shopProfile?.verification_status ||
+      (Number(shopProfile?.is_verified || 0) === 1 ? 'verified' : 'unverified');
+
+    const sessionsByMember = new Map<string, any[]>();
+    for (const s of teamSessionsRaw) {
+      const mid = String(s.member_id || '');
+      if (!sessionsByMember.has(mid)) sessionsByMember.set(mid, []);
+      sessionsByMember.get(mid)!.push(s);
+    }
+
+    const enrichedTeamMembers = teamMembersRaw.map((tm: any) => {
+      const memberSessions = sessionsByMember.get(String(tm.id)) || [];
+      return {
+        id: tm.id,
+        seller_id: tm.seller_id,
+        employee_user_id: tm.employee_user_id || '',
+        name: tm.live_name || tm.name || 'Collaborateur',
+        phone: tm.live_phone || tm.phone || '',
+        email: tm.live_email || tm.email || '',
+        avatar_url: tm.live_avatar_url || '',
+        role: tm.role || 'Collaborateur',
+        permissions: parseJsonSafe<string[]>(tm.permissions_json, []),
+        invite_code: tm.invite_code || '',
+        invite_code_claimed: Number(tm.invite_code_claimed || 0),
+        invite_code_claimed_at: tm.invite_code_claimed_at || '',
+        joined_at: tm.joined_at || '',
+        status: tm.status || 'active',
+        is_online: isOnlineRecent(tm.last_seen_at, tm.last_logout_at),
+        last_login_at: tm.last_login_at || '',
+        last_seen_at: tm.last_seen_at || '',
+        last_logout_at: tm.last_logout_at || '',
+        blocked_at: tm.blocked_at || '',
+        blocked_reason: tm.blocked_reason || '',
+        created_at: tm.created_at || '',
+        sessions_count: memberSessions.length,
+      };
+    });
+
+    const parsedSec = parseJsonSafe<Record<string, any>>(metaSettingsRaw?.security_json, {
+      loginAlerts: true,
+      newOrderAlerts: true,
+      verificationStatus: verifStatus,
+    });
+
     return jsonResponse(
       {
         success: true,
@@ -760,86 +1500,137 @@ export async function handleSellerCenterRoutes(
         customStart,
         customEnd,
         sellerId,
-        unreadMessages: Number(unreadMsgsRow?.unread || 0),
+        accessContext: {
+          isCollaborator,
+          actorUserId,
+          actorName: actorDisplayName,
+          shopOwnerId: sellerId,
+          role: isCollaborator ? String(collabMember?.role || 'Collaborateur') : 'Propriétaire',
+          permissions: activePermissions,
+          memberId: collabMember?.id || '',
+        },
+        unreadMessages: hasPerm('messages_crm') || hasPerm('overview') ? Number(unreadMsgsRow?.unread || 0) : 0,
         shopProfile: shopProfile
           ? {
               ...shopProfile,
+              verification_status: verifStatus,
               hours: parseJsonSafe<Record<string, any>>(shopProfile.hours_json, {}),
               featured_product_ids: parseJsonSafe<string[]>(shopProfile.featured_product_ids_json, []),
             }
           : null,
-        stores: storesRaw,
-        products,
-        orders,
-        followers: followersRows,
-        interactions: interactionsRows,
-        abandonedCarts: abandonedCartsRows.map((c: any) => ({
-          ...c,
-          product_image: parseJsonSafe<string[]>(c.image_urls_json, [])[0] || '',
-          unit_price: parsePriceNumber(c.product_price),
-        })),
-        reviews: reviewsRaw.map((r: any) => ({
-          ...r,
-          media_urls: parseJsonSafe<string[]>(r.media_urls_json, []),
-          product_image: parseJsonSafe<string[]>(r.product_image_json, [])[0] || '',
-        })),
-        warehouses: warehouses.map((w: any) => ({
-          ...w,
-          stocks: parseJsonSafe<Record<string, number>>(w.stocks_json, {}),
-        })),
-        stockMovements: stockMovementsRaw,
-        suppliers: suppliersRaw,
-        purchaseOrders: purchaseOrdersRaw.map((po: any) => ({
-          ...po,
-          items: parseJsonSafe<any[]>(po.items_json, []),
-        })),
-        adCampaigns: adCampaignsRaw.map((c: any) => ({
-          ...c,
-          target_ids: parseJsonSafe<string[]>(c.target_ids_json, []),
-          targeting: parseJsonSafe<Record<string, any>>(c.targeting_json, {}),
-        })),
-        promotions: promotionsRaw.map((pr: any) => ({
-          ...pr,
-          tiers: parseJsonSafe<any[]>(pr.tiers_json, []),
-          product_ids: parseJsonSafe<string[]>(pr.product_ids_json, []),
-        })),
-        wallet: {
-          pendingBalance: Math.round(pendingOrderNet),
-          availableBalance,
-          withdrawnBalance: Math.round(withdrawnTotal),
-          totalRevenue: Math.round(
-            orders
-              .filter((o: any) => !['cancelled', 'refunded'].includes(o.status))
-              .reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0)
-          ),
-          totalCommission: Math.round(totalCommission),
-          totalAdSpend: Math.round(totalAdSpend),
-          totalRefunds: Math.round(totalRefunds),
-          transactions: walletTxRaw,
-          payoutMethods: payoutMethodsRaw,
-          payoutRequests: payoutRequestsRaw,
-        },
-        videos: videosRaw,
-        lives: livesRaw.map((l: any) => ({
-          ...l,
-          product_ids: parseJsonSafe<string[]>(l.product_ids_json, []),
-          comments: parseJsonSafe<any[]>(l.comments_json, []),
-        })),
-        customerGroups: customerGroupsRaw.map((g: any) => ({
-          ...g,
-          customer_ids: parseJsonSafe<string[]>(g.customer_ids_json, []),
-        })),
-        quickReplies,
-        announcements: announcementsRaw,
-        collections: collectionsRaw.map((c: any) => ({
-          ...c,
-          product_ids: parseJsonSafe<string[]>(c.product_ids_json, []),
-        })),
-        teamMembers: teamMembersRaw.map((tm: any) => ({
-          ...tm,
-          permissions: parseJsonSafe<string[]>(tm.permissions_json, []),
-        })),
-        activityLogs: activityLogsRaw,
+        stores: [],
+        products:
+          hasPerm('products') || hasPerm('catalog_variants') || hasPerm('inventory') || hasPerm('overview') || hasPerm('statistics') || hasPerm('ads') || hasPerm('promotions') || hasPerm('videos_lives') || hasPerm('invoices_docs')
+            ? products
+            : [],
+        orders:
+          hasPerm('orders') || hasPerm('shipping_returns') || hasPerm('overview') || hasPerm('statistics') || hasPerm('finances') || hasPerm('invoices_docs') || hasPerm('messages_crm')
+            ? orders
+            : [],
+        followers: hasPerm('loyalty') || hasPerm('overview') || hasPerm('statistics') ? followersRows : [],
+        interactions: hasPerm('overview') || hasPerm('statistics') || hasPerm('products') ? interactionsRows : [],
+        abandonedCarts:
+          hasPerm('promotions') || hasPerm('overview')
+            ? abandonedCartsRows.map((c: any) => ({
+                ...c,
+                product_image: parseJsonSafe<string[]>(c.image_urls_json, [])[0] || '',
+                unit_price: parsePriceNumber(c.product_price),
+              }))
+            : [],
+        reviews:
+          hasPerm('reviews') || hasPerm('overview')
+            ? reviewsRaw.map((r: any) => ({
+                ...r,
+                media_urls: parseJsonSafe<string[]>(r.media_urls_json, []),
+                product_image: parseJsonSafe<string[]>(r.product_image_json, [])[0] || '',
+              }))
+            : [],
+        warehouses: hasPerm('inventory')
+          ? warehouses.map((w: any) => ({
+              ...w,
+              stocks: parseJsonSafe<Record<string, number>>(w.stocks_json, {}),
+            }))
+          : [],
+        stockMovements: hasPerm('inventory') ? stockMovementsRaw : [],
+        suppliers: hasPerm('inventory') ? suppliersRaw : [],
+        purchaseOrders: hasPerm('inventory')
+          ? purchaseOrdersRaw.map((po: any) => ({
+              ...po,
+              items: parseJsonSafe<any[]>(po.items_json, []),
+            }))
+          : [],
+        adCampaigns:
+          hasPerm('ads') || hasPerm('overview') || hasPerm('statistics') || hasPerm('invoices_docs')
+            ? adCampaignsRaw.map((c: any) => ({
+                ...c,
+                target_ids: parseJsonSafe<string[]>(c.target_ids_json, []),
+                targeting: parseJsonSafe<Record<string, any>>(c.targeting_json, {}),
+              }))
+            : [],
+        promotions: hasPerm('promotions')
+          ? promotionsRaw.map((pr: any) => ({
+              ...pr,
+              tiers: parseJsonSafe<any[]>(pr.tiers_json, []),
+              product_ids: parseJsonSafe<string[]>(pr.product_ids_json, []),
+            }))
+          : [],
+        wallet: hasPerm('finances') || hasPerm('overview') || hasPerm('statistics') || hasPerm('invoices_docs')
+          ? {
+              pendingBalance: Math.round(pendingOrderNet),
+              availableBalance,
+              withdrawnBalance: Math.round(withdrawnTotal),
+              totalRevenue: Math.round(
+                orders
+                  .filter((o: any) => !['cancelled', 'refunded'].includes(o.status))
+                  .reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0)
+              ),
+              totalCommission: Math.round(totalCommission),
+              totalAdSpend: Math.round(totalAdSpend),
+              totalRefunds: Math.round(totalRefunds),
+              transactions: hasPerm('finances') ? walletTxRaw : [],
+              payoutMethods: hasPerm('finances') ? payoutMethodsRaw : [],
+              payoutRequests: hasPerm('finances') ? payoutRequestsRaw : [],
+            }
+          : {
+              pendingBalance: 0,
+              availableBalance: 0,
+              withdrawnBalance: 0,
+              totalRevenue: 0,
+              totalCommission: 0,
+              totalAdSpend: 0,
+              totalRefunds: 0,
+              transactions: [],
+              payoutMethods: [],
+              payoutRequests: [],
+            },
+        videos: hasPerm('videos_lives') ? videosRaw : [],
+        lives: hasPerm('videos_lives')
+          ? livesRaw.map((l: any) => ({
+              ...l,
+              product_ids: parseJsonSafe<string[]>(l.product_ids_json, []),
+              comments: parseJsonSafe<any[]>(l.comments_json, []),
+            }))
+          : [],
+        customerGroups: hasPerm('messages_crm')
+          ? customerGroupsRaw.map((g: any) => ({
+              ...g,
+              customer_ids: parseJsonSafe<string[]>(g.customer_ids_json, []),
+            }))
+          : [],
+        quickReplies: hasPerm('messages_crm') ? quickReplies : [],
+        announcements: hasPerm('loyalty') ? announcementsRaw : [],
+        collections: hasPerm('catalog_variants') || hasPerm('products')
+          ? collectionsRaw.map((c: any) => ({
+              ...c,
+              product_ids: parseJsonSafe<string[]>(c.product_ids_json, []),
+            }))
+          : [],
+        teamMembers: enrichedTeamMembers,
+        activityLogs: isCollaborator
+          ? activityLogsRaw.filter((a: any) => String(a.actor_user_id || '') === actorUserId)
+          : activityLogsRaw,
+        adminMessages: adminMessagesRaw,
+        verificationRequests: verificationRequestsRaw,
         metaSettings: {
           loyalty: parseJsonSafe<Record<string, any>>(metaSettingsRaw?.loyalty_json, {
             enabled: true,
@@ -848,12 +1639,14 @@ export async function handleSellerCenterRoutes(
             rewardValueFcfa: 1000,
             referralBonusFcfa: 500,
           }),
-          security: parseJsonSafe<Record<string, any>>(metaSettingsRaw?.security_json, {
-            twoFactorEnabled: false,
-            loginAlerts: true,
-            newOrderAlerts: true,
-            verificationStatus: shopProfile?.is_verified ? 'verified' : 'unverified',
-          }),
+          security: {
+            loginAlerts: parsedSec?.loginAlerts !== false,
+            newOrderAlerts: parsedSec?.newOrderAlerts !== false,
+            verificationStatus: verifStatus,
+            verificationJustification: shopProfile?.verification_justification || '',
+            verificationRequestedAt: shopProfile?.verification_requested_at || '',
+            verificationReviewedAt: shopProfile?.verification_reviewed_at || '',
+          },
           dashboardWidgets: parseJsonSafe<any[]>(metaSettingsRaw?.dashboard_widgets_json, []),
           salesGoals: parseJsonSafe<Record<string, any>>(metaSettingsRaw?.sales_goals_json, {
             dailyTarget: 25000,
@@ -1721,63 +2514,382 @@ export async function handleSellerCenterRoutes(
       )
       .run();
 
-    await logSellerAction(db, sellerId, 'Vendeur', 'Paramètres boutique mis à jour', String(body.shop_name || ''));
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      'Paramètres boutique mis à jour',
+      `${String(body.shop_name || '')} (${String(body.shop_category || '')})`,
+      actorUserId,
+      'settings',
+      'action'
+    );
     return jsonResponse({ success: true }, 200, origin);
   }
 
-  if (path === '/api/seller/settings/stores' && method === 'POST') {
-    const id = String(body.id || `store_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const name = String(body.name || '').trim();
-    if (!name) return errorResponse('Nom de la boutique requis.', 400, origin);
-    await db
-      .prepare(
-        `INSERT INTO seller_stores (id, seller_id, name, category, description, logo_url, banner_url, phone, whatsapp, city, country, accent_color, is_primary)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, description = excluded.description, accent_color = excluded.accent_color`
-      )
-      .bind(
-        id,
-        sellerId,
-        name,
-        String(body.category || 'Électronique'),
-        String(body.description || ''),
-        String(body.logo_url || ''),
-        String(body.banner_url || ''),
-        String(body.phone || ''),
-        String(body.whatsapp || ''),
-        String(body.city || 'Abidjan'),
-        String(body.country || "Côte d'Ivoire"),
-        String(body.accent_color || '#f97316'),
-        body.is_primary ? 1 : 0
-      )
-      .run();
-    return jsonResponse({ success: true, id }, 201, origin);
+  // Vérification de compte StudyCloud par email avant ajout collaborateur
+  if (path === '/api/seller/settings/team/lookup-user' && method === 'POST') {
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email) return errorResponse('Email requis pour vérifier le compte StudyCloud.', 400, origin);
+    const userRow = await safeFirst(
+      db,
+      'SELECT id, name, email, phone, avatar_url FROM users WHERE LOWER(TRIM(email)) = ?',
+      [email]
+    );
+    if (!userRow) {
+      return jsonResponse(
+        {
+          success: false,
+          found: false,
+          error: 'Aucun compte StudyCloud trouvé avec cet email. Le collaborateur doit créer un compte StudyCloud avant d’être ajouté.',
+        },
+        404,
+        origin
+      );
+    }
+    if (String(userRow.id) === sellerId) {
+      return errorResponse('Vous ne pouvez pas vous ajouter vous-même comme collaborateur.', 400, origin);
+    }
+    return jsonResponse(
+      {
+        success: true,
+        found: true,
+        user: {
+          id: userRow.id,
+          name: userRow.name || '',
+          email: userRow.email || email,
+          phone: userRow.phone || '',
+          avatar_url: userRow.avatar_url || '',
+        },
+      },
+      200,
+      origin
+    );
   }
 
+  // Ajout ou modification d'un collaborateur (compte StudyCloud obligatoire + numéro live + code secret unique)
   if (path === '/api/seller/settings/team' && method === 'POST') {
-    const id = String(body.id || `emp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
+    const email = String(body.email || '').trim().toLowerCase();
+    const inputName = String(body.name || '').trim();
+    const inputPhone = String(body.phone || '').trim();
+    const role = String(body.role || 'Gestionnaire commandes').trim();
+    const permissions = Array.isArray(body.permissions)
+      ? Array.from(new Set(body.permissions.map((p: any) => String(p).trim()).filter(Boolean)))
+      : ['overview', 'orders', 'messages_crm'];
+
+    if (!email) return errorResponse('L’email StudyCloud du collaborateur est obligatoire.', 400, origin);
+
+    // 1. Vérifier que le collaborateur possède un vrai compte StudyCloud
+    const targetUser = await safeFirst(
+      db,
+      'SELECT id, name, email, phone, avatar_url FROM users WHERE LOWER(TRIM(email)) = ?',
+      [email]
+    );
+    if (!targetUser) {
+      return errorResponse(
+        'Cet utilisateur n’a pas encore de compte sur StudyCloud. Il doit d’abord créer un compte avec cet email.',
+        404,
+        origin
+      );
+    }
+    if (String(targetUser.id) === sellerId) {
+      return errorResponse('Vous êtes déjà le propriétaire de cette boutique.', 400, origin);
+    }
+
+    const existingId = String(body.id || '').trim();
+    const livePhone = String(targetUser.phone || inputPhone || '').trim();
+    const finalName = inputName || String(targetUser.name || 'Collaborateur').trim();
+
+    if (existingId) {
+      const existingRow = await safeFirst(
+        db,
+        'SELECT * FROM seller_team_members WHERE id = ? AND seller_id = ?',
+        [existingId, sellerId]
+      );
+      if (!existingRow) return errorResponse('Collaborateur introuvable.', 404, origin);
+
+      await db
+        .prepare(
+          `UPDATE seller_team_members
+           SET employee_user_id = ?, name = ?, phone = ?, email = ?, role = ?, permissions_json = ?
+           WHERE id = ? AND seller_id = ?`
+        )
+        .bind(targetUser.id, finalName, livePhone, targetUser.email || email, role, JSON.stringify(permissions), existingId, sellerId)
+        .run();
+
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        'Permissions collaborateur modifiées',
+        `${finalName} (${role}) — ${permissions.length} accès`,
+        actorUserId,
+        'settings',
+        'security'
+      );
+      return jsonResponse({ success: true, id: existingId, invite_code: existingRow.invite_code || '' }, 200, origin);
+    }
+
+    // Empêcher les doublons pour le même compte StudyCloud sur cette boutique
+    const alreadyAdded = await safeFirst(
+      db,
+      'SELECT id FROM seller_team_members WHERE seller_id = ? AND (employee_user_id = ? OR LOWER(TRIM(email)) = ?)',
+      [sellerId, targetUser.id, email]
+    );
+    if (alreadyAdded) {
+      return errorResponse('Cet utilisateur est déjà enregistré dans votre équipe. Modifiez ses permissions directement.', 409, origin);
+    }
+
+    const id = `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const inviteCode = await generateUniqueInviteCode(db);
+
     await db
       .prepare(
-        `INSERT INTO seller_team_members (id, seller_id, name, email, role, permissions_json, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, permissions_json = excluded.permissions_json, status = excluded.status`
+        `INSERT INTO seller_team_members (
+          id, seller_id, employee_user_id, name, phone, email, role, permissions_json,
+          invite_code, invite_code_claimed, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`
       )
-      .bind(
-        id,
-        sellerId,
-        String(body.name || 'Collaborateur'),
-        String(body.email || ''),
-        String(body.role || 'Gestionnaire commandes'),
-        JSON.stringify(Array.isArray(body.permissions) ? body.permissions : ['orders', 'messages']),
-        String(body.status || 'active')
-      )
+      .bind(id, sellerId, targetUser.id, finalName, livePhone, targetUser.email || email, role, JSON.stringify(permissions), inviteCode)
       .run();
-    await logSellerAction(db, sellerId, 'Propriétaire', 'Membre d’équipe ajouté/modifié', `${body.name} (${body.role})`);
-    return jsonResponse({ success: true, id }, 201, origin);
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      'Collaborateur ajouté (code secret généré)',
+      `${finalName} (${targetUser.email || email}) • Rôle : ${role} • ${permissions.length} menu(s) autorisé(s)`,
+      actorUserId,
+      'settings',
+      'security'
+    );
+    return jsonResponse({ success: true, id, invite_code: inviteCode, live_phone: livePhone }, 201, origin);
   }
 
+  // Gestion du code secret (régénérer ou supprimer SANS affecter un collaborateur déjà connecté)
+  if (path === '/api/seller/settings/team/code' && method === 'POST') {
+    const memberId = String(body.id || '').trim();
+    const action = String(body.action || 'regenerate').trim();
+    const member = await safeFirst(db, 'SELECT * FROM seller_team_members WHERE id = ? AND seller_id = ?', [memberId, sellerId]);
+    if (!member) return errorResponse('Collaborateur introuvable.', 404, origin);
+
+    if (action === 'delete') {
+      await db
+        .prepare(`UPDATE seller_team_members SET invite_code = '' WHERE id = ? AND seller_id = ?`)
+        .bind(memberId, sellerId)
+        .run();
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        'Code secret supprimé',
+        `Code supprimé pour ${member.name} (accès connecté préservé)`,
+        actorUserId,
+        'settings',
+        'security'
+      );
+      return jsonResponse({ success: true, invite_code: '' }, 200, origin);
+    }
+
+    const nextCode = await generateUniqueInviteCode(db);
+    await db
+      .prepare(
+        `UPDATE seller_team_members
+         SET invite_code = ?, invite_code_claimed = 0, invite_code_claimed_by = '', invite_code_claimed_at = ''
+         WHERE id = ? AND seller_id = ?`
+      )
+      .bind(nextCode, memberId, sellerId)
+      .run();
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      'Nouveau code secret généré',
+      `Nouveau code unique généré pour ${member.name}`,
+      actorUserId,
+      'settings',
+      'security'
+    );
+    return jsonResponse({ success: true, invite_code: nextCode }, 200, origin);
+  }
+
+  // Bloquer / Débloquer un collaborateur
+  if (path === '/api/seller/settings/team/toggle-block' && method === 'POST') {
+    const memberId = String(body.id || '').trim();
+    const reason = String(body.reason || '').trim();
+    const member = await safeFirst(db, 'SELECT * FROM seller_team_members WHERE id = ? AND seller_id = ?', [memberId, sellerId]);
+    if (!member) return errorResponse('Collaborateur introuvable.', 404, origin);
+
+    const nextStatus = member.status === 'blocked' ? 'active' : 'blocked';
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE seller_team_members
+         SET status = ?,
+             blocked_at = ?,
+             blocked_reason = ?,
+             active_session_token = CASE WHEN ? = 'blocked' THEN '' ELSE active_session_token END
+         WHERE id = ? AND seller_id = ?`
+      )
+      .bind(nextStatus, nextStatus === 'blocked' ? nowIso : '', nextStatus === 'blocked' ? reason : '', nextStatus, memberId, sellerId)
+      .run();
+
+    if (nextStatus === 'blocked') {
+      await safeExec(
+        db,
+        `UPDATE seller_team_sessions SET is_active = 0, logout_at = ? WHERE member_id = ? AND is_active = 1`,
+        [nowIso, memberId]
+      );
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      nextStatus === 'blocked' ? 'Collaborateur bloqué' : 'Collaborateur débloqué',
+      `${member.name}${reason ? ` — Motif : ${reason}` : ''}`,
+      actorUserId,
+      'settings',
+      'security'
+    );
+    return jsonResponse({ success: true, status: nextStatus }, 200, origin);
+  }
+
+  // Supprimer définitivement un collaborateur
   if (path === '/api/seller/settings/team/delete' && method === 'POST') {
-    await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ? AND seller_id = ?', [String(body.id || ''), sellerId]);
+    const memberId = String(body.id || '').trim();
+    const member = await safeFirst(db, 'SELECT name FROM seller_team_members WHERE id = ? AND seller_id = ?', [memberId, sellerId]);
+    await safeExec(db, 'DELETE FROM seller_team_members WHERE id = ? AND seller_id = ?', [memberId, sellerId]);
+    await safeExec(db, 'UPDATE seller_team_sessions SET is_active = 0, logout_at = CURRENT_TIMESTAMP WHERE member_id = ? AND seller_id = ?', [memberId, sellerId]);
+    if (member) {
+      await logSellerAction(db, sellerId, actorLabel, 'Collaborateur supprimé', member.name, actorUserId, 'settings', 'security');
+    }
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // Journal détaillé d'un collaborateur (en ligne, heures connexion/déconnexion, jours/mois, activités & menus visités)
+  if (path === '/api/seller/settings/team/activity' && method === 'GET') {
+    const memberId = String(url.searchParams.get('memberId') || '').trim();
+    if (!memberId) return errorResponse('memberId requis.', 400, origin);
+
+    const member = await safeFirst(
+      db,
+      `SELECT tm.*,
+              COALESCE(NULLIF(u.name, ''), tm.name) AS live_name,
+              COALESCE(NULLIF(u.phone, ''), tm.phone) AS live_phone,
+              COALESCE(NULLIF(u.email, ''), tm.email) AS live_email,
+              COALESCE(u.avatar_url, '') AS live_avatar_url
+       FROM seller_team_members tm
+       LEFT JOIN users u ON u.id = tm.employee_user_id
+       WHERE tm.id = ? AND tm.seller_id = ?`,
+      [memberId, sellerId]
+    );
+    if (!member) return errorResponse('Collaborateur introuvable.', 404, origin);
+
+    const [sessions, activities] = await Promise.all([
+      safeAll(
+        db,
+        `SELECT * FROM seller_team_sessions WHERE member_id = ? AND seller_id = ? ORDER BY login_at DESC LIMIT 200`,
+        [memberId, sellerId]
+      ),
+      safeAll(
+        db,
+        `SELECT * FROM seller_activity_logs
+         WHERE seller_id = ? AND (actor_user_id = ? OR LOWER(actor_name) LIKE ?)
+         ORDER BY created_at DESC LIMIT 200`,
+        [sellerId, member.employee_user_id || '__none__', `%${String(member.live_name || member.name || '').toLowerCase()}%`]
+      ),
+    ]);
+
+    const daysActive = Array.from(new Set(sessions.map((s: any) => s.day_key || String(s.login_at || '').slice(0, 10)).filter(Boolean)));
+    const monthsActive = Array.from(new Set(sessions.map((s: any) => s.month_key || String(s.login_at || '').slice(0, 7)).filter(Boolean)));
+    const menusVisited = Array.from(new Set(activities.map((a: any) => a.menu_id).filter(Boolean)));
+
+    return jsonResponse(
+      {
+        success: true,
+        member: {
+          id: member.id,
+          name: member.live_name || member.name,
+          phone: member.live_phone || member.phone || '',
+          email: member.live_email || member.email || '',
+          avatar_url: member.live_avatar_url || '',
+          role: member.role,
+          status: member.status,
+          permissions: parseJsonSafe<string[]>(member.permissions_json, []),
+          is_online: isOnlineRecent(member.last_seen_at, member.last_logout_at),
+          last_login_at: member.last_login_at || '',
+          last_seen_at: member.last_seen_at || '',
+          last_logout_at: member.last_logout_at || '',
+          joined_at: member.joined_at || '',
+        },
+        summary: {
+          totalSessions: sessions.length,
+          daysActive,
+          monthsActive,
+          menusVisited,
+        },
+        sessions,
+        activities,
+      },
+      200,
+      origin
+    );
+  }
+
+  // Demande officielle de vérification boutique (transmise au menu Admin « Gestion des Boutiques »)
+  if (path === '/api/seller/settings/verification-request' && method === 'POST') {
+    const shop = await safeFirst(db, 'SELECT * FROM shop_profiles WHERE user_id = ?', [sellerId]);
+    if (!shop) return errorResponse('Créez d’abord votre boutique avant de demander la vérification.', 400, origin);
+    if (Number(shop.is_verified || 0) === 1 && shop.verification_status === 'verified') {
+      return errorResponse('Votre boutique est déjà vérifiée !', 400, origin);
+    }
+
+    const requestNote = String(body.note || '').trim().slice(0, 600);
+    const reqId = `vreq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+
+    await db
+      .prepare(
+        `UPDATE shop_profiles
+         SET verification_status = 'pending',
+             verification_requested_at = ?,
+             verification_request_note = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = ?`
+      )
+      .bind(nowIso, requestNote, sellerId)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO shop_verification_requests (id, seller_id, shop_name, request_note, status, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?)`
+      )
+      .bind(reqId, sellerId, shop.shop_name || 'Ma Boutique', requestNote, nowIso)
+      .run();
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      'Demande de vérification boutique envoyée',
+      requestNote || 'En attente de validation par l’administrateur StudyCloud',
+      actorUserId,
+      'settings',
+      'security'
+    );
+
+    return jsonResponse({ success: true, id: reqId, status: 'pending' }, 201, origin);
+  }
+
+  if (path === '/api/seller/admin-messages/read' && method === 'POST') {
+    const msgId = String(body.id || '').trim();
+    if (msgId) {
+      await safeExec(db, 'UPDATE seller_admin_messages SET is_read = 1 WHERE id = ? AND seller_id = ?', [msgId, sellerId]);
+    } else {
+      await safeExec(db, 'UPDATE seller_admin_messages SET is_read = 1 WHERE seller_id = ?', [sellerId]);
+    }
     return jsonResponse({ success: true }, 200, origin);
   }
 

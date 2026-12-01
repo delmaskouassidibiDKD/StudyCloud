@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Menu, X, Package, List, Megaphone, BarChart2, Plus, Trash2, Check, DollarSign, Eye, Upload, Loader2, Share2, Search, ChevronDown, Store, Phone, MessageCircle, User, Camera, Edit3, Zap, Tag, Users } from 'lucide-react';
+import { ArrowLeft, Menu, X, Package, List, Megaphone, BarChart2, Plus, Trash2, Check, DollarSign, Eye, Upload, Loader2, Share2, Search, ChevronDown, Store, Phone, MessageCircle, User, Camera, Edit3, Zap, Tag, Users, Handshake, UserPlus, CheckCircle2, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { StudyCloudAPI } from '../services/api';
 import { buildProductImageKey } from '../services/storageUtils';
 import studentLogo from '../assets/student-logo.jpg';
 import { DkdSellerCenter } from './seller-center/DkdSellerCenter';
+import { SHOP_SPECIALTIES_CATALOG } from './seller-center/types';
+import { SellerCenterAPI, setActiveSellerShopContext, uploadSellerFileToR2 } from '../services/sellerCenterApi';
 
 interface ProductItem {
   id: string;
@@ -82,15 +84,31 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
   const [shopCategory, setShopCategory] = useState(() => localStorage.getItem('unifolder_shop_category') || 'Vente digital (PDF)');
   const [subscribersCount, setSubscribersCount] = useState<number>(0);
 
-  // First-time shop creation onboarding form states
+  // First-time shop creation or collaborator join onboarding states
+  const [onboardingMode, setOnboardingMode] = useState<'choose' | 'create' | 'join'>('choose');
+  const [hasCollabAccess, setHasCollabAccess] = useState<boolean>(false);
+  const [initialCollabShopId, setInitialCollabShopId] = useState<string>('');
+  const [forceCreateShopMode, setForceCreateShopMode] = useState<boolean>(false);
   const [setupShopName, setSetupShopName] = useState('');
   const [setupShopPhone, setSetupShopPhone] = useState('');
   const [setupShopWhatsapp, setSetupShopWhatsapp] = useState('');
   const [setupShopAvatarUrl, setSetupShopAvatarUrl] = useState('');
-  const [setupShopCategory, setSetupShopCategory] = useState('Vente digital (PDF)');
+  const [setupAvatarUploading, setSetupAvatarUploading] = useState(false);
+  const [setupShopCategory, setSetupShopCategory] = useState(SHOP_SPECIALTIES_CATALOG[0].label);
   const [setupCustomCategory, setSetupCustomCategory] = useState('');
   const [isSubmittingSetup, setIsSubmittingSetup] = useState(false);
   const setupAvatarInputRef = useRef<HTMLInputElement>(null);
+
+  // Onboarding Rejoindre une boutique (Collaborateur)
+  const [joinCollabForm, setJoinCollabForm] = useState({
+    shop_name: '',
+    email: (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_email')) || '',
+    user_name: (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_name')) || '',
+    secret_code: '',
+  });
+  const [joiningCollab, setJoiningCollab] = useState(false);
+  const [joinCollabError, setJoinCollabError] = useState('');
+  const [joinCollabSuccess, setJoinCollabSuccess] = useState('');
 
   // Progressive publishing states (ligne de progression en direct)
   const [publishingItems, setPublishingItems] = useState<{
@@ -300,13 +318,43 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     }
   };
 
-  const processSetupAvatar = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const url = ev.target?.result as string || '';
-      setSetupShopAvatarUrl(url);
-    };
-    reader.readAsDataURL(file);
+  const processSetupAvatar = async (file: File) => {
+    setSetupAvatarUploading(true);
+    try {
+      const up = await uploadSellerFileToR2(file, 'branding');
+      setSetupShopAvatarUrl(up.url);
+      triggerToast('Logo importé sur Cloudflare R2 !');
+    } catch (err: any) {
+      triggerToast(err?.message || 'Échec upload logo R2');
+    } finally {
+      setSetupAvatarUploading(false);
+    }
+  };
+
+  const handleJoinCollabOnboardingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setJoinCollabError('');
+    setJoinCollabSuccess('');
+    setJoiningCollab(true);
+    try {
+      const res = await SellerCenterAPI.joinCollabShop({
+        shop_name: joinCollabForm.shop_name.trim(),
+        email: joinCollabForm.email.trim(),
+        user_name: joinCollabForm.user_name.trim(),
+        secret_code: joinCollabForm.secret_code.trim().toUpperCase(),
+      });
+      setActiveSellerShopContext(res.shop.shop_id, res.sessionToken);
+      setJoinCollabSuccess(res.message || `Boutique « ${res.shop.shop_name} » rejointe !`);
+      setTimeout(() => {
+        setInitialCollabShopId(res.shop.shop_id);
+        setHasCollabAccess(true);
+        setForceCreateShopMode(false);
+      }, 900);
+    } catch (err: any) {
+      setJoinCollabError(err?.message || 'Informations ou code secret incorrects.');
+    } finally {
+      setJoiningCollab(false);
+    }
   };
 
   const handleSetupAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -360,6 +408,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       localStorage.setItem('unifolder_shop_category', profile.shopCategory);
 
       setHasCreatedShop(true);
+      setForceCreateShopMode(false);
+      setActiveSellerShopContext(userId);
       triggerToast("Félicitations ! Votre boutique a été créée avec succès.");
     } catch (err: any) {
       console.warn("Erreur création boutique:", err);
@@ -450,6 +500,28 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
         }
       })
       .catch((e) => console.warn('D1 Shop profile fetch:', e));
+
+    // 1b. Vérifier si l'utilisateur est déjà collaborateur d'une ou plusieurs boutiques
+    SellerCenterAPI.getCollabWorkspaces()
+      .then((ws) => {
+        if (ws?.success) {
+          if (ws.actor) {
+            setJoinCollabForm((prev) => ({
+              ...prev,
+              email: prev.email || ws.actor.email || '',
+              user_name: prev.user_name || ws.actor.name || '',
+            }));
+          }
+          if (ws.ownShop?.shop_name) {
+            setHasCreatedShop(true);
+            localStorage.setItem('unifolder_shop_created', 'true');
+          } else if (Array.isArray(ws.collaborations) && ws.collaborations.length > 0) {
+            setHasCollabAccess(true);
+            setInitialCollabShopId(ws.collaborations[0].shop_id);
+          }
+        }
+      })
+      .catch(() => {});
 
     // 2. Vérifier si l'utilisateur est abonné à son propre compte
     StudyCloudAPI.getSellerFollows(userId)
@@ -764,8 +836,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     }
   };
 
-  // Lorsque la boutique est créée, ouvrir le DKD Seller Center complet (16 menus + 25 outils pro)
-  if (hasCreatedShop) {
+  // Lorsque la boutique est créée (ou qu'un collaborateur a rejoint une boutique), ouvrir le DKD Seller Center
+  if ((hasCreatedShop || hasCollabAccess) && !forceCreateShopMode) {
     return (
       <>
         <DkdSellerCenter
@@ -775,6 +847,11 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
           shopPhoneFallback={shopPhone}
           shopWhatsappFallback={shopWhatsapp}
           shopAvatarFallback={shopAvatarUrl}
+          initialShopId={!hasCreatedShop && hasCollabAccess ? initialCollabShopId : undefined}
+          onRequestCreateOwnShop={() => {
+            setOnboardingMode('create');
+            setForceCreateShopMode(true);
+          }}
           onRequestDeleteShop={() => {
             setDeleteShopNameInput('');
             setDeleteShopConfirmInput('');
@@ -933,155 +1010,367 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
 
       {/* Main Content Area with bottom padding for smooth scrolling */}
       <div className="pb-40">
-        {!hasCreatedShop ? (
-          /* ONBOARDING CRÉATION DE BOUTIQUE (Premier accès vendeur) */
+        {!hasCreatedShop || forceCreateShopMode ? (
+          /* ONBOARDING : CHOIX (CRÉER SA BOUTIQUE vs REJOINDRE UNE BOUTIQUE COLLABORATEUR) */
           <div className="w-full max-w-2xl mx-auto px-5 py-8 animate-fadeIn text-left space-y-6">
+            {onboardingMode === 'choose' && !forceCreateShopMode ? (
+              <div className="space-y-6">
+                <div className="text-center space-y-2 pb-2">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-orange-500 to-amber-500 text-white flex items-center justify-center shadow-lg">
+                    <Store className="w-8 h-8" />
+                  </div>
+                  <h2 className="font-extrabold text-2xl text-stone-900 dark:text-white">
+                    Bienvenue dans l’Espace Boutique
+                  </h2>
+                  <p className="text-sm text-stone-500 dark:text-slate-400 max-w-md mx-auto">
+                    Choisissez comment vous souhaitez démarrer : ouvrir votre propre boutique ou rejoindre une boutique existante comme collaborateur.
+                  </p>
+                </div>
 
-            {/* En-tête de la page */}
-            <div className="flex items-center gap-4 pb-5 border-b-2 border-stone-200">
-              <div className="w-14 h-14 rounded-2xl bg-amber-100 border-2 border-stone-800 flex items-center justify-center text-amber-900 shadow-[2px_2px_0px_0px_#1c1917] shrink-0">
-                <Store className="w-7 h-7" />
-              </div>
-              <div>
-                <h2 className="font-extrabold text-xl text-stone-900">Profil Boutique</h2>
-                <p className="text-sm text-stone-500 font-medium">Renseignez vos coordonnées pour devenir vendeur</p>
-              </div>
-            </div>
-
-            <form onSubmit={handleCreateShopSubmit} className="space-y-6">
-              {/* Photo de profil boutique */}
-              <div className="flex flex-col items-center justify-center gap-3 pb-2">
-                <div 
-                  onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (e.dataTransfer.files?.[0]) {
-                      processSetupAvatar(e.dataTransfer.files[0]);
-                    }
-                  }}
-                  className="relative w-28 h-28 rounded-full bg-amber-100 border-2 border-stone-800 overflow-hidden shadow-[2px_2px_0px_0px_#1c1917] flex items-center justify-center font-black text-amber-900 text-3xl"
-                >
-                  {setupShopAvatarUrl ? (
-                    <img src={setupShopAvatarUrl} alt="Avatar" className="w-full h-full object-cover" />
-                  ) : (
-                    setupShopName ? setupShopName.substring(0, 2).toUpperCase() : 'DK'
-                  )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <button
                     type="button"
-                    onClick={() => setupAvatarInputRef.current?.click()}
-                    className="absolute inset-0 bg-black/35 hover:bg-black/45 text-white flex flex-col items-center justify-center gap-1 transition-all cursor-pointer opacity-90"
-                    title="Changer la photo"
+                    onClick={() => setOnboardingMode('create')}
+                    className="p-5 rounded-2xl bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-orange-500/50 shadow-[3px_3px_0px_0px_#1c1917] dark:shadow-none hover:border-orange-500 text-left space-y-3 cursor-pointer transition active:translate-y-0.5"
                   >
-                    <Camera className="w-6 h-6 text-white" />
-                    <span className="text-[10px] font-extrabold text-white">Changer</span>
+                    <div className="w-12 h-12 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                      <Store className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="font-black text-base text-stone-900 dark:text-white">
+                        Créer ma propre boutique
+                      </div>
+                      <p className="text-xs text-stone-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        Choisissez votre spécialité, publiez vos produits, encaissez vos ventes et invitez votre équipe.
+                      </p>
+                    </div>
+                    <div className="text-xs font-black text-orange-600 dark:text-orange-400">
+                      Créer ma boutique →
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJoinCollabError('');
+                      setJoinCollabSuccess('');
+                      setOnboardingMode('join');
+                    }}
+                    className="p-5 rounded-2xl bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-sky-500/50 shadow-[3px_3px_0px_0px_#1c1917] dark:shadow-none hover:border-sky-500 text-left space-y-3 cursor-pointer transition active:translate-y-0.5"
+                  >
+                    <div className="w-12 h-12 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                      <Handshake className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="font-black text-base text-stone-900 dark:text-white">
+                        Rejoindre une boutique (Collaborateur)
+                      </div>
+                      <p className="text-xs text-stone-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        Vous travaillez pour un vendeur ? Connectez-vous avec le code secret unique qu’il vous a transmis.
+                      </p>
+                    </div>
+                    <div className="text-xs font-black text-sky-600 dark:text-sky-400">
+                      Entrer mon code secret →
+                    </div>
                   </button>
                 </div>
-                <input
-                  type="file"
-                  ref={setupAvatarInputRef}
-                  onChange={handleSetupAvatarChange}
-                  accept="image/*"
-                  className="hidden"
-                />
-                <span className="text-xs font-bold text-stone-500">Photo de profil boutique</span>
               </div>
+            ) : onboardingMode === 'join' && !forceCreateShopMode ? (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-3 pb-4 border-b-2 border-stone-200 dark:border-slate-800">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-sky-100 dark:bg-sky-500/20 border-2 border-stone-800 dark:border-sky-500/40 flex items-center justify-center text-sky-700 dark:text-sky-400 shrink-0">
+                      <Handshake className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h2 className="font-extrabold text-lg text-stone-900 dark:text-white">
+                        Rejoindre une boutique (Collaborateur)
+                      </h2>
+                      <p className="text-xs text-stone-500 dark:text-slate-400">
+                        Saisissez les informations et le code secret unique remis par le propriétaire
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOnboardingMode('choose')}
+                    className="px-3 py-1.5 rounded-xl border border-stone-400 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    ← Changer
+                  </button>
+                </div>
 
-              {/* Nom de la boutique */}
-              <div>
-                <label className="block text-sm font-bold text-stone-700 mb-2">Nom de la boutique *</label>
-                <input
-                  type="text"
-                  value={setupShopName}
-                  onChange={(e) => setSetupShopName(e.target.value)}
-                  placeholder="Ex: DKD Technologies ou votre nom"
-                  required
-                  className="w-full bg-[#FAF8F5] border-2 border-stone-800 rounded-xl p-3.5 text-sm font-bold text-stone-900 outline-none shadow-[2px_2px_0px_0px_#1c1917]"
-                />
-              </div>
+                <form onSubmit={handleJoinCollabOnboardingSubmit} className="space-y-4">
+                  {joinCollabError && (
+                    <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-bold">
+                      {joinCollabError}
+                    </div>
+                  )}
+                  {joinCollabSuccess && (
+                    <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 text-xs font-black flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{joinCollabSuccess}</span>
+                    </div>
+                  )}
 
-              {/* Numéro de téléphone */}
-              <div>
-                <label className="block text-sm font-bold text-stone-700 mb-2">Numéro de téléphone *</label>
-                <input
-                  type="tel"
-                  value={setupShopPhone}
-                  onChange={(e) => setSetupShopPhone(e.target.value)}
-                  placeholder="Ex: +225 07 00 00 00 00"
-                  required
-                  className="w-full bg-[#FAF8F5] border-2 border-stone-800 rounded-xl p-3.5 text-sm font-bold text-stone-900 outline-none shadow-[2px_2px_0px_0px_#1c1917]"
-                />
-              </div>
-
-              {/* Numéro WhatsApp — OBLIGATOIRE */}
-              <div>
-                <label className="block text-sm font-bold text-stone-700 mb-1">
-                  Numéro WhatsApp *
-                </label>
-                <p className="text-xs text-emerald-700 font-semibold mb-2 flex items-start gap-1.5">
-                  <MessageCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 fill-emerald-600 text-emerald-600" />
-                  <span>Les clients seront redirigés sur ce numéro WhatsApp lorsqu'ils cliquent sur "Commander".</span>
-                </p>
-                <input
-                  type="tel"
-                  value={setupShopWhatsapp}
-                  onChange={(e) => setSetupShopWhatsapp(e.target.value)}
-                  placeholder="Ex: +225 07 00 00 00 00"
-                  required
-                  className="w-full bg-[#FAF8F5] border-2 border-emerald-600 rounded-xl p-3.5 text-sm font-bold text-stone-900 outline-none shadow-[2px_2px_0px_0px_#065f46]"
-                />
-              </div>
-
-              {/* Catégorie / Ce que vous vendez */}
-              <div>
-                <label className="block text-sm font-bold text-stone-700 mb-2">Ce que vous vendez (Catégorie) *</label>
-                <select
-                  value={setupShopCategory}
-                  onChange={(e) => setSetupShopCategory(e.target.value)}
-                  className="w-full bg-[#FAF8F5] border-2 border-stone-800 rounded-xl p-3.5 text-sm font-bold text-stone-900 outline-none shadow-[2px_2px_0px_0px_#1c1917]"
-                >
-                  <option value="Vente digital (PDF)">Vente digital (PDF)</option>
-                  <option value="Vente de documents (livre) à la livraison">Vente de documents (livre) à la livraison</option>
-                  <option value="Matériel scolaire & Électronique">Matériel scolaire & Électronique</option>
-                  <option value="Formations & Cours particuliers">Formations & Cours particuliers</option>
-                  <option value="Services d'études & Tutorat">Services d'études & Tutorat</option>
-                  <option value="Autre">Autre</option>
-                </select>
-
-                {setupShopCategory === 'Autre' && (
-                  <div className="mt-3">
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
+                      Nom exact de la boutique *
+                    </label>
                     <input
                       type="text"
-                      value={setupCustomCategory}
-                      onChange={(e) => setSetupCustomCategory(e.target.value)}
-                      placeholder="Écrivez ce que vous vendez..."
                       required
-                      className="w-full bg-[#FAF8F5] border-2 border-stone-800 rounded-xl p-3.5 text-sm font-bold text-stone-900 outline-none shadow-[2px_2px_0px_0px_#1c1917]"
+                      value={joinCollabForm.shop_name}
+                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, shop_name: e.target.value })}
+                      placeholder="Ex: DKD"
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none"
                     />
                   </div>
-                )}
-              </div>
 
-              <div className="pt-2">
-                <button
-                  type="submit"
-                  disabled={isSubmittingSetup}
-                  className="w-full py-4 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 text-white font-extrabold text-base rounded-2xl border-2 border-stone-800 shadow-[3px_3px_0px_0px_#1c1917] transition-all cursor-pointer flex items-center justify-center gap-2 active:translate-x-0.5 active:translate-y-0.5"
-                >
-                  {isSubmittingSetup ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin text-white" />
-                      <span>Création de votre boutique...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-5 h-5" />
-                      <span>Créer ma boutique et commencer</span>
-                    </>
-                  )}
-                </button>
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
+                      Email de votre compte StudyCloud *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={joinCollabForm.email}
+                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, email: e.target.value })}
+                      placeholder="votre@email.com"
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5">
+                      Nom d’utilisateur de votre compte *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={joinCollabForm.user_name}
+                      onChange={(e) => setJoinCollabForm({ ...joinCollabForm, user_name: e.target.value })}
+                      placeholder="Votre nom sur StudyCloud"
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1.5 flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-amber-500" />
+                      <span>Code secret unique donné par le vendeur *</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={joinCollabForm.secret_code}
+                      onChange={(e) =>
+                        setJoinCollabForm({ ...joinCollabForm, secret_code: e.target.value.toUpperCase() })
+                      }
+                      placeholder="Ex: DKD-A7B9-K4M2-P8Q3"
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-sky-600 rounded-xl p-3.5 text-sm font-mono font-black tracking-widest uppercase text-stone-900 dark:text-white outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={joiningCollab}
+                    className="w-full py-4 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-extrabold text-sm rounded-2xl border-2 border-stone-800 shadow-[3px_3px_0px_0px_#1c1917] transition cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    {joiningCollab ? <Loader2 className="w-5 h-5 animate-spin" /> : <UserPlus className="w-5 h-5" />}
+                    <span>{joiningCollab ? 'Vérification en cours...' : 'Se connecter à la boutique'}</span>
+                  </button>
+                </form>
               </div>
-            </form>
+            ) : (
+              <>
+                {/* En-tête de la page Création Boutique */}
+                <div className="flex items-center justify-between gap-3 pb-5 border-b-2 border-stone-200 dark:border-slate-800">
+                  <div className="flex items-center gap-4">
+                    <div className="w-14 h-14 rounded-2xl bg-amber-100 border-2 border-stone-800 flex items-center justify-center text-amber-900 shadow-[2px_2px_0px_0px_#1c1917] shrink-0">
+                      <Store className="w-7 h-7" />
+                    </div>
+                    <div>
+                      <h2 className="font-extrabold text-xl text-stone-900 dark:text-white">Créer ma boutique</h2>
+                      <p className="text-sm text-stone-500 dark:text-slate-400 font-medium">
+                        Renseignez votre identité et votre spécialité pour apparaître sur StudyMarket
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (forceCreateShopMode && hasCollabAccess) {
+                        setForceCreateShopMode(false);
+                      } else {
+                        setOnboardingMode('choose');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-stone-400 dark:border-slate-700 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    ← Retour
+                  </button>
+                </div>
+
+                <form onSubmit={handleCreateShopSubmit} className="space-y-6">
+                  {/* Photo de profil boutique (Import R2 direct) */}
+                  <div className="flex flex-col items-center justify-center gap-3 pb-2">
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.dataTransfer.files?.[0]) {
+                          processSetupAvatar(e.dataTransfer.files[0]);
+                        }
+                      }}
+                      className="relative w-28 h-28 rounded-full bg-amber-100 border-2 border-stone-800 overflow-hidden shadow-[2px_2px_0px_0px_#1c1917] flex items-center justify-center font-black text-amber-900 text-3xl"
+                    >
+                      {setupShopAvatarUrl ? (
+                        <img src={setupShopAvatarUrl} alt="Avatar" className="w-full h-full object-cover" />
+                      ) : setupShopName ? (
+                        setupShopName.substring(0, 2).toUpperCase()
+                      ) : (
+                        'DK'
+                      )}
+                      <button
+                        type="button"
+                        disabled={setupAvatarUploading}
+                        onClick={() => setupAvatarInputRef.current?.click()}
+                        className="absolute inset-0 bg-black/35 hover:bg-black/45 text-white flex flex-col items-center justify-center gap-1 transition-all cursor-pointer opacity-90"
+                        title="Changer la photo"
+                      >
+                        {setupAvatarUploading ? (
+                          <Loader2 className="w-6 h-6 animate-spin text-white" />
+                        ) : (
+                          <>
+                            <Camera className="w-6 h-6 text-white" />
+                            <span className="text-[10px] font-extrabold text-white">Logo (R2)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <input
+                      type="file"
+                      ref={setupAvatarInputRef}
+                      onChange={handleSetupAvatarChange}
+                      accept="image/*"
+                      className="hidden"
+                    />
+                    <span className="text-xs font-bold text-stone-500 dark:text-slate-400">
+                      Logo officiel de votre boutique (stocké sur Cloudflare R2)
+                    </span>
+                  </div>
+
+                  {/* Nom de la boutique */}
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-2">
+                      Nom de la boutique *
+                    </label>
+                    <input
+                      type="text"
+                      value={setupShopName}
+                      onChange={(e) => setSetupShopName(e.target.value)}
+                      placeholder="Ex: DKD Technologies ou votre nom"
+                      required
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#1c1917]"
+                    />
+                  </div>
+
+                  {/* Numéro de téléphone */}
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-2">
+                      Numéro de téléphone *
+                    </label>
+                    <input
+                      type="tel"
+                      value={setupShopPhone}
+                      onChange={(e) => setSetupShopPhone(e.target.value)}
+                      placeholder="Ex: +225 07 00 00 00 00"
+                      required
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#1c1917]"
+                    />
+                  </div>
+
+                  {/* Numéro WhatsApp — OBLIGATOIRE */}
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1">
+                      Numéro WhatsApp *
+                    </label>
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold mb-2 flex items-start gap-1.5">
+                      <MessageCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 fill-emerald-600 text-emerald-600" />
+                      <span>Les clients pourront vous contacter sur ce numéro lors d’une commande.</span>
+                    </p>
+                    <input
+                      type="tel"
+                      value={setupShopWhatsapp}
+                      onChange={(e) => setSetupShopWhatsapp(e.target.value)}
+                      placeholder="Ex: +225 07 00 00 00 00"
+                      required
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-emerald-600 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#065f46]"
+                    />
+                  </div>
+
+                  {/* Spécialité de la boutique — Cohérente avec le menu Boutiques côté acheteur */}
+                  <div>
+                    <label className="block text-sm font-bold text-stone-700 dark:text-slate-200 mb-1">
+                      Spécialité de la boutique *
+                    </label>
+                    <p className="text-xs text-stone-500 dark:text-slate-400 mb-2">
+                      Les acheteurs recherchent les boutiques par spécialité sur StudyMarket. Vous pourrez la modifier plus tard dans vos paramètres.
+                    </p>
+                    <select
+                      value={setupShopCategory}
+                      onChange={(e) => setSetupShopCategory(e.target.value)}
+                      className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#1c1917]"
+                    >
+                      {SHOP_SPECIALTIES_CATALOG.map((spOpt) => (
+                        <option key={spOpt.id} value={spOpt.label}>
+                          {spOpt.label}
+                        </option>
+                      ))}
+                      <option value="Autre">Autre spécialité...</option>
+                    </select>
+
+                    {setupShopCategory === 'Autre' && (
+                      <div className="mt-3">
+                        <input
+                          type="text"
+                          value={setupCustomCategory}
+                          onChange={(e) => setSetupCustomCategory(e.target.value)}
+                          placeholder="Précisez la spécialité de votre boutique..."
+                          required
+                          className="w-full bg-[#FAF8F5] dark:bg-[#131926] border-2 border-stone-800 dark:border-slate-700 rounded-xl p-3.5 text-sm font-bold text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#1c1917]"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2">
+                    <button
+                      type="submit"
+                      disabled={isSubmittingSetup || setupAvatarUploading}
+                      className="w-full py-4 bg-orange-600 hover:bg-orange-700 active:bg-orange-800 disabled:opacity-50 text-white font-extrabold text-base rounded-2xl border-2 border-stone-800 shadow-[3px_3px_0px_0px_#1c1917] transition-all cursor-pointer flex items-center justify-center gap-2 active:translate-x-0.5 active:translate-y-0.5"
+                    >
+                      {isSubmittingSetup ? (
+                        <>
+                          <Loader2 className="w-5 h-5 animate-spin text-white" />
+                          <span>Création de votre boutique...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-5 h-5" />
+                          <span>Créer ma boutique et commencer</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
           </div>
         ) : (
           <>

@@ -28,7 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
-import { handleSellerCenterRoutes } from './sellerCenter';
+import { handleSellerCenterRoutes, ensureSellerCenterTables } from './sellerCenter';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -140,7 +140,7 @@ function corsHeaders(origin = '*') {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, Cache-Control, Pragma, *',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, Cache-Control, Pragma, *',
   };
 }
 
@@ -16100,6 +16100,7 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path === '/api/shop/profile') {
         await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
         const userId = url.searchParams.get('userId');
         if (method === 'GET') {
           if (!userId) return errorResponse('userId requis', 400, origin);
@@ -16386,7 +16387,23 @@ a:hover{transform:translateY(-2px)}
           const limit = limitParam ? Math.max(1, Math.min(100, parseInt(limitParam, 10))) : 24;
 
           await ensureModerationAndSupportTables(env.DB);
-          let query = `SELECT products.* FROM products
+          await ensureSellerCenterTables(env.DB);
+          let query = `SELECT products.*,
+              COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
+              COALESCE(shop_profiles.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(shop_profiles.shop_avatar_url, ''), products.seller_avatar_url) AS shop_avatar_url,
+              COALESCE(shop_profiles.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(shop_profiles.shop_description, '') AS shop_description,
+              COALESCE(shop_profiles.city, '') AS shop_city,
+              COALESCE(shop_profiles.country, '') AS shop_country,
+              COALESCE(shop_profiles.hours_json, '{}') AS shop_hours_json,
+              COALESCE(shop_profiles.terms_of_sale, '') AS shop_terms_of_sale,
+              COALESCE(shop_profiles.return_policy, '') AS shop_return_policy,
+              COALESCE(shop_profiles.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(shop_profiles.promo_banner_text, '') AS shop_promo_banner_text,
+              COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
+              COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified
+            FROM products
             LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
             LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
             WHERE COALESCE(products.moderation_status, 'active') = 'active'

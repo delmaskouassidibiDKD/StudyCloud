@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-01-v69';
+const DASHBOARD_BUILD_VERSION = '2026-12-01-v70';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -3887,6 +3887,22 @@ function renderDashboardHtml(data) {
           </div>
           <div class="text-[10px] text-slate-400 font-normal truncate">Coût USD/FCFA, crédits, puissance &amp; limites</div>
         </div>
+      </button>
+
+      <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-orange-400/90">E-Commerce &amp; Boutiques</div>
+      <button 
+        onclick="switchView('gestion-boutiques')" 
+        id="nav-btn-gestion-boutiques"
+        class="sidebar-nav-item w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/80 transition-all text-left cursor-pointer group"
+      >
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="text-base group-hover:scale-110 transition-transform">🏪</span>
+          <span class="min-w-0">
+            <span class="block text-xs font-bold text-white truncate">Gestion des Boutiques</span>
+            <span class="block text-[10px] text-slate-400 font-normal truncate">Vérifications, dossiers 360° &amp; messages</span>
+          </span>
+        </span>
+        <span id="sidebar-gestion-boutiques-badge" class="hidden px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[9.5px] font-black shrink-0">0</span>
       </button>
 
       <div class="sidebar-cat-label px-2 pt-3 pb-1 text-[9.5px] font-black uppercase tracking-widest text-slate-500">Modération &amp; Observation</div>
@@ -8802,6 +8818,77 @@ function renderDashboardHtml(data) {
   </div>
 
     <!-- ================================================================== -->
+    <!-- GRAND MENU : GESTION DES BOUTIQUES (VÉRIFICATIONS, DOSSIERS 360° & MESSAGES) -->
+    <!-- ================================================================== -->
+    <div id="view-gestion-boutiques" class="hidden flex-1 min-h-0 flex-col gap-3 overflow-hidden">
+      <!-- En-tête du grand menu Gestion des Boutiques -->
+      <div class="bg-[#0e1628] border border-slate-800 rounded-2xl p-3.5 shrink-0 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 text-white flex items-center justify-center text-lg shadow-lg shadow-orange-500/20">
+            🏪
+          </div>
+          <div>
+            <h2 class="text-sm sm:text-base font-black text-white flex items-center gap-2">
+              <span>Gestion des Boutiques StudyMarket</span>
+              <span id="gb-pending-pill" class="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/35 text-[10px] font-black">0 en attente</span>
+            </h2>
+            <p class="text-[11px] text-slate-400">
+              Examinez chaque demande de vérification, consultez le dossier 360° (étoiles, cœurs, produits, stockage, abonnement) et envoyez vos décisions par email et/ou dans l’application.
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="switchGbTab('requests')" id="gb-tab-requests" class="px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition">
+            📩 Demandes de vérification
+          </button>
+          <button type="button" onclick="switchGbTab('all_shops')" id="gb-tab-all_shops" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
+            🏪 Toutes les boutiques
+          </button>
+          <button type="button" onclick="loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
+            🔄 Actualiser
+          </button>
+        </div>
+      </div>
+
+      <!-- Corps Split-View : Liste à gauche + Dossier Complet 360° & Décision à droite -->
+      <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
+        <!-- Colonne Gauche : Liste filtrable des demandes / boutiques -->
+        <div class="lg:col-span-4 xl:col-span-4 bg-[#0d1322] border border-slate-800 rounded-2xl flex flex-col min-h-0 overflow-hidden">
+          <div class="p-3 border-b border-slate-800 space-y-2 shrink-0">
+            <input
+              type="text"
+              id="gb-search-input"
+              data-no-autofill="1"
+              oninput="renderGbLeftList()"
+              placeholder="Rechercher une boutique, vendeur, spécialité..."
+              class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-orange-500"
+            />
+            <div id="gb-status-filters" class="flex flex-wrap gap-1.5 text-[10.5px] font-bold">
+              <button type="button" onclick="setGbStatusFilter('pending')" id="gb-flt-pending" class="px-2.5 py-1 rounded-lg bg-orange-500 text-white cursor-pointer">En attente</button>
+              <button type="button" onclick="setGbStatusFilter('verified')" id="gb-flt-verified" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Vérifiées</button>
+              <button type="button" onclick="setGbStatusFilter('rejected')" id="gb-flt-rejected" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Refusées</button>
+              <button type="button" onclick="setGbStatusFilter('all')" id="gb-flt-all" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 cursor-pointer">Toutes</button>
+            </div>
+          </div>
+          <div id="gb-left-list" class="flex-1 overflow-y-auto p-2.5 space-y-2">
+            <div class="py-10 text-center text-xs text-slate-400">Chargement des boutiques...</div>
+          </div>
+        </div>
+
+        <!-- Colonne Droite : Dossier 360° complet de la boutique sélectionnée -->
+        <div id="gb-right-detail" class="lg:col-span-8 xl:col-span-8 bg-[#0d1322] border border-slate-800 rounded-2xl overflow-y-auto p-4 space-y-4">
+          <div class="h-full flex flex-col items-center justify-center text-center p-8 text-slate-400 space-y-2">
+            <div class="text-4xl">🏪</div>
+            <div class="text-sm font-black text-white">Sélectionnez une boutique ou une demande à gauche</div>
+            <p class="text-xs max-w-md">
+              Vous verrez toutes ses informations (étoiles, cœurs, produits, avis, collaborateurs, stockage, abonnement) et pourrez accepter, refuser ou envoyer un message personnel.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
     <!-- VUE DKD STORE : GESTION DES SITES, PÉPITES, LOGOS & CATÉGORIES     -->
     <!-- ================================================================== -->
     <div id="view-dkd-store" class="hidden flex-1 min-h-0 flex-col gap-2.5 overflow-hidden">
@@ -10307,8 +10394,8 @@ function formatBytes(bytes, decimals = 2) {
         const elG = document.getElementById(gid);
         if (elG) elG.classList.remove('mobile-show-detail');
       });
-      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store'];
-      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store'].forEach(v => {
+      const flexViews = ['users', 'demandes', 'demandes-ia', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'dkd-store', 'gestion-boutiques'];
+      ['global', 'users', 'demandes', 'demandes-ia', 'robot-rouge', 'openrouter', 'distribution', 'messages', 'personal-issues', 'signalements', 'obs-resources', 'obs-shops', 'obs-links', 'active-subs', 'abonnements', 'apps-monetization', 'statistiques', 'profil-pro', 'alertes-stockage', 'facturation-ia', 'dkd-store', 'gestion-boutiques'].forEach(v => {
         const el = document.getElementById('view-' + v);
         const navBtn = document.getElementById('nav-btn-' + v);
         if (!el) return;
@@ -10350,7 +10437,8 @@ function formatBytes(bytes, decimals = 2) {
           'profil-pro': 'Cartes Stockage / IA & Infos Pro',
           'alertes-stockage': 'Planification Alertes Stockage',
           'facturation-ia': 'Facturation & Quotas IA (Formule 2)',
-          'dkd-store': 'DKD store — Sites, Pépites & Catégories'
+          'dkd-store': 'DKD store — Sites, Pépites & Catégories',
+          'gestion-boutiques': 'Gestion des Boutiques — Vérifications, Dossiers & Messages'
         };
         badge.textContent = titles[viewName] || viewName;
       }
@@ -10439,6 +10527,10 @@ function formatBytes(bytes, decimals = 2) {
       } else if (viewName === 'dkd-store') {
         if (typeof renderDkdStoreView === 'function') {
           renderDkdStoreView();
+        }
+      } else if (viewName === 'gestion-boutiques') {
+        if (typeof loadGestionBoutiques === 'function') {
+          loadGestionBoutiques();
         }
       }
     }
@@ -25945,6 +26037,537 @@ function formatBytes(bytes, decimals = 2) {
     setTimeout(scrubAutofilledSearchInputs, 150);
     setTimeout(scrubAutofilledSearchInputs, 650);
 
+    // =========================================================================
+    // GRAND MENU : GESTION DES BOUTIQUES (CLIENT JS)
+    // =========================================================================
+    let gbState = {
+      tab: 'requests',
+      statusFilter: 'pending',
+      requests: [],
+      shops: [],
+      selectedSellerId: null,
+      selectedRequestId: null,
+      detail: null,
+    };
+
+    function updateGbSidebarBadge(pendingCount) {
+      const badge = document.getElementById('sidebar-gestion-boutiques-badge');
+      const pill = document.getElementById('gb-pending-pill');
+      if (badge) {
+        if (pendingCount > 0) {
+          badge.textContent = String(pendingCount);
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      }
+      if (pill) {
+        pill.textContent = pendingCount + ' en attente';
+      }
+    }
+
+    async function loadGestionBoutiques(silent) {
+      const listEl = document.getElementById('gb-left-list');
+      if (!silent && listEl) {
+        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Chargement en cours...</div>';
+      }
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/list?_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement');
+        gbState.requests = Array.isArray(data.requests) ? data.requests : [];
+        gbState.shops = Array.isArray(data.shops) ? data.shops : [];
+        updateGbSidebarBadge(Number(data.pendingCount || 0));
+        renderGbLeftList();
+        if (gbState.selectedSellerId) {
+          await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
+        } else if (gbState.requests.length > 0 && gbState.tab === 'requests') {
+          const firstPending = gbState.requests.find(function(r) { return r.status === 'pending'; }) || gbState.requests[0];
+          if (firstPending) await openGbShopDetail(firstPending.seller_id, firstPending.id);
+        } else if (gbState.shops.length > 0) {
+          await openGbShopDetail(gbState.shops[0].user_id, null);
+        }
+      } catch (err) {
+        if (listEl) {
+          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+        }
+      }
+    }
+    window.loadGestionBoutiques = loadGestionBoutiques;
+
+    function switchGbTab(tab) {
+      gbState.tab = tab;
+      ['requests', 'all_shops'].forEach(function(t) {
+        const btn = document.getElementById('gb-tab-' + t);
+        if (!btn) return;
+        btn.className = t === tab
+          ? 'px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition'
+          : 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition';
+      });
+      if (tab === 'all_shops' && gbState.statusFilter === 'pending') {
+        gbState.statusFilter = 'all';
+      }
+      renderGbFilterButtons();
+      renderGbLeftList();
+    }
+    window.switchGbTab = switchGbTab;
+
+    function setGbStatusFilter(st) {
+      gbState.statusFilter = st;
+      renderGbFilterButtons();
+      renderGbLeftList();
+    }
+    window.setGbStatusFilter = setGbStatusFilter;
+
+    function renderGbFilterButtons() {
+      ['pending', 'verified', 'rejected', 'all'].forEach(function(st) {
+        const btn = document.getElementById('gb-flt-' + st);
+        if (!btn) return;
+        btn.className = gbState.statusFilter === st
+          ? 'px-2.5 py-1 rounded-lg bg-orange-500 text-white cursor-pointer'
+          : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer';
+      });
+    }
+
+    function renderGbLeftList() {
+      const listEl = document.getElementById('gb-left-list');
+      if (!listEl) return;
+      const q = String((document.getElementById('gb-search-input') && document.getElementById('gb-search-input').value) || '').trim().toLowerCase();
+
+      if (gbState.tab === 'requests') {
+        let items = gbState.requests.slice();
+        if (gbState.statusFilter === 'pending') items = items.filter(function(r) { return r.status === 'pending'; });
+        else if (gbState.statusFilter === 'verified') items = items.filter(function(r) { return r.status === 'approved'; });
+        else if (gbState.statusFilter === 'rejected') items = items.filter(function(r) { return r.status === 'rejected'; });
+        if (q) {
+          items = items.filter(function(r) {
+            const hay = (String(r.shop_name || '') + ' ' + String(r.owner_name || '') + ' ' + String(r.owner_email || '') + ' ' + String(r.shop_category || '')).toLowerCase();
+            return hay.includes(q);
+          });
+        }
+        if (items.length === 0) {
+          listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune demande dans ce filtre.</div>';
+          return;
+        }
+        listEl.innerHTML = items.map(function(r) {
+          const active = gbState.selectedSellerId === r.seller_id;
+          const badge = r.status === 'pending'
+            ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[9.5px] font-black">⏳ En attente</span>'
+            : (r.status === 'approved'
+              ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9.5px] font-black">✓ Vérifiée</span>'
+              : '<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[9.5px] font-black">✕ Refusée</span>');
+          return '<button type="button" onclick="openGbShopDetail(&quot;' + escapeHtml(r.seller_id) + '&quot;, &quot;' + escapeHtml(r.id) + '&quot;)" class="w-full p-3 rounded-xl border text-left transition cursor-pointer ' +
+            (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
+            '<div class="flex items-center justify-between gap-2">' +
+              '<div class="flex items-center gap-2 min-w-0">' +
+                '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
+                  (r.shop_avatar_url ? '<img src="' + escapeHtml(r.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(r.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+                '</div>' +
+                '<div class="min-w-0">' +
+                  '<div class="text-xs font-black text-white truncate">' + escapeHtml(r.shop_name || 'Boutique') + '</div>' +
+                  '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(r.owner_name || r.owner_email || '') + '</div>' +
+                '</div>' +
+              '</div>' +
+              badge +
+            '</div>' +
+            '<div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">' +
+              '<span>⭐ ' + Number(r.avg_rating || 0).toFixed(1) + ' • ❤️ ' + Number(r.hearts_count || 0) + ' • 📦 ' + Number(r.products_count || 0) + '</span>' +
+              '<span>' + escapeHtml(String(r.created_at || '').slice(0, 10)) + '</span>' +
+            '</div>' +
+          '</button>';
+        }).join('');
+        return;
+      }
+
+      let shops = gbState.shops.slice();
+      if (gbState.statusFilter === 'pending') shops = shops.filter(function(s) { return s.verification_status === 'pending'; });
+      else if (gbState.statusFilter === 'verified') shops = shops.filter(function(s) { return Number(s.is_verified || 0) === 1; });
+      else if (gbState.statusFilter === 'rejected') shops = shops.filter(function(s) { return s.verification_status === 'rejected'; });
+      if (q) {
+        shops = shops.filter(function(s) {
+          const hay = (String(s.shop_name || '') + ' ' + String(s.owner_name || '') + ' ' + String(s.owner_email || '') + ' ' + String(s.shop_category || '') + ' ' + String(s.city || '')).toLowerCase();
+          return hay.includes(q);
+        });
+      }
+      if (shops.length === 0) {
+        listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune boutique trouvée.</div>';
+        return;
+      }
+      listEl.innerHTML = shops.map(function(s) {
+        const active = gbState.selectedSellerId === s.user_id;
+        const vBadge = Number(s.is_verified || 0) === 1
+          ? '<span class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[9.5px] font-black">✓ Vérifiée</span>'
+          : (s.verification_status === 'pending'
+            ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[9.5px] font-black">⏳ En attente</span>'
+            : '<span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[9.5px] font-bold">Standard</span>');
+        return '<button type="button" onclick="openGbShopDetail(&quot;' + escapeHtml(s.user_id) + '&quot;, null)" class="w-full p-3 rounded-xl border text-left transition cursor-pointer ' +
+          (active ? 'bg-orange-500/15 border-orange-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700') + '">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<div class="flex items-center gap-2 min-w-0">' +
+              '<div class="w-9 h-9 rounded-xl bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-black text-orange-400 shrink-0">' +
+                (s.shop_avatar_url ? '<img src="' + escapeHtml(s.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(s.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+              '</div>' +
+              '<div class="min-w-0">' +
+                '<div class="text-xs font-black text-white truncate">' + escapeHtml(s.shop_name || 'Boutique') + (Number(s.is_blocked || 0) === 1 ? ' 🚫' : '') + '</div>' +
+                '<div class="text-[10px] text-slate-400 truncate">' + escapeHtml(s.shop_category || 'Sans spécialité') + '</div>' +
+              '</div>' +
+            '</div>' +
+            vBadge +
+          '</div>' +
+          '<div class="mt-2 flex items-center justify-between text-[10px] text-slate-400">' +
+            '<span>⭐ ' + Number(s.avg_rating || 0).toFixed(1) + ' (' + Number(s.reviews_count || 0) + ') • ❤️ ' + Number(s.hearts_count || 0) + ' • 👥 ' + Number(s.followers_count || 0) + '</span>' +
+            '<span>📦 ' + Number(s.products_count || 0) + '</span>' +
+          '</div>' +
+        '</button>';
+      }).join('');
+    }
+    window.renderGbLeftList = renderGbLeftList;
+
+    async function openGbShopDetail(sellerId, requestId) {
+      gbState.selectedSellerId = sellerId;
+      gbState.selectedRequestId = requestId || null;
+      renderGbLeftList();
+      const pane = document.getElementById('gb-right-detail');
+      if (!pane) return;
+      pane.innerHTML = '<div class="py-16 text-center text-xs text-slate-400">Chargement du dossier complet 360° de la boutique...</div>';
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/detail?sellerId=' + encodeURIComponent(sellerId) + '&_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Introuvable');
+        gbState.detail = data;
+        renderGbShopDetail(data);
+      } catch (err) {
+        pane.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+      }
+    }
+    window.openGbShopDetail = openGbShopDetail;
+
+    function renderGbShopDetail(d) {
+      const pane = document.getElementById('gb-right-detail');
+      if (!pane) return;
+      const shop = d.shop || {};
+      const owner = d.owner || {};
+      const stats = d.stats || {};
+      const storage = d.storage || {};
+      const sub = d.subscription || null;
+      const products = Array.isArray(d.products) ? d.products : [];
+      const reviews = Array.isArray(d.reviews) ? d.reviews : [];
+      const team = Array.isArray(d.teamMembers) ? d.teamMembers : [];
+      const reqs = Array.isArray(d.verificationRequests) ? d.verificationRequests : [];
+      const msgs = Array.isArray(d.adminMessages) ? d.adminMessages : [];
+      const latestPendingReq = reqs.find(function(r) { return r.status === 'pending'; }) || reqs[0] || null;
+      const activeReqId = gbState.selectedRequestId || (latestPendingReq ? latestPendingReq.id : '');
+
+      const isVerified = Number(shop.is_verified || 0) === 1;
+      const isBlocked = Number(shop.is_blocked || 0) === 1;
+      const verifBadge = isVerified
+        ? '<span class="px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[11px] font-black">✓ Boutique Vérifiée</span>'
+        : (shop.verification_status === 'pending'
+          ? '<span class="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-black">⏳ Vérification en attente</span>'
+          : (shop.verification_status === 'rejected'
+            ? '<span class="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[11px] font-black">✕ Refusée</span>'
+            : '<span class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 text-[11px] font-bold">Non vérifiée</span>'));
+
+      const usedMb = Number(storage.used_mb || 0);
+      const totalMb = Math.max(1, Number(storage.total_mb || 30));
+      const pctStorage = Math.min(100, Math.round((usedMb / totalMb) * 100));
+
+      let html = '';
+
+      // 1. Bannière + En-tête identité boutique
+      html += '<div class="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden">';
+      if (shop.shop_banner_url) {
+        html += '<div class="h-32 w-full relative overflow-hidden"><img src="' + escapeHtml(shop.shop_banner_url) + '" class="w-full h-full object-cover" /></div>';
+      }
+      html += '<div class="p-4 flex flex-wrap items-start justify-between gap-3">' +
+        '<div class="flex items-start gap-3 min-w-0">' +
+          '<div class="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center text-lg font-black text-orange-400 shrink-0">' +
+            (shop.shop_avatar_url ? '<img src="' + escapeHtml(shop.shop_avatar_url) + '" class="w-full h-full object-cover" />' : escapeHtml(String(shop.shop_name || 'BT').slice(0, 2).toUpperCase())) +
+          '</div>' +
+          '<div class="min-w-0 space-y-1">' +
+            '<div class="flex flex-wrap items-center gap-2">' +
+              '<h3 class="text-base font-black text-white">' + escapeHtml(shop.shop_name || 'Boutique') + '</h3>' +
+              verifBadge +
+              (isBlocked ? '<span class="px-2.5 py-1 rounded-full bg-rose-600/30 text-rose-200 border border-rose-500/50 text-[11px] font-black">🚫 BOUTIQUE BLOQUÉE</span>' : '') +
+            '</div>' +
+            '<div class="text-xs text-orange-300 font-bold">Spécialité : ' + escapeHtml(shop.shop_category || 'Non définie') + '</div>' +
+            '<div class="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">' +
+              '<span>📞 ' + escapeHtml(shop.shop_phone || owner.phone || '-') + '</span>' +
+              '<span>💬 WhatsApp : ' + escapeHtml(shop.shop_whatsapp || '-') + '</span>' +
+              '<span>✉️ ' + escapeHtml(shop.email || owner.email || '-') + '</span>' +
+              '<span>📍 ' + escapeHtml([shop.city, shop.country].filter(Boolean).join(', ') || '-') + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="flex flex-wrap gap-1.5">' +
+          (isVerified ? '<button type="button" onclick="submitGbDecision(&quot;revoke&quot;)" class="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-bold cursor-pointer">Retirer badge vérifié</button>' : '') +
+          '<button type="button" onclick="toggleGbShopBlock()" class="px-3 py-1.5 rounded-xl ' + (isBlocked ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-rose-500/15 text-rose-300 border-rose-500/35') + ' border text-[11px] font-bold cursor-pointer">' +
+            (isBlocked ? '🔓 Débloquer boutique' : '🚫 Bloquer boutique') +
+          '</button>' +
+        '</div>' +
+      '</div>';
+
+      if (shop.shop_description || shop.terms_of_sale || shop.return_policy) {
+        html += '<div class="px-4 pb-4 pt-1 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] text-slate-300">' +
+          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Description</span>' + escapeHtml(shop.shop_description || '—') + '</div>' +
+          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Conditions de vente</span>' + escapeHtml(shop.terms_of_sale || '—') + '</div>' +
+          '<div><span class="text-[10px] font-black uppercase text-slate-500 block">Politique de retour</span>' + escapeHtml(shop.return_policy || '—') + '</div>' +
+        '</div>';
+      }
+      html += '</div>';
+
+      // 2. Note de la demande vendeur si présente
+      if (latestPendingReq && latestPendingReq.request_note) {
+        html += '<div class="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-1">' +
+          '<div class="font-black text-amber-300">📩 Note envoyée par le vendeur avec sa demande :</div>' +
+          '<p class="text-slate-200">' + escapeHtml(latestPendingReq.request_note) + '</p>' +
+        '</div>';
+      }
+
+      // 3. Grille Métriques complètes : Étoiles, Cœurs, Abonnés, Produits, Vues, Commandes/CA
+      html += '<div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">⭐ Étoiles</div><div class="text-lg font-black text-amber-400">' + Number(stats.avg_rating || 0).toFixed(1) + ' / 5</div><div class="text-[10px] text-slate-400">' + Number(stats.reviews_count || 0) + ' avis</div></div>' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">❤️ Cœurs / Favoris</div><div class="text-lg font-black text-rose-400">' + Number(stats.hearts_count || 0) + '</div><div class="text-[10px] text-slate-400">Produits aimés</div></div>' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">👥 Abonnés</div><div class="text-lg font-black text-sky-400">' + Number(stats.followers_count || 0) + '</div><div class="text-[10px] text-slate-400">Suivent la boutique</div></div>' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">📦 Produits</div><div class="text-lg font-black text-white">' + products.length + '</div><div class="text-[10px] text-slate-400">' + Number(stats.total_views || 0) + ' vues</div></div>' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">🛒 Commandes</div><div class="text-lg font-black text-emerald-400">' + Number(stats.orders_count || 0) + '</div><div class="text-[10px] text-slate-400">' + Math.round(Number(stats.total_revenue || 0)).toLocaleString('fr-FR') + ' FCFA</div></div>' +
+        '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800"><div class="text-[10px] text-slate-400 font-bold">🤝 Collaborateurs</div><div class="text-lg font-black text-violet-400">' + team.length + '</div><div class="text-[10px] text-slate-400">Équipe active</div></div>' +
+      '</div>';
+
+      // 4. Compte Propriétaire : Stockage + Abonnement + Crédits IA
+      html += '<div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">' +
+        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-1.5">' +
+          '<div class="text-[10px] font-black uppercase tracking-wider text-slate-400">👤 Compte Propriétaire</div>' +
+          '<div class="font-black text-white text-sm">' + escapeHtml(owner.name || 'Inconnu') + '</div>' +
+          '<div class="text-[11px] text-slate-300">Email : ' + escapeHtml(owner.email || '-') + '</div>' +
+          '<div class="text-[11px] text-slate-300">Tél : ' + escapeHtml(owner.phone || '-') + '</div>' +
+          '<div class="text-[11px] text-slate-400">' + escapeHtml([owner.school, owner.filiere, owner.country].filter(Boolean).join(' • ') || '-') + '</div>' +
+        '</div>' +
+        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2">' +
+          '<div class="flex items-center justify-between"><span class="text-[10px] font-black uppercase tracking-wider text-slate-400">💾 Stockage du compte</span><span class="text-[11px] font-black text-orange-400">' + pctStorage + '%</span></div>' +
+          '<div class="text-sm font-black text-white">' + usedMb.toFixed(2) + ' Mo / ' + totalMb.toFixed(0) + ' Mo</div>' +
+          '<div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-gradient-to-r from-orange-500 to-amber-400" style="width:' + pctStorage + '%"></div></div>' +
+          '<div class="text-[10.5px] text-slate-400">Bienvenue : ' + Number(storage.welcome_mb || 30).toFixed(0) + ' Mo • Payé : ' + Number(storage.paid_mb || 0).toFixed(0) + ' Mo • Bonus : ' + Number(storage.bonus_mb || 0).toFixed(0) + ' Mo</div>' +
+        '</div>' +
+        '<div class="p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-1.5">' +
+          '<div class="text-[10px] font-black uppercase tracking-wider text-slate-400">💳 Abonnement &amp; Crédits IA</div>' +
+          (sub
+            ? '<div class="font-black text-emerald-400 text-sm">' + escapeHtml(sub.plan_name || 'Abonnement actif') + ' (' + escapeHtml(sub.status || 'active') + ')</div>' +
+              '<div class="text-[11px] text-slate-300">' + Math.round(Number(sub.monthly_price || 0)).toLocaleString('fr-FR') + ' ' + escapeHtml(sub.currency || 'FCFA') + ' / mois • ' + Number(sub.total_storage_mb || 0).toFixed(0) + ' Mo</div>' +
+              '<div class="text-[10.5px] text-slate-400">Début : ' + escapeHtml(String(sub.start_date || '').slice(0, 10)) + (sub.end_date ? ' • Fin : ' + escapeHtml(String(sub.end_date).slice(0, 10)) : '') + '</div>'
+            : '<div class="font-bold text-slate-300">Plan Gratuit (aucun abonnement payant actif)</div>') +
+          '<div class="text-[11px] text-violet-300 font-bold pt-1">🤖 Crédits IA : ' + Number(d.aiCredits || 0).toLocaleString('fr-FR') + ' crédits</div>' +
+        '</div>' +
+      '</div>';
+
+      // 5. ZONE DÉCISION ADMIN : ACCEPTER / REFUSER AVEC JUSTIFICATION OBLIGATOIRE + CHOIX DU CANAL
+      html += '<div class="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#11192e] border border-orange-500/35 space-y-3 text-xs">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<h4 class="text-sm font-black text-white">⚖️ Décision de Vérification (Acceptation / Refus)</h4>' +
+          '<div class="flex flex-wrap gap-1.5 text-[10.5px]">' +
+            '<button type="button" onclick="setGbQuickJustif(&quot;Félicitations ! Votre boutique respecte tous les critères de qualité et de confiance StudyCloud. Votre badge vérifié est activé.&quot;)" class="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 cursor-pointer">+ Modèle acceptation</button>' +
+            '<button type="button" onclick="setGbQuickJustif(&quot;Votre demande a été refusée car certaines informations de la boutique (description, visuels ou produits) doivent être complétées avant certification.&quot;)" class="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-300 cursor-pointer">+ Modèle refus</button>' +
+          '</div>' +
+        '</div>' +
+        '<input type="hidden" id="gb-active-req-id" value="' + escapeHtml(activeReqId) + '" />' +
+        '<div>' +
+          '<label class="block font-bold text-slate-300 mb-1">Justification obligatoire (pour acceptation ou refus) *</label>' +
+          '<textarea id="gb-decision-justif" rows="3" placeholder="Expliquez clairement au vendeur la raison de votre acceptation ou de votre refus..." class="w-full rounded-xl bg-slate-950 border border-slate-700 p-3 text-xs text-white outline-none focus:border-orange-500">' + escapeHtml(shop.verification_justification || '') + '</textarea>' +
+        '</div>' +
+        '<div class="space-y-1.5">' +
+          '<div class="font-bold text-slate-300">Choisir où envoyer la notification au vendeur :</div>' +
+          '<div class="flex flex-wrap gap-2">' +
+            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="both" checked class="accent-orange-500" /> <span>📩 Email + 🔔 Dans l’application</span></label>' +
+            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="app" class="accent-orange-500" /> <span>🔔 Dans l’application seulement</span></label>' +
+            '<label class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 cursor-pointer"><input type="radio" name="gb_decision_channel" value="email" class="accent-orange-500" /> <span>✉️ Par Email seulement</span></label>' +
+          '</div>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-2 pt-1">' +
+          '<button type="button" id="gb-btn-approve" onclick="submitGbDecision(&quot;approved&quot;)" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">✅ Accepter &amp; Certifier la boutique</button>' +
+          '<button type="button" id="gb-btn-reject" onclick="submitGbDecision(&quot;rejected&quot;)" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black cursor-pointer">❌ Refuser la demande</button>' +
+        '</div>' +
+      '</div>';
+
+      // 6. MESSAGE PERSONNEL DIRECT AU VENDEUR (EMAIL / APP / LES DEUX)
+      html += '<div class="p-4 rounded-2xl bg-slate-900/80 border border-violet-500/35 space-y-3 text-xs">' +
+        '<h4 class="text-sm font-black text-violet-300">✉️ Envoyer un message personnel au propriétaire</h4>' +
+        '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">' +
+          '<input id="gb-msg-subject" placeholder="Objet du message (ex: Conseil pour votre boutique)" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-violet-500" />' +
+          '<select id="gb-msg-channel" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none">' +
+            '<option value="both">📩 Par Email + 🔔 Dans l’application</option>' +
+            '<option value="app">🔔 Dans l’application seulement</option>' +
+            '<option value="email">✉️ Par Email seulement</option>' +
+          '</select>' +
+        '</div>' +
+        '<textarea id="gb-msg-body" rows="3" placeholder="Écrivez votre message personnel au vendeur..." class="w-full rounded-xl bg-slate-950 border border-slate-700 p-3 text-xs text-white outline-none focus:border-violet-500"></textarea>' +
+        '<div class="flex justify-end">' +
+          '<button type="button" id="gb-btn-send-msg" onclick="sendGbPersonalMessage()" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black cursor-pointer">Envoyer le message personnel</button>' +
+        '</div>' +
+      '</div>';
+
+      // 7. CONTENU COMPLET DE LA BOUTIQUE (TOUS SES PRODUITS)
+      html += '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs">' +
+        '<div class="flex items-center justify-between"><h4 class="text-sm font-black text-white">📦 Tout le contenu de la boutique (' + products.length + ' produit' + (products.length > 1 ? 's' : '') + ')</h4></div>';
+      if (products.length === 0) {
+        html += '<div class="py-6 text-center text-slate-400">Cette boutique n’a encore publié aucun produit.</div>';
+      } else {
+        html += '<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">' +
+          products.map(function(p) {
+            return '<div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center gap-2.5">' +
+              '<div class="w-12 h-12 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-500">' +
+                (p.image ? '<img src="' + escapeHtml(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
+              '</div>' +
+              '<div class="min-w-0 flex-1">' +
+                '<div class="font-bold text-white truncate">' + escapeHtml(p.title) + '</div>' +
+                '<div class="text-[11px] font-black text-orange-400">' + escapeHtml(p.price || '0 FCFA') + '</div>' +
+                '<div class="text-[10px] text-slate-400 truncate">Stock: ' + Number(p.stock_qty || 0) + ' • 👁 ' + Number(p.views || 0) + ' • Ventes: ' + Number(p.sales || 0) + '</div>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>';
+      }
+      html += '</div>';
+
+      // 8. AVIS CLIENTS + COLLABORATEURS + HISTORIQUE MESSAGES
+      html += '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">' +
+        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">' +
+          '<h4 class="text-sm font-black text-white">⭐ Derniers avis clients (' + reviews.length + ')</h4>' +
+          '<div class="space-y-2 max-h-52 overflow-y-auto">' +
+            (reviews.length === 0
+              ? '<div class="text-slate-400 py-4 text-center">Aucun avis client.</div>'
+              : reviews.slice(0, 15).map(function(rv) {
+                  return '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800">' +
+                    '<div class="flex justify-between"><span class="font-bold text-amber-400">' + '★'.repeat(Math.max(1, Math.min(5, Number(rv.rating || 5)))) + '</span><span class="text-[10px] text-slate-500">' + escapeHtml(String(rv.created_at || '').slice(0, 10)) + '</span></div>' +
+                    '<div class="text-[11px] text-slate-200 mt-1">' + escapeHtml(rv.comment || '(Sans commentaire)') + '</div>' +
+                    '<div class="text-[10px] text-slate-400 mt-0.5">' + escapeHtml(rv.user_name || 'Client') + ' • ' + escapeHtml(rv.product_title || '') + '</div>' +
+                  '</div>';
+                }).join('')) +
+          '</div>' +
+        '</div>' +
+        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">' +
+          '<h4 class="text-sm font-black text-white">📜 Historique décisions &amp; messages envoyés (' + msgs.length + ')</h4>' +
+          '<div class="space-y-2 max-h-52 overflow-y-auto">' +
+            (msgs.length === 0
+              ? '<div class="text-slate-400 py-4 text-center">Aucun message envoyé pour l’instant.</div>'
+              : msgs.map(function(m) {
+                  return '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-0.5">' +
+                    '<div class="flex items-center justify-between gap-2"><span class="font-bold text-white">' + escapeHtml(m.title) + '</span><span class="text-[10px] text-slate-500">' + escapeHtml(String(m.created_at || '').slice(0, 16).replace('T', ' ')) + '</span></div>' +
+                    '<div class="text-[11px] text-slate-300">' + escapeHtml(m.message) + '</div>' +
+                    '<div class="text-[10px] text-slate-500">Canal : ' + escapeHtml(m.delivery_channel || 'both') + (m.email_sent ? ' • Email envoyé ✓' : '') + '</div>' +
+                  '</div>';
+                }).join('')) +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+      pane.innerHTML = html;
+    }
+
+    function setGbQuickJustif(txt) {
+      const el = document.getElementById('gb-decision-justif');
+      if (el) el.value = txt;
+    }
+    window.setGbQuickJustif = setGbQuickJustif;
+
+    async function submitGbDecision(decision) {
+      if (!gbState.selectedSellerId) return;
+      const justifEl = document.getElementById('gb-decision-justif');
+      const justification = String((justifEl && justifEl.value) || '').trim();
+      if ((decision === 'approved' || decision === 'rejected') && !justification) {
+        showToast('⚠️ Veuillez saisir une justification obligatoire avant de valider ou refuser.');
+        if (justifEl) justifEl.focus();
+        return;
+      }
+      const checkedRadio = document.querySelector('input[name="gb_decision_channel"]:checked');
+      const channel = checkedRadio ? checkedRadio.value : 'both';
+      const reqId = (document.getElementById('gb-active-req-id') && document.getElementById('gb-active-req-id').value) || '';
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sellerId: gbState.selectedSellerId,
+            requestId: reqId,
+            decision: decision,
+            justification: justification || 'Badge vérifié retiré par l’administration.',
+            channel: channel,
+          }),
+        });
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur serveur');
+        showToast(
+          (decision === 'approved' ? '✅ Boutique certifiée ! ' : decision === 'rejected' ? '❌ Demande refusée. ' : 'ℹ️ Badge retiré. ') +
+          (data.inAppSent ? 'Notif App ✓ ' : '') +
+          (data.emailSent ? 'Email envoyé ✓' : (channel === 'app' ? '' : (data.emailError ? '(Email non configuré: ' + data.emailError + ')' : '')))
+        );
+        await loadGestionBoutiques(true);
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || String(err)));
+      }
+    }
+    window.submitGbDecision = submitGbDecision;
+
+    async function sendGbPersonalMessage() {
+      if (!gbState.selectedSellerId) return;
+      const subj = String((document.getElementById('gb-msg-subject') && document.getElementById('gb-msg-subject').value) || '').trim();
+      const msg = String((document.getElementById('gb-msg-body') && document.getElementById('gb-msg-body').value) || '').trim();
+      const channel = (document.getElementById('gb-msg-channel') && document.getElementById('gb-msg-channel').value) || 'both';
+      if (!msg) {
+        showToast('⚠️ Veuillez rédiger votre message personnel.');
+        return;
+      }
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/message', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sellerId: gbState.selectedSellerId,
+            subject: subj || 'Message de l’Administration StudyCloud',
+            message: msg,
+            channel: channel,
+          }),
+        });
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur envoi');
+        showToast('✅ Message envoyé ! ' + (data.inAppSent ? 'App ✓ ' : '') + (data.emailSent ? 'Email ✓' : ''));
+        if (document.getElementById('gb-msg-body')) document.getElementById('gb-msg-body').value = '';
+        if (document.getElementById('gb-msg-subject')) document.getElementById('gb-msg-subject').value = '';
+        await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || String(err)));
+      }
+    }
+    window.sendGbPersonalMessage = sendGbPersonalMessage;
+
+    async function toggleGbShopBlock() {
+      if (!gbState.selectedSellerId) return;
+      const isCurrentlyBlocked = Number(gbState.detail && gbState.detail.shop && gbState.detail.shop.is_blocked || 0) === 1;
+      const reason = isCurrentlyBlocked ? '' : (window.prompt('Motif du blocage de la boutique :', 'Non-respect des conditions StudyMarket') || '');
+      if (!isCurrentlyBlocked && !reason) return;
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/toggle-block', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sellerId: gbState.selectedSellerId, reason: reason }),
+        });
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur');
+        showToast(data.blocked ? '🚫 Boutique bloquée.' : '🔓 Boutique débloquée.');
+        await loadGestionBoutiques(true);
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || String(err)));
+      }
+    }
+    window.toggleGbShopBlock = toggleGbShopBlock;
+
+    // Précharger le badge des demandes de vérification en attente au démarrage du dashboard
+    setTimeout(function() {
+      fetch('/api/admin/gestion-boutiques/list?_t=' + Date.now())
+        .then(function(r) { return r.json(); })
+        .then(function(d) { if (d && d.success) updateGbSidebarBadge(Number(d.pendingCount || 0)); })
+        .catch(function() {});
+    }, 1800);
+
     window.addEventListener('focus', () => {
       smartAutoRefresh();
     });
@@ -31517,6 +32140,413 @@ self.addEventListener('fetch', (event) => {
               headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
             });
           }
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // GRAND MENU : GESTION DES BOUTIQUES (VÉRIFICATION, DOSSIER 360° & MESSAGES)
+      // ----------------------------------------------------------------------
+      if (path.startsWith('/api/admin/gestion-boutiques/')) {
+        // S'assurer que les colonnes & tables nécessaires existent
+        const gbMigrations = [
+          "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
+          "ALTER TABLE shop_profiles ADD COLUMN verification_requested_at TEXT DEFAULT ''",
+          "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
+          "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
+          "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
+          "ALTER TABLE shop_profiles ADD COLUMN is_verified INTEGER DEFAULT 0",
+          "ALTER TABLE shop_profiles ADD COLUMN is_blocked INTEGER DEFAULT 0",
+          "ALTER TABLE shop_profiles ADD COLUMN block_reason TEXT DEFAULT ''",
+          `CREATE TABLE IF NOT EXISTS shop_verification_requests (
+            id TEXT PRIMARY KEY,
+            seller_id TEXT NOT NULL,
+            shop_name TEXT DEFAULT '',
+            request_note TEXT DEFAULT '',
+            status TEXT DEFAULT 'pending',
+            justification TEXT DEFAULT '',
+            admin_message TEXT DEFAULT '',
+            delivery_channel TEXT DEFAULT 'both',
+            email_sent INTEGER DEFAULT 0,
+            in_app_sent INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            reviewed_at TEXT DEFAULT ''
+          )`,
+          `CREATE TABLE IF NOT EXISTS seller_admin_messages (
+            id TEXT PRIMARY KEY,
+            seller_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            justification TEXT DEFAULT '',
+            category TEXT DEFAULT 'shop_management',
+            delivery_channel TEXT DEFAULT 'both',
+            email_sent INTEGER DEFAULT 0,
+            is_read INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`,
+        ];
+        for (const sql of gbMigrations) {
+          try { await db.prepare(sql).run(); } catch (e) {}
+        }
+
+        const sendShopAdminEmail = async ({ toEmail, ownerName, shopName, subject, badgeText, badgeColor, bodyText, justification }) => {
+          if (!toEmail) return { success: false, error: 'Aucun email vendeur' };
+          let apiKey = String(env.RESEND_API_KEY || '').trim();
+          if (!apiKey) {
+            try {
+              const cfg = await db.prepare("SELECT resend_api_key FROM storage_global_config WHERE id = 'default'").first();
+              if (cfg && cfg.resend_api_key) apiKey = String(cfg.resend_api_key).trim();
+            } catch (e) {}
+          }
+          if (!apiKey) return { success: false, error: 'Clé Resend non configurée' };
+
+          const safeHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>');
+          const html = `<!DOCTYPE html>
+<html lang="fr"><body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="padding:28px 16px;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e2e8f0;">
+        <tr><td style="background:linear-gradient(135deg,#0f172a,#1e293b);padding:24px 32px;color:#ffffff;">
+          <div style="font-size:12px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#fb923c;">StudyCloud • Gestion des Boutiques</div>
+          <h1 style="margin:8px 0 0 0;font-size:20px;font-weight:900;">${safeHtml(subject)}</h1>
+        </td></tr>
+        <tr><td style="padding:28px 32px;color:#1e293b;font-size:14px;line-height:1.6;">
+          <div style="display:inline-block;padding:6px 12px;border-radius:999px;background:${badgeColor};color:#ffffff;font-size:12px;font-weight:800;margin-bottom:16px;">${safeHtml(badgeText)}</div>
+          <p style="margin:0 0 12px 0;">Bonjour <strong>${safeHtml(ownerName || 'Vendeur')}</strong>,</p>
+          <p style="margin:0 0 14px 0;">Concernant votre boutique <strong>${safeHtml(shopName || 'Votre boutique')}</strong> :</p>
+          <div style="background:#f8fafc;border-left:4px solid #f97316;padding:14px 16px;border-radius:8px;margin-bottom:16px;">${safeHtml(bodyText)}</div>
+          ${justification ? `<div style="background:#fff7ed;border:1px solid #fed7aa;padding:12px 14px;border-radius:10px;font-size:13px;"><strong>Justification de l’administration :</strong><br/>${safeHtml(justification)}</div>` : ''}
+          <p style="margin:20px 0 0 0;font-size:12px;color:#64748b;">Équipe StudyCloud / DKD Technologies</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`;
+          try {
+            const resp = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                from: 'StudyCloud <noreply@dkd-technologies.com>',
+                to: [toEmail],
+                reply_to: 'StudyClouddkd@gmail.com',
+                subject,
+                html,
+              }),
+            });
+            if (resp.ok) return { success: true };
+            const errTxt = await resp.text().catch(() => '');
+            return { success: false, error: errTxt.slice(0, 140) || `HTTP ${resp.status}` };
+          } catch (e) {
+            return { success: false, error: e?.message || 'Erreur réseau Resend' };
+          }
+        };
+
+        if (request.method === 'GET' && path === '/api/admin/gestion-boutiques/list') {
+          const [shopsRes, reqsRes, prodStatsRes, revStatsRes, folStatsRes, favStatsRes] = await Promise.all([
+            db.prepare(`
+              SELECT sp.*, u.name AS owner_name, u.email AS owner_email, u.phone AS owner_phone
+              FROM shop_profiles sp
+              LEFT JOIN users u ON u.id = sp.user_id
+              ORDER BY CASE WHEN sp.verification_status = 'pending' THEN 0 ELSE 1 END, sp.updated_at DESC
+            `).all().catch(() => ({ results: [] })),
+            db.prepare(`
+              SELECT vr.*, sp.shop_avatar_url, sp.shop_category, sp.is_verified, sp.is_blocked,
+                     u.name AS owner_name, u.email AS owner_email
+              FROM shop_verification_requests vr
+              LEFT JOIN shop_profiles sp ON sp.user_id = vr.seller_id
+              LEFT JOIN users u ON u.id = vr.seller_id
+              ORDER BY CASE WHEN vr.status = 'pending' THEN 0 ELSE 1 END, vr.created_at DESC
+              LIMIT 200
+            `).all().catch(() => ({ results: [] })),
+            db.prepare(`SELECT seller_id, COUNT(*) AS products_count, COALESCE(SUM(views), 0) AS total_views, COALESCE(SUM(COALESCE(favorites_count, 0)), 0) AS prod_favs FROM products GROUP BY seller_id`).all().catch(() => ({ results: [] })),
+            db.prepare(`SELECT p.seller_id, COUNT(r.id) AS reviews_count, COALESCE(AVG(r.rating), 0) AS avg_rating FROM product_reviews r INNER JOIN products p ON p.id = r.product_id GROUP BY p.seller_id`).all().catch(() => ({ results: [] })),
+            db.prepare(`SELECT seller_id, COUNT(*) AS followers_count FROM seller_follows GROUP BY seller_id`).all().catch(() => ({ results: [] })),
+            db.prepare(`SELECT p.seller_id, COUNT(i.id) AS hearts_inter FROM user_product_interactions i INNER JOIN products p ON p.id = i.product_id WHERE i.interaction_type IN ('like', 'favorite', 'heart', 'wishlist') GROUP BY p.seller_id`).all().catch(() => ({ results: [] })),
+          ]);
+
+          const prodMap = new Map((prodStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
+          const revMap = new Map((revStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
+          const folMap = new Map((folStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
+          const favMap = new Map((favStatsRes?.results || []).map((r) => [String(r.seller_id), r]));
+
+          const enrichStats = (sid) => {
+            const p = prodMap.get(String(sid)) || {};
+            const rv = revMap.get(String(sid)) || {};
+            const f = folMap.get(String(sid)) || {};
+            const fav = favMap.get(String(sid)) || {};
+            return {
+              products_count: Number(p.products_count || 0),
+              total_views: Number(p.total_views || 0),
+              reviews_count: Number(rv.reviews_count || 0),
+              avg_rating: Number(rv.avg_rating || 0),
+              followers_count: Number(f.followers_count || 0),
+              hearts_count: Number(p.prod_favs || 0) + Number(fav.hearts_inter || 0),
+            };
+          };
+
+          const shops = (shopsRes?.results || []).map((s) => ({ ...s, ...enrichStats(s.user_id) }));
+          const requests = (reqsRes?.results || []).map((r) => ({ ...r, ...enrichStats(r.seller_id) }));
+          const pendingCount = requests.filter((r) => r.status === 'pending').length;
+
+          return new Response(JSON.stringify({ success: true, pendingCount, requests, shops }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+
+        if (request.method === 'GET' && path === '/api/admin/gestion-boutiques/detail') {
+          const sellerId = String(url.searchParams.get('sellerId') || '').trim();
+          if (!sellerId) {
+            return new Response(JSON.stringify({ success: false, error: 'sellerId requis' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+
+          const [shop, owner, productsRes, reviewsRes, ordersRes, followersRow, heartsRow, quotaRow, usageRow, subRow, aiRow, teamRes, reqsRes, msgsRes] = await Promise.all([
+            db.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT id, name, email, phone, school, filiere, country, avatar_url, created_at FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC LIMIT 200').bind(sellerId).all().catch(() => ({ results: [] })),
+            db.prepare('SELECT r.*, p.title AS product_title FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ? ORDER BY r.created_at DESC LIMIT 80').bind(sellerId).all().catch(() => ({ results: [] })),
+            db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS rev FROM marketplace_orders WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0, rev: 0 })),
+            db.prepare('SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0 })),
+            db.prepare("SELECT COUNT(*) AS cnt FROM user_product_interactions i INNER JOIN products p ON p.id = i.product_id WHERE p.seller_id = ? AND i.interaction_type IN ('like', 'favorite', 'heart', 'wishlist')").bind(sellerId).first().catch(() => ({ cnt: 0 })),
+            db.prepare('SELECT * FROM user_storage_quotas WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT * FROM user_storage_usage WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare("SELECT * FROM user_subscriptions WHERE user_id = ? ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1").bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT credits_balance, total_credits FROM user_ai_credits WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare(`SELECT tm.id, COALESCE(NULLIF(u.name, ''), tm.name) AS name, COALESCE(NULLIF(u.phone, ''), tm.phone) AS phone, tm.email, tm.role, tm.status FROM seller_team_members tm LEFT JOIN users u ON u.id = tm.employee_user_id WHERE tm.seller_id = ?`).bind(sellerId).all().catch(() => ({ results: [] })),
+            db.prepare('SELECT * FROM shop_verification_requests WHERE seller_id = ? ORDER BY created_at DESC LIMIT 30').bind(sellerId).all().catch(() => ({ results: [] })),
+            db.prepare('SELECT * FROM seller_admin_messages WHERE seller_id = ? ORDER BY created_at DESC LIMIT 40').bind(sellerId).all().catch(() => ({ results: [] })),
+          ]);
+
+          const prods = (productsRes?.results || []).map((p) => {
+            let imgs = [];
+            try { imgs = JSON.parse(p.image_urls_json || '[]'); } catch (e) {}
+            return { ...p, image: imgs[0] || '' };
+          });
+          const revs = reviewsRes?.results || [];
+          const avgRating = revs.length > 0 ? revs.reduce((acc, r) => acc + Number(r.rating || 0), 0) / revs.length : 0;
+          const prodFavs = prods.reduce((acc, p) => acc + Number(p.favorites_count || 0), 0);
+          const totalViews = prods.reduce((acc, p) => acc + Number(p.views || 0), 0);
+
+          const welcomeMb = Number(quotaRow?.welcome_total_mb ?? 30);
+          const paidMb = Number(quotaRow?.paid_total_mb ?? 0);
+          const bonusMb = Number(quotaRow?.bonus_total_mb ?? 0);
+          const totalMb = welcomeMb + paidMb + bonusMb;
+          const usedBytes = Number(usageRow?.total_used_bytes || ((Number(usageRow?.r2_used_bytes || 0) + Number(usageRow?.d1_used_bytes || 0))));
+          const usedMb = usedBytes > 0 ? usedBytes / (1024 * 1024) : Number(usageRow?.total_used_mb || 0);
+
+          return new Response(JSON.stringify({
+            success: true,
+            shop,
+            owner,
+            stats: {
+              avg_rating: avgRating,
+              reviews_count: revs.length,
+              hearts_count: prodFavs + Number(heartsRow?.cnt || 0),
+              followers_count: Number(followersRow?.cnt || 0),
+              total_views: totalViews,
+              orders_count: Number(ordersRes?.cnt || 0),
+              total_revenue: Number(ordersRes?.rev || 0),
+            },
+            storage: {
+              used_mb: usedMb,
+              total_mb: totalMb,
+              welcome_mb: welcomeMb,
+              paid_mb: paidMb,
+              bonus_mb: bonusMb,
+              plan_name: quotaRow?.plan_name || 'gratuit',
+            },
+            subscription: subRow || null,
+            aiCredits: Number(aiRow?.credits_balance ?? aiRow?.total_credits ?? 0),
+            products: prods,
+            reviews: revs,
+            teamMembers: teamRes?.results || [],
+            verificationRequests: reqsRes?.results || [],
+            adminMessages: msgsRes?.results || [],
+          }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/decision') {
+          const b = await request.json().catch(() => ({}));
+          const sellerId = String(b.sellerId || '').trim();
+          const requestId = String(b.requestId || '').trim();
+          const decision = String(b.decision || '').trim();
+          const justification = String(b.justification || '').trim();
+          const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
+
+          if (!sellerId || !['approved', 'rejected', 'revoke'].includes(decision)) {
+            return new Response(JSON.stringify({ success: false, error: 'Paramètres de décision invalides.' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+          if ((decision === 'approved' || decision === 'rejected') && !justification) {
+            return new Response(JSON.stringify({ success: false, error: 'La justification est obligatoire.' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+
+          const [shop, owner] = await Promise.all([
+            db.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT name, email FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
+          ]);
+          const shopName = shop?.shop_name || 'Votre boutique';
+          const targetEmail = String(shop?.email || owner?.email || '').trim();
+          const nowIso = new Date().toISOString();
+
+          const nextVerified = decision === 'approved' ? 1 : 0;
+          const nextStatus = decision === 'approved' ? 'verified' : decision === 'rejected' ? 'rejected' : 'unverified';
+
+          await db.prepare(`
+            UPDATE shop_profiles
+            SET is_verified = ?,
+                verification_status = ?,
+                verification_reviewed_at = ?,
+                verification_justification = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+          `).bind(nextVerified, nextStatus, nowIso, justification, sellerId).run();
+
+          if (requestId) {
+            await db.prepare(`
+              UPDATE shop_verification_requests
+              SET status = ?, justification = ?, delivery_channel = ?, reviewed_at = ?
+              WHERE id = ?
+            `).bind(decision === 'approved' ? 'approved' : 'rejected', justification, channel, nowIso, requestId).run().catch(() => {});
+          } else {
+            await db.prepare(`
+              UPDATE shop_verification_requests
+              SET status = ?, justification = ?, delivery_channel = ?, reviewed_at = ?
+              WHERE seller_id = ? AND status = 'pending'
+            `).bind(decision === 'approved' ? 'approved' : 'rejected', justification, channel, nowIso, sellerId).run().catch(() => {});
+          }
+
+          const title = decision === 'approved'
+            ? `✅ Boutique vérifiée : ${shopName}`
+            : decision === 'rejected'
+            ? `❌ Demande de vérification refusée : ${shopName}`
+            : `ℹ️ Badge vérifié retiré : ${shopName}`;
+          const messageBody = decision === 'approved'
+            ? `Félicitations ! Votre boutique « ${shopName} » a été vérifiée et certifiée par l’administration StudyCloud. Votre badge bleu est désormais visible par tous les acheteurs.`
+            : decision === 'rejected'
+            ? `Votre demande de vérification pour la boutique « ${shopName} » n’a pas été acceptée pour le moment.`
+            : `Le badge vérifié de votre boutique « ${shopName} » a été retiré par l’administration.`;
+
+          let emailSent = false;
+          let emailError = '';
+          let inAppSent = false;
+
+          if (channel === 'email' || channel === 'both') {
+            const em = await sendShopAdminEmail({
+              toEmail: targetEmail,
+              ownerName: owner?.name || shopName,
+              shopName,
+              subject: title,
+              badgeText: decision === 'approved' ? 'BOUTIQUE VÉRIFIÉE ✓' : decision === 'rejected' ? 'DEMANDE REFUSÉE' : 'STATUT MODIFIÉ',
+              badgeColor: decision === 'approved' ? '#059669' : '#dc2626',
+              bodyText: messageBody,
+              justification,
+            });
+            emailSent = Boolean(em.success);
+            emailError = em.error || '';
+          }
+
+          if (channel === 'app' || channel === 'both') {
+            const notifId = `notif_gb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            await db.prepare(`
+              INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
+              VALUES (?, ?, ?, ?, ?, 'shop_verification', 0, CURRENT_TIMESTAMP)
+            `).bind(notifId, sellerId, title, `${messageBody}\nJustification : ${justification}`, sellerId).run().catch(() => {});
+            inAppSent = true;
+          }
+
+          const msgId = `adm_msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          await db.prepare(`
+            INSERT INTO seller_admin_messages (id, seller_id, title, message, justification, category, delivery_channel, email_sent, is_read, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+          `).bind(msgId, sellerId, title, messageBody, justification, decision === 'approved' ? 'verification_approved' : 'verification_rejected', channel, emailSent ? 1 : 0, nowIso).run().catch(() => {});
+
+          return new Response(JSON.stringify({ success: true, status: nextStatus, emailSent, emailError, inAppSent }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/message') {
+          const b = await request.json().catch(() => ({}));
+          const sellerId = String(b.sellerId || '').trim();
+          const subject = String(b.subject || 'Message de l’Administration StudyCloud').trim();
+          const message = String(b.message || '').trim();
+          const channel = ['both', 'app', 'email'].includes(b.channel) ? b.channel : 'both';
+          if (!sellerId || !message) {
+            return new Response(JSON.stringify({ success: false, error: 'Destinataire et message requis.' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+            });
+          }
+
+          const [shop, owner] = await Promise.all([
+            db.prepare('SELECT shop_name, email FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
+            db.prepare('SELECT name, email FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
+          ]);
+          const shopName = shop?.shop_name || 'Votre boutique';
+          const targetEmail = String(shop?.email || owner?.email || '').trim();
+
+          let emailSent = false;
+          let inAppSent = false;
+          if (channel === 'email' || channel === 'both') {
+            const em = await sendShopAdminEmail({
+              toEmail: targetEmail,
+              ownerName: owner?.name || shopName,
+              shopName,
+              subject,
+              badgeText: 'MESSAGE PERSONNEL ADMIN',
+              badgeColor: '#7c3aed',
+              bodyText: message,
+              justification: '',
+            });
+            emailSent = Boolean(em.success);
+          }
+          if (channel === 'app' || channel === 'both') {
+            const notifId = `notif_gbm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            await db.prepare(`
+              INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
+              VALUES (?, ?, ?, ?, ?, 'shop_admin_message', 0, CURRENT_TIMESTAMP)
+            `).bind(notifId, sellerId, `✉️ ${subject}`, message, sellerId).run().catch(() => {});
+            inAppSent = true;
+          }
+
+          const msgId = `adm_pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          await db.prepare(`
+            INSERT INTO seller_admin_messages (id, seller_id, title, message, justification, category, delivery_channel, email_sent, is_read, created_at)
+            VALUES (?, ?, ?, ?, '', 'personal_message', ?, ?, 0, CURRENT_TIMESTAMP)
+          `).bind(msgId, sellerId, subject, message, channel, emailSent ? 1 : 0).run().catch(() => {});
+
+          return new Response(JSON.stringify({ success: true, emailSent, inAppSent }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/toggle-block') {
+          const b = await request.json().catch(() => ({}));
+          const sellerId = String(b.sellerId || '').trim();
+          const reason = String(b.reason || '').trim();
+          const shop = await db.prepare('SELECT is_blocked FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null);
+          const nextBlocked = Number(shop?.is_blocked || 0) === 1 ? 0 : 1;
+          await db.prepare(`UPDATE shop_profiles SET is_blocked = ?, block_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
+            .bind(nextBlocked, nextBlocked ? reason : '', sellerId)
+            .run();
+          return new Response(JSON.stringify({ success: true, blocked: nextBlocked === 1 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
         }
       }
 
