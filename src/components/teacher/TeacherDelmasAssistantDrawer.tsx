@@ -630,6 +630,10 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
   const [openCreditsMsgIds, setOpenCreditsMsgIds] = useState<Set<string>>(() => new Set());
   const [tokensPerCredit, setTokensPerCredit] = useState<number>(() => getActiveTokensPerCredit());
   const [isCreditInsufficient, setIsCreditInsufficient] = useState<boolean>(false);
+  const [purchasedCredits, setPurchasedCredits] = useState<number | null>(null);
+  const purchasedCreditsRef = useRef<number | null>(null);
+  const [giftCredits, setGiftCredits] = useState<number | null>(null);
+  const [showPaidCreditsModal, setShowPaidCreditsModal] = useState<boolean>(false);
   const [delmasMode, setDelmasMode] = useState<'standard' | 'powerful'>(() => {
     try {
       return localStorage.getItem('studycloud_teacher_delmas_mode') === 'powerful'
@@ -706,24 +710,45 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     const handleInsufficientCredits = () => {
       setIsCreditInsufficient(true);
     };
+    const handlePurchasedCreditsRequired = (e: any) => {
+      if (typeof e?.detail?.purchased_remaining === 'number') {
+        const paid = Math.max(0, Number(e.detail.purchased_remaining));
+        purchasedCreditsRef.current = paid;
+        setPurchasedCredits(paid);
+      }
+      if (typeof e?.detail?.gift_remaining === 'number') {
+        setGiftCredits(Math.max(0, Number(e.detail.gift_remaining)));
+      }
+      setShowPaidCreditsModal(true);
+    };
     const handleCreditsUpdated = (e: any) => {
       if (typeof e?.detail?.remaining_balance === 'number') {
         setIsCreditInsufficient(e.detail.remaining_balance <= 0);
+      }
+      if (typeof e?.detail?.purchased_remaining === 'number') {
+        const paid = Math.max(0, Number(e.detail.purchased_remaining));
+        purchasedCreditsRef.current = paid;
+        setPurchasedCredits(paid);
+      }
+      if (typeof e?.detail?.gift_remaining === 'number') {
+        setGiftCredits(Math.max(0, Number(e.detail.gift_remaining)));
       }
     };
 
     window.addEventListener('studycloud_billing_config_updated', handleConfigUpdate);
     window.addEventListener('studycloud_insufficient_credits', handleInsufficientCredits);
+    window.addEventListener('studycloud_purchased_credits_required', handlePurchasedCreditsRequired);
     window.addEventListener('studycloud_user_credits_updated', handleCreditsUpdated);
 
     return () => {
       window.removeEventListener('studycloud_billing_config_updated', handleConfigUpdate);
       window.removeEventListener('studycloud_insufficient_credits', handleInsufficientCredits);
+      window.removeEventListener('studycloud_purchased_credits_required', handlePurchasedCreditsRequired);
       window.removeEventListener('studycloud_user_credits_updated', handleCreditsUpdated);
     };
   }, []);
 
-  // Contrôle en direct du solde D1 (user_ai_credits) + statut Mode Puissant à chaque ouverture du panneau
+  // Contrôle en direct du solde D1 (user_ai_credits : payé vs gratuit) + statut Mode Puissant à chaque ouverture du panneau
   useEffect(() => {
     if (!isOpen) return;
     getOpenRouterPublicStatus()
@@ -735,11 +760,23 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       })
       .catch(() => {});
     const uid = resolveActiveUserId();
-    if (!uid) return;
+    if (!uid) {
+      purchasedCreditsRef.current = 0;
+      setPurchasedCredits(0);
+      return;
+    }
     getUserAiCreditsLive(uid)
       .then((res) => {
         if (res && res.credits) {
           const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
+          const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
+          const gift =
+            typeof res.credits.gift_remaining === 'number'
+              ? Math.max(0, res.credits.gift_remaining)
+              : Math.max(0, +(bal - paid).toFixed(2));
+          purchasedCreditsRef.current = paid;
+          setPurchasedCredits(paid);
+          setGiftCredits(gift);
           setIsCreditInsufficient(bal <= 0);
         }
       })
@@ -1684,12 +1721,49 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
 
   // Envoi d'un message à l'Assistant Delmas (facturation en crédits IA selon les tokens consommés, identique au Menu Création)
   const handleSendMessage = async () => {
-    if (isCreditInsufficient) {
-      handleOpenAiSubscriptions();
-      return;
-    }
     const rawText = inputValue.trim();
     if ((!rawText && pendingAttachments.length === 0) || isGenerating || isImportingFiles) {
+      return;
+    }
+
+    // Garde stricte Mode Puissant : OpenRouter utilise UNIQUEMENT le crédit acheté (jamais le crédit gratuit)
+    // Si l'utilisateur n'a pas de crédit acheté, le message ne part PAS et la carte modale carrée s'affiche au centre.
+    if (delmasMode === 'powerful' && powerModeStatus.powerModeEnabled) {
+      const uid = resolveActiveUserId();
+      if (!uid) {
+        purchasedCreditsRef.current = 0;
+        setPurchasedCredits(0);
+        setShowPaidCreditsModal(true);
+        return;
+      }
+      let livePaid = purchasedCreditsRef.current;
+      if (livePaid === null) {
+        try {
+          const creditsRes = await getUserAiCreditsLive(uid);
+          if (creditsRes && creditsRes.credits) {
+            const bal = Number(creditsRes.credits.balance ?? (creditsRes.credits as any).credits_balance ?? 0);
+            const paid = Math.max(0, Number(creditsRes.credits.purchased_remaining ?? 0));
+            const gift =
+              typeof creditsRes.credits.gift_remaining === 'number'
+                ? Math.max(0, creditsRes.credits.gift_remaining)
+                : Math.max(0, +(bal - paid).toFixed(2));
+            purchasedCreditsRef.current = paid;
+            setPurchasedCredits(paid);
+            setGiftCredits(gift);
+            setIsCreditInsufficient(bal <= 0);
+            livePaid = paid;
+          }
+        } catch {}
+      }
+      const minPaidRequired = Math.max(0.01, Number(powerModeStatus.minUserCreditsRequired || 0.01));
+      if (livePaid === null || livePaid <= 0 || livePaid < minPaidRequired) {
+        setShowPaidCreditsModal(true);
+        return;
+      }
+    }
+
+    if (isCreditInsufficient) {
+      handleOpenAiSubscriptions();
       return;
     }
 
@@ -2590,6 +2664,35 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
       setConvRunningLabel(targetConversationId, null);
       setConvStreaming(targetConversationId, false);
       if (err?.name === 'AbortError') return;
+
+      // Rejet serveur strict Mode Puissant (crédit acheté requis) : annule l'envoi du message et ouvre la carte modale carrée
+      const isPaidOnlyRequired = Boolean(
+        err?.isPurchasedCreditsRequired || err?.code === 'PURCHASED_CREDITS_REQUIRED'
+      );
+      if (isPaidOnlyRequired) {
+        const rolledBack = (liveMessagesByConvRef.current.get(targetConversationId) || messagesWithUser).filter(
+          (m) => m.id !== userMsgId && m.id !== aiMsgId
+        );
+        liveMessagesByConvRef.current.set(targetConversationId, rolledBack);
+        if (isMountedRef.current) {
+          if (currentConversationIdRef.current === targetConversationId) {
+            setMessages(rolledBack);
+            setInputValue(rawText);
+            if (currentAttachments.length > 0) {
+              setPendingAttachments(currentAttachments);
+            }
+          }
+          const paidRem = Math.max(0, Number(err?.purchased_remaining ?? 0));
+          purchasedCreditsRef.current = paidRem;
+          setPurchasedCredits(paidRem);
+          if (typeof err?.gift_remaining === 'number') {
+            setGiftCredits(Math.max(0, Number(err.gift_remaining)));
+          }
+          setShowPaidCreditsModal(true);
+        }
+        return;
+      }
+
       const isInsufficient = Boolean(
         err?.isInsufficientCredits ||
           err?.code === 'INSUFFICIENT_CREDITS' ||
@@ -3997,8 +4100,123 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
     </>
   );
 
+  const paidCreditsSquareModal =
+    showPaidCreditsModal && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[100020] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4 animate-in fade-in duration-150"
+            onClick={() => setShowPaidCreditsModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delmas-paid-credits-title"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-[316px] sm:w-[356px] min-h-[316px] sm:min-h-[356px] rounded-[28px] bg-[#13151d] border border-amber-400/30 shadow-[0_28px_70px_-14px_rgba(0,0,0,0.88),0_0_40px_-12px_rgba(245,158,11,0.3)] overflow-hidden flex flex-col justify-between p-5 sm:p-6 text-center text-white select-none"
+            >
+              {/* Ligne lumineuse supérieure */}
+              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-violet-500 via-fuchsia-500 to-amber-400" />
+              {/* Halo subtil en arrière-plan */}
+              <div className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-56 h-36 rounded-full bg-gradient-to-b from-amber-500/20 via-violet-600/15 to-transparent blur-2xl" />
+
+              {/* Bouton fermer discret en haut à droite */}
+              <button
+                type="button"
+                onClick={() => setShowPaidCreditsModal(false)}
+                className="absolute top-3.5 right-3.5 w-7 h-7 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                title="Fermer"
+                aria-label="Fermer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+
+              {/* En-tête visuel + texte principal */}
+              <div className="relative pt-1 flex flex-col items-center">
+                <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-violet-600 via-fuchsia-600 to-amber-500 p-[1.5px] shadow-[0_10px_28px_-6px_rgba(168,85,247,0.65)] mb-3">
+                  <div className="w-full h-full rounded-[14.5px] bg-[#151722]/90 flex items-center justify-center">
+                    <Zap className="w-6 h-6 sm:w-7 sm:h-7 text-amber-300 fill-amber-400/90" />
+                  </div>
+                </div>
+
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/12 border border-amber-400/25 text-amber-300 text-[9.5px] font-black tracking-wider uppercase mb-2">
+                  Mode Puissant • Crédit acheté
+                </span>
+
+                <h3
+                  id="delmas-paid-credits-title"
+                  className="text-[16px] sm:text-[17px] font-black tracking-tight text-white leading-snug"
+                >
+                  Crédit acheté requis
+                </h3>
+
+                <p className="mt-1.5 text-[12px] sm:text-[12.5px] text-zinc-300 leading-relaxed px-1">
+                  Vous n&apos;avez pas de crédit acheté. Le <strong className="text-white">Mode Puissant</strong> ne fonctionne pas avec le crédit gratuit.
+                </p>
+              </div>
+
+              {/* Mini récapitulatif compact des soldes (Acheté vs Gratuit) */}
+              <div className="relative grid grid-cols-2 gap-2 my-3.5">
+                <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 px-2.5 py-2 flex flex-col items-center">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wide text-rose-300/90">
+                    Crédit acheté
+                  </span>
+                  <span className="text-sm font-black text-rose-300 mt-0.5">
+                    {(purchasedCredits ?? 0).toFixed(2).replace(/\.00$/, '')}
+                  </span>
+                </div>
+                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-2 flex flex-col items-center">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wide text-emerald-300/90">
+                    Crédit gratuit
+                  </span>
+                  <span className="text-sm font-black text-emerald-300 mt-0.5">
+                    {giftCredits !== null ? giftCredits.toFixed(2).replace(/\.00$/, '') : '—'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Bouton principal en bas + option de bascule rapide en Mode Standard */}
+              <div className="relative flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPaidCreditsModal(false);
+                    handleOpenAiSubscriptions();
+                  }}
+                  className="w-full py-2.5 sm:py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-violet-600 hover:brightness-110 active:scale-[0.98] text-white font-extrabold text-[12px] sm:text-[12.5px] shadow-[0_10px_24px_-6px_rgba(249,115,22,0.55)] flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <Zap className="w-4 h-4 fill-amber-200 text-amber-100 shrink-0" />
+                  <span>Acheter du crédit pour plus de puissance</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectDelmasMode('standard');
+                    setShowPaidCreditsModal(false);
+                  }}
+                  className="w-full py-1.5 text-[11px] font-semibold text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                >
+                  Passer en Mode Standard (crédit gratuit)
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   if (isMobileViewport && typeof document !== 'undefined') {
-    return createPortal(drawerMarkup, document.body);
+    return (
+      <>
+        {createPortal(drawerMarkup, document.body)}
+        {paidCreditsSquareModal}
+      </>
+    );
   }
-  return drawerMarkup;
+  return (
+    <>
+      {drawerMarkup}
+      {paidCreditsSquareModal}
+    </>
+  );
 };

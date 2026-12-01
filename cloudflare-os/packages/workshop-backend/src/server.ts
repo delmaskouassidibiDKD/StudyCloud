@@ -1203,6 +1203,9 @@ export default {
         `).run().catch(() => { });
 
         await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN reference_credits REAL DEFAULT 50.0").run().catch(() => { });
+        await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN gift_remaining REAL DEFAULT 50.0").run().catch(() => { });
+        await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN purchased_remaining REAL DEFAULT 0.0").run().catch(() => { });
+        await db.prepare("ALTER TABLE user_ai_credits ADD COLUMN remaining_credits REAL DEFAULT 50.0").run().catch(() => { });
 
         await db.prepare(`
           CREATE TABLE IF NOT EXISTS ai_usage_logs (
@@ -1257,6 +1260,8 @@ export default {
         return {
           user_id: userId || 'default-user',
           credits_balance: 50.0,
+          gift_remaining: 50.0,
+          purchased_remaining: 0.0,
           total_tokens_consumed: 0,
           total_credits_purchased: 0,
           total_credits_consumed: 0,
@@ -1272,15 +1277,17 @@ export default {
       if (!userRow) {
         const initialBalance = config.welcome_credits !== undefined ? Number(config.welcome_credits) : 50.0;
         await db.prepare(`
-          INSERT INTO user_ai_credits (user_id, credits_balance, reference_credits, total_tokens_consumed, total_credits_purchased, total_credits_consumed, last_daily_grant_date, created_at, updated_at)
-          VALUES (?, ?, ?, 0, 0, 0, ?, datetime('now'), datetime('now'))
+          INSERT INTO user_ai_credits (user_id, credits_balance, reference_credits, remaining_credits, gift_remaining, purchased_remaining, total_tokens_consumed, total_credits_purchased, total_credits_consumed, last_daily_grant_date, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, ?, datetime('now'), datetime('now'))
           ON CONFLICT(user_id) DO NOTHING
-        `).bind(userId, initialBalance, initialBalance, todayStr).run().catch(() => { });
+        `).bind(userId, initialBalance, initialBalance, initialBalance, initialBalance, todayStr).run().catch(() => { });
 
         return {
           user_id: userId,
           credits_balance: initialBalance,
           reference_credits: initialBalance,
+          gift_remaining: initialBalance,
+          purchased_remaining: 0.0,
           total_tokens_consumed: 0,
           total_credits_purchased: 0,
           total_credits_consumed: 0,
@@ -1294,13 +1301,18 @@ export default {
         if (userRow.last_daily_grant_date !== todayStr) {
           const addedDaily = Number(config.daily_free_credits) || 0;
           const newBal = +(Number(userRow.credits_balance || 0) + addedDaily).toFixed(2);
+          const curGift = userRow.gift_remaining !== null && userRow.gift_remaining !== undefined
+            ? Number(userRow.gift_remaining)
+            : Number(userRow.credits_balance || 0);
+          const newGift = +(curGift + addedDaily).toFixed(2);
           await db.prepare(`
             UPDATE user_ai_credits
-            SET credits_balance = ?, reference_credits = ?, last_daily_grant_date = ?, updated_at = datetime('now')
+            SET credits_balance = ?, remaining_credits = ?, gift_remaining = ?, reference_credits = ?, last_daily_grant_date = ?, updated_at = datetime('now')
             WHERE user_id = ?
-          `).bind(newBal, newBal, todayStr, userId).run().catch(() => { });
+          `).bind(newBal, newBal, newGift, newBal, todayStr, userId).run().catch(() => { });
 
           userRow.credits_balance = newBal;
+          userRow.gift_remaining = newGift;
           userRow.reference_credits = newBal;
           userRow.last_daily_grant_date = todayStr;
         }
@@ -1308,17 +1320,26 @@ export default {
 
       const bal = Number(userRow.credits_balance) || 0;
       const ref = Number(userRow.reference_credits || bal || 50);
+      const totalPurchasedHist = Number(userRow.total_credits_purchased) || 0;
+      const resolvedPurchasedRemaining =
+        userRow.purchased_remaining !== null && userRow.purchased_remaining !== undefined
+          ? Math.max(0, Number(userRow.purchased_remaining))
+          : (totalPurchasedHist > 0 ? Math.max(0, Math.min(bal, totalPurchasedHist)) : 0);
+      const resolvedGiftRemaining =
+        userRow.gift_remaining !== null && userRow.gift_remaining !== undefined
+          ? Math.max(0, Number(userRow.gift_remaining))
+          : Math.max(0, +(bal - resolvedPurchasedRemaining).toFixed(2));
 
       return {
         user_id: userRow.user_id,
         credits_balance: bal,
         reference_credits: Math.max(ref, bal),
         total_tokens_consumed: Number(userRow.total_tokens_consumed) || 0,
-        total_credits_purchased: Number(userRow.total_credits_purchased) || 0,
+        total_credits_purchased: totalPurchasedHist,
         total_credits_consumed: Number(userRow.total_credits_consumed) || 0,
         plan_tier: userRow.plan_tier || 'gratuit',
-        gift_remaining: userRow.gift_remaining !== null && userRow.gift_remaining !== undefined ? Number(userRow.gift_remaining) : bal,
-        purchased_remaining: Number(userRow.purchased_remaining) || 0,
+        gift_remaining: resolvedGiftRemaining,
+        purchased_remaining: resolvedPurchasedRemaining,
         is_blocked: Number(userRow.is_blocked) || 0,
         last_daily_grant_date: userRow.last_daily_grant_date || todayStr,
         last_usage_at: userRow.last_usage_at
@@ -1504,9 +1525,11 @@ export default {
           daily_free_credits: 0.0,
           is_daily_renewal_active: 0
         };
-        let userBilling = {
+        let userBilling: any = {
           user_id: userId,
           credits_balance: 50.0,
+          gift_remaining: 50.0,
+          purchased_remaining: 0.0,
           total_tokens_consumed: 0,
           total_credits_purchased: 0,
           total_credits_consumed: 0,
@@ -1520,9 +1543,10 @@ export default {
           if (userId && userId !== "default-user") {
             userBilling = await getUserAiCredits(db, userId, billingConfig);
 
-            // Vérification stricte du solde : si 0 crédit restant ou compte bloqué, refus immédiat de la requête
-            if (userBilling.credits_balance <= 0 || (userBilling as any).is_blocked === 1) {
-              const isBlocked = (userBilling as any).is_blocked === 1;
+            // Vérification stricte du solde : si compte bloqué, ou (hors OpenRouter qui vérifie uniquement le crédit acheté) 0 crédit restant
+            const isBlockedAccount = (userBilling as any).is_blocked === 1;
+            if (isBlockedAccount || (!isOpenRouterRequested && userBilling.credits_balance <= 0)) {
+              const isBlocked = isBlockedAccount;
               const errorMsg = isBlocked
                 ? "Votre compte a été suspendu par l'administration StudyCloud. Veuillez contacter le support."
                 : "Votre solde de crédits IA est épuisé (0 crédit restant). Veuillez recharger vos crédits depuis le menu « Mes Crédits IA » pour continuer à interagir avec l'IA.";
@@ -1563,50 +1587,7 @@ export default {
           }
         }
 
-        if (isAsync && db && userId && userId !== "default-user") {
-          try {
-            await db.prepare(`
-              CREATE TABLE IF NOT EXISTS ai_generated_contents (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                file_id TEXT,
-                conversation_id TEXT,
-                tool_type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                content_json TEXT NOT NULL,
-                source_file_name TEXT,
-                is_pinned INTEGER DEFAULT 0,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-              )
-            `).run().catch(() => { });
-
-            await db.prepare(`
-              INSERT INTO ai_generated_contents (
-                id, user_id, conversation_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at
-              )
-              VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-              ON CONFLICT(id) DO UPDATE SET
-                content_json = excluded.content_json,
-                title = excluded.title,
-                updated_at = excluded.updated_at
-            `).bind(
-              creationId,
-              userId,
-              convId || null,
-              requestedType,
-              creationTitle,
-              JSON.stringify({ status: "generating", title: creationTitle, toolType: requestedType }),
-              docName || null,
-              Date.now(),
-              Date.now()
-            ).run().catch(() => { });
-          } catch (initD1Err) {
-            logger.warn("Pré-enregistrement D1 création async échoué", { event: "ai.creation.d1_init_error", error: initD1Err });
-          }
-        }
-
-        // Préparation OpenRouter & Garde-fous Mode Puissant (avant lancement IA)
+        // Préparation OpenRouter & Garde-fous Mode Puissant (AVANT toute insertion async ou appel IA)
         let orGlobalCfg: OpenRouterGlobalConfig = { ...DEFAULT_GLOBAL_CONFIG };
         let orModelCfg: OpenRouterModelConfig | null = null;
         let useOpenRouterPowerPath = false;
@@ -1626,16 +1607,47 @@ export default {
             ? targetModel
             : orGlobalCfg.active_power_model_id || DEFAULT_OPENROUTER_MODEL_ID;
           orModelCfg = await getOpenRouterModelConfig(db, desiredOrModelId);
+          const userPaidCredits = Math.max(0, Number(userBilling?.purchased_remaining || 0));
+          const userGiftCredits = Math.max(
+            0,
+            Number(
+              userBilling?.gift_remaining !== undefined
+                ? userBilling.gift_remaining
+                : Math.max(0, Number(userBilling?.credits_balance || 0) - userPaidCredits)
+            )
+          );
           const guardCheck = await checkOpenRouterGuardrails({
             db,
             env: env as any,
             userId,
             userCreditsBalance: userBilling.credits_balance,
+            userPurchasedCredits: userPaidCredits,
             globalCfg: orGlobalCfg,
             modelCfg: orModelCfg,
           });
 
           if (!guardCheck.allowed) {
+            // Blocage strict : OpenRouter / Mode Puissant exige des crédits IA ACHETÉS (jamais gratuits, jamais envoyé)
+            if (guardCheck.blockCode === "purchased_credits_required") {
+              return new Response(
+                JSON.stringify({
+                  success: false,
+                  code: "PURCHASED_CREDITS_REQUIRED",
+                  error:
+                    guardCheck.reasonFr ||
+                    "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+                  purchased_remaining: userPaidCredits,
+                  gift_remaining: userGiftCredits,
+                  credits_balance: userBilling.credits_balance,
+                  min_credits_required: guardCheck.minPaidCreditsRequired || Math.max(0.01, orGlobalCfg.min_user_credits_required || 0.01),
+                }),
+                {
+                  status: 402,
+                  headers: { "Content-Type": "application/json", ...corsHeaders },
+                }
+              );
+            }
+
             const logStatus =
               guardCheck.blockCode === "daily_budget_exceeded" ||
               guardCheck.blockCode === "monthly_budget_exceeded"
@@ -1686,6 +1698,49 @@ export default {
             resolvedOpenRouterSecretName = resolvedKey.secretNameUsed;
             useOpenRouterPowerPath = Boolean(resolvedOpenRouterKey);
             targetModel = orModelCfg.model_id;
+          }
+        }
+
+        if (isAsync && db && userId && userId !== "default-user") {
+          try {
+            await db.prepare(`
+              CREATE TABLE IF NOT EXISTS ai_generated_contents (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                file_id TEXT,
+                conversation_id TEXT,
+                tool_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content_json TEXT NOT NULL,
+                source_file_name TEXT,
+                is_pinned INTEGER DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+              )
+            `).run().catch(() => { });
+
+            await db.prepare(`
+              INSERT INTO ai_generated_contents (
+                id, user_id, conversation_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at
+              )
+              VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                content_json = excluded.content_json,
+                title = excluded.title,
+                updated_at = excluded.updated_at
+            `).bind(
+              creationId,
+              userId,
+              convId || null,
+              requestedType,
+              creationTitle,
+              JSON.stringify({ status: "generating", title: creationTitle, toolType: requestedType }),
+              docName || null,
+              Date.now(),
+              Date.now()
+            ).run().catch(() => { });
+          } catch (initD1Err) {
+            logger.warn("Pré-enregistrement D1 création async échoué", { event: "ai.creation.d1_init_error", error: initD1Err });
           }
         }
 
@@ -2611,11 +2666,15 @@ CONSIGNES STRICTES DE CONTINUATION :
             creditsDeducted = Math.max(0.01, +rawCreditsDeducted.toFixed(2));
           }
 
-          // Déduction FIFO stricte du cadeau puis des crédits achetés
+          // Déduction différenciée :
+          // - OpenRouter (Mode Puissant) : déduit EXCLUSIVEMENT du crédit acheté (purchased_remaining), le crédit gratuit reste intact !
+          // - Cloudflare Workers AI (Mode Standard & autres IA) : utilise tout (FIFO : gratuit d'abord, puis acheté).
           let giftRem = Math.max(0, Number(userBilling?.gift_remaining !== undefined ? userBilling.gift_remaining : (userBilling?.credits_balance || 50)));
           let paidRem = Math.max(0, Number(userBilling?.purchased_remaining || 0));
 
-          if (giftRem > 0) {
+          if (usedOpenRouterPower) {
+            paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
+          } else if (giftRem > 0) {
             if (giftRem >= creditsDeducted) {
               giftRem = +(giftRem - creditsDeducted).toFixed(2);
             } else {
@@ -2827,6 +2886,8 @@ CONSIGNES STRICTES DE CONTINUATION :
             calculatedTokens,
             creditsDeducted,
             remainingCredits,
+            giftRemaining: giftRem,
+            purchasedRemaining: paidRem,
             geminiErrorDetail,
             usedOpenRouterPower,
             powerModeFallbackReason,
@@ -2891,6 +2952,8 @@ CONSIGNES STRICTES DE CONTINUATION :
           calculatedTokens,
           creditsDeducted,
           remainingCredits,
+          giftRemaining: returnedGiftRemaining,
+          purchasedRemaining: returnedPurchasedRemaining,
           geminiErrorDetail,
           perceptionReport: returnedPerceptionReport,
           structuredDelmasActions: returnedStructuredActions,
@@ -2928,6 +2991,8 @@ CONSIGNES STRICTES DE CONTINUATION :
           credits: creditsDeducted,
           credits_deducted: creditsDeducted,
           remaining_credits: remainingCredits,
+          gift_remaining: returnedGiftRemaining,
+          purchased_remaining: returnedPurchasedRemaining,
           usage: {
             totalTokens: calculatedTokens,
             promptTokens: returnedOpenRouterUsage?.promptTokens,
@@ -3581,6 +3646,8 @@ CONSIGNES STRICTES DE CONTINUATION :
         credits: {
           balance: userCredits.credits_balance,
           reference_credits: userCredits.reference_credits,
+          gift_remaining: userCredits.gift_remaining,
+          purchased_remaining: userCredits.purchased_remaining,
           tokensUsed: userCredits.total_tokens_consumed,
           totalPurchased: userCredits.total_credits_purchased,
           totalConsumed: userCredits.total_credits_consumed,

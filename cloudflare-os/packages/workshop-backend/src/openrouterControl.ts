@@ -399,6 +399,7 @@ export interface OpenRouterGuardrailCheck {
     | "model_disabled"
     | "missing_api_key"
     | "insufficient_user_credits"
+    | "purchased_credits_required"
     | "daily_budget_exceeded"
     | "monthly_budget_exceeded"
     | "user_daily_calls_exceeded"
@@ -409,6 +410,7 @@ export interface OpenRouterGuardrailCheck {
   monthCostUsd: number;
   userTodayCalls: number;
   userTodayCostUsd: number;
+  minPaidCreditsRequired?: number;
 }
 
 export async function checkOpenRouterGuardrails(params: {
@@ -416,10 +418,11 @@ export async function checkOpenRouterGuardrails(params: {
   env: Record<string, any>;
   userId: string;
   userCreditsBalance: number;
+  userPurchasedCredits: number;
   globalCfg: OpenRouterGlobalConfig;
   modelCfg: OpenRouterModelConfig;
 }): Promise<OpenRouterGuardrailCheck> {
-  const { db, env, userId, userCreditsBalance, globalCfg, modelCfg } = params;
+  const { db, env, userId, userPurchasedCredits, globalCfg, modelCfg } = params;
   const fallback = globalCfg.auto_fallback_to_standard === 1;
 
   if (globalCfg.is_power_mode_enabled !== 1) {
@@ -448,30 +451,34 @@ export async function checkOpenRouterGuardrails(params: {
     };
   }
 
+  // RÈGLE STRICTE : OpenRouter / Mode Puissant utilise UNIQUEMENT le crédit IA acheté (jamais le crédit gratuit)
+  const paidBal = Math.max(0, Number(userPurchasedCredits || 0));
+  const minPaidRequired = Math.max(
+    0.01,
+    Number(globalCfg.min_user_credits_required || 0),
+    Number(modelCfg.min_credits_per_call || 0.01)
+  );
+  if (!userId || userId === "default-user" || paidBal <= 0 || paidBal < minPaidRequired) {
+    return {
+      allowed: false,
+      blockCode: "purchased_credits_required",
+      reasonFr:
+        "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+      shouldFallbackToStandard: false,
+      todayCostUsd: 0,
+      monthCostUsd: 0,
+      userTodayCalls: 0,
+      userTodayCostUsd: 0,
+      minPaidCreditsRequired: minPaidRequired,
+    };
+  }
+
   const { apiKey } = resolveOpenRouterApiKey(env, modelCfg.secret_env_name);
   if (!apiKey) {
     return {
       allowed: false,
       blockCode: "missing_api_key",
       reasonFr: `Clé OpenRouter (${modelCfg.secret_env_name}) introuvable dans Cloudflare.`,
-      shouldFallbackToStandard: fallback,
-      todayCostUsd: 0,
-      monthCostUsd: 0,
-      userTodayCalls: 0,
-      userTodayCostUsd: 0,
-    };
-  }
-
-  if (
-    userId &&
-    userId !== "default-user" &&
-    globalCfg.min_user_credits_required > 0 &&
-    userCreditsBalance < globalCfg.min_user_credits_required
-  ) {
-    return {
-      allowed: false,
-      blockCode: "insufficient_user_credits",
-      reasonFr: `Solde minimum de ${globalCfg.min_user_credits_required} crédit(s) requis pour le Mode Puissant.`,
       shouldFallbackToStandard: fallback,
       todayCostUsd: 0,
       monthCostUsd: 0,

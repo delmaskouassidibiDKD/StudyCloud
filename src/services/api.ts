@@ -608,7 +608,35 @@ export async function sendChatMessageToAi(params: {
     }
     const errorText = String(err.error || response.statusText || '');
 
-    // 0. Détection stricte d'épuisement des crédits IA (Code HTTP 402 ou INSUFFICIENT_CREDITS)
+    // 0.a. Détection stricte : Mode Puissant / OpenRouter requiert un crédit IA ACHETÉ (crédits gratuits non valables)
+    if (err.code === 'PURCHASED_CREDITS_REQUIRED') {
+      try {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('studycloud_purchased_credits_required', {
+            detail: {
+              userId: currentUserId,
+              error: err.error || "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit.",
+              code: 'PURCHASED_CREDITS_REQUIRED',
+              purchased_remaining: typeof err.purchased_remaining === 'number' ? err.purchased_remaining : 0,
+              gift_remaining: typeof err.gift_remaining === 'number' ? err.gift_remaining : undefined,
+              min_credits_required: typeof err.min_credits_required === 'number' ? err.min_credits_required : 0.5,
+            }
+          }));
+        }
+      } catch {}
+      const paidErr = new Error(
+        err.error || "Vous n'avez pas de crédit acheté. Le Mode Puissant ne fonctionne pas avec le crédit gratuit."
+      );
+      (paidErr as any).code = 'PURCHASED_CREDITS_REQUIRED';
+      (paidErr as any).status = 402;
+      (paidErr as any).isPurchasedCreditsRequired = true;
+      (paidErr as any).purchased_remaining = typeof err.purchased_remaining === 'number' ? err.purchased_remaining : 0;
+      (paidErr as any).gift_remaining = typeof err.gift_remaining === 'number' ? err.gift_remaining : undefined;
+      (paidErr as any).min_credits_required = typeof err.min_credits_required === 'number' ? err.min_credits_required : 0.5;
+      throw paidErr;
+    }
+
+    // 0.b. Détection stricte d'épuisement total des crédits IA (Code HTTP 402 ou INSUFFICIENT_CREDITS)
     if (response.status === 402 || err.code === 'INSUFFICIENT_CREDITS' || (errorText.toLowerCase().includes('crédit') && errorText.toLowerCase().includes('épuisé'))) {
       try {
         if (typeof window !== 'undefined') {
@@ -808,6 +836,8 @@ export async function sendChatMessageToAi(params: {
           userId: currentUserId,
           credits_deducted: respCreditsDeducted || 0,
           remaining_balance: Number(data.remaining_credits),
+          purchased_remaining: typeof data.purchased_remaining === 'number' ? Number(data.purchased_remaining) : undefined,
+          gift_remaining: typeof data.gift_remaining === 'number' ? Number(data.gift_remaining) : undefined,
           tokens_consumed: data.tokens || 0
         }
       }));
