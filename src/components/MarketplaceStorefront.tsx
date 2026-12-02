@@ -924,7 +924,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   const isVeryLightAccent = (hexColor?: string): boolean => getAccentContrastText(hexColor) === '#0f172a';
 
-  // Ouvrir directement une boutique lorsqu'un vendeur clique sur « Voir la boutique » depuis le Seller Center
+  // Ouvrir directement une boutique (depuis Seller Center ou scan du QR Code / lien direct ?shop=...)
   useEffect(() => {
     const applyPendingShop = (detail?: { id?: string; name?: string }) => {
       let target = detail;
@@ -934,12 +934,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           if (raw) target = JSON.parse(raw);
         } catch {}
       }
+      if (!target?.id && typeof window !== 'undefined') {
+        try {
+          const urlShop = new URLSearchParams(window.location.search).get('shop');
+          if (urlShop) target = { id: urlShop, name: '' };
+        } catch {}
+      }
       if (target?.id) {
         try {
           sessionStorage.removeItem('studycloud_pending_open_shop');
         } catch {}
         setActiveSection('boutiques');
-        setSelectedShop({ id: String(target.id), name: String(target.name || 'Ma Boutique') });
+        setSelectedShop({ id: String(target.id), name: String(target.name || 'Boutique') });
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     };

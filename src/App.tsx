@@ -219,6 +219,14 @@ export default function App() {
       if (urlParams.get('product')) {
         return 'library';
       }
+      const shopParam = urlParams.get('shop');
+      if (shopParam) {
+        try {
+          sessionStorage.setItem('studycloud_pending_open_shop', JSON.stringify({ id: shopParam, name: '' }));
+          localStorage.setItem('studycloud_library_subtab', 'librairie');
+        } catch {}
+        return 'library';
+      }
       if (urlParams.get('tab') === 'subscriptions') {
         return 'my-subscriptions';
       }

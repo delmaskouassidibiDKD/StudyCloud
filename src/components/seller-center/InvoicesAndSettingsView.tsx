@@ -43,11 +43,12 @@ import {
 } from './types';
 import {
   SellerCenterAPI,
-  buildDeterministicQrSvg,
   exportRowsToCsv,
   exportRowsToExcel,
   formatFcfa,
   generateDigitalCatalogPdf,
+  generateRealQrPngDataUrl,
+  generateRealQrSvg,
   generateSellerPdfDocument,
   uploadSellerFileToR2,
 } from '../../services/sellerCenterApi';
@@ -62,17 +63,12 @@ interface Props {
 }
 
 const REPORT_TYPES = [
-  { id: 'sales_invoices', title: 'Factures de vente', desc: 'Toutes vos factures clients générées sur la période' },
-  { id: 'purchase_orders', title: 'Bons de commande', desc: 'Récapitulatif des commandes validées' },
-  { id: 'delivery_notes', title: 'Bons de livraison', desc: 'Justificatifs d’expédition et transporteurs' },
-  { id: 'payment_receipts', title: 'Reçus de paiement', desc: 'Reçus horodatés des paiements clients' },
-  { id: 'refund_proofs', title: 'Justificatifs de remboursement', desc: 'Historique des retours et remboursements' },
-  { id: 'commission_statements', title: 'Relevés de commissions', desc: 'Détail transparent des commissions DKD' },
-  { id: 'sales_report', title: 'Rapport de ventes', desc: 'Chiffre d’affaires, quantités et panier moyen' },
-  { id: 'stock_report', title: 'Rapport de stocks', desc: 'Disponibles, réservés, transit, défectueux et valeur' },
-  { id: 'ads_report', title: 'Rapport publicitaire', desc: 'Impressions, clics, dépenses et ROAS DKD Ads' },
-  { id: 'traffic_report', title: 'Rapport de fréquentation', desc: 'Vues, visiteurs uniques et taux de conversion' },
-  { id: 'profit_report', title: 'Rapport de bénéfices', desc: 'Marge nette après coûts, commissions et publicités' },
+  { id: 'sales_invoices', title: 'Ventes & Factures', desc: 'Commandes validées & livrées sur la période (client, mode de paiement, total)' },
+  { id: 'profit_report', title: 'Bénéfices & Marges', desc: 'CA réel vs coût d’achat produit, bénéfice net et taux de marge par article' },
+  { id: 'delivery_notes', title: 'Livraisons & Expéditions', desc: 'Livreurs, numéros de suivi, villes, frais de livraison et statuts' },
+  { id: 'refund_proofs', title: 'Retours & Remboursements', desc: 'Dossiers de retours, litiges et remboursements avec motifs sur la période' },
+  { id: 'stock_report', title: 'Inventaire & Valorisation', desc: 'Stocks disponibles, réservés, en transit, défectueux et valeur totale' },
+  { id: 'traffic_report', title: 'Fréquentation & Performance', desc: 'Vues, clics, favoris, ventes et taux de conversion réel par produit' },
 ];
 
 const THEME_SWATCHES: { hex: string; label: string }[] = [
@@ -238,80 +234,177 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   const verificationJustification =
     sp.verification_justification || data.metaSettings.security?.verificationJustification || '';
 
-  const shopPublicUrl = `https://studycloud.dkd-technologies.com/?shop=${encodeURIComponent(data.sellerId)}`;
-  const qrSvg = buildDeterministicQrSvg(shopPublicUrl, 210);
+  const shopPublicUrl = `${
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://studycloud.delmaskouassidibi.workers.dev'
+  }/?shop=${encodeURIComponent(data.sellerId)}`;
 
-  const exportReport = async (repId: string, format: 'pdf' | 'xlsx' | 'csv') => {
-    const title = REPORT_TYPES.find((r) => r.id === repId)?.title || 'Rapport DKD';
-    let rows: Record<string, any>[] = [];
+  const [qrSvg, setQrSvg] = useState<string>('');
+  useEffect(() => {
+    let alive = true;
+    generateRealQrSvg(shopPublicUrl, 200)
+      .then((svg) => {
+        if (alive) setQrSvg(svg);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [shopPublicUrl]);
+
+  // Filtrage réel des commandes selon la période choisie (docStart -> docEnd inclus)
+  const ordersInDocPeriod = React.useMemo(() => {
+    const startMs = docStart ? Date.parse(`${docStart}T00:00:00`) : 0;
+    const endMs = docEnd ? Date.parse(`${docEnd}T23:59:59.999`) : Number.MAX_SAFE_INTEGER;
+    return data.orders.filter((o) => {
+      const ts = Date.parse(o.created_at || '');
+      if (!Number.isFinite(ts)) return true;
+      return ts >= startMs && ts <= endMs;
+    });
+  }, [data.orders, docStart, docEnd]);
+
+  const buildReportRows = (repId: string): Record<string, any>[] => {
+    const productById = new Map(data.products.map((p) => [p.id, p]));
+
+    if (repId === 'sales_invoices') {
+      return ordersInDocPeriod
+        .filter((o) => !['cancelled', 'refunded'].includes(o.status))
+        .map((o) => ({
+          Référence: o.order_ref,
+          Date: new Date(o.created_at).toLocaleDateString('fr-FR'),
+          Client: o.buyer_name || 'Client',
+          Téléphone: o.buyer_phone || '-',
+          Produit: `${o.product_title}${o.variant_label ? ` (${o.variant_label})` : ''}`,
+          Qté: o.quantity,
+          Paiement: o.payment_method || 'Paiement à la livraison',
+          Total: o.total_amount,
+          Statut: o.status,
+        }));
+    }
+
+    if (repId === 'profit_report') {
+      const delivered = ordersInDocPeriod.filter((o) => o.status === 'delivered');
+      const grouped = new Map<string, { title: string; qty: number; revenue: number; cost: number }>();
+      for (const o of delivered) {
+        const prod = productById.get(o.product_id);
+        const unitCost = Math.max(0, Number(prod?.cost_price || 0));
+        const cur = grouped.get(o.product_id) || { title: o.product_title, qty: 0, revenue: 0, cost: 0 };
+        cur.qty += Math.max(1, Number(o.quantity || 1));
+        cur.revenue += Number(o.total_amount || 0);
+        cur.cost += unitCost * Math.max(1, Number(o.quantity || 1));
+        grouped.set(o.product_id, cur);
+      }
+      return Array.from(grouped.values()).map((g) => {
+        const profit = g.revenue - g.cost;
+        const marginPct = g.revenue > 0 ? Math.round((profit / g.revenue) * 100) : 0;
+        return {
+          Produit: g.title,
+          QtéVendue: g.qty,
+          CA_FCFA: Math.round(g.revenue),
+          CoûtAchat_FCFA: Math.round(g.cost),
+          BénéficeNet_FCFA: Math.round(profit),
+          MargePct: `${marginPct}%`,
+        };
+      });
+    }
+
+    if (repId === 'delivery_notes') {
+      return ordersInDocPeriod
+        .filter((o) => o.status !== 'cancelled')
+        .map((o) => ({
+          Référence: o.order_ref,
+          Date: new Date(o.created_at).toLocaleDateString('fr-FR'),
+          Client: o.buyer_name || 'Client',
+          Ville: `${o.shipping_address ? `${o.shipping_address}, ` : ''}${o.shipping_city || 'Abidjan'}`,
+          Livreur: o.carrier || 'Non attribué',
+          TelLivreur: o.courier_phone || '-',
+          Suivi: o.tracking_number || '-',
+          FraisLivr: Number(o.shipping_fee || 0),
+          Statut: o.status,
+        }));
+    }
+
+    if (repId === 'refund_proofs') {
+      return ordersInDocPeriod
+        .filter((o) => ['returned', 'refunded', 'dispute'].includes(o.status))
+        .map((o) => ({
+          Référence: o.order_ref,
+          Date: new Date(o.created_at).toLocaleDateString('fr-FR'),
+          Client: o.buyer_name || 'Client',
+          Produit: o.product_title,
+          Montant: o.total_amount,
+          Statut: o.status,
+          Motif: o.return_reason || o.dispute_reason || '-',
+        }));
+    }
 
     if (repId === 'stock_report') {
-      rows = data.products.map((p) => ({
+      return data.products.map((p) => ({
         Produit: p.title,
-        SKU: p.sku,
+        SKU: p.sku || '-',
+        Catégorie: p.category || '-',
         Disponible: p.stock_qty,
         Réservé: p.stock_reserved,
+        EnTransit: p.stock_in_transit,
+        Défectueux: p.stock_defective,
         Prix: p.price_num,
-        Valeur: p.stock_qty * p.price_num,
+        ValeurStock: p.stock_qty * (Number(p.cost_price || 0) > 0 ? Number(p.cost_price) : p.price_num),
       }));
-    } else if (repId === 'ads_report') {
-      rows = data.adCampaigns.map((c) => ({
-        Campagne: c.name,
-        Impressions: c.impressions,
-        Clics: c.clicks,
-        Commandes: c.orders_generated,
-        Dépenses: c.spent,
-        Statut: c.status,
-      }));
-    } else if (repId === 'traffic_report') {
-      rows = data.products.map((p) => ({
+    }
+
+    // traffic_report
+    return data.products.map((p) => {
+      const conv = p.views > 0 ? `${((p.sales / p.views) * 100).toFixed(1)}%` : '0%';
+      return {
         Produit: p.title,
         Vues: p.views,
         Clics: p.clicks_count,
         Favoris: p.favorites_count,
         Ventes: p.sales,
-      }));
-    } else {
-      rows = data.orders.map((o) => ({
-        Référence: o.order_ref,
-        Date: new Date(o.created_at).toLocaleDateString('fr-FR'),
-        Client: o.buyer_name || 'Client',
-        Produit: o.product_title,
-        Total: o.total_amount,
-        Commission: o.commission_amount,
-        NetVendeur: o.net_seller_amount,
-        Statut: o.status,
-      }));
-    }
+        Conversion: conv,
+      };
+    });
+  };
+
+  const exportReport = async (repId: string, format: 'pdf' | 'xlsx' | 'csv') => {
+    const title = REPORT_TYPES.find((r) => r.id === repId)?.title || 'Rapport Boutique';
+    const rows = buildReportRows(repId);
 
     if (format === 'xlsx') {
       exportRowsToExcel(rows, `${repId}_${docStart}_${docEnd}.xlsx`, title.slice(0, 28));
-      notify(`${title} exporté en Excel !`);
+      notify(`${title} exporté en Excel (${rows.length} ligne(s)) !`);
     } else if (format === 'csv') {
       exportRowsToCsv(rows, `${repId}_${docStart}_${docEnd}.csv`);
-      notify(`${title} exporté en CSV !`);
+      notify(`${title} exporté en CSV (${rows.length} ligne(s)) !`);
     } else {
-      const headers = rows.length ? Object.keys(rows[0]).slice(0, 5) : ['Information'];
+      const headers = rows.length ? Object.keys(rows[0]).slice(0, 6) : ['Information'];
+      const periodRevenue = ordersInDocPeriod
+        .filter((o) => !['cancelled', 'refunded'].includes(o.status))
+        .reduce((s, o) => s + Number(o.total_amount || 0), 0);
       await generateSellerPdfDocument({
         title,
-        subtitle: `Periode du ${docStart} au ${docEnd}`,
+        subtitle: `Periode du ${docStart} au ${docEnd} — Commission StudyCloud : 0 %`,
         shopName,
         reference: `DOC-${Date.now().toString().slice(-6)}`,
         lines: [
           { label: 'Boutique', value: shopName },
-          { label: 'Periode', value: `${docStart} -> ${docEnd}` },
+          { label: 'Periode selectionnee', value: `${docStart} -> ${docEnd}` },
           { label: 'Nombre de lignes', value: String(rows.length) },
-          { label: 'Chiffre affaires', value: formatFcfa(data.wallet.totalRevenue) },
+          { label: 'CA sur la periode', value: formatFcfa(periodRevenue) },
         ],
         tableHeaders: headers,
-        tableRows: rows.slice(0, 45).map((r) => headers.map((h) => String(r[h] ?? '-'))),
+        tableRows: rows.length
+          ? rows.slice(0, 50).map((r) => headers.map((h) => String(r[h] ?? '-')))
+          : [['Aucune donnee sur cette periode']],
         filename: `${repId}_${docStart}_${docEnd}.pdf`,
       });
-      notify(`${title} généré en PDF !`);
+      notify(`${title} généré en PDF (${rows.length} ligne(s)) !`);
     }
   };
 
   const downloadQrSvg = () => {
+    if (!qrSvg) return;
     const blob = new Blob([qrSvg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -319,11 +412,24 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     a.download = `qr_boutique_${shopName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    notify('QR Code de votre boutique téléchargé !');
+    notify('QR Code vectoriel (SVG) téléchargé !');
+  };
+
+  const downloadQrPng = async () => {
+    try {
+      const dataUrl = await generateRealQrPngDataUrl(shopPublicUrl, 1000);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `qr_boutique_${shopName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.png`;
+      a.click();
+      notify('QR Code HD (PNG) scannable téléchargé !');
+    } catch {
+      notify('Impossible de générer le PNG du QR Code.');
+    }
   };
 
   // ============================================================================
-  // MODE FACTURES, DOCUMENTS, RAPPORTS, CATALOGUE DIGITAL & QR BOUTIQUE
+  // MODE FACTURES, DOCUMENTS, 6 RAPPORTS RÉELS, CATALOGUE DIGITAL & VRAI QR BOUTIQUE
   // ============================================================================
   if (mode === 'invoices_docs') {
     return (
@@ -332,38 +438,60 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
           <div>
             <h2 className="text-base sm:text-lg font-black">Factures, Documents, Rapports & QR Boutique</h2>
             <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Sélectionnez votre période et exportez n’importe quel document officiel en PDF, Excel ou CSV
+              Choisissez la période exacte pour exporter vos 6 rapports réels (PDF, Excel, CSV), votre catalogue et votre vrai QR Code scannable
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-2 text-xs flex-wrap">
             <input type="date" value={docStart} onChange={(e) => setDocStart(e.target.value)} className={sellerInputClass(isDark)} />
             <span className="font-bold opacity-60">→</span>
             <input type="date" value={docEnd} onChange={(e) => setDocEnd(e.target.value)} className={sellerInputClass(isDark)} />
           </div>
         </div>
 
-        {/* QR Boutique + Catalogue Digital PDF (Pages 42–43) */}
+        {/* Vrai QR Code Scannable + Catalogue Digital PDF */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <SellerCard isDark={isDark} className="lg:col-span-7 p-4 flex flex-col sm:flex-row items-center gap-4">
-            <div className="p-2 rounded-2xl bg-white shadow-md shrink-0" dangerouslySetInnerHTML={{ __html: qrSvg }} />
-            <div className="space-y-2 text-xs text-center sm:text-left">
+            <div className="p-2.5 rounded-2xl bg-white shadow-md shrink-0 w-[184px] h-[184px] flex items-center justify-center">
+              {qrSvg ? (
+                <div className="w-full h-full [&>svg]:w-full [&>svg]:h-full" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+              ) : (
+                <Loader2 className="w-6 h-6 animate-spin text-orange-500" />
+              )}
+            </div>
+            <div className="space-y-2 text-xs text-center sm:text-left min-w-0">
               <div className="flex items-center justify-center sm:justify-start gap-1.5 text-sm font-black text-orange-400">
-                <QrCode className="w-4 h-4" /> QR Boutique Officiel
+                <QrCode className="w-4 h-4" /> QR Code Officiel Scannable
               </div>
               <p className="opacity-75">
-                Imprimez ou partagez ce QR code unique : vos clients accèdent directement à votre boutique <strong>{shopName}</strong> sur DKD-Market.
+                Scannable par n’importe quel téléphone : vos clients ouvrent directement votre boutique <strong>{shopName}</strong> sur StudyMarket. Imprimez-le sur vos colis, flyers ou devanture.
               </p>
+              <div className="text-[10.5px] font-mono opacity-60 truncate">{shopPublicUrl}</div>
               <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-1">
-                <button type="button" onClick={downloadQrSvg} className="px-3.5 py-2 rounded-xl bg-orange-500 text-white font-extrabold flex items-center gap-1.5 cursor-pointer">
-                  <Download className="w-3.5 h-3.5" /> Télécharger QR
+                <button
+                  type="button"
+                  onClick={downloadQrPng}
+                  className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> PNG HD
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadQrSvg}
+                  className={`px-3 py-2 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer ${
+                    isDark ? 'border-white/15 hover:bg-white/5' : 'border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" /> SVG
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     navigator.clipboard?.writeText(shopPublicUrl);
-                    notify('Lien direct de la boutique copié !');
+                    notify('Lien direct de votre boutique copié !');
                   }}
-                  className="px-3.5 py-2 rounded-xl border border-white/15 font-bold flex items-center gap-1.5 cursor-pointer"
+                  className={`px-3 py-2 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer ${
+                    isDark ? 'border-white/15 hover:bg-white/5' : 'border-slate-300 hover:bg-slate-100'
+                  }`}
                 >
                   <Copy className="w-3.5 h-3.5" /> Copier le lien
                 </button>
@@ -374,10 +502,10 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
           <SellerCard isDark={isDark} className="lg:col-span-5 p-4 flex flex-col justify-between space-y-3 text-xs">
             <div>
               <div className="text-sm font-black flex items-center gap-1.5 text-sky-400">
-                <FileText className="w-4 h-4" /> Digital Catalog (Catalogue Partageable)
+                <FileText className="w-4 h-4" /> Catalogue Digital PDF
               </div>
               <p className="opacity-75 mt-1">
-                Générez un catalogue PDF professionnel listant tous vos {data.products.length} produits, références SKU, prix, promotions et disponibilités pour WhatsApp & clients B2B.
+                Générez un catalogue PDF propre listant vos {data.products.length} article(s), SKU, prix, promotions actives et disponibilités pour partager sur WhatsApp ou à vos clients.
               </p>
             </div>
             <button
@@ -385,32 +513,52 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
               onClick={() => generateDigitalCatalogPdf(shopName, data.products)}
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-white font-black flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Download className="w-4 h-4" /> Générer mon Catalogue Digital PDF
+              <Download className="w-4 h-4" /> Générer mon Catalogue PDF
             </button>
           </SellerCard>
         </div>
 
-        {/* 11 Types de Factures & Rapports exportables PDF / Excel / CSV */}
+        {/* 6 Rapports réels, distincts et filtrés par la période choisie */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {REPORT_TYPES.map((rep) => (
-            <SellerCard key={rep.id} isDark={isDark} className="p-4 flex flex-col justify-between gap-3">
-              <div>
-                <div className="text-xs font-black">{rep.title}</div>
-                <div className="text-[11px] opacity-65 mt-0.5">{rep.desc}</div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button type="button" onClick={() => exportReport(rep.id, 'pdf')} className="flex-1 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[11px] font-black cursor-pointer">
-                  PDF
-                </button>
-                <button type="button" onClick={() => exportReport(rep.id, 'xlsx')} className="flex-1 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-black cursor-pointer">
-                  Excel
-                </button>
-                <button type="button" onClick={() => exportReport(rep.id, 'csv')} className="flex-1 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-black cursor-pointer">
-                  CSV
-                </button>
-              </div>
-            </SellerCard>
-          ))}
+          {REPORT_TYPES.map((rep) => {
+            const count = buildReportRows(rep.id).length;
+            return (
+              <SellerCard key={rep.id} isDark={isDark} className="p-4 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-black">{rep.title}</div>
+                    <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-400 text-[10px] font-black shrink-0">
+                      {count} ligne{count > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                  <div className="text-[11px] opacity-65 mt-1">{rep.desc}</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => exportReport(rep.id, 'pdf')}
+                    className="flex-1 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[11px] font-black cursor-pointer"
+                  >
+                    PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportReport(rep.id, 'xlsx')}
+                    className="flex-1 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-black cursor-pointer"
+                  >
+                    Excel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportReport(rep.id, 'csv')}
+                    className="flex-1 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-black cursor-pointer"
+                  >
+                    CSV
+                  </button>
+                </div>
+              </SellerCard>
+            );
+          })}
         </div>
       </div>
     );

@@ -3,6 +3,7 @@
  */
 import * as XLSX from 'xlsx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import QRCode from 'qrcode';
 import {
   getWorkerApiUrl,
   StudyCloudAPI,
@@ -131,8 +132,17 @@ export const SellerCenterAPI = {
   savePayoutMethod: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/wallet/payout-methods', 'POST', payload),
 
-  requestWithdrawal: (payload: { amount: number; provider: string; account_number: string }) =>
-    sellerFetch<{ success: boolean; id: string; reference: string }>('/api/seller/wallet/withdraw', 'POST', payload),
+  setDefaultPayoutMethod: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/wallet/payout-methods/default', 'POST', { id }),
+
+  deletePayoutMethod: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/wallet/payout-methods/delete', 'POST', { id }),
+
+  addWalletEntry: (payload: { kind: 'expense' | 'manual_income'; amount: number; category: string; note?: string }) =>
+    sellerFetch<{ success: boolean; id: string; reference: string }>('/api/seller/wallet/entry', 'POST', payload),
+
+  deleteWalletEntry: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/wallet/entry/delete', 'POST', { id }),
 
   reviewAction: (reviewId: string, payload: { action: 'reply' | 'report' | 'verify'; reply?: string; reason?: string }) =>
     sellerFetch<{ success: boolean }>(`/api/seller/reviews/${encodeURIComponent(reviewId)}/action`, 'POST', payload),
@@ -584,49 +594,25 @@ export async function generateDigitalCatalogPdf(shopName: string, products: Sell
 }
 
 // ============================================================================
-// QR CODE BOUTIQUE (URL + VISUEL SVG TÉLÉCHARGEABLE)
+// VRAI QR CODE SCANNABLE ISO/IEC 18004 (SVG + PNG HAUTE RÉSOLUTION)
 // ============================================================================
-export function buildDeterministicQrSvg(text: string, size = 200): string {
-  const modules = 25;
-  const grid: boolean[][] = Array.from({ length: modules }, () => Array(modules).fill(false));
-  const drawFinder = (ox: number, oy: number) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const inner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[oy + r][ox + c] = border || inner;
-      }
-    }
-  };
-  drawFinder(0, 0);
-  drawFinder(modules - 7, 0);
-  drawFinder(0, modules - 7);
+export async function generateRealQrSvg(text: string, width = 220): Promise<string> {
+  return QRCode.toString(text, {
+    type: 'svg',
+    width,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#0b0d13', light: '#ffffff' },
+  });
+}
 
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  for (let r = 0; r < modules; r++) {
-    for (let c = 0; c < modules; c++) {
-      const inFinder =
-        (r < 8 && c < 8) || (r < 8 && c >= modules - 8) || (r >= modules - 8 && c < 8);
-      if (inFinder) continue;
-      hash ^= (r * 31 + c * 17 + text.charCodeAt((r + c) % Math.max(1, text.length)));
-      hash = Math.imul(hash, 16777619);
-      grid[r][c] = (hash & 1) === 1;
-    }
-  }
-  const cell = size / (modules + 4);
-  let rects = `<rect width="${size}" height="${size}" rx="14" fill="#ffffff"/>`;
-  for (let r = 0; r < modules; r++) {
-    for (let c = 0; c < modules; c++) {
-      if (grid[r][c]) {
-        rects += `<rect x="${((c + 2) * cell).toFixed(2)}" y="${((r + 2) * cell).toFixed(2)}" width="${(cell + 0.2).toFixed(2)}" height="${(cell + 0.2).toFixed(2)}" rx="1" fill="#0b0d13"/>`;
-      }
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">${rects}</svg>`;
+export async function generateRealQrPngDataUrl(text: string, width = 1000): Promise<string> {
+  return QRCode.toDataURL(text, {
+    width,
+    margin: 2,
+    errorCorrectionLevel: 'H',
+    color: { dark: '#0b0d13', light: '#ffffff' },
+  });
 }
 
 // ============================================================================

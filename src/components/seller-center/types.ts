@@ -48,7 +48,7 @@ export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
   { id: 'reviews', label: 'Avis & évaluations', group: 'Relation client', desc: 'Consulter et répondre aux avis clients' },
   { id: 'loyalty', label: 'Fidélisation', group: 'Relation client', desc: 'Annonces boutique, abonnés et programme fidélité' },
   { id: 'videos_lives', label: 'Vidéos & lives', group: 'Contenu', desc: 'Publier des vidéos produits et animer des lives' },
-  { id: 'finances', label: 'Finances & portefeuille', group: 'Opérations', desc: 'Consulter les soldes, transactions et retraits' },
+  { id: 'finances', label: 'Finances & portefeuille', group: 'Opérations', desc: 'Comptabilité boutique, chiffre d’affaires, dépenses & bilans' },
   { id: 'shipping_returns', label: 'Livraisons & retours', group: 'Opérations', desc: 'Expéditions, numéros de suivi, retours et litiges' },
   { id: 'invoices_docs', label: 'Factures & documents', group: 'Administration', desc: 'Télécharger factures, rapports, QR et catalogue PDF' },
   { id: 'settings', label: 'Paramètres boutique (infos & visuels)', group: 'Administration', desc: 'Modifier les infos et visuels (hors gestion équipe/suppression)' },
@@ -484,6 +484,13 @@ export interface SellerWalletData {
   pendingBalance: number;
   availableBalance: number;
   withdrawnBalance: number;
+  deliveredRevenue?: number;
+  manualIncome?: number;
+  manualExpenses?: number;
+  productCostOfGoods?: number;
+  shippingFeesCollected?: number;
+  estimatedNetProfit?: number;
+  byPaymentMethod?: { method: string; count: number; total: number }[];
   totalRevenue: number;
   totalCommission: number;
   totalAdSpend: number;

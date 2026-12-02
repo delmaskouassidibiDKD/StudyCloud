@@ -2120,13 +2120,24 @@ export async function handleSellerCenterRoutes(
       };
     });
 
-    // Calcul des 3 montants financiers distincts : En attente / Disponible / Retiré (zéro double comptage)
-    const deliveredNet = orders
-      .filter((o: any) => o.status === 'delivered')
-      .reduce((acc: number, o: any) => acc + Number(o.net_seller_amount || 0), 0);
+    // Calcul financier autonome de la boutique (0 % commission StudyCloud, zéro retrait plateforme)
+    const productCostMap = new Map<string, number>();
+    for (const p of products) {
+      productCostMap.set(String(p.id), Math.max(0, Number(p.cost_price || 0)));
+    }
+
+    const deliveredOrders = orders.filter((o: any) => o.status === 'delivered');
+    const deliveredRevenue = deliveredOrders.reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0);
+    const deliveredNet = deliveredOrders.reduce((acc: number, o: any) => acc + Number(o.net_seller_amount || 0), 0);
+    const productCostOfGoods = deliveredOrders.reduce(
+      (acc: number, o: any) => acc + (productCostMap.get(String(o.product_id)) || 0) * Math.max(1, Number(o.quantity || 1)),
+      0
+    );
+    const shippingFeesCollected = deliveredOrders.reduce((acc: number, o: any) => acc + Math.max(0, Number(o.shipping_fee || 0)), 0);
+
     const pendingOrderNet = orders
       .filter((o: any) => ['pending', 'new', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status))
-      .reduce((acc: number, o: any) => acc + Number(o.net_seller_amount || 0), 0);
+      .reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0);
     const totalCommission = orders
       .filter((o: any) => !['cancelled', 'refunded'].includes(o.status))
       .reduce((acc: number, o: any) => acc + Number(o.commission_amount || 0), 0);
@@ -2134,14 +2145,28 @@ export async function handleSellerCenterRoutes(
       .filter((o: any) => ['returned', 'refunded'].includes(o.status))
       .reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0);
     const totalAdSpend = adCampaignsRaw.reduce((acc: number, c: any) => acc + Number(c.spent || 0), 0);
-    const withdrawnTotal = payoutRequestsRaw
-      .filter((r: any) => ['completed', 'paid', 'processing'].includes(r.status))
-      .reduce((acc: number, r: any) => acc + Number(r.amount || 0), 0);
-    // Crédits manuels uniquement (exclure les tx_ord_* déjà comptés dans deliveredNet)
-    const manualCredits = walletTxRaw
-      .filter((t: any) => t.tx_type === 'sale' && t.status === 'available' && !String(t.id || '').startsWith('tx_ord_'))
-      .reduce((acc: number, t: any) => acc + Number(t.net_amount || 0), 0);
-    const availableBalance = Math.max(0, Math.round(deliveredNet + manualCredits - withdrawnTotal - totalAdSpend));
+
+    // Entrées & dépenses manuelles saisies par le vendeur dans sa comptabilité boutique
+    const manualIncome = walletTxRaw
+      .filter((t: any) => t.tx_type === 'manual_income' || (t.tx_type === 'sale' && t.status === 'available' && !String(t.id || '').startsWith('tx_ord_')))
+      .reduce((acc: number, t: any) => acc + Math.max(0, Number(t.net_amount || 0)), 0);
+    const manualExpenses = walletTxRaw
+      .filter((t: any) => t.tx_type === 'expense')
+      .reduce((acc: number, t: any) => acc + Math.abs(Number(t.net_amount || t.amount || 0)), 0);
+
+    // Trésorerie nette encaissée & Bénéfice net estimé (100 % réel)
+    const availableBalance = Math.max(0, Math.round(deliveredNet + manualIncome - manualExpenses - totalAdSpend));
+    const estimatedNetProfit = Math.round(deliveredRevenue + manualIncome - productCostOfGoods - manualExpenses - totalCommission - totalAdSpend);
+
+    // Répartition des encaissements par mode de paiement
+    const byPaymentMethodMap: Record<string, { method: string; count: number; total: number }> = {};
+    for (const o of deliveredOrders) {
+      const m = String(o.payment_method || 'Paiement à la livraison');
+      if (!byPaymentMethodMap[m]) byPaymentMethodMap[m] = { method: m, count: 0, total: 0 };
+      byPaymentMethodMap[m].count += 1;
+      byPaymentMethodMap[m].total += Number(o.total_amount || 0);
+    }
+    const byPaymentMethod = Object.values(byPaymentMethodMap).sort((a, b) => b.total - a.total);
 
     const hasPerm = (m: string) => !isCollaborator || activePermissions.includes(m);
     const verifStatus =
@@ -2265,7 +2290,14 @@ export async function handleSellerCenterRoutes(
           ? {
               pendingBalance: Math.round(pendingOrderNet),
               availableBalance,
-              withdrawnBalance: Math.round(withdrawnTotal),
+              withdrawnBalance: Math.round(manualExpenses),
+              deliveredRevenue: Math.round(deliveredRevenue),
+              manualIncome: Math.round(manualIncome),
+              manualExpenses: Math.round(manualExpenses),
+              productCostOfGoods: Math.round(productCostOfGoods),
+              shippingFeesCollected: Math.round(shippingFeesCollected),
+              estimatedNetProfit,
+              byPaymentMethod,
               totalRevenue: Math.round(
                 orders
                   .filter((o: any) => !['cancelled', 'refunded'].includes(o.status))
@@ -2276,12 +2308,19 @@ export async function handleSellerCenterRoutes(
               totalRefunds: Math.round(totalRefunds),
               transactions: hasPerm('finances') ? walletTxRaw : [],
               payoutMethods: hasPerm('finances') ? payoutMethodsRaw : [],
-              payoutRequests: hasPerm('finances') ? payoutRequestsRaw : [],
+              payoutRequests: [],
             }
           : {
               pendingBalance: 0,
               availableBalance: 0,
               withdrawnBalance: 0,
+              deliveredRevenue: 0,
+              manualIncome: 0,
+              manualExpenses: 0,
+              productCostOfGoods: 0,
+              shippingFeesCollected: 0,
+              estimatedNetProfit: 0,
+              byPaymentMethod: [],
               totalRevenue: 0,
               totalCommission: 0,
               totalAdSpend: 0,
@@ -3442,10 +3481,21 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 6. FINANCES & PORTEFEUILLE (RETRAITS & MOYENS DE RÉCEPTION)
+  // 6. FINANCES & COMPTABILITÉ AUTONOME BOUTIQUE (0 % COMM, SANS RETRAIT PLATEFORME)
   // ==========================================================================
   if (path === '/api/seller/wallet/payout-methods' && method === 'POST') {
-    const id = String(body.id || `pm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
+    if (isCollaborator) {
+      return errorResponse("Seul le propriétaire de la boutique peut modifier les comptes de paiement.", 403, origin);
+    }
+    const allowedProviders = ['Wave', 'Orange Money', 'MTN MoMo', 'Moov Money', 'Virement Bancaire', 'Autre'];
+    const rawProvider = cleanPlainText(body.provider, 40) || 'Wave';
+    const provider = allowedProviders.includes(rawProvider) ? rawProvider : 'Autre';
+    const accountLabel = cleanPlainText(body.account_label, 80) || 'Compte principal';
+    const accountNumber = cleanPlainText(body.account_number, 60);
+    if (!accountNumber || accountNumber.length < 6) {
+      return errorResponse('Numéro de compte ou téléphone valide requis.', 400, origin);
+    }
+    const id = cleanPlainText(body.id, 80) || `pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     if (body.is_default) {
       await safeExec(db, 'UPDATE seller_payout_methods SET is_default = 0 WHERE seller_id = ?', [sellerId]);
     }
@@ -3455,37 +3505,79 @@ export async function handleSellerCenterRoutes(
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, account_label = excluded.account_label, account_number = excluded.account_number, is_default = excluded.is_default`
       )
-      .bind(id, sellerId, String(body.provider || 'Wave'), String(body.account_label || 'Compte principal'), String(body.account_number || ''), body.is_default ? 1 : 0)
+      .bind(id, sellerId, provider, accountLabel, accountNumber, body.is_default ? 1 : 0)
       .run();
+    await logSellerAction(db, sellerId, actorLabel, 'Compte paiement enregistré', `${provider} • ${accountNumber}`, actorUserId, 'finances');
     return jsonResponse({ success: true, id }, 201, origin);
   }
 
-  if (path === '/api/seller/wallet/withdraw' && method === 'POST') {
-    const amount = Number(body.amount || 0);
-    if (amount < 500) return errorResponse('Montant minimum de retrait : 500 FCFA.', 400, origin);
-    const id = `wd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-    const ref = `RET-${Date.now().toString().slice(-7)}`;
-    const provider = String(body.provider || 'Wave');
-    const accountNumber = String(body.account_number || '').trim();
-    if (!accountNumber) return errorResponse('Numéro de compte / téléphone requis.', 400, origin);
+  if (path === '/api/seller/wallet/payout-methods/default' && method === 'POST') {
+    if (isCollaborator) {
+      return errorResponse("Seul le propriétaire de la boutique peut modifier le compte principal.", 403, origin);
+    }
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Compte introuvable.', 400, origin);
+    await safeExec(db, 'UPDATE seller_payout_methods SET is_default = 0 WHERE seller_id = ?', [sellerId]);
+    await safeExec(db, 'UPDATE seller_payout_methods SET is_default = 1 WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  if (path === '/api/seller/wallet/payout-methods/delete' && method === 'POST') {
+    if (isCollaborator) {
+      return errorResponse("Seul le propriétaire de la boutique peut supprimer un compte de paiement.", 403, origin);
+    }
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Compte introuvable.', 400, origin);
+    await safeExec(db, 'DELETE FROM seller_payout_methods WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    await logSellerAction(db, sellerId, actorLabel, 'Compte paiement supprimé', id, actorUserId, 'finances');
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // Enregistrer une dépense ou une recette manuelle dans la comptabilité autonome de la boutique
+  if (path === '/api/seller/wallet/entry' && method === 'POST') {
+    const entryKind = String(body.kind || 'expense').trim().toLowerCase() === 'manual_income' ? 'manual_income' : 'expense';
+    const rawAmount = Math.round(Number(body.amount || 0));
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 1000000000) {
+      return errorResponse('Montant invalide (doit être supérieur à 0 FCFA).', 400, origin);
+    }
+    const category = cleanPlainText(body.category, 80) || (entryKind === 'expense' ? 'Dépense boutique' : 'Vente directe boutique');
+    const note = cleanPlainText(body.note, 220);
+    const id = `tx_man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const ref = `${entryKind === 'expense' ? 'DEP' : 'REC'}-${Date.now().toString().slice(-6)}`;
+    const signedAmount = entryKind === 'expense' ? -rawAmount : rawAmount;
 
     await db
       .prepare(
-        `INSERT INTO seller_payout_requests (id, seller_id, reference, amount, provider, account_number, status)
-         VALUES (?, ?, ?, ?, ?, ?, 'processing')`
+        `INSERT INTO seller_wallet_transactions (id, seller_id, tx_type, origin, reference, amount, fee_amount, net_amount, status, note)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'recorded', ?)`
       )
-      .bind(id, sellerId, ref, amount, provider, accountNumber)
+      .bind(id, sellerId, entryKind, category, ref, signedAmount, signedAmount, note || `Saisi par ${actorLabel}`)
       .run();
 
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      entryKind === 'expense' ? `Dépense enregistrée (-${rawAmount} FCFA)` : `Recette enregistrée (+${rawAmount} FCFA)`,
+      `${category}${note ? ` • ${note}` : ''}`,
+      actorUserId,
+      'finances'
+    );
+    return jsonResponse({ success: true, id, reference: ref }, 201, origin);
+  }
+
+  if (path === '/api/seller/wallet/entry/delete' && method === 'POST') {
+    const id = cleanPlainText(body.id, 90);
+    if (!id || id.startsWith('tx_ord_')) {
+      return errorResponse('Impossible de supprimer une écriture automatique liée à une commande.', 400, origin);
+    }
     await safeExec(
       db,
-      `INSERT INTO seller_wallet_transactions (id, seller_id, tx_type, origin, reference, amount, fee_amount, net_amount, status, note)
-       VALUES (?, ?, 'withdrawal', ?, ?, ?, 0, ?, 'processing', ?)`,
-      [`tx_${id}`, sellerId, `Retrait ${provider}`, ref, -amount, -amount, `Vers ${accountNumber}`]
+      "DELETE FROM seller_wallet_transactions WHERE id = ? AND seller_id = ? AND tx_type IN ('expense', 'manual_income')",
+      [id, sellerId]
     );
-
-    await logSellerAction(db, sellerId, 'Vendeur', 'Demande de retrait', `${amount} FCFA via ${provider} (${accountNumber})`);
-    return jsonResponse({ success: true, id, reference: ref }, 201, origin);
+    await logSellerAction(db, sellerId, actorLabel, 'Écriture manuelle supprimée', id, actorUserId, 'finances');
+    return jsonResponse({ success: true }, 200, origin);
   }
 
   // ==========================================================================
