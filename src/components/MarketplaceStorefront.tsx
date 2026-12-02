@@ -165,6 +165,7 @@ interface MarketplaceOrderItem {
   product_id: string;
   product_title: string;
   product_price: string;
+  currency?: string;
   product_image?: string;
   variant_label?: string;
   quantity: number;
@@ -1076,6 +1077,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   // États du menu "Mes Commandes" (D1 cloud en direct) & commande globale du panier
   const [ordersList, setOrdersList] = useState<MarketplaceOrderItem[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [ordersLoadError, setOrdersLoadError] = useState('');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
   const [orderSortDir, setOrderSortDir] = useState<'newest' | 'oldest'>('newest');
@@ -1097,20 +1099,29 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const uId = typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '';
     if (!uId || uId === 'default-user') {
       setOrdersList([]);
+      setOrdersLoadError('');
       return;
     }
     setIsLoadingOrders(true);
+    setOrdersLoadError('');
     try {
       const res = await StudyCloudAPI.getMarketplaceOrders('buyer');
       if (res && res.success && Array.isArray(res.orders)) {
         setOrdersList(res.orders);
+      } else {
+        setOrdersLoadError('Impossible de charger vos commandes pour le moment.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Erreur chargement commandes:', err);
+      setOrdersLoadError(err?.message || 'Erreur lors du chargement de vos commandes.');
     } finally {
       setIsLoadingOrders(false);
     }
   };
+
+  useEffect(() => {
+    loadBuyerOrders();
+  }, []);
 
   useEffect(() => {
     if (activeSection === 'commandes' || activeSection === 'panier') {
@@ -1810,7 +1821,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   );
 
   const cartEstimatedTotal = useMemo(() => {
-    return cartProducts.reduce((acc, item) => acc + (parseNumericPrice(item.price) || 0), 0);
+    return cartProducts.reduce((acc, item) => {
+      const info = getProductCardDkdSummary(item);
+      const unitP = info.displayPriceNum || parseNumericPrice(item.price) || 0;
+      const qty = info.saleMode === 'wholesale_only' ? Math.max(1, info.wholesaleMinOrder) : 1;
+      return acc + unitP * qty;
+    }, 0);
   }, [cartProducts]);
 
   const handleOrderAllCartItems = async () => {
@@ -5062,9 +5078,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               >
                 <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                 <span>Mes commandes</span>
-                {ordersList.filter((o) => o.status === 'pending' || o.status === 'confirmed').length > 0 && (
+                {ordersList.filter((o) =>
+                  ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)
+                ).length > 0 && (
                   <span className="min-w-[16px] h-4 px-1 rounded bg-[#EA580C] text-white text-[9.5px] font-black flex items-center justify-center">
-                    {ordersList.filter((o) => o.status === 'pending' || o.status === 'confirmed').length}
+                    {
+                      ordersList.filter((o) =>
+                        ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)
+                      ).length
+                    }
                   </span>
                 )}
               </button>
@@ -5120,6 +5142,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
                 {cartProducts.map((item) => {
                   const imgUrl = getProductImage(item);
+                  const cInfo = getProductCardDkdSummary(item);
+                  const cShowUnit = cInfo.saleMode === 'wholesale_only' || (cInfo.unitName && cInfo.unitName !== 'Pièce');
                   return (
                     <div
                       key={item.id}
@@ -5128,6 +5152,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     >
                       <div>
                         <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] p-2.5 flex items-center justify-center">
+                          {cInfo.saleMode === 'wholesale_only' ? (
+                            <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-red-600 text-white text-[8px] font-black uppercase">
+                              EN GROS · Min {cInfo.wholesaleMinOrder}
+                            </span>
+                          ) : cInfo.saleMode === 'normal_with_wholesale' ? (
+                            <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-blue-600/95 text-white text-[8px] font-black">
+                              Détail &amp; Gros
+                            </span>
+                          ) : null}
                           {imgUrl ? (
                             <ProgressiveProductImage
                               src={imgUrl}
@@ -5150,7 +5183,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       </div>
 
                       <div className="p-2.5 sm:p-3 pt-0 space-y-2">
-                        <div className="text-sm sm:text-base font-black text-stone-950 dark:text-white">{item.price}</div>
+                        <div>
+                          <div className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
+                            {item.price}
+                            {cShowUnit && (
+                              <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400 ml-0.5">
+                                /{cInfo.unitAbbr}
+                              </span>
+                            )}
+                          </div>
+                          {cInfo.saleMode === 'wholesale_only' && cInfo.wholesaleMinOrder > 1 && (
+                            <div className="text-[10px] font-bold text-red-600 dark:text-red-400">
+                              Min. {cInfo.wholesaleMinOrder} {cInfo.wholesaleUnitAbbr}
+                            </div>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -5231,7 +5278,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             .filter((ord) => {
               if (!matchBuyerFilter(ord.status)) return false;
               if (q) {
-                const hay = `${ord.product_title} ${ord.seller_name} ${ord.order_ref} ${ord.product_price} ${ord.tracking_number || ''} ${ord.carrier || ''}`.toLowerCase();
+                const hay = `${ord.product_title} ${ord.variant_label || ''} ${ord.seller_name} ${ord.order_ref} ${ord.product_price} ${ord.shipping_city || ''} ${ord.tracking_number || ''} ${ord.carrier || ''}`.toLowerCase();
                 if (!hay.includes(q)) return false;
               }
               return true;
@@ -5402,6 +5449,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <span className="hidden sm:inline">Actualiser</span>
                 </button>
               </div>
+
+              {ordersLoadError && (
+                <div className="px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/35 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-between gap-2 animate-fadeIn">
+                  <span>{ordersLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={loadBuyerOrders}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-black cursor-pointer shrink-0"
+                  >
+                    Réessayer
+                  </button>
+                </div>
+              )}
 
               {orderFeedbackBanner && (
                 <div
@@ -5583,8 +5643,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             <div className="min-w-0">
                               <h3 className="text-xs sm:text-sm font-extrabold text-stone-950 dark:text-white line-clamp-1 leading-snug">
                                 {ord.product_title}
-                                {ord.variant_label ? ` (${ord.variant_label})` : ''}
                               </h3>
+                              {ord.variant_label && (
+                                <div className="mt-0.5 inline-block max-w-full px-1.5 py-0.5 rounded bg-[#FF6B00]/10 text-[#FF6B00] text-[10px] font-extrabold leading-snug break-words">
+                                  {ord.variant_label}
+                                </div>
+                              )}
                               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10.5px] sm:text-xs text-stone-500 dark:text-slate-400 mt-0.5">
                                 <span className="inline-flex items-center gap-1 truncate max-w-[150px] sm:max-w-[200px]">
                                   <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -5686,7 +5750,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <div className="flex items-center flex-wrap gap-1.5">
                             <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
                               {ord.total_amount > 0
-                                ? `${Math.round(ord.total_amount).toLocaleString('fr-FR')} FCFA`
+                                ? `${Math.round(ord.total_amount).toLocaleString('fr-FR')} ${getCurrencySymbol(ord.currency)}`
                                 : ord.product_price}
                               {ord.quantity > 1 && (
                                 <span className="text-xs font-bold text-stone-500 ml-1">×{ord.quantity}</span>
@@ -5703,7 +5767,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
                             {ord.promo_code && Number(ord.discount_amount || 0) > 0 && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                                🎟 {ord.promo_code} (-{Math.round(Number(ord.discount_amount)).toLocaleString('fr-FR')} FCFA)
+                                🎟 {ord.promo_code} (-{Math.round(Number(ord.discount_amount)).toLocaleString('fr-FR')} {getCurrencySymbol(ord.currency)})
                               </span>
                             )}
                           </div>
@@ -5843,7 +5907,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <div>
                             <span className="opacity-60">Montant :</span>{' '}
                             <strong className="text-orange-500">
-                              {Math.round(trackingOrder.total_amount || 0).toLocaleString('fr-FR')} FCFA
+                              {Math.round(trackingOrder.total_amount || 0).toLocaleString('fr-FR')} {getCurrencySymbol(trackingOrder.currency)}
                             </strong>
                             {Number(trackingOrder.shipping_fee || 0) > 0 && (
                               <span className="ml-1 opacity-70">(+ {Math.round(Number(trackingOrder.shipping_fee)).toLocaleString('fr-FR')} F livr.)</span>

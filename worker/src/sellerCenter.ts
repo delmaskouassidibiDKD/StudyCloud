@@ -772,6 +772,8 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
       "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'full'",
       "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
+      "ALTER TABLE shop_profiles ADD COLUMN is_blocked INTEGER DEFAULT 0",
+      "ALTER TABLE shop_profiles ADD COLUMN block_reason TEXT DEFAULT ''",
     ],
     products: [
       "ALTER TABLE products ADD COLUMN sku TEXT DEFAULT ''",
@@ -3717,6 +3719,43 @@ export async function handleSellerCenterRoutes(
       ? 'shipping_returns'
       : 'orders';
 
+    // Notifier l'acheteur en temps réel dans sa cloche de notifications lors d'un changement de statut
+    const buyerTargetId = String(order.buyer_id || '').trim();
+    if (statusChanged && buyerTargetId && !buyerTargetId.startsWith('manual_') && buyerTargetId !== sellerId) {
+      const statusTextMap: Record<string, string> = {
+        confirmed: 'confirmée par la boutique',
+        preparing: 'en cours de préparation',
+        ready_to_ship: 'prête à être expédiée',
+        shipped: 'expédiée et remise au livreur',
+        in_transit: 'en cours de livraison',
+        delivered: 'marquée comme livrée',
+        cancelled: 'annulée par le vendeur',
+        refunded: 'remboursée',
+        returned: 'retour enregistré',
+        dispute: 'litige mis à jour',
+      };
+      const friendlySt = statusTextMap[nextStatus] || `statut mis à jour (${nextStatus})`;
+      const refNum = order.order_ref || orderId.slice(-6);
+      const extraDetails = [
+        carrier ? `Livreur : ${carrier}${courierPhone ? ` (${courierPhone})` : ''}` : '',
+        trackingNumber ? `Suivi : #${trackingNumber}` : '',
+      ]
+        .filter(Boolean)
+        .join(' • ');
+      await safeExec(
+        db,
+        `INSERT INTO notifications (id, user_id, title, description, item_ref, type, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, 'marketplace_order', 0, CURRENT_TIMESTAMP)`,
+        [
+          `notif_ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          buyerTargetId,
+          `Commande #${refNum} ${friendlySt}`,
+          `${String(order.product_title || 'Produit')}${extraDetails ? ` — ${extraDetails}` : ''}`,
+          orderId,
+        ]
+      );
+    }
+
     await logSellerAction(
       db,
       sellerId,
@@ -3829,12 +3868,12 @@ export async function handleSellerCenterRoutes(
 
     const shopRow = await safeFirst(
       db,
-      'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp, shop_city FROM shop_profiles WHERE user_id = ?',
+      'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp, city FROM shop_profiles WHERE user_id = ?',
       [sellerId]
     );
     const buyerName = cleanPlainText(body.buyer_name, 100) || 'Client boutique';
     const buyerPhone = cleanPlainText(body.buyer_phone, 36);
-    const shippingCity = cleanPlainText(body.shipping_city, 80) || String(shopRow?.shop_city || 'Abidjan');
+    const shippingCity = cleanPlainText(body.shipping_city, 80) || String(shopRow?.city || 'Abidjan');
     const shippingAddress =
       cleanPlainText(body.shipping_address, 240) ||
       (paymentMethod === 'Espèces (Boutique)' || paymentMethod === 'Retrait en boutique' ? 'Vente directe en boutique' : '');
@@ -3846,7 +3885,8 @@ export async function handleSellerCenterRoutes(
     const orderRef = `MAN-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const buyerId = `manual_${sellerId.slice(0, 10)}_${Date.now().toString(36)}`;
     const nowIso = new Date().toISOString();
-    const unitPriceFormatted = `${unitNum.toLocaleString('fr-FR')} FCFA`;
+    const prodCurr = String(prod.currency || 'FCFA').trim() || 'FCFA';
+    const unitPriceFormatted = `${unitNum.toLocaleString('fr-FR')} ${prodCurr}`;
     const carrier =
       paymentMethod === 'Espèces (Boutique)' || paymentMethod === 'Retrait en boutique'
         ? 'Remise directe boutique'

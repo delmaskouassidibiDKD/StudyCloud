@@ -740,6 +740,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         } else if (res.review) {
           setReviews((prev) => [res.review, ...prev.filter((r) => String(r.user_id) !== String(currentUserId))]);
         }
+        // Rafraîchir les distributions 5★..1★, votes Utile et l'onglet Avis boutique en direct
+        StudyCloudAPI.getProductReviews(product.id)
+          .then((fresh) => {
+            if (fresh?.success && Array.isArray(fresh.reviews)) {
+              setReviews(fresh.reviews);
+              setAverageRating(Number(fresh.averageRating || 0));
+              if (fresh.ratingDistribution) setRatingDistribution(fresh.ratingDistribution);
+              setShopReviews(Array.isArray(fresh.shopReviews) ? fresh.shopReviews : []);
+              setShopAverageRating(Number(fresh.shopAverageRating || 0));
+              if (fresh.shopRatingDistribution) setShopRatingDistribution(fresh.shopRatingDistribution);
+            }
+          })
+          .catch(() => {});
         triggerToast(res.updated || myExistingReview ? 'Votre avis et votre note ont été mis à jour !' : 'Votre avis a été publié !');
       }
     } catch (err: any) {
@@ -764,6 +777,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         });
         setReviewCommentInput('');
         setReviewRatingInput(5);
+        StudyCloudAPI.getProductReviews(product.id)
+          .then((fresh) => {
+            if (fresh?.success && Array.isArray(fresh.reviews)) {
+              setReviews(fresh.reviews);
+              setAverageRating(Number(fresh.averageRating || 0));
+              if (fresh.ratingDistribution) setRatingDistribution(fresh.ratingDistribution);
+              setShopReviews(Array.isArray(fresh.shopReviews) ? fresh.shopReviews : []);
+              setShopAverageRating(Number(fresh.shopAverageRating || 0));
+              if (fresh.shopRatingDistribution) setShopRatingDistribution(fresh.shopRatingDistribution);
+            }
+          })
+          .catch(() => {});
         triggerToast('Avis supprimé');
       }
     } catch {

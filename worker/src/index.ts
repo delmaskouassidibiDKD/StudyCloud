@@ -17046,10 +17046,13 @@ a:hover{transform:translateY(-2px)}
           ).bind(productId).all<any>().catch(() => ({ results: [] }));
           const seenUsers = new Set<string>();
           const list: any[] = [];
+          const ratingDist: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
           for (const r of results || []) {
             const uid = String(r.user_id || '').trim();
             if (!uid || (ownerId && uid === ownerId) || seenUsers.has(uid)) continue;
             seenUsers.add(uid);
+            const stars = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5)));
+            ratingDist[stars] = (ratingDist[stars] || 0) + 1;
             list.push(r);
           }
           const totalReviews = list.length;
@@ -17073,6 +17076,7 @@ a:hover{transform:translateY(-2px)}
             reviews: list,
             averageRating,
             totalReviews,
+            ratingDistribution: ratingDist,
           }, wasUpdated ? 200 : 201, origin);
         }
 
@@ -17454,10 +17458,11 @@ a:hover{transform:translateY(-2px)}
               p.image_urls_json AS live_product_images,
               p.title AS live_product_title,
               p.price AS live_product_price,
+              p.currency AS live_product_currency,
               sp.shop_name AS live_shop_name,
               sp.shop_avatar_url AS live_shop_avatar,
               sp.shop_phone AS live_shop_phone,
-              sp.shop_city AS live_shop_city
+              sp.city AS live_shop_city
             FROM marketplace_orders o
             LEFT JOIN products p ON p.id = o.product_id
             LEFT JOIN shop_profiles sp ON sp.user_id = o.seller_id
@@ -17500,6 +17505,7 @@ a:hover{transform:translateY(-2px)}
               product_id: String(row.product_id),
               product_title: row.live_product_title || row.product_title || 'Produit',
               product_price: row.product_price || row.live_product_price || '0 FCFA',
+              currency: String(row.live_product_currency || '').trim() || 'FCFA',
               product_image: img,
               variant_label: String(row.variant_label || ''),
               quantity: Math.max(1, Number(row.quantity || 1)),
@@ -17727,7 +17733,8 @@ a:hover{transform:translateY(-2px)}
             const { prod, qty, variantLabel, matchedVariant, unitNum, appliedTier, lineSubtotal, sellerId, shopRow, firstImg, discountAmount } = item;
             const totalAmount = Math.max(0, lineSubtotal - discountAmount);
             const appliedCodeForLine = discountAmount > 0 && appliedPromo ? appliedPromo.code : '';
-            const unitPriceFormatted = `${Math.round(unitNum).toLocaleString('fr-FR')} FCFA`;
+            const prodCurrency = String(prod.currency || 'FCFA').trim() || 'FCFA';
+            const unitPriceFormatted = `${Math.round(unitNum).toLocaleString('fr-FR')} ${prodCurrency}`;
             const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             const orderRef = `CMD-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
             const sellerName = String(shopRow?.shop_name || prod.seller_name || 'Boutique StudyCloud');
@@ -17735,11 +17742,11 @@ a:hover{transform:translateY(-2px)}
             const sellerPhone = String(shopRow?.shop_whatsapp || shopRow?.shop_phone || prod.seller_whatsapp || prod.seller_phone || '');
             const initCarrier = paymentMethod === 'Retrait en boutique' ? 'Retrait en boutique' : '';
             const tierEventNote = appliedTier
-              ? `Tarif dégressif (${appliedTier.unit_price.toLocaleString('fr-FR')} FCFA/u. dès ${appliedTier.min_qty})`
+              ? `Tarif dégressif (${appliedTier.unit_price.toLocaleString('fr-FR')} ${prodCurrency}/u. dès ${appliedTier.min_qty})`
               : '';
             const promoEventNote =
               appliedCodeForLine && discountAmount > 0
-                ? `Code promo ${appliedCodeForLine} (-${discountAmount.toLocaleString('fr-FR')} FCFA)`
+                ? `Code promo ${appliedCodeForLine} (-${discountAmount.toLocaleString('fr-FR')} ${prodCurrency})`
                 : '';
             const initEvents = [
               {
@@ -17815,6 +17822,18 @@ a:hover{transform:translateY(-2px)}
                 .catch(() => {});
             }
 
+            // Notifier le vendeur en temps réel dans sa cloche de notifications
+            if (sellerId && sellerId !== 'default-seller' && sellerId !== reqUserId) {
+              await createNotification(
+                env.DB,
+                sellerId,
+                `Nouvelle commande #${orderRef}`,
+                `${buyerName} a commandé ${String(prod.title || 'Produit')}${variantLabel ? ` (${variantLabel})` : ''} ×${qty} — ${Math.round(totalAmount).toLocaleString('fr-FR')} ${prodCurrency}.`,
+                orderId,
+                'marketplace_order'
+              ).catch(() => {});
+            }
+
             createdOrders.push({
               id: orderId,
               order_ref: orderRef,
@@ -17830,7 +17849,8 @@ a:hover{transform:translateY(-2px)}
               seller_phone: sellerPhone,
               product_id: String(prod.id),
               product_title: String(prod.title || 'Produit'),
-              product_price: matchedVariant ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
+              product_price: matchedVariant || appliedTier ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
+              currency: prodCurrency,
               product_image: firstImg,
               variant_label: variantLabel,
               quantity: qty,
@@ -18002,6 +18022,20 @@ a:hover{transform:translateY(-2px)}
             ).run().catch(() => {});
           }
 
+          // Notifier l'autre partie (vendeur si action client, client si action vendeur)
+          const notifTargetId = isBuyer && !isSeller ? String(existing.seller_id || '') : String(existing.buyer_id || '');
+          if (notifTargetId && notifTargetId !== reqUserId) {
+            const refTag = existing.order_ref || orderId.slice(-6);
+            await createNotification(
+              env.DB,
+              notifTargetId,
+              `Commande #${refTag} — ${eventLabels[nextStatus] || nextStatus}`,
+              `${String(existing.product_title || 'Produit')}${rawReason ? ` • Motif : ${rawReason}` : ''}`,
+              orderId,
+              'marketplace_order'
+            ).catch(() => {});
+          }
+
           return jsonResponse({
             success: true,
             order: {
@@ -18020,8 +18054,20 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/products/') && method === 'DELETE') {
-        const id = path.split('/')[3];
-        await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || reqUserId === 'default-user') {
+          return errorResponse('Connexion requise pour supprimer un produit.', 401, origin);
+        }
+        const id = decodeURIComponent(path.split('/')[3] || '');
+        const existingProd: any = await env.DB.prepare('SELECT seller_id FROM products WHERE id = ? LIMIT 1')
+          .bind(id)
+          .first()
+          .catch(() => null);
+        if (!existingProd) return errorResponse('Produit introuvable.', 404, origin);
+        if (String(existingProd.seller_id || '') !== reqUserId) {
+          return errorResponse('Action non autorisée sur ce produit.', 403, origin);
+        }
+        await env.DB.prepare('DELETE FROM products WHERE id = ? AND seller_id = ?').bind(id, reqUserId).run();
         return jsonResponse({ success: true, message: 'Produit supprimé' }, 200, origin);
       }
 

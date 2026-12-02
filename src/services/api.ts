@@ -2579,6 +2579,7 @@ export const StudyCloudAPI = {
         product_id: string;
         product_title: string;
         product_price: string;
+        currency?: string;
         product_image?: string;
         variant_label?: string;
         quantity: number;
