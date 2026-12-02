@@ -1,10 +1,9 @@
 /**
- * Vue d'ensemble — Dashboard Principal DKD Seller Center (Pages 5–8, 40, 42, 45)
- * - 18 Cartes KPI temps réel avec évolution %
- * - 9 Graphiques interactifs Recharts
- * - 10 Alertes intelligentes « Attention requise » avec bouton d'action directe
- * - DKD Seller Growth Score + Objectifs de ventes (Sales Goals)
- * - Personnalisation complète des widgets (réorganiser / masquer)
+ * Vue d'ensemble — Tableau de bord principal DKD Seller Center (100 % Données Réelles)
+ * - Indicateurs temps réel sans aucun pourcentage codé en dur
+ * - Support complet de toutes les périodes (y compris Hier et Période personnalisée)
+ * - Graphiques réels (CA, Commandes, Ventes vs Coûts, Vues & Visiteurs, Conversion, Statuts & Paiements)
+ * - Alertes intelligentes actionnables, Score santé boutique & Objectifs de ventes réels (Jour / 7j / 30j)
  */
 import React, { useMemo, useState } from 'react';
 import {
@@ -29,7 +28,6 @@ import {
   AlertTriangle,
   ArrowRight,
   SlidersHorizontal,
-  Sparkles,
   Target,
   ChevronDown,
   ChevronUp,
@@ -58,6 +56,8 @@ import type { SellerBootstrapData, SellerMenuId, SellerPeriodId } from './types'
 interface Props {
   data: SellerBootstrapData;
   period: SellerPeriodId;
+  customStart?: string;
+  customEnd?: string;
   isDark: boolean;
   onNavigate: (menu: SellerMenuId, subFilter?: string) => void;
   onOpenPublisher: () => void;
@@ -68,36 +68,112 @@ interface Props {
 }
 
 const DEFAULT_WIDGETS = [
-  { id: 'kpis', label: '18 Cartes statistiques temps réel', visible: true },
-  { id: 'charts_primary', label: 'Graphiques Revenus, Commandes & Bénéfices', visible: true },
+  { id: 'kpis', label: 'Indicateurs clés en temps réel', visible: true },
+  { id: 'charts_primary', label: 'Graphiques de performance & Répartition commandes', visible: true },
   { id: 'alerts', label: 'Alertes intelligentes (« Attention requise »)', visible: true },
-  { id: 'charts_secondary', label: 'Vues, Conversion, Top Produits, Trafic & Pubs', visible: true },
-  { id: 'growth_goals', label: 'DKD Seller Growth Score & Objectifs de ventes', visible: true },
+  { id: 'charts_secondary', label: 'Top produits consultés & vendus', visible: true },
+  { id: 'growth_goals', label: 'Score santé boutique & Objectifs de ventes', visible: true },
 ];
 
-const TRAFFIC_COLORS = ['#f97316', '#38bdf8', '#10b981', '#a855f7', '#f59e0b'];
+const PIE_COLORS = ['#f97316', '#10b981', '#38bdf8', '#a855f7', '#f43f5e', '#f59e0b'];
+
+function parseTs(raw?: string | null): number {
+  if (!raw) return NaN;
+  const s = String(raw).trim();
+  if (!s) return NaN;
+  const normalized = s.includes('T') ? s : s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z');
+  const t = new Date(normalized).getTime();
+  return Number.isFinite(t) ? t : new Date(s).getTime();
+}
+
+function resolvePeriodWindow(period: SellerPeriodId, customStart?: string, customEnd?: string) {
+  const now = Date.now();
+  const todayMidnight = new Date();
+  todayMidnight.setHours(0, 0, 0, 0);
+  const startToday = todayMidnight.getTime();
+
+  let startMs = now - 30 * 86400000;
+  let endMs = now;
+  let prevStartMs = now - 60 * 86400000;
+  let prevEndMs = startMs;
+  let days = 30;
+  let isHourly = false;
+
+  if (period === 'today') {
+    startMs = startToday;
+    endMs = now;
+    prevStartMs = startToday - 86400000;
+    prevEndMs = startToday;
+    days = 1;
+    isHourly = true;
+  } else if (period === 'yesterday') {
+    startMs = startToday - 86400000;
+    endMs = startToday;
+    prevStartMs = startToday - 2 * 86400000;
+    prevEndMs = startMs;
+    days = 1;
+    isHourly = true;
+  } else if (period === 'custom' && customStart && customEnd) {
+    const cs = new Date(`${customStart}T00:00:00`).getTime();
+    const ce = new Date(`${customEnd}T23:59:59.999`).getTime();
+    if (Number.isFinite(cs) && Number.isFinite(ce) && ce >= cs) {
+      startMs = cs;
+      endMs = ce;
+      const span = Math.max(86400000, ce - cs);
+      prevStartMs = cs - span;
+      prevEndMs = cs;
+      days = Math.max(1, Math.round(span / 86400000));
+      isHourly = days <= 1;
+    }
+  } else {
+    const mapDays: Record<string, number> = { '7d': 7, '30d': 30, '3m': 90, '6m': 180, year: 365 };
+    days = mapDays[period] || 30;
+    const span = days * 86400000;
+    startMs = now - span;
+    endMs = now;
+    prevStartMs = startMs - span;
+    prevEndMs = startMs;
+  }
+
+  return { startMs, endMs, prevStartMs, prevEndMs, days, isHourly };
+}
 
 export const OverviewDashboardView: React.FC<Props> = ({
   data,
   period,
+  customStart,
+  customEnd,
   isDark,
   onNavigate,
   onOpenPublisher,
-  onOpenAi,
   onInspectProduct,
   onRefresh,
   notify,
 }) => {
   const [showAllKpis, setShowAllKpis] = useState(false);
-  const [activeChartTab, setActiveChartTab] = useState<'revenue' | 'orders' | 'profit' | 'traffic' | 'conversion' | 'ads'>('revenue');
+  const [activeChartTab, setActiveChartTab] = useState<'revenue' | 'orders' | 'profit' | 'traffic' | 'conversion'>('revenue');
+  const [donutMode, setDonutMode] = useState<'status' | 'payment'>('status');
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [goalsModalOpen, setGoalsModalOpen] = useState(false);
 
-  const [widgets, setWidgets] = useState<{ id: string; label: string; visible: boolean }[]>(() =>
-    data.metaSettings.dashboardWidgets && data.metaSettings.dashboardWidgets.length > 0
-      ? data.metaSettings.dashboardWidgets
-      : DEFAULT_WIDGETS
-  );
+  const [widgets, setWidgets] = useState<{ id: string; label: string; visible: boolean }[]>(() => {
+    const saved = data.metaSettings.dashboardWidgets;
+    if (Array.isArray(saved) && saved.length > 0) {
+      const validIds = new Set(DEFAULT_WIDGETS.map((w) => w.id));
+      const merged = saved
+        .filter((w) => validIds.has(w.id))
+        .map((w) => ({
+          id: w.id,
+          label: DEFAULT_WIDGETS.find((d) => d.id === w.id)?.label || w.label,
+          visible: w.visible !== false,
+        }));
+      for (const d of DEFAULT_WIDGETS) {
+        if (!merged.some((m) => m.id === d.id)) merged.push(d);
+      }
+      return merged;
+    }
+    return DEFAULT_WIDGETS;
+  });
 
   const [goalForm, setGoalForm] = useState({
     dailyTarget: data.metaSettings.salesGoals?.dailyTarget || 25000,
@@ -105,51 +181,98 @@ export const OverviewDashboardView: React.FC<Props> = ({
     monthlyTarget: data.metaSettings.salesGoals?.monthlyTarget || 600000,
   });
 
-  // Calcul des 18 indicateurs KPI + évolution % par rapport à la période précédente
+  const productCostMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of data.products) {
+      map.set(p.id, Math.max(0, Number(p.cost_price || 0)));
+    }
+    return map;
+  }, [data.products]);
+
+  const windowInfo = useMemo(
+    () => resolvePeriodWindow(period, customStart, customEnd),
+    [period, customStart, customEnd]
+  );
+
+  // Calcul 100 % RÉEL des indicateurs KPI + évolutions calculées sur la vraie période précédente
   const metrics = useMemo(() => {
-    const now = Date.now();
-    const periodDays: Record<SellerPeriodId, number> = {
-      today: 1,
-      yesterday: 1,
-      '7d': 7,
-      '30d': 30,
-      '3m': 90,
-      '6m': 180,
-      year: 365,
-      custom: 30,
+    const { startMs, endMs, prevStartMs, prevEndMs } = windowInfo;
+
+    const inCur = (raw?: string | null) => {
+      const t = parseTs(raw);
+      return Number.isFinite(t) && t >= startMs && t <= endMs;
     };
-    const days = periodDays[period] || 30;
-    const msWindow = days * 86400000;
+    const inPrev = (raw?: string | null) => {
+      const t = parseTs(raw);
+      return Number.isFinite(t) && t >= prevStartMs && t < prevEndMs;
+    };
 
-    const currentOrders = data.orders.filter((o) => {
-      const t = new Date(o.created_at).getTime();
-      return !Number.isFinite(t) || now - t <= msWindow;
-    });
-    const prevOrders = data.orders.filter((o) => {
-      const t = new Date(o.created_at).getTime();
-      return Number.isFinite(t) && now - t > msWindow && now - t <= msWindow * 2;
-    });
-
-    const pctDelta = (cur: number, prev: number) => {
-      if (prev <= 0) return cur > 0 ? 100 : 0;
+    const pctDelta = (cur: number, prev: number): number | null => {
+      if (cur === 0 && prev === 0) return null;
+      if (prev <= 0) return 100;
       return Math.round(((cur - prev) / prev) * 100);
     };
+
+    const currentOrders = data.orders.filter((o) => inCur(o.created_at));
+    const prevOrders = data.orders.filter((o) => inPrev(o.created_at));
 
     const validOrders = currentOrders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
     const prevValidOrders = prevOrders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
 
-    const revenue = validOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
-    const prevRevenue = prevValidOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+    const revenue = Math.round(validOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+    const prevRevenue = Math.round(prevValidOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
 
-    const estimatedCost = validOrders.reduce((s, o) => {
-      const prod = data.products.find((p) => p.id === o.product_id);
-      const unitCost = prod?.cost_price ? Number(prod.cost_price) : Number(o.total_amount || 0) * 0.55;
-      return s + unitCost * (prod?.cost_price ? Number(o.quantity || 1) : 1) + Number(o.commission_amount || 0);
-    }, 0);
-    const netProfit = Math.max(0, Math.round(revenue - estimatedCost - data.wallet.totalAdSpend));
-    const prevNetProfit = Math.max(0, Math.round(prevRevenue * 0.35));
+    // Coûts & bénéfice alignés sur Finances (0 % commission, coûts réels connus + dépenses/recettes manuelles de la période)
+    const calcRealNet = (ordList: typeof validOrders, txInWindow: typeof data.wallet.transactions) => {
+      const rev = ordList.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+      const cogs = ordList.reduce(
+        (s, o) => s + (productCostMap.get(o.product_id) || 0) * Math.max(1, Number(o.quantity || 1)),
+        0
+      );
+      const comm = ordList.reduce((s, o) => s + Math.max(0, Number(o.commission_amount || 0)), 0);
+      const manInc = txInWindow
+        .filter((t) => t.tx_type === 'manual_income')
+        .reduce((s, t) => s + Math.max(0, Number(t.net_amount || t.amount || 0)), 0);
+      const manExp = txInWindow
+        .filter((t) => t.tx_type === 'expense')
+        .reduce((s, t) => s + Math.abs(Number(t.net_amount || t.amount || 0)), 0);
+      return Math.round(rev + manInc - cogs - comm - manExp);
+    };
 
-    const pendingCount = data.orders.filter((o) => ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship'].includes(o.status)).length;
+    const curTx = (data.wallet.transactions || []).filter((t) => inCur(t.created_at));
+    const prevTx = (data.wallet.transactions || []).filter((t) => inPrev(t.created_at));
+
+    const netProfit = calcRealNet(validOrders, curTx);
+    const prevNetProfit = calcRealNet(prevValidOrders, prevTx);
+
+    // Interactions & visiteurs réels sur la période
+    const curViewInteractions = data.interactions.filter(
+      (i) => (i.interaction_type === 'view' || i.interaction_type === 'click') && inCur(i.created_at)
+    );
+    const prevViewInteractions = data.interactions.filter(
+      (i) => (i.interaction_type === 'view' || i.interaction_type === 'click') && inPrev(i.created_at)
+    );
+
+    const periodViews = curViewInteractions.length;
+    const prevPeriodViews = prevViewInteractions.length;
+    const totalCatalogViews = data.products.reduce((s, p) => s + Math.max(0, Number(p.views || 0)), 0);
+    const uniqueVisitors = new Set(curViewInteractions.map((i) => i.user_id).filter(Boolean)).size;
+    const prevUniqueVisitors = new Set(prevViewInteractions.map((i) => i.user_id).filter(Boolean)).size;
+
+    const newFollowers = data.followers.filter((f) => inCur(f.created_at)).length;
+    const prevNewFollowers = data.followers.filter((f) => inPrev(f.created_at)).length;
+
+    const avgBasket = validOrders.length > 0 ? Math.round(revenue / validOrders.length) : 0;
+    const prevAvgBasket = prevValidOrders.length > 0 ? Math.round(prevRevenue / prevValidOrders.length) : 0;
+
+    const denomViews = periodViews > 0 ? periodViews : totalCatalogViews;
+    const conversionRate = denomViews > 0 ? +((validOrders.length / denomViews) * 100).toFixed(2) : 0;
+    const prevConversionRate = prevPeriodViews > 0 ? +((prevValidOrders.length / prevPeriodViews) * 100).toFixed(2) : 0;
+
+    // États temps réel actuels (snapshots non comparés à une période)
+    const pendingCount = data.orders.filter((o) =>
+      ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship'].includes(o.status)
+    ).length;
     const shippedCount = data.orders.filter((o) => ['shipped', 'in_transit'].includes(o.status)).length;
     const deliveredCount = data.orders.filter((o) => o.status === 'delivered').length;
     const cancelledCount = data.orders.filter((o) => o.status === 'cancelled').length;
@@ -157,85 +280,150 @@ export const OverviewDashboardView: React.FC<Props> = ({
 
     const publishedProducts = data.products.filter((p) => p.status === 'published').length;
     const outOfStockProducts = data.products.filter((p) => p.stock_qty <= 0).length;
-    const totalViews = data.products.reduce((s, p) => s + Number(p.views || 0), 0);
-    const uniqueVisitors = Math.max(
-      new Set(data.interactions.map((i) => i.user_id)).size,
-      Math.round(totalViews * 0.68)
-    );
-    const newFollowers = data.followers.filter((f) => now - new Date(f.created_at).getTime() <= msWindow).length;
-    const totalFavorites = data.products.reduce((s, p) => s + Number(p.favorites_count || 0), 0);
-    const avgRating = data.reviews.length
-      ? +(data.reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / data.reviews.length).toFixed(1)
-      : 5.0;
-    const conversionRate = totalViews > 0 ? +((validOrders.length / totalViews) * 100).toFixed(2) : 0;
-    const avgBasket = validOrders.length > 0 ? Math.round(revenue / validOrders.length) : 0;
+    const totalFavorites = data.products.reduce((s, p) => s + Math.max(0, Number(p.favorites_count || 0)), 0);
+    const reviewsCount = data.reviews.length;
+    const avgRating =
+      reviewsCount > 0
+        ? +(data.reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviewsCount).toFixed(1)
+        : null;
     const returnRate = data.orders.length > 0 ? +((returnedCount / data.orders.length) * 100).toFixed(1) : 0;
 
+    // Vrais objectifs : CA Aujourd'hui, 7 derniers jours, 30 derniers jours
+    const now = Date.now();
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayStartMs = todayStart.getTime();
+    const allValidOrders = data.orders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
+    const todayRevenue = Math.round(
+      allValidOrders.filter((o) => parseTs(o.created_at) >= todayStartMs).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+    );
+    const weekRevenue = Math.round(
+      allValidOrders.filter((o) => parseTs(o.created_at) >= now - 7 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+    );
+    const monthRevenue = Math.round(
+      allValidOrders.filter((o) => parseTs(o.created_at) >= now - 30 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+    );
+
     return {
-      days,
       revenue,
+      prevRevenue,
       revenueDelta: pctDelta(revenue, prevRevenue),
       netProfit,
       profitDelta: pctDelta(netProfit, prevNetProfit),
-      ordersCount: currentOrders.length,
-      ordersDelta: pctDelta(currentOrders.length, prevOrders.length),
+      ordersCount: validOrders.length,
+      ordersDelta: pctDelta(validOrders.length, prevValidOrders.length),
+      avgBasket,
+      avgBasketDelta: pctDelta(avgBasket, prevAvgBasket),
+      periodViews,
+      totalCatalogViews,
+      viewsDelta: pctDelta(periodViews, prevPeriodViews),
+      uniqueVisitors,
+      visitorsDelta: pctDelta(uniqueVisitors, prevUniqueVisitors),
+      newFollowers,
+      followersDelta: pctDelta(newFollowers, prevNewFollowers),
+      conversionRate,
+      conversionDelta: pctDelta(conversionRate, prevConversionRate),
       pendingCount,
       shippedCount,
       deliveredCount,
       cancelledCount,
+      returnedCount,
       publishedProducts,
       outOfStockProducts,
-      uniqueVisitors,
-      totalViews,
-      newFollowers,
       totalFavorites,
       unreadMessages: data.unreadMessages,
       avgRating,
-      conversionRate,
-      avgBasket,
+      reviewsCount,
       returnRate,
+      todayRevenue,
+      weekRevenue,
+      monthRevenue,
     };
-  }, [data, period]);
+  }, [data, windowInfo, productCostMap]);
 
-  // Séries temporelles pour les 9 graphiques
+  // Séries temporelles 100 % réelles sur la fenêtre choisie
   const timeSeries = useMemo(() => {
-    const buckets = period === 'today' || period === 'yesterday' ? 8 : period === '7d' ? 7 : 10;
-    const stepMs = (metrics.days * 86400000) / buckets;
-    const now = Date.now();
+    const { startMs, endMs, days, isHourly } = windowInfo;
+    const buckets = isHourly ? 8 : days <= 7 ? days : days <= 31 ? 10 : 12;
+    const stepMs = Math.max(1, (endMs - startMs) / buckets);
+
     return Array.from({ length: buckets }, (_, idx) => {
-      const start = now - (buckets - idx) * stepMs;
-      const end = start + stepMs;
-      const lbl =
-        period === 'today' || period === 'yesterday'
-          ? `${idx * 3}h`
-          : new Date(end).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+      const bStart = startMs + idx * stepMs;
+      const bEnd = idx === buckets - 1 ? endMs + 1 : startMs + (idx + 1) * stepMs;
+      const lbl = isHourly
+        ? `${String(Math.floor((idx * 24) / buckets)).padStart(2, '0')}h`
+        : new Date(bStart + stepMs / 2).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+
       const bOrders = data.orders.filter((o) => {
-        const t = new Date(o.created_at).getTime();
-        return t >= start && t < end && !['cancelled', 'refunded'].includes(o.status);
+        const t = parseTs(o.created_at);
+        return t >= bStart && t < bEnd && !['cancelled', 'refunded'].includes(o.status);
       });
-      const bViews = data.interactions.filter((i) => {
-        const t = new Date(i.created_at).getTime();
-        return t >= start && t < end;
-      }).length;
-      const sales = bOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
-      const profit = Math.round(sales * 0.34);
-      const visitors = Math.max(Math.round(bViews * 0.72), bOrders.length * 4);
-      const conv = bViews > 0 ? +((bOrders.length / bViews) * 100).toFixed(1) : 0;
+      const bInters = data.interactions.filter((i) => {
+        const t = parseTs(i.created_at);
+        return t >= bStart && t < bEnd && (i.interaction_type === 'view' || i.interaction_type === 'click');
+      });
+
+      const ventes = Math.round(bOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+      const couts = Math.round(
+        bOrders.reduce(
+          (s, o) =>
+            s +
+            (productCostMap.get(o.product_id) || 0) * Math.max(1, Number(o.quantity || 1)) +
+            Math.max(0, Number(o.commission_amount || 0)),
+          0
+        )
+      );
+      const marge = Math.round(ventes - couts);
+      const vues = bInters.length;
+      const visiteurs = new Set(bInters.map((i) => i.user_id).filter(Boolean)).size;
+      const conversion = vues > 0 ? +((bOrders.length / vues) * 100).toFixed(1) : 0;
+
       return {
         label: lbl,
-        ventes: Math.round(sales),
-        benefice: profit,
+        ventes,
+        marge,
         commandes: bOrders.length,
-        vues: bViews,
-        visiteurs: visitors,
-        conversion: conv,
+        vues,
+        visiteurs,
+        conversion,
       };
     });
-  }, [data.orders, data.interactions, period, metrics.days]);
+  }, [data.orders, data.interactions, windowInfo, productCostMap]);
+
+  // Répartition 100 % réelle des commandes (par statut ou par mode de paiement)
+  const orderDonutData = useMemo(() => {
+    if (donutMode === 'status') {
+      const enAttente = data.orders.filter((o) =>
+        ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship'].includes(o.status)
+      ).length;
+      const enLivraison = data.orders.filter((o) => ['shipped', 'in_transit'].includes(o.status)).length;
+      const livrees = data.orders.filter((o) => o.status === 'delivered').length;
+      const annulees = data.orders.filter((o) => o.status === 'cancelled').length;
+      const retours = data.orders.filter((o) => ['returned', 'refunded', 'dispute'].includes(o.status)).length;
+      return [
+        { name: 'À traiter', value: enAttente },
+        { name: 'Livrées', value: livrees },
+        { name: 'En livraison', value: enLivraison },
+        { name: 'Retours / Litiges', value: retours },
+        { name: 'Annulées', value: annulees },
+      ].filter((x) => x.value > 0);
+    }
+
+    const byPay = new Map<string, number>();
+    for (const o of data.orders) {
+      if (['cancelled', 'refunded'].includes(o.status)) continue;
+      const m = o.payment_method || 'Paiement à la livraison';
+      byPay.set(m, (byPay.get(m) || 0) + 1);
+    }
+    return Array.from(byPay.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [data.orders, donutMode]);
 
   const topViewed = useMemo(
     () =>
       [...data.products]
+        .filter((p) => Number(p.views || 0) > 0)
         .sort((a, b) => b.views - a.views)
         .slice(0, 5)
         .map((p) => ({ name: p.title.slice(0, 18), vues: p.views, id: p.id })),
@@ -245,38 +433,14 @@ export const OverviewDashboardView: React.FC<Props> = ({
   const topSold = useMemo(
     () =>
       [...data.products]
+        .filter((p) => Number(p.sales || 0) > 0)
         .sort((a, b) => b.sales - a.sales)
         .slice(0, 5)
         .map((p) => ({ name: p.title.slice(0, 18), ventes: p.sales, id: p.id })),
     [data.products]
   );
 
-  const trafficSources = useMemo(() => {
-    const adClicks = data.adCampaigns.reduce((s, c) => s + Number(c.clicks || 0), 0);
-    const vidViews = data.videos.reduce((s, v) => s + Number(v.views || 0), 0);
-    const shares = data.products.reduce((s, p) => s + Number(p.shares_count || 0), 0);
-    const base = Math.max(10, metrics.totalViews);
-    return [
-      { name: 'Recherche DKD', value: Math.round(base * 0.42) },
-      { name: 'Boutique directe', value: Math.round(base * 0.24) },
-      { name: 'Vidéos & Lives', value: Math.max(Math.round(base * 0.14), vidViews) },
-      { name: 'DKD Ads', value: Math.max(Math.round(base * 0.12), adClicks) },
-      { name: 'Partages & QR', value: Math.max(Math.round(base * 0.08), shares) },
-    ];
-  }, [data.adCampaigns, data.videos, data.products, metrics.totalViews]);
-
-  const adsPerformanceData = useMemo(
-    () =>
-      data.adCampaigns.slice(0, 6).map((c) => ({
-        name: c.name.slice(0, 15),
-        clics: c.clicks,
-        commandes: c.orders_generated,
-        roas: c.spent > 0 ? +(c.revenue_generated / c.spent).toFixed(2) : 0,
-      })),
-    [data.adCampaigns]
-  );
-
-  // 10 Alertes intelligentes « Attention requise » (Pages 7–8)
+  // Alertes intelligentes 100 % réelles & actionnables
   const smartAlerts = useMemo(() => {
     const list: {
       id: string;
@@ -287,26 +451,26 @@ export const OverviewDashboardView: React.FC<Props> = ({
       onAction: () => void;
     }[] = [];
 
-    const lowStockProd = data.products.find((p) => p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold);
-    if (lowStockProd) {
-      list.push({
-        id: 'low_stock',
-        severity: 'warning',
-        title: `Produit presque épuisé : ${lowStockProd.title}`,
-        detail: `Il ne reste que ${lowStockProd.stock_qty} unité(s) (seuil : ${lowStockProd.low_stock_threshold}).`,
-        cta: 'Réapprovisionner',
-        onAction: () => onNavigate('inventory'),
-      });
-    }
-
     const outOfStockProd = data.products.find((p) => p.stock_qty <= 0);
     if (outOfStockProd) {
       list.push({
         id: 'oos',
         severity: 'critical',
-        title: `Produit sans stock : ${outOfStockProd.title}`,
-        detail: 'Ce produit ne peut plus être commandé tant que le stock est à 0.',
+        title: `Produit en rupture : ${outOfStockProd.title}`,
+        detail: 'Ce produit ne peut plus être commandé tant que le stock reste à 0.',
         cta: 'Ajuster stock',
+        onAction: () => onNavigate('inventory'),
+      });
+    }
+
+    const lowStockProd = data.products.find((p) => p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold);
+    if (lowStockProd) {
+      list.push({
+        id: 'low_stock',
+        severity: 'warning',
+        title: `Stock presque épuisé : ${lowStockProd.title}`,
+        detail: `Il ne reste que ${lowStockProd.stock_qty} unité(s) (seuil d’alerte : ${lowStockProd.low_stock_threshold}).`,
+        cta: 'Réapprovisionner',
         onAction: () => onNavigate('inventory'),
       });
     }
@@ -316,8 +480,8 @@ export const OverviewDashboardView: React.FC<Props> = ({
       list.push({
         id: 'pending_order',
         severity: 'critical',
-        title: `Commande non traitée #${pendingOrder.order_ref}`,
-        detail: `${pendingOrder.product_title} (${formatFcfa(pendingOrder.total_amount)}) attend confirmation.`,
+        title: `Commande à confirmer #${pendingOrder.order_ref}`,
+        detail: `${pendingOrder.product_title} (${formatFcfa(pendingOrder.total_amount)}) attend votre confirmation.`,
         cta: 'Traiter',
         onAction: () => onNavigate('orders', 'pending'),
       });
@@ -327,8 +491,8 @@ export const OverviewDashboardView: React.FC<Props> = ({
       list.push({
         id: 'unread_msg',
         severity: 'warning',
-        title: `${data.unreadMessages} client(s) attendent une réponse`,
-        detail: 'Répondre en moins de 15 minutes améliore votre DKD Seller Growth Score.',
+        title: `${data.unreadMessages} message(s) client non lu(s)`,
+        detail: 'Répondre rapidement sur ClipTok augmente fortement la confiance acheteur.',
         cta: 'Répondre',
         onAction: () => onNavigate('messages_crm'),
       });
@@ -336,15 +500,15 @@ export const OverviewDashboardView: React.FC<Props> = ({
 
     const lateOrder = data.orders.find((o) => {
       if (!['confirmed', 'preparing', 'shipped'].includes(o.status)) return false;
-      return Date.now() - new Date(o.created_at).getTime() > 48 * 3600000;
+      return Date.now() - parseTs(o.created_at) > 48 * 3600000;
     });
     if (lateOrder) {
       list.push({
         id: 'late_delivery',
         severity: 'warning',
-        title: `Livraison en retard : #${lateOrder.order_ref}`,
-        detail: 'Cette commande dépasse 48h sans confirmation de livraison.',
-        cta: 'Suivre livraison',
+        title: `Livraison en cours depuis +48h : #${lateOrder.order_ref}`,
+        detail: 'Mettez à jour le suivi ou confirmez la livraison avec votre livreur.',
+        cta: 'Suivre',
         onAction: () => onNavigate('shipping_returns'),
       });
     }
@@ -355,21 +519,21 @@ export const OverviewDashboardView: React.FC<Props> = ({
         id: 'refused_prod',
         severity: 'critical',
         title: `Produit refusé ou suspendu : ${rejectedProd.title}`,
-        detail: 'Vérifiez la conformité de la fiche pour le remettre en ligne.',
+        detail: 'Vérifiez la fiche produit pour la corriger et la remettre en ligne.',
         cta: 'Corriger',
         onAction: () => onNavigate('products', 'refused'),
       });
     }
 
-    const highSpendAd = data.adCampaigns.find((c) => c.status === 'active' && c.spent >= c.total_budget * 0.85);
-    if (highSpendAd) {
+    const negReview = data.reviews.find((r) => r.rating <= 3 && !r.seller_reply);
+    if (negReview) {
       list.push({
-        id: 'ad_overspend',
-        severity: 'warning',
-        title: `Campagne pub proche du plafond : ${highSpendAd.name}`,
-        detail: `${formatFcfa(highSpendAd.spent)} dépensés sur ${formatFcfa(highSpendAd.total_budget)}.`,
-        cta: 'Gérer Ads',
-        onAction: () => onNavigate('ads'),
+        id: 'neg_review',
+        severity: 'critical',
+        title: `Avis client (${negReview.rating}★) sans réponse`,
+        detail: `${negReview.user_name} : « ${negReview.comment.slice(0, 75)} »`,
+        cta: 'Répondre',
+        onAction: () => onNavigate('reviews'),
       });
     }
 
@@ -379,70 +543,197 @@ export const OverviewDashboardView: React.FC<Props> = ({
         id: 'low_conv',
         severity: 'info',
         title: `Beaucoup de vues, peu de ventes : ${lowConvProd.title}`,
-        detail: `${lowConvProd.views} vues pour ${lowConvProd.sales} vente(s). Vérifiez prix, photos ou frais de livraison.`,
+        detail: `${lowConvProd.views} vues pour ${lowConvProd.sales} vente(s). Comparez son prix dans Statistiques.`,
         cta: 'Analyser fiche',
         onAction: () => onInspectProduct(lowConvProd.id),
       });
     }
 
-    if (metrics.revenueDelta < -15) {
+    if (metrics.revenueDelta !== null && metrics.revenueDelta <= -20 && metrics.prevRevenue > 0) {
       list.push({
         id: 'sales_drop',
         severity: 'warning',
-        title: `Baisse inhabituelle des ventes (${metrics.revenueDelta}%)`,
-        detail: 'Votre chiffre d’affaires recule par rapport à la période précédente.',
-        cta: 'Diagnostiquer IA',
-        onAction: () => onOpenAi('Pourquoi mes ventes ont-elles baissé sur cette période et quelles actions lancer ?'),
-      });
-    }
-
-    const negReview = data.reviews.find((r) => r.rating <= 3 && !r.seller_reply);
-    if (negReview) {
-      list.push({
-        id: 'neg_review',
-        severity: 'critical',
-        title: `Avis négatif (${negReview.rating}★) sans réponse`,
-        detail: `${negReview.user_name} : « ${negReview.comment.slice(0, 75)} »`,
-        cta: 'Répondre',
-        onAction: () => onNavigate('reviews'),
+        title: `Baisse du chiffre d’affaires (${metrics.revenueDelta}%)`,
+        detail: 'Votre CA recule par rapport à la période précédente. Envisagez un code promo ou une annonce.',
+        cta: 'Voir statistiques',
+        onAction: () => onNavigate('statistics'),
       });
     }
 
     return list;
-  }, [data, metrics.revenueDelta, onNavigate, onInspectProduct, onOpenAi]);
+  }, [data, metrics.revenueDelta, metrics.prevRevenue, onNavigate, onInspectProduct]);
 
-  // DKD Seller Growth Score (Page 40)
-  const growthScore = useMemo(() => {
+  // Score santé boutique (100 % basé sur les données réelles)
+  const healthScore = useMemo(() => {
     const catalogScore = data.products.length
       ? Math.round(data.products.reduce((s, p) => s + p.quality_score, 0) / data.products.length)
-      : 65;
-    const satisfactionScore = Math.min(100, Math.round((metrics.avgRating / 5) * 100));
-    const deliveryScore = Math.max(50, Math.round(100 - metrics.returnRate * 3));
-    const serviceScore = data.unreadMessages === 0 ? 96 : Math.max(55, 95 - data.unreadMessages * 8);
-    const perfScore = Math.min(100, Math.max(50, 60 + Math.min(40, metrics.ordersCount * 4)));
-    const global = Math.round((catalogScore + satisfactionScore + deliveryScore + serviceScore + perfScore) / 5);
-    return { global, catalogScore, satisfactionScore, deliveryScore, serviceScore, perfScore };
-  }, [data.products, data.unreadMessages, metrics]);
+      : 0;
+    const stockScore = data.products.length
+      ? Math.round((data.products.filter((p) => p.stock_qty > 0).length / data.products.length) * 100)
+      : 0;
+    const satisfactionScore =
+      metrics.avgRating !== null ? Math.min(100, Math.round((metrics.avgRating / 5) * 100)) : null;
+    const deliveryScore =
+      data.orders.length > 0 ? Math.max(0, Math.round(100 - metrics.returnRate * 3)) : null;
+    const serviceScore =
+      data.unreadMessages === 0 ? 100 : Math.max(40, 100 - data.unreadMessages * 10);
 
-  const kpiCards = [
-    { label: "Chiffre d'affaires total", value: formatFcfa(metrics.revenue), delta: metrics.revenueDelta, icon: <Wallet className="w-4 h-4" />, accent: 'text-orange-400 bg-orange-500/15', onClick: () => onNavigate('finances') },
-    { label: 'Bénéfice net estimé', value: formatFcfa(metrics.netProfit), delta: metrics.profitDelta, icon: <TrendingUp className="w-4 h-4" />, accent: 'text-emerald-400 bg-emerald-500/15', onClick: () => onNavigate('statistics') },
-    { label: 'Nombre de commandes', value: String(metrics.ordersCount), delta: metrics.ordersDelta, icon: <ShoppingBag className="w-4 h-4" />, accent: 'text-sky-400 bg-sky-500/15', onClick: () => onNavigate('orders') },
-    { label: 'Taux de conversion', value: `${metrics.conversionRate}%`, delta: 2, icon: <Percent className="w-4 h-4" />, accent: 'text-violet-400 bg-violet-500/15', onClick: () => onNavigate('statistics') },
-    { label: 'Commandes en attente', value: String(metrics.pendingCount), delta: 0, icon: <Clock className="w-4 h-4" />, accent: 'text-amber-400 bg-amber-500/15', onClick: () => onNavigate('orders', 'pending') },
-    { label: 'Commandes expédiées', value: String(metrics.shippedCount), delta: 5, icon: <Truck className="w-4 h-4" />, accent: 'text-cyan-400 bg-cyan-500/15', onClick: () => onNavigate('orders', 'shipped') },
-    { label: 'Commandes livrées', value: String(metrics.deliveredCount), delta: 8, icon: <CheckCircle2 className="w-4 h-4" />, accent: 'text-emerald-400 bg-emerald-500/15', onClick: () => onNavigate('orders', 'delivered') },
-    { label: 'Commandes annulées', value: String(metrics.cancelledCount), delta: metrics.cancelledCount > 0 ? -4 : 0, icon: <XCircle className="w-4 h-4" />, accent: 'text-rose-400 bg-rose-500/15', onClick: () => onNavigate('orders', 'cancelled') },
-    { label: 'Produits publiés', value: String(metrics.publishedProducts), delta: 4, icon: <Package className="w-4 h-4" />, accent: 'text-orange-400 bg-orange-500/15', onClick: () => onNavigate('products') },
-    { label: 'Produits en rupture', value: String(metrics.outOfStockProducts), delta: metrics.outOfStockProducts > 0 ? -10 : 0, icon: <AlertTriangle className="w-4 h-4" />, accent: 'text-rose-400 bg-rose-500/15', onClick: () => onNavigate('inventory') },
-    { label: 'Visiteurs boutique', value: metrics.uniqueVisitors.toLocaleString('fr-FR'), delta: 12, icon: <Users className="w-4 h-4" />, accent: 'text-sky-400 bg-sky-500/15', onClick: () => onNavigate('statistics') },
-    { label: 'Vues des produits', value: metrics.totalViews.toLocaleString('fr-FR'), delta: 14, icon: <Eye className="w-4 h-4" />, accent: 'text-indigo-400 bg-indigo-500/15', onClick: () => onNavigate('products') },
-    { label: 'Nouveaux abonnés', value: `+${metrics.newFollowers}`, delta: 9, icon: <Users className="w-4 h-4" />, accent: 'text-emerald-400 bg-emerald-500/15', onClick: () => onNavigate('loyalty') },
-    { label: 'Favoris (cœurs)', value: String(metrics.totalFavorites), delta: 6, icon: <Heart className="w-4 h-4" />, accent: 'text-pink-400 bg-pink-500/15', onClick: () => onNavigate('loyalty') },
-    { label: 'Messages non lus', value: String(metrics.unreadMessages), delta: 0, icon: <MessageSquare className="w-4 h-4" />, accent: 'text-amber-400 bg-amber-500/15', onClick: () => onNavigate('messages_crm') },
-    { label: 'Note moyenne boutique', value: `${metrics.avgRating} / 5`, delta: 1, icon: <Star className="w-4 h-4" />, accent: 'text-yellow-400 bg-yellow-500/15', onClick: () => onNavigate('reviews') },
-    { label: 'Panier moyen', value: formatFcfa(metrics.avgBasket), delta: 3, icon: <ShoppingBag className="w-4 h-4" />, accent: 'text-teal-400 bg-teal-500/15', onClick: () => onNavigate('statistics') },
-    { label: 'Taux de retour', value: `${metrics.returnRate}%`, delta: metrics.returnRate > 5 ? -3 : 1, icon: <RotateCcw className="w-4 h-4" />, accent: 'text-slate-400 bg-slate-500/15', onClick: () => onNavigate('shipping_returns') },
+    const activeScores = [catalogScore, stockScore, serviceScore];
+    if (satisfactionScore !== null) activeScores.push(satisfactionScore);
+    if (deliveryScore !== null) activeScores.push(deliveryScore);
+    const global = data.products.length > 0 ? Math.round(activeScores.reduce((a, b) => a + b, 0) / activeScores.length) : 0;
+
+    return { global, catalogScore, stockScore, satisfactionScore, deliveryScore, serviceScore };
+  }, [data.products, data.orders.length, data.unreadMessages, metrics.avgRating, metrics.returnRate]);
+
+  type KpiCardItem = {
+    label: string;
+    value: string;
+    delta?: number | null;
+    subtext: string;
+    icon: React.ReactNode;
+    accent: string;
+    onClick: () => void;
+  };
+
+  const kpiCards: KpiCardItem[] = [
+    {
+      label: "Chiffre d'affaires",
+      value: formatFcfa(metrics.revenue),
+      delta: metrics.revenueDelta,
+      subtext: 'vs période préc.',
+      icon: <Wallet className="w-4 h-4" />,
+      accent: 'text-orange-400 bg-orange-500/15',
+      onClick: () => onNavigate('finances'),
+    },
+    {
+      label: 'Bénéfice net estimé',
+      value: formatFcfa(metrics.netProfit),
+      delta: metrics.profitDelta,
+      subtext: '0 % comm. • coûts réels',
+      icon: <TrendingUp className="w-4 h-4" />,
+      accent: 'text-emerald-400 bg-emerald-500/15',
+      onClick: () => onNavigate('finances'),
+    },
+    {
+      label: 'Commandes valides',
+      value: String(metrics.ordersCount),
+      delta: metrics.ordersDelta,
+      subtext: 'vs période préc.',
+      icon: <ShoppingBag className="w-4 h-4" />,
+      accent: 'text-sky-400 bg-sky-500/15',
+      onClick: () => onNavigate('orders'),
+    },
+    {
+      label: 'Panier moyen',
+      value: formatFcfa(metrics.avgBasket),
+      delta: metrics.avgBasketDelta,
+      subtext: 'vs période préc.',
+      icon: <Percent className="w-4 h-4" />,
+      accent: 'text-violet-400 bg-violet-500/15',
+      onClick: () => onNavigate('statistics'),
+    },
+    {
+      label: 'Commandes à traiter',
+      value: String(metrics.pendingCount),
+      subtext: 'En attente / préparation',
+      icon: <Clock className="w-4 h-4" />,
+      accent: 'text-amber-400 bg-amber-500/15',
+      onClick: () => onNavigate('orders', 'pending'),
+    },
+    {
+      label: 'Commandes livrées',
+      value: String(metrics.deliveredCount),
+      subtext: `${metrics.shippedCount} en cours de livraison`,
+      icon: <CheckCircle2 className="w-4 h-4" />,
+      accent: 'text-emerald-400 bg-emerald-500/15',
+      onClick: () => onNavigate('orders', 'delivered'),
+    },
+    {
+      label: 'Produits publiés',
+      value: String(metrics.publishedProducts),
+      subtext: `${data.products.length} au catalogue total`,
+      icon: <Package className="w-4 h-4" />,
+      accent: 'text-orange-400 bg-orange-500/15',
+      onClick: () => onNavigate('products'),
+    },
+    {
+      label: 'Messages non lus',
+      value: String(metrics.unreadMessages),
+      subtext: 'Messagerie ClipTok',
+      icon: <MessageSquare className="w-4 h-4" />,
+      accent: 'text-amber-400 bg-amber-500/15',
+      onClick: () => onNavigate('messages_crm'),
+    },
+    // Indicateurs étendus (8 suivants)
+    {
+      label: 'Vues produits (période)',
+      value: (metrics.periodViews > 0 ? metrics.periodViews : metrics.totalCatalogViews).toLocaleString('fr-FR'),
+      delta: metrics.viewsDelta,
+      subtext: metrics.periodViews > 0 ? 'vs période préc.' : 'Total cumulé catalogue',
+      icon: <Eye className="w-4 h-4" />,
+      accent: 'text-indigo-400 bg-indigo-500/15',
+      onClick: () => onNavigate('products'),
+    },
+    {
+      label: 'Visiteurs uniques',
+      value: metrics.uniqueVisitors.toLocaleString('fr-FR'),
+      delta: metrics.visitorsDelta,
+      subtext: 'vs période préc.',
+      icon: <Users className="w-4 h-4" />,
+      accent: 'text-sky-400 bg-sky-500/15',
+      onClick: () => onNavigate('statistics'),
+    },
+    {
+      label: 'Taux de conversion',
+      value: `${metrics.conversionRate}%`,
+      delta: metrics.conversionDelta,
+      subtext: 'Commandes / vues',
+      icon: <Percent className="w-4 h-4" />,
+      accent: 'text-teal-400 bg-teal-500/15',
+      onClick: () => onNavigate('statistics'),
+    },
+    {
+      label: 'Nouveaux abonnés',
+      value: `+${metrics.newFollowers}`,
+      delta: metrics.followersDelta,
+      subtext: `${data.followers.length} abonné(s) au total`,
+      icon: <Users className="w-4 h-4" />,
+      accent: 'text-emerald-400 bg-emerald-500/15',
+      onClick: () => onNavigate('loyalty'),
+    },
+    {
+      label: 'Produits en rupture',
+      value: String(metrics.outOfStockProducts),
+      subtext: metrics.outOfStockProducts > 0 ? 'Stock épuisé (0)' : 'Tous en stock',
+      icon: <AlertTriangle className="w-4 h-4" />,
+      accent: 'text-rose-400 bg-rose-500/15',
+      onClick: () => onNavigate('inventory'),
+    },
+    {
+      label: 'Favoris (cœurs)',
+      value: String(metrics.totalFavorites),
+      subtext: 'Enregistrements acheteurs',
+      icon: <Heart className="w-4 h-4" />,
+      accent: 'text-pink-400 bg-pink-500/15',
+      onClick: () => onNavigate('loyalty'),
+    },
+    {
+      label: 'Note moyenne boutique',
+      value: metrics.avgRating !== null ? `${metrics.avgRating} / 5` : '—',
+      subtext: metrics.reviewsCount > 0 ? `Sur ${metrics.reviewsCount} avis client(s)` : 'Aucun avis reçu',
+      icon: <Star className="w-4 h-4" />,
+      accent: 'text-yellow-400 bg-yellow-500/15',
+      onClick: () => onNavigate('reviews'),
+    },
+    {
+      label: 'Taux de retour',
+      value: `${metrics.returnRate}%`,
+      subtext: `${metrics.cancelledCount} annulée(s) • ${metrics.returnedCount} retour(s)`,
+      icon: <RotateCcw className="w-4 h-4" />,
+      accent: 'text-slate-400 bg-slate-500/15',
+      onClick: () => onNavigate('shipping_returns'),
+    },
   ];
 
   const isVisible = (id: string) => widgets.find((w) => w.id === id)?.visible !== false;
@@ -461,7 +752,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
       notify('Disposition de votre tableau de bord enregistrée !');
       setCustomizeOpen(false);
     } catch (e: any) {
-      notify(e.message || 'Erreur sauvegarde widgets');
+      notify(e.message || 'Erreur lors de la sauvegarde.');
     }
   };
 
@@ -473,7 +764,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
       setGoalsModalOpen(false);
       onRefresh();
     } catch (err: any) {
-      notify(err.message || 'Erreur sauvegarde objectifs');
+      notify(err.message || 'Erreur lors de la sauvegarde des objectifs.');
     }
   };
 
@@ -501,17 +792,23 @@ export const OverviewDashboardView: React.FC<Props> = ({
                     </span>
                   </div>
                   <div className="text-base sm:text-xl font-black tracking-tight truncate">{k.value}</div>
-                  <div className="flex items-center gap-1 text-[10px] font-bold">
-                    {k.delta >= 0 ? (
-                      <span className="inline-flex items-center gap-0.5 text-emerald-400">
-                        <TrendingUp className="w-3 h-3" />+{k.delta}%
-                      </span>
+                  <div className="flex items-center gap-1 text-[10px] font-bold min-h-[14px]">
+                    {typeof k.delta === 'number' ? (
+                      <>
+                        {k.delta >= 0 ? (
+                          <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                            <TrendingUp className="w-3 h-3" />+{k.delta}%
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 text-rose-400">
+                            <TrendingDown className="w-3 h-3" />{k.delta}%
+                          </span>
+                        )}
+                        <span className={`truncate ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>{k.subtext}</span>
+                      </>
                     ) : (
-                      <span className="inline-flex items-center gap-0.5 text-rose-400">
-                        <TrendingDown className="w-3 h-3" />{k.delta}%
-                      </span>
+                      <span className={`truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{k.subtext}</span>
                     )}
-                    <span className={isDark ? 'text-slate-500' : 'text-slate-400'}>vs période préc.</span>
                   </div>
                 </div>
               </SellerCard>
@@ -528,7 +825,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
               }`}
             >
               {showAllKpis ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              <span>{showAllKpis ? 'Afficher les 8 KPIs principaux' : 'Afficher les 18 indicateurs complets'}</span>
+              <span>{showAllKpis ? 'Afficher les 8 indicateurs principaux' : `Afficher les ${kpiCards.length} indicateurs complets`}</span>
             </button>
           </div>
         </div>
@@ -539,19 +836,18 @@ export const OverviewDashboardView: React.FC<Props> = ({
       const tabs: { id: typeof activeChartTab; label: string }[] = [
         { id: 'revenue', label: "Chiffre d'affaires" },
         { id: 'orders', label: 'Commandes' },
-        { id: 'profit', label: 'Ventes vs Bénéfices' },
-        { id: 'traffic', label: 'Visiteurs & Vues' },
+        { id: 'profit', label: 'Ventes vs Marge' },
+        { id: 'traffic', label: 'Vues & Visiteurs' },
         { id: 'conversion', label: 'Conversion (%)' },
-        { id: 'ads', label: 'Campagnes Pubs' },
       ];
       return (
         <div key="charts_primary" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           <SellerCard isDark={isDark} className="xl:col-span-8 p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
-                <h3 className="text-sm font-black">Graphiques de performance en temps réel</h3>
+                <h3 className="text-sm font-black">Évolution réelle de votre boutique</h3>
                 <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Comparez vos ventes, bénéfices, trafic, conversion et campagnes DKD Ads
+                  Données calculées en direct sur la période sélectionnée
                 </p>
               </div>
               <div className="flex items-center gap-1 overflow-x-auto pb-1">
@@ -601,7 +897,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
                   <BarChart data={timeSeries}>
                     <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
                     <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                    <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                     <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
                     <Bar dataKey="commandes" name="Commandes" fill="#f97316" radius={[6, 6, 0, 0]} />
                   </BarChart>
@@ -612,18 +908,18 @@ export const OverviewDashboardView: React.FC<Props> = ({
                     <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
                     <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
                     <Area type="monotone" dataKey="ventes" name="Ventes (FCFA)" stroke="#f97316" fill="#f97316" fillOpacity={0.22} />
-                    <Area type="monotone" dataKey="benefice" name="Bénéfice est." stroke="#10b981" fill="#10b981" fillOpacity={0.25} />
+                    <Area type="monotone" dataKey="marge" name="Marge brute (FCFA)" stroke="#10b981" fill="#10b981" fillOpacity={0.25} />
                   </AreaChart>
                 ) : activeChartTab === 'traffic' ? (
                   <LineChart data={timeSeries}>
                     <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
                     <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                    <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                     <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                    <Line type="monotone" dataKey="vues" name="Vues produits" stroke="#f97316" strokeWidth={2.5} />
-                    <Line type="monotone" dataKey="visiteurs" name="Visiteurs" stroke="#38bdf8" strokeWidth={2.5} />
+                    <Line type="monotone" dataKey="vues" name="Vues & clics" stroke="#f97316" strokeWidth={2.5} />
+                    <Line type="monotone" dataKey="visiteurs" name="Visiteurs uniques" stroke="#38bdf8" strokeWidth={2.5} />
                   </LineChart>
-                ) : activeChartTab === 'conversion' ? (
+                ) : (
                   <LineChart data={timeSeries}>
                     <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
                     <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
@@ -631,48 +927,70 @@ export const OverviewDashboardView: React.FC<Props> = ({
                     <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
                     <Line type="monotone" dataKey="conversion" name="Taux de conversion (%)" stroke="#a855f7" strokeWidth={2.5} />
                   </LineChart>
-                ) : (
-                  <BarChart data={adsPerformanceData.length ? adsPerformanceData : [{ name: 'Aucune pub', clics: 0, commandes: 0, roas: 0 }]}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
-                    <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                    <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                    <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                    <Bar dataKey="clics" name="Clics" fill="#f97316" radius={[6, 6, 0, 0]} />
-                    <Bar dataKey="commandes" name="Commandes" fill="#10b981" radius={[6, 6, 0, 0]} />
-                  </BarChart>
                 )}
               </ResponsiveContainer>
             </div>
           </SellerCard>
 
-          {/* Sources de trafic (Donut) */}
-          <SellerCard isDark={isDark} className="xl:col-span-4 p-4 sm:p-5 flex flex-col justify-between">
-            <div>
-              <h3 className="text-sm font-black">Sources de trafic</h3>
-              <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Provenance de vos visiteurs & acheteurs
-              </p>
+          {/* Répartition 100 % réelle des commandes (Statuts ou Modes de paiement) */}
+          <SellerCard isDark={isDark} className="xl:col-span-4 p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black">Répartition des commandes</h3>
+                <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {donutMode === 'status' ? 'Par statut actuel' : 'Par mode de paiement'}
+                </p>
+              </div>
+              <div className={`flex rounded-lg p-0.5 text-[10px] font-bold ${isDark ? 'bg-white/5' : 'bg-slate-100'}`}>
+                <button
+                  type="button"
+                  onClick={() => setDonutMode('status')}
+                  className={`px-2 py-1 rounded-md cursor-pointer ${donutMode === 'status' ? 'bg-orange-500 text-white' : ''}`}
+                >
+                  Statuts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDonutMode('payment')}
+                  className={`px-2 py-1 rounded-md cursor-pointer ${donutMode === 'payment' ? 'bg-orange-500 text-white' : ''}`}
+                >
+                  Paiements
+                </button>
+              </div>
             </div>
-            <div className="h-[190px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={trafficSources} dataKey="value" nameKey="name" innerRadius={48} outerRadius={76} paddingAngle={3}>
-                    {trafficSources.map((_, idx) => (
-                      <Cell key={idx} fill={TRAFFIC_COLORS[idx % TRAFFIC_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-              {trafficSources.map((s, idx) => (
-                <div key={idx} className="flex items-center gap-1.5 truncate">
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: TRAFFIC_COLORS[idx % TRAFFIC_COLORS.length] }} />
-                  <span className="truncate opacity-80">{s.name}</span>
+
+            {orderDonutData.length === 0 ? (
+              <div className="h-[190px] flex flex-col items-center justify-center text-center text-xs opacity-60 px-4">
+                <ShoppingBag className="w-7 h-7 mb-2 opacity-50" />
+                <span>Aucune commande enregistrée pour le moment.</span>
+              </div>
+            ) : (
+              <>
+                <div className="h-[185px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={orderDonutData} dataKey="value" nameKey="name" innerRadius={46} outerRadius={74} paddingAngle={3}>
+                        {orderDonutData.map((_, idx) => (
+                          <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
+                    </PieChart>
+                  </ResponsiveContainer>
                 </div>
-              ))}
-            </div>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {orderDonutData.map((s, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-1.5 truncate">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: PIE_COLORS[idx % PIE_COLORS.length] }} />
+                        <span className="truncate opacity-80">{s.name}</span>
+                      </span>
+                      <strong className="shrink-0">{s.value}</strong>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </SellerCard>
         </div>
       );
@@ -687,9 +1005,9 @@ export const OverviewDashboardView: React.FC<Props> = ({
                 <AlertTriangle className="w-4 h-4" />
               </span>
               <div>
-                <h3 className="text-sm font-black">Attention requise — Alertes intelligentes</h3>
+                <h3 className="text-sm font-black">Attention requise — Alertes boutique</h3>
                 <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Chaque alerte dispose d’une action directe pour protéger vos ventes
+                  Points d’action prioritaires détectés sur vos stocks, commandes, messages et avis
                 </p>
               </div>
             </div>
@@ -701,7 +1019,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
           {smartAlerts.length === 0 ? (
             <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-bold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Tout est au vert ! Aucune anomalie critique de stock, commande, avis ou campagne détectée.</span>
+              <span>Tout est au vert ! Aucune anomalie critique de stock, commande, message ou avis détectée.</span>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -748,17 +1066,23 @@ export const OverviewDashboardView: React.FC<Props> = ({
                 Voir tout
               </button>
             </div>
-            <div className="h-[200px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={topViewed.length ? topViewed : [{ name: 'Aucun produit', vues: 0, id: '' }]} layout="vertical">
-                  <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
-                  <XAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                  <YAxis type="category" dataKey="name" width={110} tick={{ fill: '#94a3b8', fontSize: 10.5 }} />
-                  <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                  <Bar dataKey="vues" name="Vues" fill="#38bdf8" radius={[0, 6, 6, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            {topViewed.length === 0 ? (
+              <div className="h-[190px] flex items-center justify-center text-xs opacity-60">
+                Aucune consultation produit enregistrée pour l’instant.
+              </div>
+            ) : (
+              <div className="h-[200px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={topViewed} layout="vertical">
+                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
+                    <XAxis type="number" allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                    <YAxis type="category" dataKey="name" width={115} tick={{ fill: '#94a3b8', fontSize: 10.5 }} />
+                    <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
+                    <Bar dataKey="vues" name="Vues" fill="#38bdf8" radius={[0, 6, 6, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </SellerCard>
 
           <SellerCard isDark={isDark} className="p-4 sm:p-5 space-y-3">
@@ -768,17 +1092,23 @@ export const OverviewDashboardView: React.FC<Props> = ({
                 Voir tout
               </button>
             </div>
-            <div className="h-[200px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={topSold.length ? topSold : [{ name: 'Aucune vente', ventes: 0, id: '' }]} layout="vertical">
-                  <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
-                  <XAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                  <YAxis type="category" dataKey="name" width={110} tick={{ fill: '#94a3b8', fontSize: 10.5 }} />
-                  <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                  <Bar dataKey="ventes" name="Ventes" fill="#f97316" radius={[0, 6, 6, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            {topSold.length === 0 ? (
+              <div className="h-[190px] flex items-center justify-center text-xs opacity-60">
+                Aucune vente produit enregistrée pour l’instant.
+              </div>
+            ) : (
+              <div className="h-[200px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={topSold} layout="vertical">
+                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
+                    <XAxis type="number" allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                    <YAxis type="category" dataKey="name" width={115} tick={{ fill: '#94a3b8', fontSize: 10.5 }} />
+                    <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
+                    <Bar dataKey="ventes" name="Ventes" fill="#f97316" radius={[0, 6, 6, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </SellerCard>
         </div>
       );
@@ -787,43 +1117,45 @@ export const OverviewDashboardView: React.FC<Props> = ({
     if (widgetId === 'growth_goals') {
       const goals = data.metaSettings.salesGoals || goalForm;
       const goalBars = [
-        { label: 'Objectif quotidien', current: Math.round(metrics.revenue / Math.max(1, metrics.days)), target: goals.dailyTarget || 25000 },
-        { label: 'Objectif hebdomadaire', current: Math.round((metrics.revenue / Math.max(1, metrics.days)) * 7), target: goals.weeklyTarget || 150000 },
-        { label: 'Objectif mensuel', current: metrics.revenue, target: goals.monthlyTarget || 600000 },
+        { label: "Aujourd'hui", current: metrics.todayRevenue, target: goals.dailyTarget || 25000 },
+        { label: '7 derniers jours', current: metrics.weekRevenue, target: goals.weeklyTarget || 150000 },
+        { label: '30 derniers jours', current: metrics.monthRevenue, target: goals.monthlyTarget || 600000 },
       ];
       return (
         <div key="growth_goals" className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* DKD Seller Growth Score */}
+          {/* Score santé boutique (100 % réel) */}
           <SellerCard isDark={isDark} className="lg:col-span-6 p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Award className="w-5 h-5 text-orange-400" />
                 <div>
-                  <h3 className="text-sm font-black">DKD Seller Growth Score</h3>
+                  <h3 className="text-sm font-black">Score santé boutique</h3>
                   <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Indice global de progression commerciale de votre boutique
+                    Calculé en temps réel sur votre catalogue, vos stocks, vos avis et votre réactivité
                   </p>
                 </div>
               </div>
-              <div className="text-2xl font-black text-orange-400">{growthScore.global}/100</div>
+              <div className="text-2xl font-black text-orange-400">{healthScore.global}/100</div>
             </div>
             <div className="space-y-2.5">
               {[
-                { label: 'Qualité du catalogue', val: growthScore.catalogScore },
-                { label: 'Satisfaction & avis', val: growthScore.satisfactionScore },
-                { label: 'Fiabilité livraisons', val: growthScore.deliveryScore },
-                { label: 'Réactivité service client', val: growthScore.serviceScore },
-                { label: 'Performance commerciale', val: growthScore.perfScore },
+                { label: 'Qualité moyenne des fiches', val: healthScore.catalogScore, emptyText: '' },
+                { label: 'Disponibilité du stock', val: healthScore.stockScore, emptyText: '' },
+                { label: 'Satisfaction clients (avis)', val: healthScore.satisfactionScore, emptyText: 'Aucun avis' },
+                { label: 'Fiabilité livraisons (sans retour)', val: healthScore.deliveryScore, emptyText: 'Aucune commande' },
+                { label: 'Réactivité messagerie ClipTok', val: healthScore.serviceScore, emptyText: '' },
               ].map((p, i) => (
                 <div key={i} className="space-y-1">
                   <div className="flex justify-between text-[11px] font-bold">
                     <span>{p.label}</span>
-                    <span className="text-orange-400">{p.val}%</span>
+                    <span className={p.val === null ? 'opacity-55' : 'text-orange-400'}>
+                      {p.val === null ? p.emptyText : `${p.val}%`}
+                    </span>
                   </div>
                   <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-[#1b2131]' : 'bg-slate-200'}`}>
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400"
-                      style={{ width: `${p.val}%` }}
+                      className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all"
+                      style={{ width: `${p.val ?? 0}%` }}
                     />
                   </div>
                 </div>
@@ -831,15 +1163,15 @@ export const OverviewDashboardView: React.FC<Props> = ({
             </div>
           </SellerCard>
 
-          {/* Sales Goals */}
+          {/* Objectifs de ventes réels (Aujourd'hui / 7j / 30j) */}
           <SellerCard isDark={isDark} className="lg:col-span-6 p-4 sm:p-5 flex flex-col justify-between space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Target className="w-5 h-5 text-emerald-400" />
                 <div>
-                  <h3 className="text-sm font-black">Objectifs de ventes (Sales Goals)</h3>
+                  <h3 className="text-sm font-black">Objectifs de ventes</h3>
                   <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Suivez votre progression quotidienne, hebdomadaire et mensuelle
+                    Progression réelle du chiffre d’affaires (aujourd’hui, 7 jours et 30 jours)
                   </p>
                 </div>
               </div>
@@ -856,15 +1188,15 @@ export const OverviewDashboardView: React.FC<Props> = ({
                 const pct = Math.min(100, Math.round((g.current / Math.max(1, g.target)) * 100));
                 return (
                   <div key={idx} className="space-y-1.5">
-                    <div className="flex justify-between text-xs font-bold">
+                    <div className="flex justify-between text-xs font-bold gap-2">
                       <span>{g.label}</span>
-                      <span className="font-mono text-emerald-400">
+                      <span className="font-mono text-emerald-400 text-[11px]">
                         {formatFcfa(g.current)} / {formatFcfa(g.target)} ({pct}%)
                       </span>
                     </div>
                     <div className={`h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-[#1b2131]' : 'bg-slate-200'}`}>
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400"
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -889,7 +1221,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
             Bonjour, {data.shopProfile?.shop_name || 'Ma Boutique'} 👋
           </h2>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Vue d’ensemble en temps réel de votre activité sur DKD-Market
+            Vue d’ensemble en temps réel de votre boutique (0 % commission StudyCloud)
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -900,18 +1232,6 @@ export const OverviewDashboardView: React.FC<Props> = ({
           >
             <Plus className="w-4 h-4" />
             <span>Publier un produit</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenAi()}
-            className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
-              isDark
-                ? 'bg-orange-500/10 border-orange-500/35 text-orange-300 hover:bg-orange-500/20'
-                : 'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>DKD IA</span>
           </button>
           <button
             type="button"
@@ -1008,7 +1328,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
         open={goalsModalOpen}
         onClose={() => setGoalsModalOpen(false)}
         title="Définir mes objectifs de ventes"
-        subtitle="Fixez vos paliers en FCFA pour suivre votre progression"
+        subtitle="Fixez vos paliers en FCFA pour suivre votre progression réelle"
         isDark={isDark}
         maxWidthClass="max-w-md"
       >
@@ -1017,24 +1337,27 @@ export const OverviewDashboardView: React.FC<Props> = ({
             <label className="block text-xs font-bold mb-1">Objectif quotidien (FCFA)</label>
             <input
               type="number"
+              min={1000}
               value={goalForm.dailyTarget}
               onChange={(e) => setGoalForm({ ...goalForm, dailyTarget: Number(e.target.value) })}
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block text-xs font-bold mb-1">Objectif hebdomadaire (FCFA)</label>
+            <label className="block text-xs font-bold mb-1">Objectif 7 jours (FCFA)</label>
             <input
               type="number"
+              min={5000}
               value={goalForm.weeklyTarget}
               onChange={(e) => setGoalForm({ ...goalForm, weeklyTarget: Number(e.target.value) })}
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block text-xs font-bold mb-1">Objectif mensuel (FCFA)</label>
+            <label className="block text-xs font-bold mb-1">Objectif 30 jours (FCFA)</label>
             <input
               type="number"
+              min={10000}
               value={goalForm.monthlyTarget}
               onChange={(e) => setGoalForm({ ...goalForm, monthlyTarget: Number(e.target.value) })}
               className={sellerInputClass(isDark)}

@@ -536,6 +536,8 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
               <OverviewDashboardView
                 data={scopedData}
                 period={period}
+                customStart={customStart}
+                customEnd={customEnd}
                 isDark={isDark}
                 onNavigate={handleNavigate}
                 onOpenPublisher={() => handleOpenPublisher(null)}
