@@ -608,6 +608,12 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       status TEXT DEFAULT 'published',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
+    `CREATE TABLE IF NOT EXISTS seller_video_views (
+      video_id TEXT NOT NULL,
+      viewer_key TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (video_id, viewer_key)
+    )`,
     `CREATE TABLE IF NOT EXISTS seller_lives (
       id TEXT PRIMARY KEY,
       seller_id TEXT NOT NULL,
@@ -1112,6 +1118,16 @@ export async function applyOrderStockTransition(
     return;
   }
 
+  const syncDeliveredSales = async () => {
+    await safeExec(
+      db,
+      `UPDATE products
+       SET sales = COALESCE((SELECT SUM(COALESCE(quantity, 1)) FROM marketplace_orders WHERE product_id = ? AND status = 'delivered'), 0)
+       WHERE id = ?`,
+      [prod.id, prod.id]
+    );
+  };
+
   if (nextStatus === 'delivered') {
     if (prevState === 'reserved' || prevState === 'in_transit') {
       const nextRes = prevState === 'reserved' ? Math.max(0, curReserved - qty) : curReserved;
@@ -1126,6 +1142,7 @@ export async function applyOrderStockTransition(
     } else if (!prevState) {
       await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'delivered' WHERE id = ?`, [order.id]);
     }
+    await syncDeliveredSales();
     return;
   }
 
@@ -1154,19 +1171,20 @@ export async function applyOrderStockTransition(
       if (updatedVariantsJson !== null) {
         await safeExec(
           db,
-          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, variants_json = ?, sales = MAX(0, COALESCE(sales, 0) - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          [nextAvail, nextRes, nextTr, updatedVariantsJson, qty, prod.id]
+          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, variants_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, nextRes, nextTr, updatedVariantsJson, prod.id]
         );
       } else {
         await safeExec(
           db,
-          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, sales = MAX(0, COALESCE(sales, 0) - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          [nextAvail, nextRes, nextTr, qty, prod.id]
+          `UPDATE products SET stock_qty = ?, stock_reserved = ?, stock_in_transit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, nextRes, nextTr, prod.id]
         );
       }
       await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'restored' WHERE id = ?`, [order.id]);
       await recordMove('order_cancelled', qty, nextAvail, `Restitution auto — commande #${ref} annulée`);
     }
+    await syncDeliveredSales();
     return;
   }
 
@@ -1182,6 +1200,7 @@ export async function applyOrderStockTransition(
       await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'returned' WHERE id = ?`, [order.id]);
       await recordMove('order_returned', 0, curAvail, `Retour client — commande #${ref}`);
     }
+    await syncDeliveredSales();
   }
 }
 
@@ -1929,19 +1948,19 @@ export async function handleSellerCenterRoutes(
                 COALESCE(u.avatar_url, '') AS user_avatar
          FROM seller_follows sf
          LEFT JOIN users u ON u.id = sf.user_id
-         WHERE sf.seller_id = ?
+         WHERE sf.seller_id = ? AND sf.user_id != ?
          ORDER BY sf.created_at DESC`,
-        [sellerId]
+        [sellerId, sellerId]
       ),
       safeAll(
         db,
         `SELECT i.product_id, i.user_id, i.interaction_type, COALESCE(i.device_type, 'mobile') AS device_type, i.created_at
          FROM user_product_interactions i
          INNER JOIN products p ON p.id = i.product_id
-         WHERE p.seller_id = ?
+         WHERE p.seller_id = ? AND COALESCE(i.user_id, '') != ? AND COALESCE(i.user_id, '') != ''
          ORDER BY i.created_at DESC
          LIMIT 2000`,
-        [sellerId]
+        [sellerId, sellerId]
       ),
       safeAll(
         db,
@@ -1961,10 +1980,10 @@ export async function handleSellerCenterRoutes(
         `SELECT r.*, p.title AS product_title, p.image_urls_json AS product_image_json
          FROM product_reviews r
          INNER JOIN products p ON p.id = r.product_id
-         WHERE p.seller_id = ?
+         WHERE p.seller_id = ? AND COALESCE(r.user_id, '') != ?
          ORDER BY r.created_at DESC
          LIMIT 200`,
-        [sellerId]
+        [sellerId, sellerId]
       ),
       safeAll(db, 'SELECT * FROM seller_stock_movements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 150', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_ad_campaigns WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
@@ -2083,20 +2102,57 @@ export async function handleSellerCenterRoutes(
       shopCatMap.set(String(sc.id), String(sc.name || ''));
     }
 
-    const interactionsByProd = new Map<string, any[]>();
+    // Déduplication stricte des interactions par (product_id, user_id, interaction_type) :
+    // 1 utilisateur = 1 seule vue / 1 seul clic / 1 seul partage / 1 seul favori par produit !
+    const seenInterKeys = new Set<string>();
+    const dedupInteractionsRows: any[] = [];
     for (const inter of interactionsRows) {
+      const pid = String(inter.product_id || '');
+      const uKey = String(inter.user_id || '').trim();
+      const itType = String(inter.interaction_type || 'view');
+      if (!pid || !uKey || uKey === sellerId) continue;
+      const dedupKey = `${pid}|${uKey}|${itType}`;
+      if (seenInterKeys.has(dedupKey)) continue;
+      seenInterKeys.add(dedupKey);
+      dedupInteractionsRows.push(inter);
+    }
+
+    const interactionsByProd = new Map<string, any[]>();
+    for (const inter of dedupInteractionsRows) {
       const pid = String(inter.product_id || '');
       if (!interactionsByProd.has(pid)) interactionsByProd.set(pid, []);
       interactionsByProd.get(pid)!.push(inter);
     }
 
-    const reviewsByProd = new Map<string, { sum: number; count: number }>();
+    // Déduplication stricte des avis par (product_id, user_id) : 1 note max par utilisateur & par produit
+    const seenReviewKeys = new Set<string>();
+    const dedupReviewsRaw: any[] = [];
     for (const rv of reviewsRaw) {
+      const pid = String(rv.product_id || '');
+      const uKey = String(rv.user_id || '').trim();
+      if (!pid || !uKey || uKey === sellerId) continue;
+      const rk = `${pid}|${uKey}`;
+      if (seenReviewKeys.has(rk)) continue;
+      seenReviewKeys.add(rk);
+      dedupReviewsRaw.push(rv);
+    }
+
+    const reviewsByProd = new Map<string, { sum: number; count: number }>();
+    for (const rv of dedupReviewsRaw) {
       const pid = String(rv.product_id || '');
       const cur = reviewsByProd.get(pid) || { sum: 0, count: 0 };
       cur.sum += Number(rv.rating || 0);
       cur.count += 1;
       reviewsByProd.set(pid, cur);
+    }
+
+    // Ventes réelles par produit calculées STRICTEMENT sur les commandes livrées (status = 'delivered')
+    const deliveredSalesByProd = new Map<string, number>();
+    for (const o of ordersRaw) {
+      if (String(o.status || '') === 'delivered') {
+        const pid = String(o.product_id || '');
+        deliveredSalesByProd.set(pid, (deliveredSalesByProd.get(pid) || 0) + Math.max(1, Number(o.quantity || 1)));
+      }
     }
 
     const messagesByProd = new Map<string, number>();
@@ -2123,8 +2179,11 @@ export async function handleSellerCenterRoutes(
           : 0;
 
       const pInters = interactionsByProd.get(pid) || [];
+      const uniqueViewSet = new Set<string>();
+      const uniqueClickSet = new Set<string>();
+      const uniqueFavSet = new Set<string>();
+      const uniqueShareSet = new Set<string>();
       const uniqueVisitorSet = new Set<string>();
-      let realClicksFromInter = 0;
       let realCartAddsFromInter = 0;
       let mobileCount = 0;
       let desktopCount = 0;
@@ -2132,10 +2191,14 @@ export async function handleSellerCenterRoutes(
       for (const it of pInters) {
         const itType = String(it.interaction_type || 'view');
         const uKey = String(it.user_id || '').trim();
-        if (uKey && (itType === 'view' || itType === 'click')) uniqueVisitorSet.add(uKey);
-        if (itType === 'click') realClicksFromInter += 1;
+        if (!uKey || uKey === sellerId) continue;
+        if (itType === 'view') uniqueViewSet.add(uKey);
+        if (itType === 'click') uniqueClickSet.add(uKey);
+        if (itType === 'favorite') uniqueFavSet.add(uKey);
+        if (itType === 'share') uniqueShareSet.add(uKey);
+        if (itType === 'view' || itType === 'click') uniqueVisitorSet.add(uKey);
         if (itType === 'cart_add') realCartAddsFromInter += 1;
-        if (itType === 'view' || itType === 'click') {
+        if (itType === 'view') {
           if (String(it.device_type || 'mobile') === 'desktop') desktopCount += 1;
           else mobileCount += 1;
           try {
@@ -2149,6 +2212,11 @@ export async function handleSellerCenterRoutes(
           } catch {}
         }
       }
+      const uniqueViewsCount = uniqueViewSet.size;
+      const uniqueClicksCount = uniqueClickSet.size;
+      const uniqueFavsCount = uniqueFavSet.size;
+      const uniqueSharesCount = uniqueShareSet.size;
+      const deliveredSalesCount = deliveredSalesByProd.get(pid) || 0;
       const revStat = reviewsByProd.get(pid);
       const avgRating = revStat && revStat.count > 0 ? +(revStat.sum / revStat.count).toFixed(1) : 0;
       const reviewsCount = revStat ? revStat.count : 0;
@@ -2183,19 +2251,19 @@ export async function handleSellerCenterRoutes(
         stock_defective: Number(p.stock_defective ?? 0),
         stock_returned: Number(p.stock_returned ?? 0),
         low_stock_threshold: Number(p.low_stock_threshold ?? 5),
-        views: Number(p.views || 0),
-        sales: Number(p.sales || 0),
-        favorites_count: Number(p.favorites_count || 0),
-        clicks_count: Math.max(Number(p.clicks_count || 0), realClicksFromInter),
-        shares_count: Number(p.shares_count || 0),
+        views: uniqueViewsCount,
+        sales: deliveredSalesCount,
+        favorites_count: uniqueFavsCount,
+        clicks_count: uniqueClicksCount,
+        shares_count: uniqueSharesCount,
         avg_rating: avgRating,
         reviews_count: reviewsCount,
         analytics: {
           unique_visitors: uniqueVisitorSet.size,
-          clicks_count: Math.max(Number(p.clicks_count || 0), realClicksFromInter),
+          clicks_count: uniqueClicksCount,
           cart_adds: Math.max(realCartAddsFromInter, cartsByProd.get(pid) || 0),
-          favorites_count: Number(p.favorites_count || 0),
-          shares_count: Number(p.shares_count || 0),
+          favorites_count: uniqueFavsCount,
+          shares_count: uniqueSharesCount,
           messages_count: messagesByProd.get(pid) || 0,
           avg_rating: avgRating,
           reviews_count: reviewsCount,
@@ -2376,7 +2444,7 @@ export async function handleSellerCenterRoutes(
             ? orders
             : [],
         followers: hasPerm('loyalty') || hasPerm('overview') || hasPerm('statistics') ? followersRows : [],
-        interactions: hasPerm('overview') || hasPerm('statistics') || hasPerm('products') ? interactionsRows : [],
+        interactions: hasPerm('overview') || hasPerm('statistics') || hasPerm('products') ? dedupInteractionsRows : [],
         abandonedCarts:
           hasPerm('promotions') || hasPerm('overview')
             ? abandonedCartsRows.map((c: any) => ({
@@ -2387,7 +2455,7 @@ export async function handleSellerCenterRoutes(
             : [],
         reviews:
           hasPerm('reviews') || hasPerm('overview')
-            ? reviewsRaw.map((r: any) => ({
+            ? dedupReviewsRaw.map((r: any) => ({
                 ...r,
                 media_urls: parseJsonSafe<string[]>(r.media_urls_json, []),
                 product_image: parseJsonSafe<string[]>(r.product_image_json, [])[0] || '',
@@ -2424,11 +2492,7 @@ export async function handleSellerCenterRoutes(
               shippingFeesCollected: Math.round(shippingFeesCollected),
               estimatedNetProfit,
               byPaymentMethod,
-              totalRevenue: Math.round(
-                orders
-                  .filter((o: any) => !['cancelled', 'refunded'].includes(o.status))
-                  .reduce((acc: number, o: any) => acc + Number(o.total_amount || 0), 0)
-              ),
+              totalRevenue: Math.round(deliveredRevenue),
               totalCommission: Math.round(totalCommission),
               totalAdSpend: Math.round(totalAdSpend),
               totalRefunds: Math.round(totalRefunds),

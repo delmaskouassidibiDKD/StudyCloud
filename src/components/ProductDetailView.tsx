@@ -284,12 +284,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     };
   }, [productsList, product, currentSellerId, currentSellerName]);
 
-  // Charger les avis D1 en direct pour le produit affiché
+  // Charger les avis D1 en direct pour le produit affiché (et pré-remplir si l'utilisateur a déjà noté)
   useEffect(() => {
     let active = true;
     setIsLoadingReviews(true);
     setReviews([]);
     setAverageRating(0);
+    setReviewCommentInput('');
+    setReviewRatingInput(5);
 
     StudyCloudAPI.getProductReviews(product.id)
       .then((res) => {
@@ -297,6 +299,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         if (res && res.success && Array.isArray(res.reviews)) {
           setReviews(res.reviews);
           setAverageRating(Number(res.averageRating || 0));
+          const mine = currentUserId ? res.reviews.find((r: any) => String(r.user_id) === String(currentUserId)) : null;
+          if (mine) {
+            setReviewRatingInput(Math.max(1, Math.min(5, Number(mine.rating) || 5)));
+            setReviewCommentInput(String(mine.comment || ''));
+          }
         }
       })
       .catch(() => {})
@@ -307,7 +314,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => {
       active = false;
     };
-  }, [product.id]);
+  }, [product.id, currentUserId]);
 
   // Réinitialiser l'état visuel à chaque changement de produit
   useEffect(() => {
@@ -572,13 +579,25 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     window.setTimeout(() => setJustCopiedShare(false), 2200);
   };
 
-  // Publication d'un avis / commentaire
+  // Publication ou modification de l'avis unique de l'utilisateur
+  const isOwnProduct = Boolean(
+    currentUserId && currentUserId !== 'default-user' && currentSellerId && String(currentUserId) === String(currentSellerId)
+  );
+  const myExistingReview = useMemo(
+    () => (currentUserId && currentUserId !== 'default-user' ? reviews.find((r) => String(r.user_id) === String(currentUserId)) || null : null),
+    [reviews, currentUserId]
+  );
+
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = reviewCommentInput.trim();
     if (text.length < 2 || isSubmittingReview) return;
     if (!currentUserId || currentUserId === 'default-user') {
       triggerToast('Connectez-vous pour publier un avis.');
+      return;
+    }
+    if (isOwnProduct) {
+      triggerToast('Vous ne pouvez pas noter votre propre produit.');
       return;
     }
 
@@ -593,11 +612,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           setReviews(res.reviews);
           setAverageRating(Number(res.averageRating || reviewRatingInput));
         } else if (res.review) {
-          setReviews((prev) => [res.review, ...prev]);
+          setReviews((prev) => [res.review, ...prev.filter((r) => String(r.user_id) !== String(currentUserId))]);
         }
-        setReviewCommentInput('');
-        setReviewRatingInput(5);
-        triggerToast('Votre avis a été publié !');
+        triggerToast(res.updated || myExistingReview ? 'Votre avis et votre note ont été mis à jour !' : 'Votre avis a été publié !');
       }
     } catch (err: any) {
       triggerToast(err?.message || "Impossible d'envoyer l'avis.");
@@ -619,6 +636,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           setAverageRating(avg);
           return next;
         });
+        setReviewCommentInput('');
+        setReviewRatingInput(5);
         triggerToast('Avis supprimé');
       }
     } catch {
@@ -885,11 +904,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
       </div>
 
-      {/* Formulaire compact d'avis avec étoiles interactives */}
+      {/* Formulaire compact d'avis unique & modifiable (bloqué pour le propriétaire du produit) */}
+      {isOwnProduct ? (
+        <p className="text-xs text-stone-500 dark:text-slate-400 italic py-1">
+          Vous êtes le vendeur de cet article : vous pouvez répondre aux avis clients depuis votre espace vendeur.
+        </p>
+      ) : (
       <form onSubmit={handleSubmitReview} className="space-y-2.5">
+        {myExistingReview && (
+          <div className="text-[11px] font-semibold text-orange-600 dark:text-orange-400">
+            Vous avez déjà noté ce produit ({myExistingReview.rating}★) — vous pouvez modifier votre note ou votre commentaire ci-dessous.
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-stone-600 dark:text-slate-400">
-            Votre note :
+            {myExistingReview ? 'Modifier votre note :' : 'Votre note :'}
           </span>
           <div className="flex items-center gap-1">
             {[1, 2, 3, 4, 5].map((starVal) => {
@@ -923,7 +952,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             value={reviewCommentInput}
             onChange={(e) => setReviewCommentInput(e.target.value)}
             maxLength={500}
-            placeholder="Écrire un avis sur ce produit..."
+            placeholder={myExistingReview ? 'Modifier votre avis sur ce produit...' : 'Écrire un avis sur ce produit...'}
             className="flex-1 min-w-0 bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200 dark:border-slate-700 focus:border-stone-900 dark:focus:border-slate-400 rounded-lg px-3 py-2 text-xs text-stone-900 dark:text-white placeholder-stone-400 outline-none transition-colors"
           />
           <button
@@ -932,10 +961,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             className="px-3.5 py-2 rounded-lg bg-stone-950 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Publier</span>
+            <span>{myExistingReview ? 'Modifier mon avis' : 'Publier'}</span>
           </button>
         </div>
       </form>
+      )}
 
       {/* Liste des commentaires réels (lignes fines, aucun bloc lourd) */}
       {isLoadingReviews ? (

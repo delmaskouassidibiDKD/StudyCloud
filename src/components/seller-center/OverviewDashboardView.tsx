@@ -216,14 +216,34 @@ export const OverviewDashboardView: React.FC<Props> = ({
     const currentOrders = data.orders.filter((o) => inCur(o.created_at));
     const prevOrders = data.orders.filter((o) => inPrev(o.created_at));
 
-    const validOrders = currentOrders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
-    const prevValidOrders = prevOrders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
+    // STRICTEMENT les commandes LIVRÉES pour le CA encaissé, le bénéfice net et le panier moyen !
+    // Une commande « en attente » ou « en préparation » n'est PAS encore encaissée.
+    const deliveredOrders = currentOrders.filter((o) => o.status === 'delivered');
+    const prevDeliveredOrders = prevOrders.filter((o) => o.status === 'delivered');
 
-    const revenue = Math.round(validOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
-    const prevRevenue = Math.round(prevValidOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+    const curTx = (data.wallet.transactions || []).filter((t) => inCur(t.created_at));
+    const prevTx = (data.wallet.transactions || []).filter((t) => inPrev(t.created_at));
 
-    // Coûts & bénéfice alignés sur Finances (0 % commission, coûts réels connus + dépenses/recettes manuelles de la période)
-    const calcRealNet = (ordList: typeof validOrders, txInWindow: typeof data.wallet.transactions) => {
+    const curManualIncome = Math.round(
+      curTx
+        .filter((t) => t.tx_type === 'manual_income')
+        .reduce((s, t) => s + Math.max(0, Number(t.net_amount || t.amount || 0)), 0)
+    );
+    const prevManualIncome = Math.round(
+      prevTx
+        .filter((t) => t.tx_type === 'manual_income')
+        .reduce((s, t) => s + Math.max(0, Number(t.net_amount || t.amount || 0)), 0)
+    );
+
+    const revenue = Math.round(
+      deliveredOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0) + curManualIncome
+    );
+    const prevRevenue = Math.round(
+      prevDeliveredOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0) + prevManualIncome
+    );
+
+    // Coûts & bénéfice STRICTEMENT sur commandes livrées + recettes/dépenses manuelles (0 % commission)
+    const calcRealNet = (ordList: typeof deliveredOrders, txInWindow: typeof data.wallet.transactions) => {
       const rev = ordList.reduce((s, o) => s + Number(o.total_amount || 0), 0);
       const cogs = ordList.reduce(
         (s, o) => s + (productCostMap.get(o.product_id) || 0) * Math.max(1, Number(o.quantity || 1)),
@@ -239,18 +259,17 @@ export const OverviewDashboardView: React.FC<Props> = ({
       return Math.round(rev + manInc - cogs - comm - manExp);
     };
 
-    const curTx = (data.wallet.transactions || []).filter((t) => inCur(t.created_at));
-    const prevTx = (data.wallet.transactions || []).filter((t) => inPrev(t.created_at));
+    const netProfit = calcRealNet(deliveredOrders, curTx);
+    const prevNetProfit = calcRealNet(prevDeliveredOrders, prevTx);
+    const hasMissingPurchaseCosts =
+      deliveredOrders.length > 0 && deliveredOrders.every((o) => (productCostMap.get(o.product_id) || 0) <= 0);
 
-    const netProfit = calcRealNet(validOrders, curTx);
-    const prevNetProfit = calcRealNet(prevValidOrders, prevTx);
-
-    // Interactions & visiteurs réels sur la période
+    // Interactions & visiteurs UNIQUES réels sur la période (hors vendeur)
     const curViewInteractions = data.interactions.filter(
-      (i) => (i.interaction_type === 'view' || i.interaction_type === 'click') && inCur(i.created_at)
+      (i) => i.interaction_type === 'view' && inCur(i.created_at)
     );
     const prevViewInteractions = data.interactions.filter(
-      (i) => (i.interaction_type === 'view' || i.interaction_type === 'click') && inPrev(i.created_at)
+      (i) => i.interaction_type === 'view' && inPrev(i.created_at)
     );
 
     const periodViews = curViewInteractions.length;
@@ -262,17 +281,24 @@ export const OverviewDashboardView: React.FC<Props> = ({
     const newFollowers = data.followers.filter((f) => inCur(f.created_at)).length;
     const prevNewFollowers = data.followers.filter((f) => inPrev(f.created_at)).length;
 
-    const avgBasket = validOrders.length > 0 ? Math.round(revenue / validOrders.length) : 0;
-    const prevAvgBasket = prevValidOrders.length > 0 ? Math.round(prevRevenue / prevValidOrders.length) : 0;
+    const deliveredOrderRevenue = Math.round(deliveredOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+    const prevDeliveredOrderRevenue = Math.round(prevDeliveredOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+    const avgBasket = deliveredOrders.length > 0 ? Math.round(deliveredOrderRevenue / deliveredOrders.length) : 0;
+    const prevAvgBasket = prevDeliveredOrders.length > 0 ? Math.round(prevDeliveredOrderRevenue / prevDeliveredOrders.length) : 0;
 
     const denomViews = periodViews > 0 ? periodViews : totalCatalogViews;
-    const conversionRate = denomViews > 0 ? +((validOrders.length / denomViews) * 100).toFixed(2) : 0;
-    const prevConversionRate = prevPeriodViews > 0 ? +((prevValidOrders.length / prevPeriodViews) * 100).toFixed(2) : 0;
+    const conversionRate = denomViews > 0 ? +((deliveredOrders.length / denomViews) * 100).toFixed(2) : 0;
+    const prevConversionRate = prevPeriodViews > 0 ? +((prevDeliveredOrders.length / prevPeriodViews) * 100).toFixed(2) : 0;
 
     // États temps réel actuels (snapshots non comparés à une période)
-    const pendingCount = data.orders.filter((o) =>
+    const pendingOrdersAll = data.orders.filter((o) =>
       ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship'].includes(o.status)
-    ).length;
+    );
+    const pendingCount = pendingOrdersAll.length;
+    const inProgressOrdersAll = data.orders.filter((o) =>
+      ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)
+    );
+    const pendingAmount = Math.round(inProgressOrdersAll.reduce((s, o) => s + Number(o.total_amount || 0), 0));
     const shippedCount = data.orders.filter((o) => ['shipped', 'in_transit'].includes(o.status)).length;
     const deliveredCount = data.orders.filter((o) => o.status === 'delivered').length;
     const cancelledCount = data.orders.filter((o) => o.status === 'cancelled').length;
@@ -281,27 +307,41 @@ export const OverviewDashboardView: React.FC<Props> = ({
     const publishedProducts = data.products.filter((p) => p.status === 'published').length;
     const outOfStockProducts = data.products.filter((p) => p.stock_qty <= 0).length;
     const totalFavorites = data.products.reduce((s, p) => s + Math.max(0, Number(p.favorites_count || 0)), 0);
-    const reviewsCount = data.reviews.length;
+
+    // Note moyenne boutique STRICTEMENT unique par acheteur (1 utilisateur = 1 seule voix sur la boutique)
+    const ratingsByUser = new Map<string, { sum: number; count: number }>();
+    for (const r of data.reviews) {
+      const uid = String(r.user_id || '').trim();
+      if (!uid) continue;
+      const cur = ratingsByUser.get(uid) || { sum: 0, count: 0 };
+      cur.sum += Math.max(1, Math.min(5, Number(r.rating || 0)));
+      cur.count += 1;
+      ratingsByUser.set(uid, cur);
+    }
+    const uniqueReviewersCount = ratingsByUser.size;
     const avgRating =
-      reviewsCount > 0
-        ? +(data.reviews.reduce((s, r) => s + Number(r.rating || 0), 0) / reviewsCount).toFixed(1)
+      uniqueReviewersCount > 0
+        ? +(
+            Array.from(ratingsByUser.values()).reduce((s, u) => s + u.sum / u.count, 0) / uniqueReviewersCount
+          ).toFixed(1)
         : null;
+    const reviewsCount = uniqueReviewersCount;
     const returnRate = data.orders.length > 0 ? +((returnedCount / data.orders.length) * 100).toFixed(1) : 0;
 
-    // Vrais objectifs : CA Aujourd'hui, 7 derniers jours, 30 derniers jours
+    // Vrais objectifs : CA ENCAISSÉ (commandes livrées uniquement) Aujourd'hui, 7j, 30j
     const now = Date.now();
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const todayStartMs = todayStart.getTime();
-    const allValidOrders = data.orders.filter((o) => !['cancelled', 'refunded'].includes(o.status));
+    const allDeliveredOrders = data.orders.filter((o) => o.status === 'delivered');
     const todayRevenue = Math.round(
-      allValidOrders.filter((o) => parseTs(o.created_at) >= todayStartMs).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+      allDeliveredOrders.filter((o) => parseTs(o.created_at) >= todayStartMs).reduce((s, o) => s + Number(o.total_amount || 0), 0)
     );
     const weekRevenue = Math.round(
-      allValidOrders.filter((o) => parseTs(o.created_at) >= now - 7 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+      allDeliveredOrders.filter((o) => parseTs(o.created_at) >= now - 7 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
     );
     const monthRevenue = Math.round(
-      allValidOrders.filter((o) => parseTs(o.created_at) >= now - 30 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
+      allDeliveredOrders.filter((o) => parseTs(o.created_at) >= now - 30 * 86400000).reduce((s, o) => s + Number(o.total_amount || 0), 0)
     );
 
     return {
@@ -310,8 +350,11 @@ export const OverviewDashboardView: React.FC<Props> = ({
       revenueDelta: pctDelta(revenue, prevRevenue),
       netProfit,
       profitDelta: pctDelta(netProfit, prevNetProfit),
-      ordersCount: validOrders.length,
-      ordersDelta: pctDelta(validOrders.length, prevValidOrders.length),
+      hasMissingPurchaseCosts,
+      pendingAmount,
+      inProgressCount: inProgressOrdersAll.length,
+      ordersCount: deliveredOrders.length,
+      ordersDelta: pctDelta(deliveredOrders.length, prevDeliveredOrders.length),
       avgBasket,
       avgBasketDelta: pctDelta(avgBasket, prevAvgBasket),
       periodViews,
@@ -341,7 +384,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
     };
   }, [data, windowInfo, productCostMap]);
 
-  // Séries temporelles 100 % réelles sur la fenêtre choisie
+  // Séries temporelles 100 % réelles (CA & marge uniquement sur commandes livrées ; commandes séparées Livrées vs En cours)
   const timeSeries = useMemo(() => {
     const { startMs, endMs, days, isHourly } = windowInfo;
     const buckets = isHourly ? 8 : days <= 7 ? days : days <= 31 ? 10 : 12;
@@ -354,18 +397,26 @@ export const OverviewDashboardView: React.FC<Props> = ({
         ? `${String(Math.floor((idx * 24) / buckets)).padStart(2, '0')}h`
         : new Date(bStart + stepMs / 2).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
 
-      const bOrders = data.orders.filter((o) => {
+      const bDelivered = data.orders.filter((o) => {
         const t = parseTs(o.created_at);
-        return t >= bStart && t < bEnd && !['cancelled', 'refunded'].includes(o.status);
+        return t >= bStart && t < bEnd && o.status === 'delivered';
+      });
+      const bInProgress = data.orders.filter((o) => {
+        const t = parseTs(o.created_at);
+        return (
+          t >= bStart &&
+          t < bEnd &&
+          ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)
+        );
       });
       const bInters = data.interactions.filter((i) => {
         const t = parseTs(i.created_at);
-        return t >= bStart && t < bEnd && (i.interaction_type === 'view' || i.interaction_type === 'click');
+        return t >= bStart && t < bEnd && i.interaction_type === 'view';
       });
 
-      const ventes = Math.round(bOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0));
+      const ventes = Math.round(bDelivered.reduce((s, o) => s + Number(o.total_amount || 0), 0));
       const couts = Math.round(
-        bOrders.reduce(
+        bDelivered.reduce(
           (s, o) =>
             s +
             (productCostMap.get(o.product_id) || 0) * Math.max(1, Number(o.quantity || 1)) +
@@ -376,13 +427,14 @@ export const OverviewDashboardView: React.FC<Props> = ({
       const marge = Math.round(ventes - couts);
       const vues = bInters.length;
       const visiteurs = new Set(bInters.map((i) => i.user_id).filter(Boolean)).size;
-      const conversion = vues > 0 ? +((bOrders.length / vues) * 100).toFixed(1) : 0;
+      const conversion = vues > 0 ? +((bDelivered.length / vues) * 100).toFixed(1) : 0;
 
       return {
         label: lbl,
         ventes,
         marge,
-        commandes: bOrders.length,
+        commandes: bDelivered.length,
+        en_cours: bInProgress.length,
         vues,
         visiteurs,
         conversion,
@@ -598,10 +650,13 @@ export const OverviewDashboardView: React.FC<Props> = ({
 
   const kpiCards: KpiCardItem[] = [
     {
-      label: "Chiffre d'affaires",
+      label: "Chiffre d'affaires encaissé",
       value: formatFcfa(metrics.revenue),
       delta: metrics.revenueDelta,
-      subtext: 'vs période préc.',
+      subtext:
+        metrics.pendingAmount > 0
+          ? `En attente : ${formatFcfa(metrics.pendingAmount)} (${metrics.inProgressCount} cmd)`
+          : 'Commandes livrées uniquement',
       icon: <Wallet className="w-4 h-4" />,
       accent: 'text-orange-400 bg-orange-500/15',
       onClick: () => onNavigate('finances'),
@@ -610,25 +665,27 @@ export const OverviewDashboardView: React.FC<Props> = ({
       label: 'Bénéfice net estimé',
       value: formatFcfa(metrics.netProfit),
       delta: metrics.profitDelta,
-      subtext: '0 % comm. • coûts réels',
+      subtext: metrics.hasMissingPurchaseCosts
+        ? 'Coûts d’achat non saisis'
+        : 'Sur ventes livrées (0 % comm.)',
       icon: <TrendingUp className="w-4 h-4" />,
       accent: 'text-emerald-400 bg-emerald-500/15',
       onClick: () => onNavigate('finances'),
     },
     {
-      label: 'Commandes valides',
+      label: 'Commandes livrées (période)',
       value: String(metrics.ordersCount),
       delta: metrics.ordersDelta,
-      subtext: 'vs période préc.',
-      icon: <ShoppingBag className="w-4 h-4" />,
-      accent: 'text-sky-400 bg-sky-500/15',
-      onClick: () => onNavigate('orders'),
+      subtext: `${metrics.deliveredCount} livrée(s) au total`,
+      icon: <CheckCircle2 className="w-4 h-4" />,
+      accent: 'text-emerald-400 bg-emerald-500/15',
+      onClick: () => onNavigate('orders', 'delivered'),
     },
     {
-      label: 'Panier moyen',
+      label: 'Panier moyen (livrées)',
       value: formatFcfa(metrics.avgBasket),
       delta: metrics.avgBasketDelta,
-      subtext: 'vs période préc.',
+      subtext: 'Sur commandes encaissées',
       icon: <Percent className="w-4 h-4" />,
       accent: 'text-violet-400 bg-violet-500/15',
       onClick: () => onNavigate('statistics'),
@@ -636,18 +693,21 @@ export const OverviewDashboardView: React.FC<Props> = ({
     {
       label: 'Commandes à traiter',
       value: String(metrics.pendingCount),
-      subtext: 'En attente / préparation',
+      subtext:
+        metrics.pendingAmount > 0
+          ? `${formatFcfa(metrics.pendingAmount)} en attente`
+          : 'En attente / préparation',
       icon: <Clock className="w-4 h-4" />,
       accent: 'text-amber-400 bg-amber-500/15',
       onClick: () => onNavigate('orders', 'pending'),
     },
     {
-      label: 'Commandes livrées',
-      value: String(metrics.deliveredCount),
-      subtext: `${metrics.shippedCount} en cours de livraison`,
-      icon: <CheckCircle2 className="w-4 h-4" />,
-      accent: 'text-emerald-400 bg-emerald-500/15',
-      onClick: () => onNavigate('orders', 'delivered'),
+      label: 'En cours de livraison',
+      value: String(metrics.shippedCount),
+      subtext: 'Expédiées / en transit',
+      icon: <Truck className="w-4 h-4" />,
+      accent: 'text-sky-400 bg-sky-500/15',
+      onClick: () => onNavigate('shipping_returns'),
     },
     {
       label: 'Produits publiés',
@@ -899,7 +959,8 @@ export const OverviewDashboardView: React.FC<Props> = ({
                     <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
                     <YAxis allowDecimals={false} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                     <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                    <Bar dataKey="commandes" name="Commandes" fill="#f97316" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="commandes" name="Commandes livrées" fill="#10b981" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="en_cours" name="En attente / livraison" fill="#f97316" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 ) : activeChartTab === 'profit' ? (
                   <AreaChart data={timeSeries}>

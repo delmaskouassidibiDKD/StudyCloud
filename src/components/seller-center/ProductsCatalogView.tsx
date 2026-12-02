@@ -256,7 +256,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
   if (inspectedProduct) {
     const p = inspectedProduct;
     const pReviews = data.reviews.filter((r) => r.product_id === p.id);
-    const pOrders = data.orders.filter((o) => o.product_id === p.id && !['cancelled', 'refunded'].includes(o.status));
+    const pDeliveredOrders = data.orders.filter((o) => o.product_id === p.id && o.status === 'delivered');
     const an = p.analytics;
     const avgNote = pReviews.length
       ? +(pReviews.reduce((s, r) => s + r.rating, 0) / pReviews.length).toFixed(1)
@@ -268,9 +268,9 @@ export const ProductsCatalogView: React.FC<Props> = ({
     const favoritesCount = Number(an?.favorites_count ?? p.favorites_count ?? 0);
     const sharesCount = Number(an?.shares_count ?? p.shares_count ?? 0);
     const messagesCount = Number(an?.messages_count ?? 0);
-    const qtySold = pOrders.length > 0 ? pOrders.reduce((s, o) => s + Number(o.quantity || 1), 0) : Number(p.sales || 0);
-    const revGen = pOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
-    const convRate = p.views > 0 ? +(((pOrders.length || qtySold) / p.views) * 100).toFixed(2) : 0;
+    const qtySold = pDeliveredOrders.reduce((s, o) => s + Number(o.quantity || 1), 0);
+    const revGen = pDeliveredOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+    const convRate = p.views > 0 ? +((pDeliveredOrders.length / p.views) * 100).toFixed(2) : 0;
     const bench = data.priceBenchmarks[p.category];
     const priceDiffPct = bench && bench.avgPrice > 0 ? Math.round(((p.price_num - bench.avgPrice) / bench.avgPrice) * 100) : 0;
     const hasDevices = Number(an?.mobile_count || 0) + Number(an?.desktop_count || 0) > 0;
@@ -278,10 +278,10 @@ export const ProductsCatalogView: React.FC<Props> = ({
     const desktopPct = Number(an?.desktop_pct || 0);
 
     const funnel = [
-      { step: 'Vues fiche produit', val: p.views },
-      { step: 'Clics carte produit', val: clicks },
+      { step: 'Vues uniques fiche', val: p.views },
+      { step: 'Clics uniques carte', val: clicks },
       { step: 'Ajouts au panier', val: addToCart },
-      { step: 'Commandes', val: pOrders.length || qtySold },
+      { step: 'Commandes livrées', val: pDeliveredOrders.length },
     ];
 
     const hourlyData =
@@ -396,16 +396,16 @@ export const ProductsCatalogView: React.FC<Props> = ({
         {/* Grille des 15 métriques 100 % RÉELLES */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           {[
-            { l: 'Total vues', v: p.views },
+            { l: 'Vues uniques', v: p.views },
             { l: 'Visiteurs uniques', v: uniqueVisitors },
-            { l: 'Clics produit', v: clicks },
+            { l: 'Clics uniques', v: clicks },
             { l: 'Ajouts au panier', v: addToCart },
             { l: 'Favoris (❤️)', v: favoritesCount },
-            { l: 'Partages', v: sharesCount },
+            { l: 'Partages uniques', v: sharesCount },
             { l: 'Discussions ClipTok', v: messagesCount },
-            { l: 'Commandes', v: pOrders.length },
-            { l: 'Quantité vendue', v: qtySold },
-            { l: 'CA généré', v: formatFcfa(revGen) },
+            { l: 'Commandes livrées', v: pDeliveredOrders.length },
+            { l: 'Quantité livrée', v: qtySold },
+            { l: 'CA encaissé', v: formatFcfa(revGen) },
             { l: 'Taux de conversion', v: `${convRate}%` },
             { l: 'Note moyenne', v: reviewsCount > 0 ? `${avgNote} ★` : 'Aucun avis' },
             { l: "Nombre d'avis", v: reviewsCount },

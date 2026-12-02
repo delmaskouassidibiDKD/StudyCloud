@@ -117,12 +117,17 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
   const [calType, setCalType] = useState<'promo' | 'delivery' | 'event'>('event');
   const [savingCal, setSavingCal] = useState(false);
 
+  // Commandes LIVRÉES uniquement pour le chiffre d'affaires encaissé, les ventes par ville et la catégorie phare
+  const deliveredOrders = useMemo(
+    () => data.orders.filter((o) => o.status === 'delivered'),
+    [data.orders]
+  );
   const validOrders = useMemo(
     () => data.orders.filter((o) => !['cancelled', 'refunded'].includes(o.status)),
     [data.orders]
   );
 
-  // 1. Historique hebdomadaire RÉEL des 6 dernières semaines
+  // 1. Historique hebdomadaire RÉEL des 6 dernières semaines (commandes livrées uniquement)
   const weeklyHistory = useMemo(() => {
     const now = Date.now();
     const weekMs = 7 * 86400000;
@@ -131,7 +136,7 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
       const end = now - weeksAgo * weekMs;
       const start = end - weekMs;
       const label = weeksAgo === 0 ? 'Cette sem.' : `S-${weeksAgo}`;
-      const wOrders = validOrders.filter((o) => {
+      const wOrders = deliveredOrders.filter((o) => {
         const t = parseTs(o.created_at);
         return Number.isFinite(t) && t >= start && t < end;
       });
@@ -142,7 +147,7 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
         commandes: wOrders.length,
       };
     });
-  }, [validOrders]);
+  }, [deliveredOrders]);
 
   // Performance réelle par produit
   const productPerfRows = useMemo(() => {
@@ -191,10 +196,10 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
     };
   }, [pcSale, pcCost, pcShip, pcFeePct, pcOther, pcQty, simDiscount, simVolumeLift]);
 
-  // 3. Géographie & Habitudes clients (100 % RÉEL — ZÉRO VALEUR CODÉE EN DUR)
+  // 3. Géographie & Habitudes clients (100 % RÉEL — CA & ventes uniquement sur commandes livrées)
   const geoBreakdown = useMemo(() => {
     const map = new Map<string, { city: string; country: string; orders: number; revenue: number }>();
-    for (const o of validOrders) {
+    for (const o of deliveredOrders) {
       const city = String(o.shipping_city || 'Non précisée').trim() || 'Non précisée';
       const country = String(o.shipping_country || "Côte d'Ivoire").trim() || "Côte d'Ivoire";
       const key = `${city}|${country}`;
@@ -204,10 +209,10 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
       map.set(key, cur);
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
-  }, [validOrders]);
+  }, [deliveredOrders]);
 
   const customerInsights = useMemo(() => {
-    // 1. Vrai créneau horaire d'achat
+    // 1. Vrai créneau horaire d'achat (commandes passées non annulées)
     const slots = [
       { label: '00h00 – 06h00', count: 0 },
       { label: '06h00 – 12h00', count: 0 },
@@ -227,9 +232,9 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
     }
     const topSlot = [...slots].sort((a, b) => b.count - a.count)[0];
 
-    // 2. Vrai mode de paiement préféré
+    // 2. Vrai mode de paiement préféré (sur commandes livrées / encaissées)
     const payMap = new Map<string, { method: string; count: number; revenue: number }>();
-    for (const o of validOrders) {
+    for (const o of deliveredOrders) {
       const m = String(o.payment_method || 'Paiement à la livraison');
       const cur = payMap.get(m) || { method: m, count: 0, revenue: 0 };
       cur.count += 1;
@@ -239,23 +244,23 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
     const paymentList = Array.from(payMap.values()).sort((a, b) => b.count - a.count);
     const topPayment = paymentList[0] || null;
     const topPaymentPct =
-      topPayment && validOrders.length > 0 ? Math.round((topPayment.count / validOrders.length) * 100) : 0;
+      topPayment && deliveredOrders.length > 0 ? Math.round((topPayment.count / deliveredOrders.length) * 100) : 0;
 
-    // 3. Vraie catégorie la plus vendue
+    // 3. Vraie catégorie la plus vendue (sur commandes livrées uniquement)
     const prodCatMap = new Map<string, string>();
     for (const p of data.products) prodCatMap.set(p.id, p.category || 'Général');
     const catRevMap = new Map<string, number>();
-    for (const o of validOrders) {
+    for (const o of deliveredOrders) {
       const cat = prodCatMap.get(o.product_id) || 'Général';
       catRevMap.set(cat, (catRevMap.get(cat) || 0) + Number(o.total_amount || 0));
     }
     const topCategoryEntry = Array.from(catRevMap.entries()).sort((a, b) => b[1] - a[1])[0] || null;
 
-    // 4. Vrai support de visite (Mobile vs Ordinateur) depuis data.interactions
+    // 4. Vrai support de visite (Mobile vs Ordinateur) depuis les vues uniques
     let mobileCount = 0;
     let desktopCount = 0;
     for (const it of data.interactions) {
-      if (it.interaction_type !== 'view' && it.interaction_type !== 'click') continue;
+      if (it.interaction_type !== 'view') continue;
       if (String(it.device_type || 'mobile') === 'desktop') desktopCount += 1;
       else mobileCount += 1;
     }
@@ -271,12 +276,12 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
 
     return {
       topSlotLabel: topSlot && topSlot.count > 0 ? `${topSlot.label} (${topSlot.count} cmd)` : 'Aucune commande',
-      topPaymentLabel: topPayment ? `${topPayment.method} (${topPaymentPct}%)` : 'Aucune commande',
-      topCategoryLabel: topCategoryEntry ? topCategoryEntry[0] : data.products[0]?.category || 'Aucune vente',
+      topPaymentLabel: topPayment ? `${topPayment.method} (${topPaymentPct}%)` : 'Aucune vente livrée',
+      topCategoryLabel: topCategoryEntry ? topCategoryEntry[0] : 'Aucune vente livrée',
       topDeviceLabel,
       paymentList,
     };
-  }, [validOrders, data.products, data.interactions]);
+  }, [validOrders, deliveredOrders, data.products, data.interactions]);
 
   // 4. Calendrier commercial consolidé (Événements manuels + Codes promo réels)
   const consolidatedEvents = useMemo(() => {
@@ -383,7 +388,7 @@ export const AnalyticsAndToolsView: React.FC<Props> = ({ data, isDark, onRefresh
               <div>
                 <h3 className="text-sm font-black">Évolution hebdomadaire réelle (6 dernières semaines)</h3>
                 <p className="text-[11px] opacity-65">
-                  Chiffre d’affaires réel calculé uniquement sur vos commandes confirmées / livrées (hors annulations)
+                  Chiffre d’affaires encaissé uniquement sur vos commandes livrées (les commandes en attente ne sont pas comptées)
                 </p>
               </div>
               <span className="text-xs font-black text-orange-400">

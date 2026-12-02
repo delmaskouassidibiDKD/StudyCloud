@@ -315,6 +315,8 @@ export const MessagesAndCrmView: React.FC<Props> = ({ data, isDark, onRefresh, n
       if (!cur.phone && o.buyer_phone) cur.phone = o.buyer_phone;
       if (!['cancelled', 'refunded'].includes(o.status)) {
         cur.ordersCount += 1;
+      }
+      if (o.status === 'delivered') {
         cur.totalSpent += Number(o.total_amount || 0);
       }
       if (new Date(o.created_at).getTime() > new Date(cur.lastOrderAt).getTime()) cur.lastOrderAt = o.created_at;

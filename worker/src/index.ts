@@ -16479,9 +16479,20 @@ a:hover{transform:translateY(-2px)}
             LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
             LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
             LEFT JOIN (
-              SELECT product_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS reviews_count
-              FROM product_reviews
-              GROUP BY product_id
+              SELECT pr.product_id,
+                     ROUND(AVG(pr.rating), 1) AS avg_rating,
+                     COUNT(DISTINCT pr.user_id) AS reviews_count
+              FROM product_reviews pr
+              INNER JOIN products p2 ON p2.id = pr.product_id
+              WHERE COALESCE(pr.user_id, '') != ''
+                AND pr.user_id != p2.seller_id
+                AND pr.id = (
+                  SELECT pr2.id FROM product_reviews pr2
+                  WHERE pr2.product_id = pr.product_id AND pr2.user_id = pr.user_id
+                  ORDER BY datetime(pr2.created_at) DESC, pr2.rowid DESC
+                  LIMIT 1
+                )
+              GROUP BY pr.product_id
             ) pr_stats ON pr_stats.product_id = products.id
             WHERE COALESCE(products.moderation_status, 'active') = 'active'
               AND COALESCE(products.status, 'published') = 'published'
@@ -16792,10 +16803,23 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'GET' && !reviewIdParam) {
           await ensureSellerCenterTables(env.DB);
+          const prodOwnerRow: any = await env.DB.prepare('SELECT seller_id FROM products WHERE id = ? LIMIT 1')
+            .bind(productId)
+            .first()
+            .catch(() => null);
+          const ownerId = String(prodOwnerRow?.seller_id || '');
           const { results } = await env.DB.prepare(
-            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at, updated_at FROM product_reviews WHERE product_id = ? ORDER BY datetime(created_at) DESC LIMIT 200'
           ).bind(productId).all<any>().catch(() => ({ results: [] }));
-          const list = results || [];
+          // 1 seul avis/note par utilisateur unique (le plus récent) et jamais d'auto-note du vendeur
+          const seenUsers = new Set<string>();
+          const list: any[] = [];
+          for (const r of results || []) {
+            const uid = String(r.user_id || '').trim();
+            if (!uid || (ownerId && uid === ownerId) || seenUsers.has(uid)) continue;
+            seenUsers.add(uid);
+            list.push(r);
+          }
           const totalReviews = list.length;
           const averageRating = totalReviews > 0
             ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
@@ -16809,6 +16833,18 @@ a:hover{transform:translateY(-2px)}
           if (!reqUserId || reqUserId === 'default-user') {
             return errorResponse('Connexion requise pour publier un avis', 401, origin);
           }
+          const prodRow: any = await env.DB.prepare('SELECT id, seller_id FROM products WHERE id = ? LIMIT 1')
+            .bind(productId)
+            .first()
+            .catch(() => null);
+          if (!prodRow) {
+            return errorResponse('Produit introuvable.', 404, origin);
+          }
+          const ownerId = String(prodRow.seller_id || '');
+          if (ownerId && ownerId === reqUserId) {
+            return errorResponse('Vous ne pouvez pas noter votre propre produit ou votre propre boutique.', 403, origin);
+          }
+
           const body: any = await request.json().catch(() => ({}));
           const rawRating = Math.round(Number(body.rating) || 5);
           const rating = Math.max(1, Math.min(5, rawRating));
@@ -16824,16 +16860,44 @@ a:hover{transform:translateY(-2px)}
           const userName = String(userRow?.name || body.userName || 'Client StudyCloud').trim();
           const userAvatar = userRow?.avatar_url ? String(userRow.avatar_url) : '';
 
-          const reviewId = `rev_${crypto.randomUUID().slice(0, 16)}`;
-          await env.DB.prepare(`
-            INSERT INTO product_reviews (id, product_id, user_id, user_name, user_avatar, rating, comment, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-          `).bind(reviewId, productId, reqUserId, userName, userAvatar, rating, safeComment).run();
+          // Unicité stricte : 1 seule note par utilisateur et par produit (modifiable, jamais dupliquée)
+          const existingRev: any = await env.DB.prepare(
+            'SELECT id FROM product_reviews WHERE product_id = ? AND user_id = ? ORDER BY datetime(created_at) DESC LIMIT 1'
+          ).bind(productId, reqUserId).first().catch(() => null);
+
+          let reviewId = '';
+          let wasUpdated = false;
+          if (existingRev?.id) {
+            reviewId = String(existingRev.id);
+            wasUpdated = true;
+            await env.DB.prepare(
+              `UPDATE product_reviews
+               SET rating = ?, comment = ?, user_name = ?, user_avatar = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND user_id = ?`
+            ).bind(rating, safeComment, userName, userAvatar, reviewId, reqUserId).run();
+            // Nettoyer tout éventuel ancien doublon historique de cet utilisateur sur ce produit
+            await env.DB.prepare(
+              'DELETE FROM product_reviews WHERE product_id = ? AND user_id = ? AND id != ?'
+            ).bind(productId, reqUserId, reviewId).run().catch(() => {});
+          } else {
+            reviewId = `rev_${crypto.randomUUID().slice(0, 16)}`;
+            await env.DB.prepare(`
+              INSERT INTO product_reviews (id, product_id, user_id, user_name, user_avatar, rating, comment, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            `).bind(reviewId, productId, reqUserId, userName, userAvatar, rating, safeComment).run();
+          }
 
           const { results } = await env.DB.prepare(
-            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at, updated_at FROM product_reviews WHERE product_id = ? ORDER BY datetime(created_at) DESC LIMIT 200'
           ).bind(productId).all<any>().catch(() => ({ results: [] }));
-          const list = results || [];
+          const seenUsers = new Set<string>();
+          const list: any[] = [];
+          for (const r of results || []) {
+            const uid = String(r.user_id || '').trim();
+            if (!uid || (ownerId && uid === ownerId) || seenUsers.has(uid)) continue;
+            seenUsers.add(uid);
+            list.push(r);
+          }
           const totalReviews = list.length;
           const averageRating = totalReviews > 0
             ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
@@ -16841,6 +16905,7 @@ a:hover{transform:translateY(-2px)}
 
           return jsonResponse({
             success: true,
+            updated: wasUpdated,
             review: list.find((r: any) => r.id === reviewId) || {
               id: reviewId,
               product_id: productId,
@@ -16854,7 +16919,7 @@ a:hover{transform:translateY(-2px)}
             reviews: list,
             averageRating,
             totalReviews,
-          }, 201, origin);
+          }, wasUpdated ? 200 : 201, origin);
         }
 
         if (method === 'DELETE' && reviewIdParam) {
@@ -16912,13 +16977,36 @@ a:hover{transform:translateY(-2px)}
       if (shopVidViewMatch && method === 'POST') {
         await ensureSellerCenterTables(env.DB);
         const videoId = decodeURIComponent(shopVidViewMatch[1]);
-        await env.DB.prepare(
-          `UPDATE seller_videos SET views = COALESCE(views, 0) + 1 WHERE id = ?`
-        ).bind(videoId).run().catch(() => {});
-        const row: any = await env.DB.prepare(
-          `SELECT COALESCE(views, 0) AS views FROM seller_videos WHERE id = ? LIMIT 1`
+        const vidRow: any = await env.DB.prepare(
+          `SELECT id, seller_id, COALESCE(views, 0) AS views FROM seller_videos WHERE id = ? LIMIT 1`
         ).bind(videoId).first().catch(() => null);
-        return jsonResponse({ success: true, views: Number(row?.views || 0) }, 200, origin);
+        if (!vidRow) return jsonResponse({ success: false, views: 0 }, 404, origin);
+
+        const authUid = await extractRequestUserId().catch(() => null);
+        const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const uaShort = String(request.headers.get('User-Agent') || '').slice(0, 80);
+        let viewerKey = authUid && authUid !== 'default-user' ? authUid : '';
+        if (!viewerKey) {
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${clientIp}|${uaShort}`));
+          viewerKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 20)}`;
+        }
+
+        // Ne jamais compter le propriétaire de la boutique comme vue sur sa propre vidéo
+        if (String(vidRow.seller_id || '') === viewerKey) {
+          return jsonResponse({ success: true, views: Number(vidRow.views || 0), ignored: 'seller_self' }, 200, origin);
+        }
+
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO seller_video_views (video_id, viewer_key) VALUES (?, ?)`
+        ).bind(videoId, viewerKey).run().catch(() => {});
+        const cntRow: any = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM seller_video_views WHERE video_id = ?`
+        ).bind(videoId).first().catch(() => null);
+        const uniqueViews = Number(cntRow?.cnt || 0);
+        await env.DB.prepare(
+          `UPDATE seller_videos SET views = ? WHERE id = ?`
+        ).bind(uniqueViews, videoId).run().catch(() => {});
+        return jsonResponse({ success: true, views: uniqueViews }, 200, origin);
       }
 
       // ----------------------------------------------------------------------
@@ -17371,6 +17459,7 @@ a:hover{transform:translateY(-2px)}
             ).run();
 
             // Réserver automatiquement le stock (Disponible -qty, Réservé +qty + journal mouvement)
+            // Note : products.sales n'est incrémenté qu'à la livraison réelle (status = 'delivered')
             await reserveOrderStockOnCreate(env.DB, {
               product: prod,
               orderId,
@@ -17380,11 +17469,6 @@ a:hover{transform:translateY(-2px)}
               buyerId: reqUserId,
               buyerName,
             });
-
-            await env.DB.prepare('UPDATE products SET sales = COALESCE(sales, 0) + ? WHERE id = ?')
-              .bind(qty, prod.id)
-              .run()
-              .catch(() => {});
 
             if (clearCart) {
               await env.DB.prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?')
@@ -17824,10 +17908,6 @@ a:hover{transform:translateY(-2px)}
           ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(autoMessage)}`
           : '';
 
-        try {
-          await env.DB.prepare('UPDATE products SET sales = sales + 1 WHERE id = ?').bind(product.id).run();
-        } catch (e) {}
-
         if (url.searchParams.get('redirect') === 'true' && whatsappUrl) {
           return Response.redirect(whatsappUrl, 302);
         }
@@ -17871,9 +17951,30 @@ a:hover{transform:translateY(-2px)}
           );
         }
 
-        // Incrémenter les vues
+        // Compter 1 seule vue unique par visiteur (lien partagé) sans jamais gonfler aux rechargements
         try {
-          await env.DB.prepare('UPDATE products SET views = views + 1 WHERE id = ?').bind(id).run();
+          const shareIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+          const shareUa = String(request.headers.get('User-Agent') || '').slice(0, 80);
+          const isBot = /bot|crawl|spider|whatsapp|facebookexternalhit|twitterbot|telegrambot|preview/i.test(shareUa);
+          if (!isBot) {
+            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${shareIp}|${shareUa}`));
+            const shareVisitorKey = `share_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 18)}`;
+            const alreadySeen = await env.DB.prepare(
+              `SELECT id FROM user_product_interactions WHERE product_id = ? AND user_id = ? AND interaction_type = 'view' LIMIT 1`
+            ).bind(id, shareVisitorKey).first().catch(() => null);
+            if (!alreadySeen) {
+              const inferredDev = /mobi|android|iphone|ipad|ipod/i.test(shareUa) ? 'mobile' : 'desktop';
+              await env.DB.prepare(
+                `INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, device_type, created_at)
+                 VALUES (?, ?, ?, 'view', ?, CURRENT_TIMESTAMP)`
+              ).bind(crypto.randomUUID(), shareVisitorKey, id, inferredDev).run().catch(() => {});
+              await env.DB.prepare(
+                `UPDATE products
+                 SET views = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'view' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, String(product.seller_id || ''), id).run().catch(() => {});
+            }
+          }
         } catch (e) {}
 
         // Récupérer le profil du vendeur et d'autres produits du même vendeur
@@ -17907,6 +18008,9 @@ a:hover{transform:translateY(-2px)}
           const body: any = await request.json();
           const { userId, sellerId, action } = body;
           if (!userId || !sellerId) return errorResponse('userId et sellerId requis', 400, origin);
+          if (String(userId) === String(sellerId)) {
+            return errorResponse('Vous ne pouvez pas vous abonner à votre propre boutique.', 400, origin);
+          }
 
           const existing = await env.DB.prepare('SELECT id FROM seller_follows WHERE user_id = ? AND seller_id = ?').bind(userId, sellerId).first();
           let isFollowing = false;
@@ -17927,47 +18031,98 @@ a:hover{transform:translateY(-2px)}
         await ensureSellerCenterTables(env.DB);
         const id = decodeURIComponent(path.split('/')[3] || '');
         const body: any = await request.json().catch(() => ({}));
-        const userId = String(body.userId || 'anonymous').slice(0, 120);
-        const allowedTypes = ['view', 'click', 'favorite', 'unfavorite', 'cart_add', 'share', 'order', 'click_order', 'sale'];
-        const interactionType = allowedTypes.includes(String(body.type || 'view')) ? String(body.type || 'view') : 'view';
+        const authUid = await extractRequestUserId().catch(() => null);
+        const rawBodyUid = String(body.userId || '').trim();
         const ua = String(request.headers.get('User-Agent') || '').toLowerCase();
         const inferredDevice = /mobi|android|iphone|ipad|ipod/.test(ua) ? 'mobile' : 'desktop';
         const deviceType = body.deviceType === 'desktop' || body.deviceType === 'mobile' ? body.deviceType : inferredDevice;
 
+        let actorKey = '';
+        if (authUid && authUid !== 'default-user') {
+          actorKey = authUid.slice(0, 120);
+        } else if (rawBodyUid && rawBodyUid !== 'default-user' && rawBodyUid !== 'anonymous') {
+          actorKey = rawBodyUid.slice(0, 120);
+        } else {
+          const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${clientIp}|${ua.slice(0, 80)}`));
+          actorKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 20)}`;
+        }
+
+        const allowedTypes = ['view', 'click', 'favorite', 'unfavorite', 'cart_add', 'share', 'order', 'click_order', 'sale'];
+        const interactionType = allowedTypes.includes(String(body.type || 'view')) ? String(body.type || 'view') : 'view';
+
         if (id) {
+          const prodRow: any = await env.DB.prepare('SELECT id, seller_id FROM products WHERE id = ? LIMIT 1')
+            .bind(id)
+            .first()
+            .catch(() => null);
+          const sellerOwnerId = String(prodRow?.seller_id || '');
+
+          // Ne jamais compter le propriétaire sur son propre produit (zéro auto-gonflement de vues/clics/favoris)
+          if (!prodRow || (sellerOwnerId && actorKey === sellerOwnerId)) {
+            return jsonResponse({ success: true, ignored: 'seller_self' }, 200, origin);
+          }
+
+          // Les ventes (products.sales) ne passent plus par /interact : uniquement via livraison réelle (status = 'delivered')
+          if (interactionType === 'order' || interactionType === 'click_order' || interactionType === 'sale') {
+            return jsonResponse({ success: true, message: 'Commande suivie via le statut de livraison' }, 200, origin);
+          }
+
           try {
-            if (interactionType !== 'unfavorite') {
+            if (interactionType === 'unfavorite') {
+              await env.DB.prepare(
+                `DELETE FROM user_product_interactions WHERE product_id = ? AND user_id = ? AND interaction_type = 'favorite'`
+              ).bind(id, actorKey).run();
+              await env.DB.prepare(
+                `UPDATE products
+                 SET favorites_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'favorite' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
+              return jsonResponse({ success: true, message: 'Favori retiré' }, 200, origin);
+            }
+
+            // Unicité stricte : 1 seule vue / clic / partage / favori / ajout panier par utilisateur et par produit !
+            const existingInter = await env.DB.prepare(
+              `SELECT id FROM user_product_interactions WHERE product_id = ? AND user_id = ? AND interaction_type = ? LIMIT 1`
+            ).bind(id, actorKey, interactionType).first().catch(() => null);
+
+            if (!existingInter) {
               await env.DB.prepare(`
                 INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, device_type, created_at)
                 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-              `).bind(crypto.randomUUID(), userId, id, interactionType, deviceType).run();
+              `).bind(crypto.randomUUID(), actorKey, id, interactionType, deviceType).run();
             }
 
-            // Purge auto des interactions de plus de 90 jours
-            await env.DB.prepare(`
-              DELETE FROM user_product_interactions
-              WHERE created_at < datetime('now', '-90 days')
-            `).run();
-          } catch (e) {}
-
-          try {
-            if (interactionType === 'order' || interactionType === 'click_order' || interactionType === 'sale') {
-              await env.DB.prepare('UPDATE products SET sales = COALESCE(sales, 0) + 1 WHERE id = ?').bind(id).run();
+            // Recalcul exact à partir des utilisateurs uniques réels (hors vendeur)
+            if (interactionType === 'view') {
+              await env.DB.prepare(
+                `UPDATE products
+                 SET views = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'view' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
             } else if (interactionType === 'click') {
-              await env.DB.prepare('UPDATE products SET clicks_count = COALESCE(clicks_count, 0) + 1 WHERE id = ?').bind(id).run();
+              await env.DB.prepare(
+                `UPDATE products
+                 SET clicks_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'click' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
             } else if (interactionType === 'favorite') {
-              await env.DB.prepare('UPDATE products SET favorites_count = COALESCE(favorites_count, 0) + 1 WHERE id = ?').bind(id).run();
-            } else if (interactionType === 'unfavorite') {
-              await env.DB.prepare('UPDATE products SET favorites_count = MAX(0, COALESCE(favorites_count, 0) - 1) WHERE id = ?').bind(id).run();
+              await env.DB.prepare(
+                `UPDATE products
+                 SET favorites_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'favorite' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
             } else if (interactionType === 'share') {
-              await env.DB.prepare('UPDATE products SET shares_count = COALESCE(shares_count, 0) + 1 WHERE id = ?').bind(id).run();
-            } else if (interactionType === 'view') {
-              await env.DB.prepare('UPDATE products SET views = COALESCE(views, 0) + 1 WHERE id = ?').bind(id).run();
+              await env.DB.prepare(
+                `UPDATE products
+                 SET shares_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'share' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
             }
           } catch (e) {}
         }
 
-        return jsonResponse({ success: true, message: 'Interaction produit enregistrée' }, 200, origin);
+        return jsonResponse({ success: true, message: 'Interaction unique enregistrée' }, 200, origin);
       }
 
       if (path === '/api/cart') {
@@ -17986,10 +18141,20 @@ a:hover{transform:translateY(-2px)}
         if (method === 'POST') {
           const body: any = await request.json();
           const { userId, productId, quantity } = body;
-          await env.DB.prepare(`
-            INSERT INTO cart_items (id, user_id, product_id, quantity)
-            VALUES (?, ?, ?, ?)
-          `).bind(crypto.randomUUID(), userId, productId, quantity || 1).run();
+          const safeQty = Math.max(1, Math.min(99, parseInt(String(quantity || 1), 10) || 1));
+          const existingCart: any = await env.DB.prepare(
+            'SELECT id FROM cart_items WHERE user_id = ? AND product_id = ? LIMIT 1'
+          ).bind(userId, productId).first().catch(() => null);
+          if (existingCart?.id) {
+            await env.DB.prepare(
+              'UPDATE cart_items SET quantity = ?, added_at = CURRENT_TIMESTAMP WHERE id = ?'
+            ).bind(safeQty, existingCart.id).run();
+          } else {
+            await env.DB.prepare(`
+              INSERT INTO cart_items (id, user_id, product_id, quantity)
+              VALUES (?, ?, ?, ?)
+            `).bind(crypto.randomUUID(), userId, productId, safeQty).run();
+          }
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === 'DELETE') {

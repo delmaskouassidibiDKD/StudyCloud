@@ -380,7 +380,10 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     } else {
       const headers = rows.length ? Object.keys(rows[0]).slice(0, 6) : ['Information'];
       const periodRevenue = ordersInDocPeriod
-        .filter((o) => !['cancelled', 'refunded'].includes(o.status))
+        .filter((o) => o.status === 'delivered')
+        .reduce((s, o) => s + Number(o.total_amount || 0), 0);
+      const periodPending = ordersInDocPeriod
+        .filter((o) => ['new', 'pending', 'to_confirm', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status))
         .reduce((s, o) => s + Number(o.total_amount || 0), 0);
       await generateSellerPdfDocument({
         title,
@@ -391,7 +394,8 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
           { label: 'Boutique', value: shopName },
           { label: 'Periode selectionnee', value: `${docStart} -> ${docEnd}` },
           { label: 'Nombre de lignes', value: String(rows.length) },
-          { label: 'CA sur la periode', value: formatFcfa(periodRevenue) },
+          { label: 'CA encaisse (livrees)', value: formatFcfa(periodRevenue) },
+          ...(periodPending > 0 ? [{ label: 'Commandes en attente', value: formatFcfa(periodPending) }] : []),
         ],
         tableHeaders: headers,
         tableRows: rows.length

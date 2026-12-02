@@ -32,7 +32,22 @@ export const ReviewsReputationView: React.FC<Props> = ({ data, isDark, onRefresh
     const positive = data.reviews.filter((r) => r.rating >= 4).length;
     const negative = data.reviews.filter((r) => r.rating <= 3).length;
     const reported = data.reviews.filter((r) => Number(r.is_reported || 0) === 1).length;
-    const avg = total > 0 ? +(data.reviews.reduce((s, r) => s + r.rating, 0) / total).toFixed(1) : null;
+    // Note moyenne boutique STRICTEMENT unique par utilisateur (1 acheteur = 1 voix)
+    const userRatings = new Map<string, { sum: number; count: number }>();
+    for (const r of data.reviews) {
+      const uid = String(r.user_id || '').trim();
+      if (!uid) continue;
+      const cur = userRatings.get(uid) || { sum: 0, count: 0 };
+      cur.sum += Math.max(1, Math.min(5, Number(r.rating || 0)));
+      cur.count += 1;
+      userRatings.set(uid, cur);
+    }
+    const avg =
+      userRatings.size > 0
+        ? +(
+            Array.from(userRatings.values()).reduce((s, u) => s + u.sum / u.count, 0) / userRatings.size
+          ).toFixed(1)
+        : null;
     const dist = [5, 4, 3, 2, 1].map((star) => ({
       star,
       count: data.reviews.filter((r) => Math.round(r.rating) === star).length,

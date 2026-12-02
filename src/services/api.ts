@@ -2493,6 +2493,7 @@ export const StudyCloudAPI = {
   async postProductReview(productId: string, payload: { rating: number; comment: string; userName?: string }) {
     return request<{
       success: boolean;
+      updated?: boolean;
       review?: any;
       reviews?: any[];
       averageRating?: number;
