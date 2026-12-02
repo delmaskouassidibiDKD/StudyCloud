@@ -412,10 +412,11 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE marketplace_orders ADD COLUMN shipping_fee REAL DEFAULT 0",
     "ALTER TABLE marketplace_orders ADD COLUMN commission_amount REAL DEFAULT 0",
     "ALTER TABLE marketplace_orders ADD COLUMN net_seller_amount REAL DEFAULT 0",
-    "ALTER TABLE marketplace_orders ADD COLUMN payment_method TEXT DEFAULT 'Mobile Money'",
-    "ALTER TABLE marketplace_orders ADD COLUMN payment_status TEXT DEFAULT 'paid'",
+    "ALTER TABLE marketplace_orders ADD COLUMN payment_method TEXT DEFAULT 'Paiement à la livraison'",
+    "ALTER TABLE marketplace_orders ADD COLUMN payment_status TEXT DEFAULT 'cod'",
     "ALTER TABLE marketplace_orders ADD COLUMN tracking_number TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN carrier TEXT DEFAULT 'DKD Express'",
+    "ALTER TABLE marketplace_orders ADD COLUMN carrier TEXT DEFAULT ''",
+    "ALTER TABLE marketplace_orders ADD COLUMN courier_phone TEXT DEFAULT ''",
     "ALTER TABLE marketplace_orders ADD COLUMN shipping_label_ref TEXT DEFAULT ''",
     "ALTER TABLE marketplace_orders ADD COLUMN dispute_reason TEXT DEFAULT ''",
     "ALTER TABLE marketplace_orders ADD COLUMN return_reason TEXT DEFAULT ''",
@@ -852,20 +853,20 @@ async function generateUniqueInviteCode(db: any): Promise<string> {
   return `DKD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
 
-function resolveRequiredMenuForRoute(path: string): string | null {
-  if (path.startsWith('/api/seller/products')) return 'products';
-  if (path.startsWith('/api/seller/shop-categories')) return 'products';
-  if (path.startsWith('/api/seller/orders')) return 'orders';
-  if (path.startsWith('/api/seller/inventory')) return 'inventory';
-  if (path.startsWith('/api/seller/ads')) return 'ads';
-  if (path.startsWith('/api/seller/promotions')) return 'promotions';
-  if (path.startsWith('/api/seller/wallet')) return 'finances';
-  if (path.startsWith('/api/seller/reviews')) return 'reviews';
-  if (path.startsWith('/api/seller/crm')) return 'messages_crm';
-  if (path.startsWith('/api/seller/community')) return 'loyalty';
-  if (path.startsWith('/api/seller/collections')) return 'products';
-  if (path.startsWith('/api/seller/media')) return 'videos_lives';
-  if (path.startsWith('/api/seller/settings')) return 'settings';
+function resolveRequiredMenusForRoute(path: string): string[] | null {
+  if (path.startsWith('/api/seller/products')) return ['products'];
+  if (path.startsWith('/api/seller/shop-categories')) return ['products'];
+  if (path.startsWith('/api/seller/orders')) return ['orders', 'shipping_returns'];
+  if (path.startsWith('/api/seller/inventory')) return ['inventory'];
+  if (path.startsWith('/api/seller/ads')) return ['ads'];
+  if (path.startsWith('/api/seller/promotions')) return ['promotions'];
+  if (path.startsWith('/api/seller/wallet')) return ['finances'];
+  if (path.startsWith('/api/seller/reviews')) return ['reviews'];
+  if (path.startsWith('/api/seller/crm')) return ['messages_crm'];
+  if (path.startsWith('/api/seller/community')) return ['loyalty'];
+  if (path.startsWith('/api/seller/collections')) return ['products'];
+  if (path.startsWith('/api/seller/media')) return ['videos_lives'];
+  if (path.startsWith('/api/seller/settings')) return ['settings'];
   return null;
 }
 
@@ -1657,13 +1658,13 @@ export async function handleSellerCenterRoutes(
     }
 
     // Vérification stricte par menu avant toute action API
-    const requiredMenu = resolveRequiredMenuForRoute(path);
-    if (requiredMenu && !activePermissions.includes(requiredMenu)) {
+    const requiredMenus = resolveRequiredMenusForRoute(path);
+    if (requiredMenus && !requiredMenus.some((m) => activePermissions.includes(m))) {
       return jsonResponse(
         {
           success: false,
           code: 'MENU_FORBIDDEN',
-          menu: requiredMenu,
+          menu: requiredMenus[0],
           error: "Vous n'êtes pas autorisé à accéder à ce menu. Demandez l'accès à l'administrateur de la boutique.",
         },
         403,
@@ -2095,21 +2096,31 @@ export async function handleSellerCenterRoutes(
       };
     });
 
-    // Normalisation commandes + calcul portefeuille temps réel
+    // Normalisation commandes + calcul portefeuille temps réel (Commission 0 % par défaut)
     const orders = ordersRaw.map((o: any) => {
       const total = Number(o.total_amount || 0) || (parsePriceNumber(o.product_price) * Number(o.quantity || 1));
-      const comm = Number(o.commission_amount || 0) || Math.round(total * 0.05);
-      const net = Number(o.net_seller_amount || 0) || Math.max(0, total - comm);
+      const comm = Math.max(0, Number(o.commission_amount || 0));
+      const net = Number(o.net_seller_amount || 0) > 0 ? Number(o.net_seller_amount) : Math.max(0, total - comm);
+      const payMethod = String(o.payment_method || 'Paiement à la livraison');
+      const payStatus =
+        String(o.payment_status || '') ||
+        (o.status === 'delivered' ? 'paid' : o.status === 'refunded' ? 'refunded' : payMethod === 'Paiement à la livraison' ? 'cod' : 'pending');
       return {
         ...o,
         total_amount: total,
+        shipping_fee: Math.max(0, Number(o.shipping_fee || 0)),
         commission_amount: comm,
         net_seller_amount: net,
+        payment_method: payMethod,
+        payment_status: payStatus,
+        carrier: String(o.carrier || ''),
+        courier_phone: String(o.courier_phone || ''),
+        tracking_number: String(o.tracking_number || ''),
         events: parseJsonSafe<any[]>(o.events_json, []),
       };
     });
 
-    // Calcul des 3 montants financiers distincts : En attente / Disponible / Retiré
+    // Calcul des 3 montants financiers distincts : En attente / Disponible / Retiré (zéro double comptage)
     const deliveredNet = orders
       .filter((o: any) => o.status === 'delivered')
       .reduce((acc: number, o: any) => acc + Number(o.net_seller_amount || 0), 0);
@@ -2126,8 +2137,9 @@ export async function handleSellerCenterRoutes(
     const withdrawnTotal = payoutRequestsRaw
       .filter((r: any) => ['completed', 'paid', 'processing'].includes(r.status))
       .reduce((acc: number, r: any) => acc + Number(r.amount || 0), 0);
+    // Crédits manuels uniquement (exclure les tx_ord_* déjà comptés dans deliveredNet)
     const manualCredits = walletTxRaw
-      .filter((t: any) => t.tx_type === 'sale' && t.status === 'available')
+      .filter((t: any) => t.tx_type === 'sale' && t.status === 'available' && !String(t.id || '').startsWith('tx_ord_'))
       .reduce((acc: number, t: any) => acc + Number(t.net_amount || 0), 0);
     const availableBalance = Math.max(0, Math.round(deliveredNet + manualCredits - withdrawnTotal - totalAdSpend));
 
@@ -2978,7 +2990,7 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 3. COMMANDES & LIVRAISONS / RETOURS (11 STATUTS + SUIVI + LITIGES)
+  // 3. COMMANDES & LIVRAISONS / RETOURS (STATUTS SÉCURISÉS + SUIVI + 0% COMM)
   // ==========================================================================
   const orderMatch = path.match(/^\/api\/seller\/orders\/([^/]+)\/action$/);
   if (orderMatch && method === 'POST') {
@@ -2990,38 +3002,121 @@ export async function handleSellerCenterRoutes(
     );
     if (!order) return errorResponse('Commande introuvable.', 404, origin);
 
-    const nextStatus = String(body.status || order.status).trim();
-    const trackingNumber = body.tracking_number !== undefined ? String(body.tracking_number).trim() : (order.tracking_number || '');
-    const carrier = body.carrier !== undefined ? String(body.carrier).trim() : (order.carrier || 'DKD Express');
-    const shippingFee = body.shipping_fee !== undefined ? Number(body.shipping_fee) : Number(order.shipping_fee || 0);
-    const disputeReason = body.dispute_reason !== undefined ? String(body.dispute_reason) : (order.dispute_reason || '');
-    const returnReason = body.return_reason !== undefined ? String(body.return_reason) : (order.return_reason || '');
-    const returnProofUrl = body.return_proof_url !== undefined ? String(body.return_proof_url) : (order.return_proof_url || '');
-    const shippingLabelRef = body.shipping_label_ref || order.shipping_label_ref || (nextStatus === 'ready_to_ship' || nextStatus === 'shipped' ? `LBL-${order.order_ref || order.id.slice(-6)}` : '');
+    const ALLOWED_STATUSES = [
+      'new',
+      'pending',
+      'to_confirm',
+      'confirmed',
+      'preparing',
+      'ready_to_ship',
+      'shipped',
+      'in_transit',
+      'delivered',
+      'cancelled',
+      'dispute',
+      'returned',
+      'refunded',
+    ];
+    const requestedStatus = body.status !== undefined ? String(body.status).trim().toLowerCase() : String(order.status || 'pending');
+    if (!ALLOWED_STATUSES.includes(requestedStatus)) {
+      return errorResponse('Statut de commande non autorisé.', 400, origin);
+    }
+    const nextStatus = requestedStatus;
+
+    const trackingNumber =
+      body.tracking_number !== undefined
+        ? cleanPlainText(body.tracking_number, 80)
+        : String(order.tracking_number || '');
+    const carrier =
+      body.carrier !== undefined
+        ? cleanPlainText(body.carrier, 90)
+        : String(order.carrier || '');
+    const courierPhone =
+      body.courier_phone !== undefined
+        ? cleanPlainText(body.courier_phone, 36)
+        : String(order.courier_phone || '');
+    const shippingFee =
+      body.shipping_fee !== undefined
+        ? Math.max(0, Math.min(10000000, Math.round(Number(body.shipping_fee) || 0)))
+        : Math.max(0, Number(order.shipping_fee || 0));
+    const disputeReason =
+      body.dispute_reason !== undefined
+        ? cleanPlainText(body.dispute_reason, 400)
+        : String(order.dispute_reason || '');
+    const returnReason =
+      body.return_reason !== undefined
+        ? cleanPlainText(body.return_reason, 400)
+        : String(order.return_reason || '');
+    const returnProofUrl =
+      body.return_proof_url !== undefined
+        ? sanitizeSafeMediaUrl(body.return_proof_url)
+        : String(order.return_proof_url || '');
+    const shippingLabelRef =
+      cleanPlainText(body.shipping_label_ref, 80) ||
+      String(order.shipping_label_ref || '') ||
+      (nextStatus === 'ready_to_ship' || nextStatus === 'shipped' || nextStatus === 'in_transit'
+        ? `LBL-${order.order_ref || order.id.slice(-6)}`
+        : '');
+
+    const allowedPayStatuses = ['pending', 'paid', 'cod', 'refunded'];
+    let nextPaymentStatus = String(order.payment_status || 'cod');
+    if (body.payment_status && allowedPayStatuses.includes(String(body.payment_status).trim().toLowerCase())) {
+      nextPaymentStatus = String(body.payment_status).trim().toLowerCase();
+    } else if (nextStatus === 'delivered') {
+      nextPaymentStatus = 'paid';
+    } else if (nextStatus === 'refunded') {
+      nextPaymentStatus = 'refunded';
+    }
+
+    const nextCancelledBy =
+      nextStatus === 'cancelled'
+        ? (order.cancelled_by || 'seller')
+        : order.cancelled_by || null;
+
+    const total = Number(order.total_amount || 0) || (parsePriceNumber(order.product_price) * Number(order.quantity || 1));
+    // Commission DKD = 0 % par défaut (Net vendeur = 100 % du total)
+    const comm = Math.max(0, Number(order.commission_amount || 0));
+    const net = Math.max(0, total - comm);
 
     const events = parseJsonSafe<any[]>(order.events_json, []);
+    const eventNoteParts = [
+      cleanPlainText(body.note, 250),
+      carrier && (nextStatus === 'shipped' || nextStatus === 'in_transit') ? `Livreur : ${carrier}${courierPhone ? ` (${courierPhone})` : ''}` : '',
+      trackingNumber && (nextStatus === 'shipped' || nextStatus === 'in_transit') ? `Suivi : ${trackingNumber}` : '',
+      nextStatus === 'dispute' ? disputeReason : '',
+      nextStatus === 'returned' || nextStatus === 'refunded' ? returnReason : '',
+    ].filter(Boolean);
+
     events.push({
       at: new Date().toISOString(),
       status: nextStatus,
-      label: body.event_label || `Statut passé à : ${nextStatus}`,
-      note: body.note || trackingNumber || disputeReason || returnReason || '',
+      label: cleanPlainText(body.event_label, 140) || `Statut passé à : ${nextStatus}`,
+      note: eventNoteParts.join(' • '),
+      actor: actorLabel,
     });
 
     await db
       .prepare(
         `UPDATE marketplace_orders
-         SET status = ?, tracking_number = ?, carrier = ?, shipping_fee = ?,
-             shipping_label_ref = ?, dispute_reason = ?, return_reason = ?, return_proof_url = ?,
+         SET status = ?, cancelled_by = ?, tracking_number = ?, carrier = ?, courier_phone = ?,
+             shipping_fee = ?, shipping_label_ref = ?, payment_status = ?,
+             commission_amount = ?, net_seller_amount = ?,
+             dispute_reason = ?, return_reason = ?, return_proof_url = ?,
              events_json = ?, funds_released = CASE WHEN ? = 'delivered' THEN 1 ELSE funds_released END,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = ? AND seller_id = ?`
       )
       .bind(
         nextStatus,
+        nextCancelledBy,
         trackingNumber,
         carrier,
+        courierPhone,
         shippingFee,
         shippingLabelRef,
+        nextPaymentStatus,
+        comm,
+        net,
         disputeReason,
         returnReason,
         returnProofUrl,
@@ -3035,11 +3130,8 @@ export async function handleSellerCenterRoutes(
     // Synchroniser automatiquement le stock selon le nouveau statut de la commande (idempotent)
     await applyOrderStockTransition(db, order, nextStatus, actorLabel, actorUserId);
 
-    // Si livrée pour la première fois : enregistrer dans le journal financier vendeur
+    // Si livrée pour la première fois : enregistrer dans le journal financier vendeur (0 % commission)
     if (nextStatus === 'delivered' && Number(order.funds_released || 0) !== 1) {
-      const total = Number(order.total_amount || 0) || (parsePriceNumber(order.product_price) * Number(order.quantity || 1));
-      const comm = Math.round(total * 0.05);
-      const net = Math.max(0, total - comm);
       await safeExec(
         db,
         `INSERT OR IGNORE INTO seller_wallet_transactions (id, seller_id, tx_type, origin, reference, amount, fee_amount, net_amount, status, note)
@@ -3057,16 +3149,34 @@ export async function handleSellerCenterRoutes(
       );
     }
 
+    const logMenu = ['ready_to_ship', 'shipped', 'in_transit', 'returned', 'dispute', 'refunded'].includes(nextStatus)
+      ? 'shipping_returns'
+      : 'orders';
+
     await logSellerAction(
       db,
       sellerId,
       actorLabel,
-      `Commande #${order.order_ref || orderId.slice(-6)} -> ${nextStatus}`,
-      trackingNumber || '',
+      `Commande #${order.order_ref || orderId.slice(-6)} → ${nextStatus}`,
+      [carrier, trackingNumber].filter(Boolean).join(' • '),
       actorUserId,
-      'orders'
+      logMenu
     );
-    return jsonResponse({ success: true, status: nextStatus, tracking_number: trackingNumber, shipping_label_ref: shippingLabelRef, events }, 200, origin);
+    return jsonResponse(
+      {
+        success: true,
+        status: nextStatus,
+        carrier,
+        courier_phone: courierPhone,
+        tracking_number: trackingNumber,
+        shipping_fee: shippingFee,
+        shipping_label_ref: shippingLabelRef,
+        payment_status: nextPaymentStatus,
+        events,
+      },
+      200,
+      origin
+    );
   }
 
   // ==========================================================================

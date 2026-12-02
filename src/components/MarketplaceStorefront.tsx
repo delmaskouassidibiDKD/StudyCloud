@@ -44,6 +44,13 @@ import {
   XCircle,
   Truck,
   Video,
+  Phone,
+  AlertTriangle,
+  RotateCcw,
+  Camera,
+  Loader2,
+  PackageCheck,
+  ExternalLink,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
@@ -135,17 +142,33 @@ interface MarketplaceOrderItem {
   order_ref: string;
   buyer_id: string;
   buyer_name: string;
+  buyer_phone?: string;
+  shipping_address?: string;
+  shipping_city?: string;
+  shipping_country?: string;
   seller_id: string;
   seller_name: string;
   seller_avatar?: string;
   seller_phone?: string;
+  seller_city?: string;
   product_id: string;
   product_title: string;
   product_price: string;
   product_image?: string;
+  variant_label?: string;
   quantity: number;
   total_amount: number;
-  status: 'pending' | 'confirmed' | 'delivered' | 'cancelled' | string;
+  shipping_fee?: number;
+  payment_method?: string;
+  payment_status?: string;
+  carrier?: string;
+  courier_phone?: string;
+  tracking_number?: string;
+  dispute_reason?: string;
+  return_reason?: string;
+  return_proof_url?: string;
+  events?: Array<{ at: string; status: string; label: string; note?: string; actor?: string }>;
+  status: string;
   cancelled_by?: 'buyer' | 'seller' | null;
   note?: string;
   created_at: string;
@@ -168,13 +191,13 @@ interface MarketplaceStorefrontProps {
   onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
   onToggleCartItem: (productId: string, productTitle: string) => void;
   onOrderProduct: (product: { id: string; title: string }) => void;
-  onOrderCartProducts?: (items: MarketplaceProductItem[]) => Promise<{ success: boolean; count: number; error?: string }>;
+  onOrderCartProducts?: (items: MarketplaceProductItem[]) => Promise<{ success: boolean; count: number; error?: string; openedModal?: boolean }>;
   onSelectProduct: (item: MarketplaceProductItem) => void;
   onRefresh: () => void;
 }
 
 type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes';
-type OrderStatusFilter = 'all' | 'pending' | 'confirmed' | 'delivered' | 'cancelled';
+type OrderStatusFilter = 'all' | 'pending' | 'preparing' | 'shipped' | 'delivered' | 'issues' | 'cancelled';
 type MarketCategoryId = string;
 type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
 type ShopViewMode = 'split' | 'expanded_shops' | 'favorite_shops';
@@ -965,6 +988,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [orderSortDir, setOrderSortDir] = useState<'newest' | 'oldest'>('newest');
   const [openOrderMenuId, setOpenOrderMenuId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [confirmingReceiptId, setConfirmingReceiptId] = useState<string | null>(null);
+  const [trackingOrder, setTrackingOrder] = useState<MarketplaceOrderItem | null>(null);
+  const [returnOrderTarget, setReturnOrderTarget] = useState<MarketplaceOrderItem | null>(null);
+  const [returnKind, setReturnKind] = useState<'returned' | 'dispute'>('returned');
+  const [returnReasonInput, setReturnReasonInput] = useState('');
+  const [returnProofUrl, setReturnProofUrl] = useState('');
+  const [uploadingReturnProof, setUploadingReturnProof] = useState(false);
+  const [submittingReturn, setSubmittingReturn] = useState(false);
+  const buyerReturnProofRef = useRef<HTMLInputElement | null>(null);
   const [isOrderingAllCart, setIsOrderingAllCart] = useState(false);
   const [orderFeedbackBanner, setOrderFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -997,8 +1029,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const onUpdated = () => {
       loadBuyerOrders();
     };
+    const onOpenOrders = () => {
+      setActiveSection('commandes');
+      setIsCartViewOpen(false);
+      loadBuyerOrders();
+    };
     window.addEventListener('studycloud-orders-updated', onUpdated);
-    return () => window.removeEventListener('studycloud-orders-updated', onUpdated);
+    window.addEventListener('studycloud-open-orders', onOpenOrders);
+    return () => {
+      window.removeEventListener('studycloud-orders-updated', onUpdated);
+      window.removeEventListener('studycloud-open-orders', onOpenOrders);
+    };
   }, []);
 
   useEffect(() => {
@@ -1014,17 +1055,99 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     try {
       const res = await StudyCloudAPI.updateMarketplaceOrderStatus(orderId, 'cancelled');
       if (res && res.success) {
-        setOrdersList((prev) =>
-          prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled', cancelled_by: 'buyer' } : o))
-        );
+        await loadBuyerOrders();
         setOrderFeedbackBanner({ type: 'success', text: 'Commande annulée avec succès.' });
-        window.setTimeout(() => setOrderFeedbackBanner(null), 3200);
+        window.setTimeout(() => setOrderFeedbackBanner(null), 3500);
       }
     } catch (err: any) {
       setOrderFeedbackBanner({ type: 'error', text: err?.message || "Impossible d'annuler cette commande." });
       window.setTimeout(() => setOrderFeedbackBanner(null), 3500);
     } finally {
       setCancellingOrderId(null);
+    }
+  };
+
+  const handleConfirmBuyerReceipt = async (order: MarketplaceOrderItem) => {
+    setOpenOrderMenuId(null);
+    setConfirmingReceiptId(order.id);
+    try {
+      const res = await StudyCloudAPI.updateMarketplaceOrderStatus(order.id, 'delivered');
+      if (res && res.success) {
+        await loadBuyerOrders();
+        setTrackingOrder((prev) => (prev && prev.id === order.id ? { ...prev, ...(res.order || {}), status: 'delivered' } : prev));
+        setOrderFeedbackBanner({ type: 'success', text: `Réception de la commande #${order.order_ref} confirmée ! Merci pour votre achat.` });
+        window.setTimeout(() => setOrderFeedbackBanner(null), 4000);
+      }
+    } catch (err: any) {
+      setOrderFeedbackBanner({ type: 'error', text: err?.message || 'Impossible de confirmer la réception.' });
+      window.setTimeout(() => setOrderFeedbackBanner(null), 3500);
+    } finally {
+      setConfirmingReceiptId(null);
+    }
+  };
+
+  const openBuyerReturnModal = (order: MarketplaceOrderItem) => {
+    setOpenOrderMenuId(null);
+    setReturnOrderTarget(order);
+    setReturnKind('returned');
+    setReturnReasonInput('');
+    setReturnProofUrl('');
+  };
+
+  const handleUploadBuyerReturnProof = async (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setOrderFeedbackBanner({ type: 'error', text: 'Veuillez sélectionner une photo (JPG, PNG ou WebP).' });
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setOrderFeedbackBanner({ type: 'error', text: 'Photo trop lourde (8 Mo maximum).' });
+      return;
+    }
+    setUploadingReturnProof(true);
+    try {
+      const uId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'buyer';
+      const cleanUser = uId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'buyer';
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+      const key = `marketplace/returns/${cleanUser}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+      const up = await StudyCloudAPI.uploadFileToR2(file, key, file.type || undefined, file.size);
+      if (up?.url) {
+        setReturnProofUrl(up.url);
+      }
+    } catch (err: any) {
+      setOrderFeedbackBanner({ type: 'error', text: err?.message || "Échec de l'envoi de la photo." });
+    } finally {
+      setUploadingReturnProof(false);
+    }
+  };
+
+  const handleSubmitBuyerReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnOrderTarget || !returnReasonInput.trim()) return;
+    setSubmittingReturn(true);
+    try {
+      const res = await StudyCloudAPI.updateMarketplaceOrderStatus(returnOrderTarget.id, returnKind, {
+        reason: returnReasonInput.trim(),
+        proofUrl: returnProofUrl || undefined,
+      });
+      if (res && res.success) {
+        await loadBuyerOrders();
+        setReturnOrderTarget(null);
+        setTrackingOrder(null);
+        setOrderFeedbackBanner({
+          type: 'success',
+          text:
+            returnKind === 'returned'
+              ? 'Demande de retour transmise au vendeur.'
+              : 'Signalement envoyé au vendeur avec suivi enregistré.',
+        });
+        window.setTimeout(() => setOrderFeedbackBanner(null), 4500);
+      }
+    } catch (err: any) {
+      setOrderFeedbackBanner({ type: 'error', text: err?.message || "Impossible d'envoyer votre demande." });
+      window.setTimeout(() => setOrderFeedbackBanner(null), 4000);
+    } finally {
+      setSubmittingReturn(false);
     }
   };
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
@@ -1573,6 +1696,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     try {
       if (onOrderCartProducts) {
         const res = await onOrderCartProducts(cartProducts);
+        if (res.openedModal) {
+          return;
+        }
         if (res.success) {
           setOrderFeedbackBanner({
             type: 'success',
@@ -4768,15 +4894,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         )}
 
         {/* ================================================================= */}
-        {/* MENU 7 : MES COMMANDES (Bandes listées, statuts, ClipTok, Boutique, Tri, Annuler) */}
+        {/* MENU 7 : MES COMMANDES (Suivi temps réel, 11 statuts, Réception, Retours) */}
         {/* ================================================================= */}
         {activeSection === 'commandes' && (() => {
           const q = orderSearchQuery.trim().toLowerCase();
+          const matchBuyerFilter = (status: string) => {
+            if (orderStatusFilter === 'all') return true;
+            if (orderStatusFilter === 'pending') return ['new', 'pending', 'to_confirm'].includes(status);
+            if (orderStatusFilter === 'preparing') return ['confirmed', 'preparing', 'ready_to_ship'].includes(status);
+            if (orderStatusFilter === 'shipped') return ['shipped', 'in_transit'].includes(status);
+            if (orderStatusFilter === 'delivered') return status === 'delivered';
+            if (orderStatusFilter === 'issues') return ['dispute', 'returned', 'refunded'].includes(status);
+            if (orderStatusFilter === 'cancelled') return status === 'cancelled';
+            return true;
+          };
+
           const filteredOrders = ordersList
             .filter((ord) => {
-              if (orderStatusFilter !== 'all' && ord.status !== orderStatusFilter) return false;
+              if (!matchBuyerFilter(ord.status)) return false;
               if (q) {
-                const hay = `${ord.product_title} ${ord.seller_name} ${ord.order_ref} ${ord.product_price}`.toLowerCase();
+                const hay = `${ord.product_title} ${ord.seller_name} ${ord.order_ref} ${ord.product_price} ${ord.tracking_number || ''} ${ord.carrier || ''}`.toLowerCase();
                 if (!hay.includes(q)) return false;
               }
               return true;
@@ -4805,28 +4942,90 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 return {
                   label: 'Confirmée par le vendeur',
                   shortLabel: 'Confirmée',
-                  cls: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-500/35',
+                  step: 2,
+                  cls: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300/80 dark:border-blue-500/35',
                   Icon: CheckCircle2,
+                };
+              case 'preparing':
+                return {
+                  label: 'En préparation',
+                  shortLabel: 'Préparation',
+                  step: 3,
+                  cls: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 border-indigo-300/80 dark:border-indigo-500/35',
+                  Icon: Package,
+                };
+              case 'ready_to_ship':
+                return {
+                  label: 'Prête à expédier',
+                  shortLabel: 'Colis prêt',
+                  step: 3,
+                  cls: 'bg-violet-100 dark:bg-violet-500/20 text-violet-800 dark:text-violet-300 border-violet-300/80 dark:border-violet-500/35',
+                  Icon: PackageCheck,
+                };
+              case 'shipped':
+                return {
+                  label: 'Expédiée — remise au livreur',
+                  shortLabel: 'Expédiée',
+                  step: 4,
+                  cls: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300 border-cyan-300/80 dark:border-cyan-500/35',
+                  Icon: Truck,
+                };
+              case 'in_transit':
+                return {
+                  label: 'En transit — en route',
+                  shortLabel: 'En transit',
+                  step: 4,
+                  cls: 'bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 border-teal-300/80 dark:border-teal-500/35',
+                  Icon: Truck,
                 };
               case 'delivered':
                 return {
                   label: 'Livrée',
                   shortLabel: 'Livrée',
-                  cls: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-300/80 dark:border-blue-500/35',
-                  Icon: Truck,
+                  step: 5,
+                  cls: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-500/35',
+                  Icon: CheckCircle2,
+                };
+              case 'dispute':
+                return {
+                  label: 'Problème / Litige ouvert',
+                  shortLabel: 'Litige',
+                  step: 0,
+                  cls: 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-300/80 dark:border-rose-500/35',
+                  Icon: AlertTriangle,
+                };
+              case 'returned':
+                return {
+                  label: 'Retour demandé',
+                  shortLabel: 'Retour',
+                  step: 0,
+                  cls: 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/35',
+                  Icon: RotateCcw,
+                };
+              case 'refunded':
+                return {
+                  label: 'Remboursée',
+                  shortLabel: 'Remboursée',
+                  step: 0,
+                  cls: 'bg-stone-200 dark:bg-slate-700 text-stone-700 dark:text-slate-200 border-stone-300 dark:border-slate-600',
+                  Icon: RotateCcw,
                 };
               case 'cancelled':
                 return {
                   label: ord.cancelled_by === 'seller' ? 'Annulée par le vendeur' : 'Annulée',
                   shortLabel: 'Annulée',
+                  step: 0,
                   cls: 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-300/80 dark:border-rose-500/35',
                   Icon: XCircle,
                 };
+              case 'new':
+              case 'to_confirm':
               case 'pending':
               default:
                 return {
                   label: 'En attente de confirmation',
                   shortLabel: 'En attente',
+                  step: 1,
                   cls: 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/35',
                   Icon: Clock,
                 };
@@ -4905,16 +5104,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </div>
               )}
 
-              {/* Barre compacte : Filtres par statut + Champ de recherche raccourci sur PC + Bouton de tri */}
+              {/* Barre compacte : 7 filtres par statut + Recherche + Tri */}
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-                {/* Onglets de filtre statuts : Toutes / En attente / Confirmées / Livrées / Annulées */}
                 <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-0.5 order-2 lg:order-1">
                   {(
                     [
                       { id: 'all', label: 'Toutes' },
                       { id: 'pending', label: 'En attente' },
-                      { id: 'confirmed', label: 'Confirmées' },
+                      { id: 'preparing', label: 'En préparation' },
+                      { id: 'shipped', label: 'Expédiées' },
                       { id: 'delivered', label: 'Livrées' },
+                      { id: 'issues', label: 'Retours / Litiges' },
                       { id: 'cancelled', label: 'Annulées' },
                     ] as const
                   ).map((st) => {
@@ -4936,7 +5136,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   })}
                 </div>
 
-                {/* Champ de recherche raccourci et équilibré sur Ordinateur + Bouton de tri */}
                 <div className="flex items-center gap-2 order-1 lg:order-2 w-full lg:w-auto">
                   <div className="flex-1 lg:flex-initial lg:w-[300px] xl:w-[340px] flex items-center bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-300 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-3 py-1.5 transition-colors">
                     <Search className="w-3.5 h-3.5 text-stone-500 shrink-0 mr-2" />
@@ -4944,7 +5143,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       type="text"
                       value={orderSearchQuery}
                       onChange={(e) => setOrderSearchQuery(e.target.value)}
-                      placeholder="Rechercher une commande, un produit..."
+                      placeholder="Rechercher par produit, n° commande ou suivi..."
                       className="flex-1 bg-transparent text-xs font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
                     />
                     {orderSearchQuery && (
@@ -4970,7 +5169,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </div>
               </div>
 
-              {/* Grille 3 produits commandés par ligne sur PC (bandes empilées sur mobile, zéro spinner, shimmer progressif) */}
+              {/* Grille commandes */}
               {isLoadingOrders && ordersList.length === 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {Array.from({ length: 6 }).map((_, idx) => (
@@ -5013,7 +5212,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
                     {orderSearchQuery || orderStatusFilter !== 'all'
                       ? 'Essayez un autre filtre ou mot-clé.'
-                      : 'Vos commandes passées sur StudyMarket apparaîtront ici avec le suivi de confirmation du vendeur.'}
+                      : 'Vos commandes passées sur StudyMarket apparaîtront ici avec leur suivi en direct.'}
                   </p>
                   <button
                     type="button"
@@ -5035,17 +5234,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   {filteredOrders.map((ord, idx) => {
                     const statusMeta = getStatusVisual(ord);
                     const StatusIcon = statusMeta.Icon;
-                    const canCancel = ord.status === 'pending' || ord.status === 'confirmed';
+                    const canCancel = ['new', 'pending', 'to_confirm', 'confirmed', 'preparing'].includes(ord.status);
+                    const canConfirmReceipt = ['ready_to_ship', 'shipped', 'in_transit'].includes(ord.status);
+                    const canRequestReturn = ['shipped', 'in_transit', 'delivered'].includes(ord.status);
                     const isMenuOpen = openOrderMenuId === ord.id;
 
                     return (
                       <div
                         key={ord.id}
-                        onClick={() => openOrderProductDetail(ord)}
+                        onClick={() => setTrackingOrder(ord)}
                         style={{ animationDelay: `${Math.min(idx, 10) * 40}ms` }}
                         className="market-card-reveal relative bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 p-2.5 sm:p-3 transition-all cursor-pointer flex items-start gap-2.5 sm:gap-3"
                       >
-                        {/* Gauche : Photo réduite du produit */}
+                        {/* Photo produit */}
                         <div className="w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-lg bg-[#F5F4F2] dark:bg-[#1a2233] border border-stone-200/60 dark:border-slate-800 p-1 shrink-0 flex items-center justify-center overflow-hidden">
                           {ord.product_image ? (
                             <ProgressiveProductImage
@@ -5058,15 +5259,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           )}
                         </div>
 
-                        {/* Milieu : Informations produit + Prix en noir + Statut vendeur + Boutons ClipTok & Boutique */}
+                        {/* Détails + Statut + Actions */}
                         <div className="flex-1 min-w-0 space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <h3 className="text-xs sm:text-sm font-extrabold text-stone-950 dark:text-white line-clamp-1 leading-snug">
                                 {ord.product_title}
+                                {ord.variant_label ? ` (${ord.variant_label})` : ''}
                               </h3>
                               <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10.5px] sm:text-xs text-stone-500 dark:text-slate-400 mt-0.5">
-                                <span className="inline-flex items-center gap-1 truncate max-w-[160px] sm:max-w-[240px]">
+                                <span className="inline-flex items-center gap-1 truncate max-w-[150px] sm:max-w-[200px]">
                                   <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
                                   <span className="truncate font-medium">{ord.seller_name}</span>
                                 </span>
@@ -5079,7 +5281,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               </div>
                             </div>
 
-                            {/* Bouton 3 traits à droite ouvrant le petit menu latéral (Annuler la commande, etc.) */}
+                            {/* Menu 3 traits */}
                             <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
@@ -5095,7 +5297,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               </button>
 
                               {isMenuOpen && (
-                                <div className="absolute right-0 top-full mt-1 w-48 bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-200 dark:border-slate-700 rounded-xl shadow-xl py-1 z-40 animate-fadeIn">
+                                <div className="absolute right-0 top-full mt-1 w-56 bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-200 dark:border-slate-700 rounded-xl shadow-xl py-1 z-40 animate-fadeIn">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenOrderMenuId(null);
+                                      setTrackingOrder(ord);
+                                    }}
+                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Truck className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                                    <span>Suivi & chronologie</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -5119,6 +5332,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                     <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                                     <span>Voir la boutique</span>
                                   </button>
+                                  {canRequestReturn && (
+                                    <>
+                                      <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
+                                      <button
+                                        type="button"
+                                        onClick={() => openBuyerReturnModal(ord)}
+                                        className="w-full px-3 py-2 text-left text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Retour / Signaler un problème</span>
+                                      </button>
+                                    </>
+                                  )}
                                   {canCancel && (
                                     <>
                                       <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
@@ -5138,10 +5364,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             </div>
                           </div>
 
-                          {/* Prix en NOIR franc + Badge état vendeur */}
-                          <div className="flex items-center flex-wrap gap-2">
+                          {/* Prix + Badge statut temps réel */}
+                          <div className="flex items-center flex-wrap gap-1.5">
                             <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
-                              {ord.product_price}
+                              {ord.total_amount > 0
+                                ? `${Math.round(ord.total_amount).toLocaleString('fr-FR')} FCFA`
+                                : ord.product_price}
                               {ord.quantity > 1 && (
                                 <span className="text-xs font-bold text-stone-500 ml-1">×{ord.quantity}</span>
                               )}
@@ -5156,8 +5384,41 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             </span>
                           </div>
 
-                          {/* Boutons d'action rapides : Discuter ClipTok + Voir la boutique */}
-                          <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                          {/* Infos livreur / suivi en direct si expédiée */}
+                          {(ord.carrier || ord.tracking_number) && (
+                            <div className="text-[10.5px] font-bold text-cyan-700 dark:text-cyan-400 flex items-center flex-wrap gap-x-2 gap-y-0.5">
+                              <span>🚚 {ord.carrier || 'Livreur'}</span>
+                              {ord.tracking_number && <span className="font-mono">#{ord.tracking_number}</span>}
+                            </div>
+                          )}
+
+                          {/* Actions rapides */}
+                          <div className="flex items-center flex-wrap gap-1.5 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => setTrackingOrder(ord)}
+                              className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-stone-900 dark:bg-white text-white dark:text-stone-950 font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
+                            >
+                              <Truck className="w-3.5 h-3.5 shrink-0" />
+                              <span>Suivi</span>
+                            </button>
+
+                            {canConfirmReceipt && (
+                              <button
+                                type="button"
+                                disabled={confirmingReceiptId === ord.id}
+                                onClick={() => handleConfirmBuyerReceipt(ord)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95 disabled:opacity-50"
+                              >
+                                {confirmingReceiptId === ord.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>J’ai reçu</span>
+                              </button>
+                            )}
+
                             {onOpenClipTok && ord.seller_id && (
                               <button
                                 type="button"
@@ -5174,26 +5435,321 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
                               >
                                 <MessageCircle className="w-3.5 h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
-                                <span>Discuter ClipTok</span>
+                                <span>ClipTok</span>
                               </button>
                             )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedShop({ id: ord.seller_id, name: ord.seller_name });
-                                navigateSection('boutiques');
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FAF8F6] dark:bg-[#192233] hover:border-stone-900 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
-                            >
-                              <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                              <span>Voir la boutique</span>
-                            </button>
                           </div>
                         </div>
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {/* MODALE SUIVI COMPLET CÔTÉ ACHETEUR */}
+              {trackingOrder && (() => {
+                const stMeta = getStatusVisual(trackingOrder);
+                const canReceipt = ['ready_to_ship', 'shipped', 'in_transit'].includes(trackingOrder.status);
+                const canReturn = ['shipped', 'in_transit', 'delivered'].includes(trackingOrder.status);
+                const steps = [
+                  { n: 1, label: 'Commandée' },
+                  { n: 2, label: 'Confirmée' },
+                  { n: 3, label: 'Préparée' },
+                  { n: 4, label: 'Expédiée' },
+                  { n: 5, label: 'Livrée' },
+                ];
+                return (
+                  <div
+                    className="fixed inset-0 z-[100025] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+                    onClick={() => setTrackingOrder(null)}
+                  >
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
+                    >
+                      <div className="sticky top-0 z-10 px-4 py-3.5 border-b border-stone-200 dark:border-slate-800 bg-[#FFFFFF]/95 dark:bg-[#111725]/95 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm sm:text-base font-black truncate">
+                            Suivi commande #{trackingOrder.order_ref}
+                          </h3>
+                          <p className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                            {trackingOrder.product_title} {trackingOrder.variant_label ? `(${trackingOrder.variant_label})` : ''} ×{trackingOrder.quantity}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTrackingOrder(null)}
+                          className="w-8 h-8 rounded-xl hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="p-4 sm:p-5 space-y-4 text-xs">
+                        {/* Barre d'avancement visuelle */}
+                        {stMeta.step > 0 ? (
+                          <div className="grid grid-cols-5 gap-1">
+                            {steps.map((s) => {
+                              const done = stMeta.step >= s.n;
+                              return (
+                                <div key={s.n} className="text-center space-y-1">
+                                  <div
+                                    className={`h-1.5 rounded-full ${
+                                      done ? 'bg-orange-500' : 'bg-stone-200 dark:bg-slate-800'
+                                    }`}
+                                  />
+                                  <div className={`text-[9.5px] font-bold ${done ? 'text-orange-500' : 'text-stone-400'}`}>
+                                    {s.label}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className={`px-3 py-2 rounded-xl border text-xs font-bold ${stMeta.cls}`}>
+                            {stMeta.label}
+                          </div>
+                        )}
+
+                        {/* Coordonnées & Livreur */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-stone-50 dark:bg-slate-900/60 border border-stone-200 dark:border-slate-800">
+                          <div>
+                            <span className="opacity-60">Boutique :</span> <strong>{trackingOrder.seller_name}</strong>
+                          </div>
+                          <div>
+                            <span className="opacity-60">Montant :</span>{' '}
+                            <strong className="text-orange-500">
+                              {Math.round(trackingOrder.total_amount || 0).toLocaleString('fr-FR')} FCFA
+                            </strong>
+                            {Number(trackingOrder.shipping_fee || 0) > 0 && (
+                              <span className="ml-1 opacity-70">(+ {Math.round(Number(trackingOrder.shipping_fee)).toLocaleString('fr-FR')} F livr.)</span>
+                            )}
+                          </div>
+                          <div>
+                            <span className="opacity-60">Livreur / Transport :</span>{' '}
+                            <strong>{trackingOrder.carrier || 'En attente d’expédition'}</strong>
+                          </div>
+                          <div>
+                            <span className="opacity-60">N° de suivi :</span>{' '}
+                            <strong className="font-mono text-cyan-600 dark:text-cyan-400">
+                              {trackingOrder.tracking_number || 'En attente'}
+                            </strong>
+                          </div>
+                          {trackingOrder.courier_phone && (
+                            <div className="sm:col-span-2">
+                              <span className="opacity-60">Téléphone du livreur :</span>{' '}
+                              <a
+                                href={`tel:${trackingOrder.courier_phone}`}
+                                className="font-extrabold text-cyan-600 dark:text-cyan-400 hover:underline inline-flex items-center gap-1"
+                              >
+                                <Phone className="w-3 h-3" /> {trackingOrder.courier_phone}
+                              </a>
+                            </div>
+                          )}
+                          <div className="sm:col-span-2">
+                            <span className="opacity-60">Livraison :</span>{' '}
+                            <strong>
+                              {trackingOrder.shipping_address ? `${trackingOrder.shipping_address}, ` : ''}
+                              {trackingOrder.shipping_city || 'Abidjan'}
+                            </strong>
+                            {trackingOrder.buyer_phone ? ` • ${trackingOrder.buyer_phone}` : ''}
+                          </div>
+                          <div className="sm:col-span-2">
+                            <span className="opacity-60">Mode de paiement :</span>{' '}
+                            <strong>{trackingOrder.payment_method || 'Paiement à la livraison'}</strong>
+                          </div>
+                        </div>
+
+                        {(trackingOrder.return_reason || trackingOrder.dispute_reason || trackingOrder.return_proof_url) && (
+                          <div className="p-3 rounded-xl border border-amber-400/40 bg-amber-50 dark:bg-amber-500/10 space-y-1.5">
+                            <div className="font-black text-amber-700 dark:text-amber-400">Dossier retour / signalement</div>
+                            <div>{trackingOrder.return_reason || trackingOrder.dispute_reason}</div>
+                            {trackingOrder.return_proof_url && (
+                              <a
+                                href={trackingOrder.return_proof_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-orange-500 font-bold hover:underline"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" /> Voir la preuve photo
+                              </a>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Historique temps réel */}
+                        <div className="space-y-2">
+                          <div className="font-black text-orange-500 flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5" /> Chronologie de la commande
+                          </div>
+                          <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                            {(trackingOrder.events && trackingOrder.events.length > 0
+                              ? trackingOrder.events
+                              : [{ at: trackingOrder.created_at, status: trackingOrder.status, label: 'Commande enregistrée', note: trackingOrder.note }]
+                            ).map((ev, idx) => (
+                              <div key={idx} className="pl-2.5 border-l-2 border-orange-500/50">
+                                <div className="font-bold">{ev.label}</div>
+                                {ev.note && <div className="text-[11px] opacity-75">{ev.note}</div>}
+                                <div className="text-[10px] opacity-55 font-mono">
+                                  {new Date(ev.at).toLocaleString('fr-FR')}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Boutons d'action acheteur */}
+                        <div className="flex flex-wrap gap-2 pt-2 border-t border-stone-200 dark:border-slate-800">
+                          {canReceipt && (
+                            <button
+                              type="button"
+                              disabled={confirmingReceiptId === trackingOrder.id}
+                              onClick={() => handleConfirmBuyerReceipt(trackingOrder)}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              {confirmingReceiptId === trackingOrder.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>J’ai reçu ma commande</span>
+                            </button>
+                          )}
+                          {canReturn && (
+                            <button
+                              type="button"
+                              onClick={() => openBuyerReturnModal(trackingOrder)}
+                              className="py-2.5 px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Retour / Problème</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* MODALE DEMANDE DE RETOUR / SIGNALEMENT CÔTÉ ACHETEUR */}
+              {returnOrderTarget && (
+                <div
+                  className="fixed inset-0 z-[100030] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+                  onClick={() => setReturnOrderTarget(null)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+                  >
+                    <div className="px-4 py-3.5 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between">
+                      <div>
+                        <h3 className="text-sm font-black">Retour ou problème — #{returnOrderTarget.order_ref}</h3>
+                        <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                          Votre demande remonte immédiatement dans l’espace du vendeur
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReturnOrderTarget(null)}
+                        className="w-8 h-8 rounded-xl hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleSubmitBuyerReturn} className="p-4 space-y-3 text-xs">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setReturnKind('returned')}
+                          className={`py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                            returnKind === 'returned'
+                              ? 'bg-orange-500 text-white border-orange-500'
+                              : 'border-stone-300 dark:border-slate-700'
+                          }`}
+                        >
+                          Demander un retour
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReturnKind('dispute')}
+                          className={`py-2 px-3 rounded-xl border font-bold cursor-pointer ${
+                            returnKind === 'dispute'
+                              ? 'bg-rose-500 text-white border-rose-500'
+                              : 'border-stone-300 dark:border-slate-700'
+                          }`}
+                        >
+                          Signaler un problème
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold mb-1">Expliquez le motif *</label>
+                        <textarea
+                          rows={3}
+                          required
+                          value={returnReasonInput}
+                          onChange={(e) => setReturnReasonInput(e.target.value)}
+                          placeholder="Ex : Taille trop petite, article endommagé à la livraison, couleur différente..."
+                          className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs outline-none focus:border-orange-500"
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={uploadingReturnProof}
+                          onClick={() => buyerReturnProofRef.current?.click()}
+                          className="px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {uploadingReturnProof ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-orange-500" />
+                          ) : (
+                            <Camera className="w-4 h-4 text-orange-500" />
+                          )}
+                          <span>{returnProofUrl ? 'Photo jointe ✓ (remplacer)' : 'Ajouter une photo preuve (optionnel)'}</span>
+                        </button>
+                        <input
+                          ref={buyerReturnProofRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleUploadBuyerReturnProof(e.target.files?.[0] || null)}
+                        />
+                        {returnProofUrl && (
+                          <div className="flex items-center gap-2">
+                            <img src={returnProofUrl} alt="Preuve" className="w-14 h-14 rounded-lg object-cover border border-stone-300 dark:border-slate-700" />
+                            <button
+                              type="button"
+                              onClick={() => setReturnProofUrl('')}
+                              className="text-rose-500 font-bold hover:underline cursor-pointer"
+                            >
+                              Retirer
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setReturnOrderTarget(null)}
+                          className="px-3.5 py-2 rounded-xl border border-stone-300 dark:border-slate-700 font-bold cursor-pointer"
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={submittingReturn || uploadingReturnProof}
+                          className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {submittingReturn ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                          <span>Envoyer au vendeur</span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 </div>
               )}
             </div>

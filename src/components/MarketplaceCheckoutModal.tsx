@@ -1,0 +1,550 @@
+/**
+ * Fenêtre rapide de confirmation de commande StudyMarket (Produit unique ou Panier)
+ * - Pré-remplit les coordonnées de l'acheteur (Téléphone, Ville, Quartier / Adresse)
+ * - Permet de choisir la variante (si disponible), la quantité et le mode de paiement réel
+ * - Enregistre la commande en base de données, réserve le stock automatiquement et affiche le n° de suivi
+ */
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  ShoppingBag,
+  Phone,
+  MapPin,
+  CreditCard,
+  CheckCircle2,
+  Loader2,
+  AlertTriangle,
+  MessageCircle,
+  Truck,
+  Store,
+  Minus,
+  Plus,
+  Package,
+} from 'lucide-react';
+import { StudyCloudAPI } from '../services/api';
+
+export interface CheckoutProductVariant {
+  id?: string;
+  label: string;
+  color?: string;
+  size?: string;
+  capacity?: string;
+  price?: number;
+  stock?: number;
+}
+
+export interface CheckoutProductItem {
+  id: string;
+  title: string;
+  price?: string;
+  imageUrl?: string;
+  imageUrls?: string[];
+  sellerName?: string;
+  seller_name?: string;
+  shop_name?: string;
+  stock_qty?: number;
+  variants?: CheckoutProductVariant[];
+}
+
+interface Props {
+  open: boolean;
+  items: CheckoutProductItem[];
+  isCartCheckout?: boolean;
+  onClose: () => void;
+  onSuccess?: (createdOrders: any[], orderedProductIds: string[]) => void;
+  onViewOrders?: () => void;
+}
+
+const PAYMENT_OPTIONS = [
+  {
+    id: 'Paiement à la livraison',
+    title: 'Paiement à la livraison',
+    desc: 'Vous réglez en espèces ou Mobile Money à la réception du colis',
+    Icon: Truck,
+  },
+  {
+    id: 'Mobile Money',
+    title: 'Mobile Money',
+    desc: 'Wave, Orange Money, MTN ou Moov avec le vendeur',
+    Icon: CreditCard,
+  },
+  {
+    id: 'Retrait en boutique',
+    title: 'Retrait en boutique',
+    desc: 'Vous récupérez l’article directement chez le vendeur (0 FCFA de livraison)',
+    Icon: Store,
+  },
+] as const;
+
+function parsePriceNum(priceStr?: string | number): number {
+  if (typeof priceStr === 'number') return Number.isFinite(priceStr) ? Math.max(0, priceStr) : 0;
+  if (!priceStr) return 0;
+  const cleaned = String(priceStr).replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function formatFcfa(n: number): string {
+  return `${Math.round(Number(n || 0)).toLocaleString('fr-FR')} FCFA`;
+}
+
+export const MarketplaceCheckoutModal: React.FC<Props> = ({
+  open,
+  items,
+  isCartCheckout = false,
+  onClose,
+  onSuccess,
+  onViewOrders,
+}) => {
+  const isSingle = items.length === 1 && !isCartCheckout;
+  const singleProduct = isSingle ? items[0] : null;
+  const singleVariants = useMemo(
+    () => (Array.isArray(singleProduct?.variants) ? singleProduct!.variants.filter((v) => v && v.label) : []),
+    [singleProduct]
+  );
+
+  const [selectedVariantIdx, setSelectedVariantIdx] = useState<number>(0);
+  const [quantity, setQuantity] = useState<number>(1);
+  const [buyerPhone, setBuyerPhone] = useState<string>('');
+  const [shippingCity, setShippingCity] = useState<string>('Abidjan');
+  const [shippingAddress, setShippingAddress] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<string>('Paiement à la livraison');
+  const [note, setNote] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [createdOrders, setCreatedOrders] = useState<any[] | null>(null);
+  const [openingWhatsApp, setOpeningWhatsApp] = useState(false);
+
+  // Pré-remplir à l'ouverture depuis le compte StudyCloud / dernière commande
+  useEffect(() => {
+    if (!open) return;
+    setErrorMsg('');
+    setCreatedOrders(null);
+    setQuantity(1);
+    setSelectedVariantIdx(0);
+    setNote('');
+    try {
+      const savedPhone =
+        localStorage.getItem('sc_checkout_phone') ||
+        localStorage.getItem('unifolder_user_phone') ||
+        localStorage.getItem('unifolder_shop_phone') ||
+        '';
+      const savedCity = localStorage.getItem('sc_checkout_city') || 'Abidjan';
+      const savedAddress = localStorage.getItem('sc_checkout_address') || '';
+      const savedPay = localStorage.getItem('sc_checkout_pay_method') || 'Paiement à la livraison';
+      setBuyerPhone(savedPhone);
+      setShippingCity(savedCity);
+      setShippingAddress(savedAddress);
+      setPaymentMethod(savedPay);
+    } catch {}
+  }, [open, items]);
+
+  if (!open || items.length === 0) return null;
+
+  const activeVariant = isSingle && singleVariants.length > 0 ? singleVariants[selectedVariantIdx] || singleVariants[0] : null;
+  const maxSingleStock = isSingle
+    ? Math.max(
+        1,
+        Math.min(
+          99,
+          activeVariant && activeVariant.stock !== undefined
+            ? Math.max(0, Number(activeVariant.stock))
+            : singleProduct?.stock_qty !== undefined
+            ? Math.max(0, Number(singleProduct.stock_qty))
+            : 20
+        )
+      )
+    : 1;
+
+  const singleUnitPrice = isSingle
+    ? activeVariant && Number(activeVariant.price || 0) > 0
+      ? Number(activeVariant.price)
+      : parsePriceNum(singleProduct?.price)
+    : 0;
+
+  const totalEstimate = isSingle
+    ? singleUnitPrice * quantity
+    : items.reduce((sum, p) => sum + parsePriceNum(p.price), 0);
+
+  const isPickup = paymentMethod === 'Retrait en boutique';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    const uId = typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '';
+    if (!uId || uId === 'default-user') {
+      setErrorMsg('Veuillez vous connecter à votre compte StudyCloud pour valider la commande.');
+      return;
+    }
+
+    const cleanPhone = buyerPhone.trim();
+    if (cleanPhone.length < 6) {
+      setErrorMsg('Veuillez indiquer un numéro de téléphone joignable pour la livraison.');
+      return;
+    }
+    if (!isPickup && !shippingAddress.trim()) {
+      setErrorMsg('Veuillez préciser votre quartier ou adresse de livraison (ou choisissez « Retrait en boutique »).');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      // Mémoriser les coordonnées pour les prochaines commandes rapides
+      try {
+        localStorage.setItem('sc_checkout_phone', cleanPhone);
+        localStorage.setItem('sc_checkout_city', shippingCity.trim() || 'Abidjan');
+        localStorage.setItem('sc_checkout_address', shippingAddress.trim());
+        localStorage.setItem('sc_checkout_pay_method', paymentMethod);
+      } catch {}
+
+      const payloadItems = isSingle
+        ? [
+            {
+              productId: singleProduct!.id,
+              quantity,
+              variantLabel: activeVariant?.label || '',
+              variantId: activeVariant?.id || '',
+            },
+          ]
+        : items.map((p) => ({ productId: p.id, quantity: 1 }));
+
+      const res = await StudyCloudAPI.createMarketplaceOrders(payloadItems, {
+        buyerPhone: cleanPhone,
+        shippingCity: shippingCity.trim() || 'Abidjan',
+        shippingAddress: isPickup ? 'Retrait en boutique' : shippingAddress.trim(),
+        paymentMethod,
+        note: note.trim(),
+        clearCart: isCartCheckout,
+      });
+
+      if (res && res.success && Array.isArray(res.orders) && res.orders.length > 0) {
+        items.forEach((p) => {
+          StudyCloudAPI.trackProductInteraction(uId, p.id, 'order').catch(() => {});
+        });
+        window.dispatchEvent(new Event('studycloud-orders-updated'));
+        window.dispatchEvent(new Event('studycloud_products_updated'));
+        setCreatedOrders(res.orders);
+        onSuccess?.(
+          res.orders,
+          res.orders.map((o: any) => String(o.product_id))
+        );
+      } else {
+        setErrorMsg('Impossible d’enregistrer la commande. Veuillez réessayer.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la validation de la commande.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenWhatsApp = async () => {
+    if (!singleProduct) return;
+    setOpeningWhatsApp(true);
+    try {
+      const res = await StudyCloudAPI.orderProductViaWhatsApp(singleProduct.id);
+      if (res.success && res.whatsappUrl) {
+        window.open(res.whatsappUrl, '_blank');
+      }
+    } catch {} finally {
+      setOpeningWhatsApp(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[100020] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
+      >
+        {/* Header */}
+        <div className="sticky top-0 z-10 px-4 sm:px-5 py-3.5 border-b border-stone-200 dark:border-slate-800 bg-[#FFFFFF]/95 dark:bg-[#111725]/95 backdrop-blur flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-500 flex items-center justify-center shrink-0">
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-black truncate">
+                {createdOrders ? 'Commande confirmée !' : isSingle ? 'Confirmer ma commande' : `Commander mon panier (${items.length})`}
+              </h3>
+              <p className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                {createdOrders
+                  ? 'Votre commande a été transmise au vendeur en temps réel'
+                  : 'Vérifiez vos coordonnées pour que le vendeur puisse vous livrer'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Fermer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Écran de succès */}
+        {createdOrders ? (
+          <div className="p-5 space-y-4 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-base font-black">
+                {createdOrders.length > 1
+                  ? `${createdOrders.length} commandes enregistrées !`
+                  : `Commande #${createdOrders[0]?.order_ref || ''} enregistrée !`}
+              </h4>
+              <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
+                Le vendeur a reçu vos coordonnées et votre stock est réservé. Vous pouvez suivre chaque étape en direct dans <strong>Mes Commandes</strong>.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/60 p-3 text-left text-xs space-y-1.5">
+              {createdOrders.map((ord) => (
+                <div key={ord.id} className="flex items-center justify-between gap-2">
+                  <span className="font-bold truncate">
+                    #{ord.order_ref} — {ord.product_title} ×{ord.quantity}
+                  </span>
+                  <span className="font-black text-orange-500 shrink-0">{formatFcfa(ord.total_amount)}</span>
+                </div>
+              ))}
+              <div className="pt-1.5 border-t border-stone-200 dark:border-slate-800 text-[11px] text-stone-500 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>📞 {buyerPhone}</span>
+                <span>📍 {isPickup ? 'Retrait en boutique' : `${shippingAddress}, ${shippingCity}`}</span>
+                <span>💳 {paymentMethod}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onViewOrders?.();
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-black cursor-pointer"
+              >
+                Suivre dans Mes Commandes
+              </button>
+              {isSingle && (
+                <button
+                  type="button"
+                  disabled={openingWhatsApp}
+                  onClick={handleOpenWhatsApp}
+                  className="py-2.5 px-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {openingWhatsApp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MessageCircle className="w-3.5 h-3.5" />}
+                  <span>Notifier sur WhatsApp</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
+            {/* Aperçu article(s) */}
+            {isSingle && singleProduct ? (
+              <div className="flex items-center gap-3 p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/50">
+                <div className="w-14 h-14 rounded-lg bg-white dark:bg-slate-800 border border-stone-200/70 dark:border-slate-700 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                  {singleProduct.imageUrl || singleProduct.imageUrls?.[0] ? (
+                    <img
+                      src={singleProduct.imageUrl || singleProduct.imageUrls?.[0]}
+                      alt={singleProduct.title}
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <Package className="w-6 h-6 text-stone-400" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs sm:text-sm font-black truncate">{singleProduct.title}</div>
+                  <div className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                    {singleProduct.shop_name || singleProduct.sellerName || singleProduct.seller_name || 'Boutique StudyMarket'}
+                  </div>
+                  <div className="text-sm font-black text-orange-500 mt-0.5">{formatFcfa(singleUnitPrice)}</div>
+                </div>
+                {/* Sélecteur quantité */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="w-7 text-center text-xs font-black">{quantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.min(maxSingleStock, q + 1))}
+                    className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/50 space-y-1.5 max-h-36 overflow-y-auto">
+                {items.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-bold">{p.title}</span>
+                    <span className="font-black text-orange-500 shrink-0">{p.price || formatFcfa(parsePriceNum(p.price))}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Choix de variante si le produit en a */}
+            {isSingle && singleVariants.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold">Choisir la variante *</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {singleVariants.map((v, idx) => {
+                    const out = v.stock !== undefined && Number(v.stock) <= 0;
+                    const active = idx === selectedVariantIdx;
+                    return (
+                      <button
+                        key={v.id || idx}
+                        type="button"
+                        disabled={out}
+                        onClick={() => {
+                          setSelectedVariantIdx(idx);
+                          setQuantity(1);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          active
+                            ? 'bg-orange-500 text-white border-orange-500'
+                            : 'border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <span>{v.label}</span>
+                        {Number(v.price || 0) > 0 && (
+                          <span className="ml-1 opacity-80">({formatFcfa(Number(v.price))})</span>
+                        )}
+                        {out && <span className="ml-1 text-[10px]">(Épuisé)</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Coordonnées de livraison */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-xs font-extrabold mb-1 flex items-center gap-1">
+                  <Phone className="w-3.5 h-3.5 text-orange-500" /> Téléphone joignable *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={buyerPhone}
+                  onChange={(e) => setBuyerPhone(e.target.value)}
+                  placeholder="Ex : +225 07 00 00 00 00"
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-extrabold mb-1 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-orange-500" /> Ville *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={shippingCity}
+                  onChange={(e) => setShippingCity(e.target.value)}
+                  placeholder="Ex : Abidjan, Yamoussoukro..."
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium outline-none focus:border-orange-500"
+                />
+              </div>
+            </div>
+
+            {!isPickup && (
+              <div>
+                <label className="block text-xs font-extrabold mb-1">Quartier / Adresse précise de livraison *</label>
+                <input
+                  type="text"
+                  required={!isPickup}
+                  value={shippingAddress}
+                  onChange={(e) => setShippingAddress(e.target.value)}
+                  placeholder="Ex : Cocody Angré, près de la pharmacie..."
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium outline-none focus:border-orange-500"
+                />
+              </div>
+            )}
+
+            {/* Mode de paiement */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-extrabold">Mode de paiement *</label>
+              <div className="grid grid-cols-1 gap-1.5">
+                {PAYMENT_OPTIONS.map((opt) => {
+                  const Icon = opt.Icon;
+                  const active = paymentMethod === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPaymentMethod(opt.id)}
+                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition cursor-pointer ${
+                        active
+                          ? 'border-orange-500 bg-orange-500/10'
+                          : 'border-stone-200 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${active ? 'bg-orange-500 text-white' : 'bg-stone-100 dark:bg-slate-800 text-stone-500'}`}>
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">{opt.title}</div>
+                        <div className="text-[10.5px] text-stone-500 dark:text-slate-400 leading-snug">{opt.desc}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Note optionnelle */}
+            <div>
+              <label className="block text-xs font-bold mb-1">Note au vendeur (optionnel)</label>
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Ex : Appeler avant d'arriver, livraison après 16h..."
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium outline-none focus:border-orange-500"
+              />
+            </div>
+
+            {errorMsg && (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-bold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {/* Total + Bouton valider */}
+            <div className="pt-2 border-t border-stone-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[10.5px] text-stone-500 dark:text-slate-400">Total articles</div>
+                <div className="text-base font-black text-orange-500">{formatFcfa(totalEstimate)}</div>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg shadow-orange-500/25 cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                <span>{submitting ? 'Validation...' : 'Confirmer la commande'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -486,10 +486,19 @@ export async function generateSellerPdfDocument(params: {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+export function formatPaymentStatusLabel(status?: string, method?: string): string {
+  const s = String(status || '').toLowerCase();
+  if (s === 'paid') return 'Paye';
+  if (s === 'refunded') return 'Rembourse';
+  if (s === 'cod' || String(method || '').toLowerCase().includes('livraison')) return 'A payer a la livraison';
+  return 'En attente de paiement';
+}
+
 export async function generateOrderPdf(
   order: SellerOrder,
   docKind: 'invoice' | 'purchase_order' | 'receipt' | 'shipping_label',
-  shopName: string
+  shopName: string,
+  shopMeta?: { phone?: string; city?: string; address?: string }
 ) {
   const titles: Record<typeof docKind, string> = {
     invoice: 'Facture de Vente',
@@ -497,30 +506,56 @@ export async function generateOrderPdf(
     receipt: 'Recu de Paiement',
     shipping_label: "Etiquette d'Expedition",
   };
+  const payLabel = formatPaymentStatusLabel(order.payment_status, order.payment_method);
+  const shippingFee = Math.max(0, Number(order.shipping_fee || 0));
+  const grandTotal = Number(order.total_amount || 0) + shippingFee;
+  const shopLine = [shopName, shopMeta?.phone, shopMeta?.city || shopMeta?.address].filter(Boolean).join(' • ');
+  const addrText = [order.shipping_address, order.shipping_city, order.shipping_country].filter(Boolean).join(', ') || 'A confirmer';
+  const carrierText = order.carrier
+    ? `${order.carrier}${order.courier_phone ? ` (Tel: ${order.courier_phone})` : ''} — Suivi: ${order.tracking_number || 'N/A'}`
+    : order.tracking_number
+    ? `Suivi: ${order.tracking_number}`
+    : 'A attribuer';
+
+  const lines =
+    docKind === 'shipping_label'
+      ? [
+          { label: 'Expediteur (Boutique)', value: shopLine || shopName },
+          { label: 'Destinataire', value: order.buyer_name || 'Client StudyMarket' },
+          { label: 'Telephone client', value: order.buyer_phone || 'Non renseigne' },
+          { label: 'Adresse de livraison', value: addrText },
+          { label: 'Livreur / Transporteur', value: carrierText },
+          { label: 'Paiement', value: `${order.payment_method || 'Paiement a la livraison'} (${payLabel})` },
+          { label: 'Frais de livraison', value: shippingFee > 0 ? formatFcfa(shippingFee) : 'Gratuite / Inclus' },
+          ...(order.note ? [{ label: 'Note client', value: order.note }] : []),
+        ]
+      : [
+          { label: 'Boutique', value: shopLine || shopName },
+          { label: 'Client', value: order.buyer_name || 'Client StudyMarket' },
+          { label: 'Telephone client', value: order.buyer_phone || 'Non renseigne' },
+          { label: 'Adresse de livraison', value: addrText },
+          { label: 'Livreur / Suivi', value: carrierText },
+          { label: 'Mode de paiement', value: `${order.payment_method || 'Paiement a la livraison'} (${payLabel})` },
+          { label: 'Date commande', value: new Date(order.created_at).toLocaleString('fr-FR') },
+        ];
+
   await generateSellerPdfDocument({
     title: titles[docKind],
-    subtitle: `DKD-Market — Commande #${order.order_ref || order.id.slice(-6)}`,
+    subtitle: `StudyMarket — Commande #${order.order_ref || order.id.slice(-6)}`,
     shopName,
     reference: order.order_ref || order.id,
-    lines: [
-      { label: 'Client', value: order.buyer_name || 'Client DKD' },
-      { label: 'Telephone', value: order.buyer_phone || 'Non renseigne' },
-      { label: 'Adresse de livraison', value: `${order.shipping_address || 'A convenir'}, ${order.shipping_city || 'Abidjan'}` },
-      { label: 'Transporteur / Suivi', value: `${order.carrier || 'DKD Express'} — ${order.tracking_number || 'En attente'}` },
-      { label: 'Mode de paiement', value: `${order.payment_method || 'Mobile Money'} (${order.payment_status || 'paid'})` },
-      { label: 'Date commande', value: new Date(order.created_at).toLocaleString('fr-FR') },
-    ],
-    tableHeaders: ['Produit', 'Variante', 'Qte', 'Total', 'Net Vendeur'],
+    lines,
+    tableHeaders: ['Produit', 'Variante', 'Qte', 'Sous-total', 'Total + Livr.'],
     tableRows: [
       [
         order.product_title,
         order.variant_label || 'Standard',
         String(order.quantity),
         formatFcfa(order.total_amount),
-        formatFcfa(order.net_seller_amount),
+        formatFcfa(grandTotal),
       ],
     ],
-    footerNote: `Commission DKD: ${formatFcfa(order.commission_amount)} | Frais livraison: ${formatFcfa(order.shipping_fee)}`,
+    footerNote: `Commission DKD: ${order.commission_amount > 0 ? formatFcfa(order.commission_amount) : '0 FCFA (0%)'} | Net vendeur: ${formatFcfa(order.net_seller_amount)} | Frais livraison: ${formatFcfa(shippingFee)}`,
     filename: `${docKind}_${order.order_ref || order.id}.pdf`,
   });
 }

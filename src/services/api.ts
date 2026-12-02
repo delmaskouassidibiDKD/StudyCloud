@@ -2446,17 +2446,33 @@ export const StudyCloudAPI = {
         order_ref: string;
         buyer_id: string;
         buyer_name: string;
+        buyer_phone?: string;
+        shipping_address?: string;
+        shipping_city?: string;
+        shipping_country?: string;
         seller_id: string;
         seller_name: string;
         seller_avatar?: string;
         seller_phone?: string;
+        seller_city?: string;
         product_id: string;
         product_title: string;
         product_price: string;
         product_image?: string;
+        variant_label?: string;
         quantity: number;
         total_amount: number;
-        status: 'pending' | 'confirmed' | 'delivered' | 'cancelled' | string;
+        shipping_fee?: number;
+        payment_method?: string;
+        payment_status?: string;
+        carrier?: string;
+        courier_phone?: string;
+        tracking_number?: string;
+        dispute_reason?: string;
+        return_reason?: string;
+        return_proof_url?: string;
+        events?: Array<{ at: string; status: string; label: string; note?: string; actor?: string }>;
+        status: string;
         cancelled_by?: 'buyer' | 'seller' | null;
         note?: string;
         created_at: string;
@@ -2466,25 +2482,46 @@ export const StudyCloudAPI = {
   },
 
   async createMarketplaceOrders(
-    items: Array<{ productId: string; quantity?: number }>,
-    options?: { note?: string; clearCart?: boolean }
+    items: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }>,
+    options?: {
+      buyerPhone?: string;
+      shippingAddress?: string;
+      shippingCity?: string;
+      shippingCountry?: string;
+      paymentMethod?: string;
+      note?: string;
+      clearCart?: boolean;
+    }
   ) {
     return request<{ success: boolean; orders: any[] }>('/api/marketplace/orders', {
       method: 'POST',
       body: JSON.stringify({
         items,
+        buyerPhone: options?.buyerPhone || '',
+        shippingAddress: options?.shippingAddress || '',
+        shippingCity: options?.shippingCity || 'Abidjan',
+        shippingCountry: options?.shippingCountry || "Côte d'Ivoire",
+        paymentMethod: options?.paymentMethod || 'Paiement à la livraison',
         note: options?.note || '',
         clearCart: Boolean(options?.clearCart),
       }),
     });
   },
 
-  async updateMarketplaceOrderStatus(orderId: string, status: 'confirmed' | 'delivered' | 'cancelled') {
+  async updateMarketplaceOrderStatus(
+    orderId: string,
+    status: 'confirmed' | 'delivered' | 'cancelled' | 'returned' | 'dispute',
+    extra?: { reason?: string; proofUrl?: string }
+  ) {
     return request<{ success: boolean; order: any }>(
       `/api/marketplace/orders/${encodeURIComponent(orderId)}/status`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({
+          status,
+          ...(extra?.reason ? { reason: extra.reason } : {}),
+          ...(extra?.proofUrl ? { proofUrl: extra.proofUrl } : {}),
+        }),
       }
     );
   },

@@ -16908,6 +16908,7 @@ a:hover{transform:translateY(-2px)}
 
         // 1. Lister les commandes (acheteur par défaut, ou vendeur si ?role=seller)
         if (path === '/api/marketplace/orders' && method === 'GET') {
+          await ensureSellerCenterTables(env.DB);
           const role = url.searchParams.get('role') === 'seller' ? 'seller' : 'buyer';
           const col = role === 'seller' ? 'seller_id' : 'buyer_id';
           const { results } = await env.DB.prepare(`
@@ -16917,7 +16918,8 @@ a:hover{transform:translateY(-2px)}
               p.price AS live_product_price,
               sp.shop_name AS live_shop_name,
               sp.shop_avatar_url AS live_shop_avatar,
-              sp.shop_phone AS live_shop_phone
+              sp.shop_phone AS live_shop_phone,
+              sp.shop_city AS live_shop_city
             FROM marketplace_orders o
             LEFT JOIN products p ON p.id = o.product_id
             LEFT JOIN shop_profiles sp ON sp.user_id = o.seller_id
@@ -16934,21 +16936,46 @@ a:hover{transform:translateY(-2px)}
                 if (Array.isArray(parsed) && parsed[0]) img = parsed[0];
               } catch {}
             }
+            let events: any[] = [];
+            try {
+              const parsedEv = row.events_json ? JSON.parse(row.events_json) : [];
+              if (Array.isArray(parsedEv)) events = parsedEv;
+            } catch {}
+            const payMethod = String(row.payment_method || 'Paiement à la livraison');
+            const payStatus =
+              String(row.payment_status || '') ||
+              (row.status === 'delivered' ? 'paid' : row.status === 'refunded' ? 'refunded' : payMethod === 'Paiement à la livraison' ? 'cod' : 'pending');
             return {
               id: String(row.id),
               order_ref: String(row.order_ref || ''),
               buyer_id: String(row.buyer_id),
               buyer_name: row.buyer_name || 'Client',
+              buyer_phone: String(row.buyer_phone || ''),
+              shipping_address: String(row.shipping_address || ''),
+              shipping_city: String(row.shipping_city || 'Abidjan'),
+              shipping_country: String(row.shipping_country || "Côte d'Ivoire"),
               seller_id: String(row.seller_id),
               seller_name: row.live_shop_name || row.seller_name || 'Boutique StudyCloud',
               seller_avatar: row.live_shop_avatar || row.seller_avatar || '',
               seller_phone: row.live_shop_phone || row.seller_phone || '',
+              seller_city: row.live_shop_city || '',
               product_id: String(row.product_id),
               product_title: row.live_product_title || row.product_title || 'Produit',
               product_price: row.product_price || row.live_product_price || '0 FCFA',
               product_image: img,
+              variant_label: String(row.variant_label || ''),
               quantity: Math.max(1, Number(row.quantity || 1)),
               total_amount: Number(row.total_amount || 0),
+              shipping_fee: Math.max(0, Number(row.shipping_fee || 0)),
+              payment_method: payMethod,
+              payment_status: payStatus,
+              carrier: String(row.carrier || ''),
+              courier_phone: String(row.courier_phone || ''),
+              tracking_number: String(row.tracking_number || ''),
+              dispute_reason: String(row.dispute_reason || ''),
+              return_reason: String(row.return_reason || ''),
+              return_proof_url: String(row.return_proof_url || ''),
+              events,
               status: String(row.status || 'pending'),
               cancelled_by: row.cancelled_by || null,
               note: row.note || '',
@@ -16960,31 +16987,41 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, orders }, 200, origin);
         }
 
-        // 2. Créer une ou plusieurs commandes (produit unique ou tout le panier)
+        // 2. Créer une ou plusieurs commandes (produit unique ou tout le panier — avec vraies infos livraison & stock)
         if (path === '/api/marketplace/orders' && method === 'POST') {
           const body: any = await request.json().catch(() => ({}));
-          const rawItems: Array<{ productId: string; quantity?: number }> = Array.isArray(body.items) && body.items.length > 0
-            ? body.items
-            : body.productId
-            ? [{ productId: String(body.productId), quantity: Number(body.quantity || 1) }]
-            : [];
+          const rawItems: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }> =
+            Array.isArray(body.items) && body.items.length > 0
+              ? body.items
+              : body.productId
+              ? [{ productId: String(body.productId), quantity: Number(body.quantity || 1), variantLabel: String(body.variantLabel || ''), variantId: String(body.variantId || '') }]
+              : [];
 
           if (rawItems.length === 0) {
             return errorResponse('Aucun produit fourni pour la commande.', 400, origin);
           }
 
-          const buyerRow: any = await env.DB.prepare('SELECT name FROM users WHERE id = ? LIMIT 1')
+          const buyerRow: any = await env.DB.prepare('SELECT name, phone FROM users WHERE id = ? LIMIT 1')
             .bind(reqUserId)
             .first()
             .catch(() => null);
-          const buyerName = String(buyerRow?.name || body.buyerName || 'Étudiant StudyCloud').trim();
-          const orderNote = String(body.note || '').trim().slice(0, 400);
+          const cleanStr = (v: any, max = 160) => String(v ?? '').replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, max);
+          const buyerName = cleanStr(body.buyerName || buyerRow?.name || 'Étudiant StudyCloud', 100) || 'Étudiant StudyCloud';
+          const buyerPhone = cleanStr(body.buyerPhone || buyerRow?.phone || '', 36);
+          const shippingAddress = cleanStr(body.shippingAddress || '', 240);
+          const shippingCity = cleanStr(body.shippingCity || 'Abidjan', 80) || 'Abidjan';
+          const shippingCountry = cleanStr(body.shippingCountry || "Côte d'Ivoire", 80) || "Côte d'Ivoire";
+          const ALLOWED_PAY_METHODS = ['Paiement à la livraison', 'Mobile Money', 'Retrait en boutique'];
+          const rawPayMethod = cleanStr(body.paymentMethod || '', 60);
+          const paymentMethod = ALLOWED_PAY_METHODS.includes(rawPayMethod) ? rawPayMethod : 'Paiement à la livraison';
+          const paymentStatus = paymentMethod === 'Paiement à la livraison' ? 'cod' : 'pending';
+          const orderNote = cleanStr(body.note || '', 400);
           const clearCart = Boolean(body.clearCart);
           const nowIso = new Date().toISOString();
           const createdOrders: any[] = [];
           const outOfStockMessages: string[] = [];
 
-          // Garantir que les colonnes stock_qty / stock_state existent AVANT de lire les produits
+          // Garantir que les colonnes stock_qty / stock_state / courier_phone existent AVANT de lire les produits
           await ensureSellerCenterTables(env.DB);
 
           const parsePriceNum = (priceStr?: string): number => {
@@ -17004,8 +17041,39 @@ a:hover{transform:translateY(-2px)}
               .catch(() => null);
             if (!prod) continue;
 
-            // Vérifier le stock disponible en temps réel avant de créer la commande
+            // Vérifier le stock disponible en temps réel (et le stock de la variante si sélectionnée)
             const curStock = Math.max(0, Number(prod.stock_qty ?? 10));
+            let variantLabel = cleanStr((entry as any).variantLabel || '', 100);
+            const variantId = cleanStr((entry as any).variantId || '', 80);
+            let unitNum = parsePriceNum(prod.price);
+            let matchedVariant: any = null;
+            if ((variantId || variantLabel) && prod.variants_json) {
+              try {
+                const vars = JSON.parse(prod.variants_json);
+                if (Array.isArray(vars)) {
+                  matchedVariant = vars.find(
+                    (v: any) =>
+                      (variantId && String(v.id || '') === variantId) ||
+                      (variantLabel && String(v.label || '').toLowerCase() === variantLabel.toLowerCase())
+                  );
+                  if (matchedVariant) {
+                    if (!variantLabel && matchedVariant.label) variantLabel = cleanStr(matchedVariant.label, 100);
+                    if (Number(matchedVariant.price || 0) > 0) unitNum = Number(matchedVariant.price);
+                    const varStock = Math.max(0, Number(matchedVariant.stock ?? 0));
+                    if (varStock < qty) {
+                      const varMsg =
+                        varStock === 0
+                          ? `La variante « ${variantLabel} » de « ${prod.title || 'cet article'} » est en rupture de stock.`
+                          : `Stock insuffisant pour la variante « ${variantLabel} » (${varStock} disponible(s)).`;
+                      outOfStockMessages.push(varMsg);
+                      if (rawItems.length === 1) return errorResponse(varMsg, 409, origin);
+                      continue;
+                    }
+                  }
+                }
+              } catch {}
+            }
+
             if (curStock < qty) {
               const stockMsg =
                 curStock === 0
@@ -17018,7 +17086,6 @@ a:hover{transform:translateY(-2px)}
               continue;
             }
 
-            const variantLabel = String((entry as any).variantLabel || '').trim().slice(0, 100);
             const sellerId = String(prod.seller_id || 'default-seller');
             const shopRow: any = await env.DB.prepare(
               'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id = ? LIMIT 1'
@@ -17033,36 +17100,59 @@ a:hover{transform:translateY(-2px)}
               if (Array.isArray(parsedImgs) && parsedImgs[0]) firstImg = String(parsedImgs[0]);
             } catch {}
 
-            const unitNum = parsePriceNum(prod.price);
             const totalAmount = unitNum * qty;
+            const unitPriceFormatted = `${Math.round(unitNum).toLocaleString('fr-FR')} FCFA`;
             const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             const orderRef = `CMD-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
             const sellerName = String(shopRow?.shop_name || prod.seller_name || 'Boutique StudyCloud');
             const sellerAvatar = String(shopRow?.shop_avatar_url || prod.seller_avatar_url || '');
             const sellerPhone = String(shopRow?.shop_whatsapp || shopRow?.shop_phone || prod.seller_whatsapp || prod.seller_phone || '');
+            const initCarrier = paymentMethod === 'Retrait en boutique' ? 'Retrait en boutique' : '';
+            const initEvents = [
+              {
+                at: nowIso,
+                status: 'pending',
+                label: 'Commande passée par le client',
+                note: [paymentMethod, shippingAddress ? `${shippingAddress}, ${shippingCity}` : shippingCity].filter(Boolean).join(' • '),
+                actor: buyerName,
+              },
+            ];
 
             await env.DB.prepare(`
               INSERT INTO marketplace_orders (
-                id, order_ref, buyer_id, buyer_name, seller_id, seller_name, seller_avatar, seller_phone,
-                product_id, product_title, product_price, product_image, variant_label, quantity, total_amount,
-                status, stock_state, note, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'reserved', ?, ?, ?)
+                id, order_ref, buyer_id, buyer_name, buyer_phone,
+                shipping_address, shipping_city, shipping_country,
+                seller_id, seller_name, seller_avatar, seller_phone,
+                product_id, product_title, product_price, product_image, variant_label,
+                quantity, total_amount, shipping_fee, commission_amount, net_seller_amount,
+                payment_method, payment_status, carrier,
+                status, stock_state, events_json, note, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 'pending', 'reserved', ?, ?, ?, ?)
             `).bind(
               orderId,
               orderRef,
               reqUserId,
               buyerName,
+              buyerPhone,
+              shippingAddress,
+              shippingCity,
+              shippingCountry,
               sellerId,
               sellerName,
               sellerAvatar,
               sellerPhone,
               String(prod.id),
               String(prod.title || 'Produit'),
-              String(prod.price || '0 FCFA'),
+              matchedVariant ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
               firstImg,
               variantLabel,
               qty,
               totalAmount,
+              totalAmount,
+              paymentMethod,
+              paymentStatus,
+              initCarrier,
+              JSON.stringify(initEvents),
               orderNote,
               nowIso,
               nowIso
@@ -17096,16 +17186,28 @@ a:hover{transform:translateY(-2px)}
               order_ref: orderRef,
               buyer_id: reqUserId,
               buyer_name: buyerName,
+              buyer_phone: buyerPhone,
+              shipping_address: shippingAddress,
+              shipping_city: shippingCity,
+              shipping_country: shippingCountry,
               seller_id: sellerId,
               seller_name: sellerName,
               seller_avatar: sellerAvatar,
               seller_phone: sellerPhone,
               product_id: String(prod.id),
               product_title: String(prod.title || 'Produit'),
-              product_price: String(prod.price || '0 FCFA'),
+              product_price: matchedVariant ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
               product_image: firstImg,
+              variant_label: variantLabel,
               quantity: qty,
               total_amount: totalAmount,
+              shipping_fee: 0,
+              payment_method: paymentMethod,
+              payment_status: paymentStatus,
+              carrier: initCarrier,
+              courier_phone: '',
+              tracking_number: '',
+              events: initEvents,
               status: 'pending',
               cancelled_by: null,
               note: orderNote,
@@ -17124,13 +17226,14 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, orders: createdOrders }, 201, origin);
         }
 
-        // 3. Mettre à jour le statut d'une commande (annuler côté acheteur ou confirmer/livrer/annuler côté vendeur)
+        // 3. Mettre à jour le statut d'une commande (acheteur : annuler / confirmer réception / demander retour ou litige)
         const statusMatch = path.match(/^\/api\/marketplace\/orders\/([^/]+)\/status$/);
         if (statusMatch && (method === 'PATCH' || method === 'POST')) {
+          await ensureSellerCenterTables(env.DB);
           const orderId = decodeURIComponent(statusMatch[1]);
           const body: any = await request.json().catch(() => ({}));
           const nextStatus = String(body.status || '').trim().toLowerCase();
-          if (!['pending', 'confirmed', 'delivered', 'cancelled'].includes(nextStatus)) {
+          if (!['pending', 'confirmed', 'delivered', 'cancelled', 'returned', 'dispute'].includes(nextStatus)) {
             return errorResponse('Statut de commande invalide.', 400, origin);
           }
 
@@ -17148,32 +17251,115 @@ a:hover{transform:translateY(-2px)}
             return errorResponse('Action non autorisée sur cette commande.', 403, origin);
           }
 
-          // Un acheteur peut uniquement annuler sa commande (tant qu'elle n'est pas déjà livrée)
+          const curStatus = String(existing.status || 'pending').toLowerCase();
+          const cleanStr = (v: any, max = 400) => String(v ?? '').replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, max);
+          const rawReason = cleanStr(body.reason || body.return_reason || body.dispute_reason || '', 400);
+          const rawProof = String(body.proofUrl || body.return_proof_url || '').trim();
+          const safeProofUrl =
+            rawProof && rawProof.length <= 2048 && !/[<>"'\s]/.test(rawProof) && (/^https?:\/\//i.test(rawProof) || rawProof.startsWith('/'))
+              ? rawProof
+              : '';
+
+          // Règles strictes côté acheteur
           if (isBuyer && !isSeller) {
-            if (nextStatus !== 'cancelled') {
-              return errorResponse('Seul le vendeur peut confirmer ou marquer la commande livrée.', 403, origin);
-            }
-            if (String(existing.status) === 'delivered') {
-              return errorResponse('Impossible d’annuler une commande déjà livrée.', 400, origin);
+            if (nextStatus === 'cancelled') {
+              if (!['new', 'pending', 'to_confirm', 'confirmed', 'preparing'].includes(curStatus)) {
+                return errorResponse('Impossible d’annuler une commande déjà expédiée ou livrée.', 400, origin);
+              }
+            } else if (nextStatus === 'delivered') {
+              if (!['ready_to_ship', 'shipped', 'in_transit'].includes(curStatus)) {
+                return errorResponse('Vous pouvez confirmer la réception uniquement lorsque la commande a été expédiée.', 400, origin);
+              }
+            } else if (nextStatus === 'returned' || nextStatus === 'dispute') {
+              if (!['shipped', 'in_transit', 'delivered'].includes(curStatus)) {
+                return errorResponse('Un retour ou signalement est possible uniquement pour une commande expédiée ou livrée.', 400, origin);
+              }
+              if (!rawReason) {
+                return errorResponse('Veuillez préciser le motif de votre demande.', 400, origin);
+              }
+            } else {
+              return errorResponse('Action réservée au vendeur.', 403, origin);
             }
           }
 
-          const cancelledBy = nextStatus === 'cancelled' ? (isSeller && !isBuyer ? 'seller' : 'buyer') : null;
+          const actorName = isSeller && !isBuyer ? String(existing.seller_name || 'Vendeur') : String(existing.buyer_name || 'Acheteur');
+          const cancelledBy = nextStatus === 'cancelled' ? (isSeller && !isBuyer ? 'seller' : 'buyer') : (existing.cancelled_by || null);
           const nowIso = new Date().toISOString();
 
-          await ensureSellerCenterTables(env.DB);
-          await env.DB.prepare(
-            'UPDATE marketplace_orders SET status = ?, cancelled_by = ?, updated_at = ? WHERE id = ?'
-          ).bind(nextStatus, cancelledBy, nowIso, orderId).run();
+          let prevEvents: any[] = [];
+          try {
+            const parsed = existing.events_json ? JSON.parse(existing.events_json) : [];
+            if (Array.isArray(parsed)) prevEvents = parsed;
+          } catch {}
 
-          // Restituer / libérer automatiquement le stock selon le nouveau statut (annulation ou livraison)
+          const eventLabels: Record<string, string> = {
+            cancelled: isBuyer && !isSeller ? 'Commande annulée par le client' : 'Commande annulée par le vendeur',
+            delivered: isBuyer && !isSeller ? 'Réception confirmée par le client' : 'Livraison confirmée par le vendeur',
+            returned: 'Demande de retour soumise par le client',
+            dispute: 'Problème / litige signalé par le client',
+            confirmed: 'Commande confirmée',
+            pending: 'Commande en attente',
+          };
+          prevEvents.push({
+            at: nowIso,
+            status: nextStatus,
+            label: eventLabels[nextStatus] || `Statut : ${nextStatus}`,
+            note: rawReason,
+            actor: actorName,
+          });
+
+          const nextDisputeReason = nextStatus === 'dispute' ? rawReason : String(existing.dispute_reason || '');
+          const nextReturnReason = nextStatus === 'returned' ? rawReason : String(existing.return_reason || '');
+          const nextProofUrl = safeProofUrl || String(existing.return_proof_url || '');
+          const nextPaymentStatus = nextStatus === 'delivered' ? 'paid' : String(existing.payment_status || 'cod');
+          const nextFundsReleased = nextStatus === 'delivered' ? 1 : Number(existing.funds_released || 0);
+
+          await env.DB.prepare(
+            `UPDATE marketplace_orders
+             SET status = ?, cancelled_by = ?, dispute_reason = ?, return_reason = ?, return_proof_url = ?,
+                 payment_status = ?, funds_released = ?, events_json = ?, updated_at = ?
+             WHERE id = ?`
+          ).bind(
+            nextStatus,
+            cancelledBy,
+            nextDisputeReason,
+            nextReturnReason,
+            nextProofUrl,
+            nextPaymentStatus,
+            nextFundsReleased,
+            JSON.stringify(prevEvents.slice(-40)),
+            nowIso,
+            orderId
+          ).run();
+
+          // Restituer / libérer automatiquement le stock selon le nouveau statut
           await applyOrderStockTransition(
             env.DB,
             existing,
             nextStatus,
-            isSeller && !isBuyer ? 'Vendeur' : String(existing.buyer_name || 'Acheteur'),
+            actorName,
             reqUserId
           );
+
+          // Si le client confirme la réception pour la première fois : créditer le journal financier vendeur (0 % commission)
+          if (nextStatus === 'delivered' && Number(existing.funds_released || 0) !== 1) {
+            const total = Number(existing.total_amount || 0);
+            const comm = Math.max(0, Number(existing.commission_amount || 0));
+            const net = Math.max(0, total - comm);
+            await env.DB.prepare(
+              `INSERT OR IGNORE INTO seller_wallet_transactions (id, seller_id, tx_type, origin, reference, amount, fee_amount, net_amount, status, note)
+               VALUES (?, ?, 'sale', ?, ?, ?, ?, ?, 'available', ?)`
+            ).bind(
+              `tx_ord_${orderId}`,
+              String(existing.seller_id),
+              `Commande #${existing.order_ref || orderId.slice(-6)}`,
+              String(existing.order_ref || orderId),
+              total,
+              comm,
+              net,
+              String(existing.product_title || 'Vente StudyMarket')
+            ).run().catch(() => {});
+          }
 
           return jsonResponse({
             success: true,
@@ -17181,6 +17367,11 @@ a:hover{transform:translateY(-2px)}
               ...existing,
               status: nextStatus,
               cancelled_by: cancelledBy,
+              dispute_reason: nextDisputeReason,
+              return_reason: nextReturnReason,
+              return_proof_url: nextProofUrl,
+              payment_status: nextPaymentStatus,
+              events: prevEvents,
               updated_at: nowIso,
             },
           }, 200, origin);

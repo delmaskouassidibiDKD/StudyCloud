@@ -3,6 +3,7 @@ import { BookOpen, Search, FileText, Download, Folder, FolderOpen, Eye, Sparkles
 import { ReportContentModal, ReportContentTarget } from './ReportContentModal';
 import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './FolderCard';
 import { MarketplaceStorefront } from './MarketplaceStorefront';
+import { MarketplaceCheckoutModal, CheckoutProductItem } from './MarketplaceCheckoutModal';
 import { ProductDetailView } from './ProductDetailView';
 import { ClipTokView, ClipTokInitialTarget } from './ClipTokView';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -939,54 +940,75 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     // Supprimé selon demande utilisateur
   };
 
-  const handleOrderProduct = async (product: { id: string; title: string }) => {
-    triggerToast("Enregistrement de la commande...");
-    try {
-      const uId = localStorage.getItem('unifolder_user_id') || '';
-      if (uId && uId !== 'default-user') {
-        StudyCloudAPI.createMarketplaceOrders([{ productId: product.id, quantity: 1 }])
-          .then(() => {
-            window.dispatchEvent(new Event('studycloud-orders-updated'));
-          })
-          .catch(() => {});
-      }
-      const res = await StudyCloudAPI.orderProductViaWhatsApp(product.id);
-      if (res.success && res.whatsappUrl) {
-        StudyCloudAPI.trackProductInteraction(uId || 'anonymous', product.id, 'order').catch(() => {});
-        window.open(res.whatsappUrl, '_blank');
-      } else {
-        triggerToast("Commande enregistrée dans Mes commandes.");
-      }
-    } catch (e) {
-      console.warn("Erreur commande:", e);
-      triggerToast("Erreur lors de la prise de contact.");
-    }
+  const [checkoutModalState, setCheckoutModalState] = useState<{
+    items: CheckoutProductItem[];
+    isCart: boolean;
+  } | null>(null);
+
+  const handleOrderProduct = (product: { id: string; title: string } & Partial<CheckoutProductItem>) => {
+    const matched = productsList.find((p) => p.id === product.id);
+    const fullItem: CheckoutProductItem = matched
+      ? {
+          id: matched.id,
+          title: matched.title,
+          price: matched.price,
+          imageUrl: matched.imageUrl,
+          imageUrls: matched.imageUrls,
+          sellerName: matched.sellerName,
+          seller_name: matched.seller_name,
+          shop_name: matched.shop_name,
+          stock_qty: matched.stock_qty,
+          variants: matched.variants,
+        }
+      : {
+          id: product.id,
+          title: product.title,
+          price: product.price,
+          imageUrl: product.imageUrl,
+          imageUrls: product.imageUrls,
+          sellerName: product.sellerName,
+          shop_name: product.shop_name,
+          stock_qty: product.stock_qty,
+          variants: product.variants,
+        };
+    setCheckoutModalState({ items: [fullItem], isCart: false });
   };
 
-  const handleOrderCartProducts = async (items: Array<{ id: string; title: string }>): Promise<{ success: boolean; count: number; error?: string }> => {
+  const handleOrderCartProducts = async (
+    items: Array<{ id: string; title: string } & Partial<CheckoutProductItem>>
+  ): Promise<{ success: boolean; count: number; error?: string; openedModal?: boolean }> => {
     if (!items || items.length === 0) return { success: false, count: 0, error: 'Panier vide' };
     const uId = localStorage.getItem('unifolder_user_id') || '';
     if (!uId || uId === 'default-user') {
       return { success: false, count: 0, error: 'Veuillez vous connecter pour valider votre commande.' };
     }
-    try {
-      const res = await StudyCloudAPI.createMarketplaceOrders(
-        items.map((p) => ({ productId: p.id, quantity: 1 })),
-        { clearCart: true }
-      );
-      if (res && res.success) {
-        const orderedIds = new Set(items.map((p) => p.id));
-        setCartItemIds((prev) => prev.filter((id) => !orderedIds.has(id)));
-        items.forEach((p) => {
-          StudyCloudAPI.trackProductInteraction(uId, p.id, 'order').catch(() => {});
-        });
-        window.dispatchEvent(new Event('studycloud-orders-updated'));
-        return { success: true, count: res.orders?.length || items.length };
-      }
-      return { success: false, count: 0, error: 'Impossible de créer la commande.' };
-    } catch (err: any) {
-      return { success: false, count: 0, error: err?.message || 'Erreur lors de la commande.' };
-    }
+    setCheckoutModalState({
+      items: items.map((p) => {
+        const matched = productsList.find((x) => x.id === p.id);
+        return matched
+          ? {
+              id: matched.id,
+              title: matched.title,
+              price: matched.price,
+              imageUrl: matched.imageUrl,
+              imageUrls: matched.imageUrls,
+              sellerName: matched.sellerName,
+              shop_name: matched.shop_name,
+              stock_qty: matched.stock_qty,
+              variants: matched.variants,
+            }
+          : {
+              id: p.id,
+              title: p.title,
+              price: p.price,
+              imageUrl: p.imageUrl,
+              imageUrls: p.imageUrls,
+              stock_qty: p.stock_qty,
+            };
+      }),
+      isCart: true,
+    });
+    return { success: true, count: items.length, openedModal: true };
   };
 
   const mapRowToProduct = useCallback((row: any): ProductItem => ({
@@ -2857,6 +2879,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         target={reportTarget}
         onClose={() => setReportTarget(null)}
         onSuccess={(msg) => triggerToast(msg)}
+      />
+
+      {/* Fenêtre rapide de confirmation de commande (Livraison, Variante, Paiement) */}
+      <MarketplaceCheckoutModal
+        open={Boolean(checkoutModalState)}
+        items={checkoutModalState?.items || []}
+        isCartCheckout={Boolean(checkoutModalState?.isCart)}
+        onClose={() => setCheckoutModalState(null)}
+        onSuccess={(_orders, orderedProductIds) => {
+          if (checkoutModalState?.isCart && orderedProductIds.length > 0) {
+            const orderedSet = new Set(orderedProductIds);
+            setCartItemIds((prev) => prev.filter((id) => !orderedSet.has(id)));
+          }
+        }}
+        onViewOrders={() => {
+          setSelectedDetailProduct(null);
+          window.dispatchEvent(new Event('studycloud-open-orders'));
+        }}
       />
     </div>
   );

@@ -334,14 +334,16 @@ export interface SellerOrder {
   payment_method: string;
   payment_status: string;
   status: OrderStatus;
+  cancelled_by?: 'buyer' | 'seller' | null;
   tracking_number?: string;
   carrier?: string;
+  courier_phone?: string;
   shipping_label_ref?: string;
   dispute_reason?: string;
   return_reason?: string;
   return_proof_url?: string;
   note?: string;
-  events: { at: string; status: string; label: string; note?: string }[];
+  events: { at: string; status: string; label: string; note?: string; actor?: string }[];
   created_at: string;
   updated_at?: string;
 }
