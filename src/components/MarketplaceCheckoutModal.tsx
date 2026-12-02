@@ -21,6 +21,8 @@ import {
   Plus,
   Package,
   TicketPercent,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { StudyCloudAPI } from '../services/api';
 
@@ -40,10 +42,14 @@ export interface CheckoutProductItem {
   price?: string;
   imageUrl?: string;
   imageUrls?: string[];
+  sellerId?: string;
+  seller_id?: string;
   sellerName?: string;
   seller_name?: string;
   shop_name?: string;
   stock_qty?: number;
+  min_order_qty?: number;
+  tiered_pricing?: Array<{ min_qty: number; unit_price: number }>;
   variants?: CheckoutProductVariant[];
 }
 
@@ -126,18 +132,26 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [createdOrders, setCreatedOrders] = useState<any[] | null>(null);
   const [openingWhatsApp, setOpeningWhatsApp] = useState(false);
+  const [shopPaymentAccounts, setShopPaymentAccounts] = useState<
+    Array<{ id: string; provider: string; account_label: string; account_number: string; is_default: number; shopName?: string }>
+  >([]);
+  const [loadingAccounts, setLoadingAccounts] = useState(false);
+  const [copiedAccountId, setCopiedAccountId] = useState<string | null>(null);
+
+  const minSingleQty = isSingle ? Math.max(1, Math.round(Number(singleProduct?.min_order_qty || 1))) : 1;
 
   // Pré-remplir à l'ouverture depuis le compte StudyCloud / dernière commande
   useEffect(() => {
     if (!open) return;
     setErrorMsg('');
     setCreatedOrders(null);
-    setQuantity(1);
+    setQuantity(minSingleQty);
     setSelectedVariantIdx(0);
     setNote('');
     setPromoInput('');
     setPromoError('');
     setAppliedPromo(null);
+    setCopiedAccountId(null);
     try {
       const savedPhone =
         localStorage.getItem('sc_checkout_phone') ||
@@ -152,6 +166,50 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
       setShippingAddress(savedAddress);
       setPaymentMethod(savedPay);
     } catch {}
+  }, [open, items, minSingleQty]);
+
+  // Charger les comptes de paiement Mobile Money / IBAN de la boutique (si renseignés par le vendeur)
+  useEffect(() => {
+    if (!open || items.length === 0) {
+      setShopPaymentAccounts([]);
+      return;
+    }
+    const sellerEntries = new Map<string, string>();
+    for (const it of items) {
+      const sid = String(it.sellerId || it.seller_id || '').trim();
+      if (sid && !sellerEntries.has(sid)) {
+        sellerEntries.set(sid, it.shop_name || it.sellerName || it.seller_name || 'Boutique');
+      }
+    }
+    if (sellerEntries.size === 0) {
+      setShopPaymentAccounts([]);
+      return;
+    }
+    let alive = true;
+    setLoadingAccounts(true);
+    Promise.all(
+      Array.from(sellerEntries.entries()).map(async ([sid, sName]) => {
+        try {
+          const res = await StudyCloudAPI.getShopPaymentAccounts(sid);
+          return (res?.accounts || []).map((a) => ({
+            ...a,
+            shopName: sellerEntries.size > 1 ? sName : undefined,
+          }));
+        } catch {
+          return [];
+        }
+      })
+    )
+      .then((groups) => {
+        if (!alive) return;
+        setShopPaymentAccounts(groups.flat());
+      })
+      .finally(() => {
+        if (alive) setLoadingAccounts(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [open, items]);
 
   const activeVariant = isSingle && singleVariants.length > 0 ? singleVariants[selectedVariantIdx] || singleVariants[0] : null;
@@ -169,7 +227,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
             variantId: activeVariant?.id || '',
           },
         ]
-      : items.map((p) => ({ productId: p.id, quantity: 1 }));
+      : items.map((p) => ({ productId: p.id, quantity: Math.max(1, Math.round(Number(p.min_order_qty || 1))) }));
     StudyCloudAPI.validateMarketplacePromo({ code: appliedPromo.code, items: payloadItems })
       .then((res) => {
         if (!alive) return;
@@ -202,9 +260,9 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
 
   const maxSingleStock = isSingle
     ? Math.max(
-        1,
+        minSingleQty,
         Math.min(
-          99,
+          999,
           activeVariant && activeVariant.stock !== undefined
             ? Math.max(0, Number(activeVariant.stock))
             : singleProduct?.stock_qty !== undefined
@@ -214,21 +272,62 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
       )
     : 1;
 
-  const singleUnitPrice = isSingle
-    ? activeVariant && Number(activeVariant.price || 0) > 0
-      ? Number(activeVariant.price)
+  const hasVariantCustomPrice = Boolean(isSingle && activeVariant && Number(activeVariant.price || 0) > 0);
+  const baseSingleUnitPrice = isSingle
+    ? hasVariantCustomPrice
+      ? Number(activeVariant!.price)
       : parsePriceNum(singleProduct?.price)
     : 0;
 
+  const sortedTiers = isSingle && !hasVariantCustomPrice && Array.isArray(singleProduct?.tiered_pricing)
+    ? singleProduct!.tiered_pricing
+        .map((t) => ({ min_qty: Math.round(Number(t?.min_qty || 0)), unit_price: Math.round(Number(t?.unit_price || 0)) }))
+        .filter((t) => t.min_qty >= 2 && t.unit_price > 0 && (baseSingleUnitPrice <= 0 || t.unit_price < baseSingleUnitPrice))
+        .sort((a, b) => a.min_qty - b.min_qty)
+    : [];
+
+  const activeTier = sortedTiers.reduce<{ min_qty: number; unit_price: number } | null>(
+    (best, t) => (quantity >= t.min_qty ? t : best),
+    null
+  );
+
+  const singleUnitPrice = activeTier ? activeTier.unit_price : baseSingleUnitPrice;
+
+  const resolveCartItemPrice = (p: CheckoutProductItem): { qty: number; unit: number } => {
+    const q = Math.max(1, Math.round(Number(p.min_order_qty || 1)));
+    let unit = parsePriceNum(p.price);
+    if (Array.isArray(p.tiered_pricing)) {
+      const eligible = p.tiered_pricing
+        .map((t) => ({ min_qty: Math.round(Number(t?.min_qty || 0)), unit_price: Math.round(Number(t?.unit_price || 0)) }))
+        .filter((t) => t.min_qty >= 2 && t.unit_price > 0 && q >= t.min_qty)
+        .sort((a, b) => b.min_qty - a.min_qty);
+      if (eligible.length > 0 && (unit <= 0 || eligible[0].unit_price < unit)) {
+        unit = eligible[0].unit_price;
+      }
+    }
+    return { qty: q, unit };
+  };
+
   const totalEstimate = isSingle
     ? singleUnitPrice * quantity
-    : items.reduce((sum, p) => sum + parsePriceNum(p.price), 0);
+    : items.reduce((sum, p) => {
+        const { qty, unit } = resolveCartItemPrice(p);
+        return sum + unit * qty;
+      }, 0);
 
   const finalTotalEstimate = appliedPromo
     ? Math.max(0, totalEstimate - appliedPromo.discountAmount)
     : totalEstimate;
 
   const isPickup = paymentMethod === 'Retrait en boutique';
+
+  const handleCopyAccount = (acc: { id: string; provider: string; account_number: string }) => {
+    try {
+      navigator.clipboard?.writeText(acc.account_number);
+      setCopiedAccountId(acc.id);
+      setTimeout(() => setCopiedAccountId((cur) => (cur === acc.id ? null : cur)), 2000);
+    } catch {}
+  };
 
   const handleApplyPromo = async () => {
     const clean = promoInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
@@ -248,7 +347,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
               variantId: activeVariant?.id || '',
             },
           ]
-        : items.map((p) => ({ productId: p.id, quantity: 1 }));
+        : items.map((p) => ({ productId: p.id, quantity: Math.max(1, Math.round(Number(p.min_order_qty || 1))) }));
       const res = await StudyCloudAPI.validateMarketplacePromo({ code: clean, items: payloadItems });
       if (res?.valid && res.promo && Number(res.discountAmount || 0) > 0) {
         setAppliedPromo({
@@ -312,7 +411,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
               variantId: activeVariant?.id || '',
             },
           ]
-        : items.map((p) => ({ productId: p.id, quantity: 1 }));
+        : items.map((p) => ({ productId: p.id, quantity: Math.max(1, Math.round(Number(p.min_order_qty || 1))) }));
 
       const res = await StudyCloudAPI.createMarketplaceOrders(payloadItems, {
         buyerPhone: cleanPhone,
@@ -434,6 +533,40 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
               </div>
             </div>
 
+            {paymentMethod === 'Mobile Money' && shopPaymentAccounts.length > 0 && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-left text-xs space-y-2">
+                <div className="font-black text-emerald-600 dark:text-emerald-400">
+                  Numéro(s) Mobile Money du vendeur pour le règlement :
+                </div>
+                <div className="space-y-1.5">
+                  {shopPaymentAccounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/70 dark:bg-slate-900/60 border border-emerald-500/20"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-[11.5px] truncate">
+                          {acc.provider} {acc.account_label ? `— ${acc.account_label}` : ''}
+                          {acc.shopName ? ` (${acc.shopName})` : ''}
+                        </div>
+                        <div className="font-mono font-bold text-stone-700 dark:text-slate-200 text-[11.5px]">
+                          {acc.account_number}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyAccount(acc)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        {copiedAccountId === acc.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedAccountId === acc.id ? 'Copié' : 'Copier'}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
                 type="button"
@@ -462,52 +595,110 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
           <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
             {/* Aperçu article(s) */}
             {isSingle && singleProduct ? (
-              <div className="flex items-center gap-3 p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/50">
-                <div className="w-14 h-14 rounded-lg bg-white dark:bg-slate-800 border border-stone-200/70 dark:border-slate-700 p-1 flex items-center justify-center shrink-0 overflow-hidden">
-                  {singleProduct.imageUrl || singleProduct.imageUrls?.[0] ? (
-                    <img
-                      src={singleProduct.imageUrl || singleProduct.imageUrls?.[0]}
-                      alt={singleProduct.title}
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <Package className="w-6 h-6 text-stone-400" />
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs sm:text-sm font-black truncate">{singleProduct.title}</div>
-                  <div className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
-                    {singleProduct.shop_name || singleProduct.sellerName || singleProduct.seller_name || 'Boutique StudyMarket'}
+              <div className="space-y-2">
+                <div className="flex items-center gap-3 p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/50">
+                  <div className="w-14 h-14 rounded-lg bg-white dark:bg-slate-800 border border-stone-200/70 dark:border-slate-700 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                    {singleProduct.imageUrl || singleProduct.imageUrls?.[0] ? (
+                      <img
+                        src={singleProduct.imageUrl || singleProduct.imageUrls?.[0]}
+                        alt={singleProduct.title}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <Package className="w-6 h-6 text-stone-400" />
+                    )}
                   </div>
-                  <div className="text-sm font-black text-orange-500 mt-0.5">{formatFcfa(singleUnitPrice)}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs sm:text-sm font-black truncate">{singleProduct.title}</div>
+                    <div className="text-[11px] text-stone-500 dark:text-slate-400 truncate">
+                      {singleProduct.shop_name || singleProduct.sellerName || singleProduct.seller_name || 'Boutique StudyMarket'}
+                    </div>
+                    <div className="flex items-baseline gap-1.5 flex-wrap mt-0.5">
+                      <span className="text-sm font-black text-orange-500">{formatFcfa(singleUnitPrice)}</span>
+                      {activeTier && baseSingleUnitPrice > singleUnitPrice && (
+                        <span className="text-[11px] line-through text-stone-400">{formatFcfa(baseSingleUnitPrice)}</span>
+                      )}
+                      {minSingleQty > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[9.5px] font-extrabold">
+                          Qté min. : {minSingleQty} u.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {/* Sélecteur quantité */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={quantity <= minSingleQty}
+                      onClick={() => setQuantity((q) => Math.max(minSingleQty, q - 1))}
+                      className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-8 text-center text-xs font-black">{quantity}</span>
+                    <button
+                      type="button"
+                      disabled={quantity >= maxSingleStock}
+                      onClick={() => setQuantity((q) => Math.min(maxSingleStock, q + 1))}
+                      className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                {/* Sélecteur quantité */}
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="w-7 text-center text-xs font-black">{quantity}</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuantity((q) => Math.min(maxSingleStock, q + 1))}
-                    className="w-7 h-7 rounded-lg border border-stone-300 dark:border-slate-700 flex items-center justify-center cursor-pointer hover:bg-stone-100 dark:hover:bg-slate-800"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+
+                {/* Badge & paliers tarifs dégressifs cliquables */}
+                {sortedTiers.length > 0 && (
+                  <div className="p-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 space-y-1.5">
+                    {activeTier ? (
+                      <div className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Tarif dégressif appliqué : {formatFcfa(activeTier.unit_price)}/u. dès {activeTier.min_qty} unités !
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                        Tarifs dégressifs disponibles selon la quantité :
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {sortedTiers.map((t) => {
+                        const isActive = activeTier?.min_qty === t.min_qty;
+                        const canSelect = t.min_qty <= maxSingleStock;
+                        return (
+                          <button
+                            key={t.min_qty}
+                            type="button"
+                            disabled={!canSelect}
+                            onClick={() => setQuantity(Math.max(minSingleQty, Math.min(maxSingleStock, t.min_qty)))}
+                            className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                              isActive
+                                ? 'bg-emerald-500 text-white border-emerald-500'
+                                : 'bg-white/70 dark:bg-slate-900/60 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            Dès {t.min_qty} u. → {formatFcfa(t.unit_price)}/u.
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/50 space-y-1.5 max-h-36 overflow-y-auto">
-                {items.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate font-bold">{p.title}</span>
-                    <span className="font-black text-orange-500 shrink-0">{p.price || formatFcfa(parsePriceNum(p.price))}</span>
-                  </div>
-                ))}
+                {items.map((p) => {
+                  const { qty, unit } = resolveCartItemPrice(p);
+                  return (
+                    <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-bold">
+                        {p.title} {qty > 1 ? `×${qty}` : ''}
+                      </span>
+                      <span className="font-black text-orange-500 shrink-0">{formatFcfa(unit * qty)}</span>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -526,7 +717,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
                         disabled={out}
                         onClick={() => {
                           setSelectedVariantIdx(idx);
-                          setQuantity(1);
+                          setQuantity(minSingleQty);
                         }}
                         className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                           active
@@ -619,6 +810,60 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
                   );
                 })}
               </div>
+
+              {/* Comptes Mobile Money du vendeur affichés en direct si l'acheteur choisit Mobile Money */}
+              {paymentMethod === 'Mobile Money' && (
+                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 space-y-2 text-xs">
+                  <div className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center justify-between gap-2">
+                    <span>Comptes de paiement de la boutique</span>
+                    {loadingAccounts && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  </div>
+                  {shopPaymentAccounts.length > 0 ? (
+                    <>
+                      <p className="text-[10.5px] text-stone-600 dark:text-slate-300 leading-snug">
+                        Réglez directement sur l’un des comptes officiels du vendeur ci-dessous, puis confirmez votre commande.
+                      </p>
+                      <div className="space-y-1.5">
+                        {shopPaymentAccounts.map((acc) => (
+                          <div
+                            key={acc.id}
+                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-500/20"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-extrabold text-[11.5px] truncate flex items-center gap-1.5">
+                                <span>
+                                  {acc.provider} {acc.account_label ? `— ${acc.account_label}` : ''}
+                                  {acc.shopName ? ` (${acc.shopName})` : ''}
+                                </span>
+                                {acc.is_default === 1 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 text-[9px] font-black">
+                                    Principal
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono font-bold text-stone-700 dark:text-slate-200 text-[11.5px]">
+                                {acc.account_number}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyAccount(acc)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-white text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              {copiedAccountId === acc.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedAccountId === acc.id ? 'Copié' : 'Copier'}</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : !loadingAccounts ? (
+                    <p className="text-[11px] text-stone-600 dark:text-slate-300 leading-snug">
+                      Le vendeur n’a pas encore publié son numéro Mobile Money ici — il vous le communiquera par messagerie ou téléphone dès réception de votre commande.
+                    </p>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             {/* Code promo boutique (optionnel) */}

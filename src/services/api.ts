@@ -2462,6 +2462,19 @@ export const StudyCloudAPI = {
     });
   },
 
+  async getShopPaymentAccounts(sellerId: string) {
+    return request<{
+      success: boolean;
+      accounts: Array<{
+        id: string;
+        provider: string;
+        account_label: string;
+        account_number: string;
+        is_default: number;
+      }>;
+    }>(`/api/shops/${encodeURIComponent(sellerId)}/payment-accounts`);
+  },
+
   async validateMarketplacePromo(payload: {
     code: string;
     items?: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }>;

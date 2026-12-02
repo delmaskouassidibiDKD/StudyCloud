@@ -85,12 +85,12 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({
   const [importingFile, setImportingFile] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
 
-  // Vraies ventes des 30 derniers jours par produit (pour prévision de rupture réelle — zéro chiffre inventé)
+  // Vraies ventes livrées des 30 derniers jours par produit (pour prévision de rupture réelle — zéro chiffre inventé)
   const realSales30dByProduct = useMemo(() => {
     const cutoff = Date.now() - 30 * 86400 * 1000;
     const map = new Map<string, number>();
     for (const o of data.orders || []) {
-      if (['cancelled', 'refunded'].includes(String(o.status || ''))) continue;
+      if (String(o.status || '') !== 'delivered') continue;
       const ts = Date.parse(String(o.created_at || ''));
       if (Number.isFinite(ts) && ts >= cutoff) {
         const pid = String(o.product_id || '');
@@ -298,7 +298,7 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({
         Catégorie: p.category,
         Disponible: p.stock_qty,
         Réservé: p.stock_reserved,
-        EnTransit: p.stock_in_transit,
+        EnLivraison: p.stock_in_transit,
         Défectueux: p.stock_defective,
         Retourné: p.stock_returned,
         SeuilAlerte: p.low_stock_threshold,
@@ -360,7 +360,7 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({
           { l: 'Stock total', v: stockTotals.grandTotal, c: 'text-white' },
           { l: 'Disponible', v: stockTotals.totalAvailable, c: 'text-emerald-400' },
           { l: 'Réservé cmd', v: stockTotals.totalReserved, c: 'text-sky-400' },
-          { l: 'En transit', v: stockTotals.totalTransit, c: 'text-violet-400' },
+          { l: 'En livraison', v: stockTotals.totalTransit, c: 'text-violet-400' },
           { l: 'Défectueux', v: stockTotals.totalDefective, c: 'text-rose-400' },
           { l: 'Retourné', v: stockTotals.totalReturned, c: 'text-amber-400' },
         ].map((k, i) => (
@@ -503,7 +503,7 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({
                             </strong>
                           </span>
                           <span>• Réservé: {p.stock_reserved}</span>
-                          <span>• Transit: {p.stock_in_transit}</span>
+                          <span>• En livraison: {p.stock_in_transit}</span>
                           {p.stock_returned > 0 && <span className="text-amber-400">• Retour: {p.stock_returned}</span>}
                         </div>
                         <div className="text-[10.5px] mt-1 flex items-center gap-2 flex-wrap">
@@ -754,7 +754,7 @@ export const InventoryAndSuppliersView: React.FC<Props> = ({
             <select value={adjBucket} onChange={(e) => setAdjBucket(e.target.value as any)} className={sellerInputClass(isDark)}>
               <option value="stock_qty">Stock disponible (vendable sur StudyMarket)</option>
               <option value="stock_reserved">Stock réservé commandes</option>
-              <option value="stock_in_transit">Stock en transit</option>
+              <option value="stock_in_transit">Stock en livraison</option>
               <option value="stock_defective">Stock défectueux</option>
               <option value="stock_returned">Stock retourné</option>
             </select>

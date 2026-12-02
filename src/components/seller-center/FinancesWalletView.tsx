@@ -614,7 +614,7 @@ export const FinancesWalletView: React.FC<Props> = ({ data, isDark, onRefresh, n
               <div>
                 <h3 className="text-xs font-black">Vos numéros & comptes de réception clients</h3>
                 <p className="text-[11px] opacity-65">
-                  Enregistrez vos numéros Wave, Orange Money, MTN ou IBAN pour les copier rapidement à vos acheteurs
+                  Affichés automatiquement aux acheteurs choisissant « Mobile Money » à la commande et imprimés sur vos factures PDF
                 </p>
               </div>
               {!isCollaborator ? (

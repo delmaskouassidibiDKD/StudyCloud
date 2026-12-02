@@ -1,6 +1,6 @@
 /**
- * Commandes (7 onglets clairs + actions contextuelles + 4 PDF réels)
- * + Centre Livraisons & Retours (Suivi livreur/colis libre, preuves photo, stats 100 % réelles)
+ * Commandes (parcours autonome en 4 étapes : En attente → Confirmée → En livraison → Livrée + Vente manuelle + 4 PDF)
+ * + Centre Livraisons & Retours (Suivi livreur libre, preuves photo, stats 100 % réelles)
  */
 import React, { useState, useMemo, useRef } from 'react';
 import {
@@ -10,7 +10,6 @@ import {
   FileText,
   Printer,
   Download,
-  PackageCheck,
   Truck,
   MessageCircle,
   AlertTriangle,
@@ -24,6 +23,8 @@ import {
   Loader2,
   ExternalLink,
   RefreshCw,
+  Plus,
+  CreditCard,
 } from 'lucide-react';
 import { ActionOverflowMenu, EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
 import { ORDER_STATUS_META, type SellerBootstrapData, type SellerOrder } from './types';
@@ -35,15 +36,23 @@ import {
 } from '../../services/sellerCenterApi';
 import { openClipTokConversation } from '../../services/api';
 
-// 7 onglets clairs et sans doublons
+// Onglets alignés sur le flux réel d'un vendeur autonome (4 étapes naturelles + Annulées + Retours/litiges)
 const ORDER_TABS: { id: string; label: string; match: (s: string) => boolean }[] = [
   { id: 'all', label: 'Toutes', match: () => true },
   { id: 'pending', label: 'En attente', match: (s) => ['new', 'pending', 'to_confirm'].includes(s) },
-  { id: 'preparing', label: 'En préparation', match: (s) => ['confirmed', 'preparing', 'ready_to_ship'].includes(s) },
-  { id: 'in_delivery', label: 'Expédiées / En transit', match: (s) => ['shipped', 'in_transit'].includes(s) },
+  { id: 'confirmed', label: 'Confirmées', match: (s) => ['confirmed', 'preparing', 'ready_to_ship'].includes(s) },
+  { id: 'in_delivery', label: 'En livraison', match: (s) => ['shipped', 'in_transit'].includes(s) },
   { id: 'delivered', label: 'Livrées', match: (s) => s === 'delivered' },
   { id: 'cancelled', label: 'Annulées', match: (s) => s === 'cancelled' },
   { id: 'issues', label: 'Retours & litiges', match: (s) => ['dispute', 'returned', 'refunded'].includes(s) },
+];
+
+const MANUAL_PAYMENT_METHODS = [
+  'Espèces (Boutique)',
+  'Mobile Money',
+  'Paiement à la livraison',
+  'Retrait en boutique',
+  'Virement / Autre',
 ];
 
 const QUICK_CARRIER_SUGGESTIONS = [
@@ -98,7 +107,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
     if (!initialFilter) return 'all';
     if (ORDER_TABS.some((t) => t.id === initialFilter)) return initialFilter;
     if (['new', 'to_confirm'].includes(initialFilter)) return 'pending';
-    if (['confirmed', 'ready_to_ship'].includes(initialFilter)) return 'preparing';
+    if (['confirmed', 'preparing', 'ready_to_ship'].includes(initialFilter)) return 'confirmed';
     if (['shipped', 'in_transit'].includes(initialFilter)) return 'in_delivery';
     if (['dispute', 'returned', 'refunded'].includes(initialFilter)) return 'issues';
     return 'all';
@@ -111,7 +120,6 @@ export const OrdersAndShippingView: React.FC<Props> = ({
   // Modales partagées (accessibles depuis Commandes ET Livraisons & retours)
   const [detailOrder, setDetailOrder] = useState<SellerOrder | null>(null);
   const [trackingModal, setTrackingModal] = useState<SellerOrder | null>(null);
-  const [trackingStatus, setTrackingStatus] = useState<'shipped' | 'in_transit'>('shipped');
   const [carrierInput, setCarrierInput] = useState('');
   const [courierPhoneInput, setCourierPhoneInput] = useState('');
   const [trackingInput, setTrackingInput] = useState('');
@@ -126,11 +134,111 @@ export const OrdersAndShippingView: React.FC<Props> = ({
   const [savingDispute, setSavingDispute] = useState(false);
   const proofInputRef = useRef<HTMLInputElement>(null);
 
+  // Modale Vente Manuelle (boutique physique / WhatsApp)
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualProdId, setManualProdId] = useState('');
+  const [manualVarId, setManualVarId] = useState('');
+  const [manualQty, setManualQty] = useState('1');
+  const [manualUnitPrice, setManualUnitPrice] = useState('');
+  const [manualBuyerName, setManualBuyerName] = useState('');
+  const [manualBuyerPhone, setManualBuyerPhone] = useState('');
+  const [manualCity, setManualCity] = useState('');
+  const [manualAddress, setManualAddress] = useState('');
+  const [manualPayMethod, setManualPayMethod] = useState(MANUAL_PAYMENT_METHODS[0]);
+  const [manualStatus, setManualStatus] = useState<'delivered' | 'confirmed'>('delivered');
+  const [manualShippingFee, setManualShippingFee] = useState('0');
+  const [manualNote, setManualNote] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
+
   const shopName = data.shopProfile?.shop_name || 'Ma Boutique';
   const shopMeta = {
     phone: data.shopProfile?.shop_phone || data.shopProfile?.shop_whatsapp || '',
     city: data.shopProfile?.shop_city || '',
     address: data.shopProfile?.shop_address || '',
+    paymentAccounts: data.wallet?.payoutMethods || [],
+  };
+
+  const selectedManualProduct = useMemo(
+    () => (data.products || []).find((p) => p.id === manualProdId) || null,
+    [data.products, manualProdId]
+  );
+
+  const computeSuggestedUnitPrice = (prodId: string, varId: string, qtyVal: number): number => {
+    const prod = (data.products || []).find((p) => p.id === prodId);
+    if (!prod) return 0;
+    const matchedVar = varId ? (prod.variants || []).find((v) => v.id === varId) : null;
+    if (matchedVar && Number(matchedVar.price || 0) > 0) return Math.round(Number(matchedVar.price));
+    let base = Math.round(Number(prod.price_num || 0));
+    const tiers = (prod.tiered_pricing || [])
+      .filter((t) => Number(t.min_qty) >= 2 && Number(t.unit_price) > 0 && qtyVal >= Number(t.min_qty))
+      .sort((a, b) => Number(b.min_qty) - Number(a.min_qty));
+    if (tiers.length > 0 && (base <= 0 || Number(tiers[0].unit_price) < base)) {
+      base = Math.round(Number(tiers[0].unit_price));
+    }
+    return base;
+  };
+
+  const openManualSaleModal = () => {
+    const firstProd = (data.products || []).find((p) => Number(p.stock_qty || 0) > 0) || (data.products || [])[0] || null;
+    const firstId = firstProd?.id || '';
+    setManualProdId(firstId);
+    setManualVarId('');
+    setManualQty('1');
+    setManualUnitPrice(firstId ? String(computeSuggestedUnitPrice(firstId, '', 1)) : '');
+    setManualBuyerName('');
+    setManualBuyerPhone('');
+    setManualCity(data.shopProfile?.shop_city || 'Abidjan');
+    setManualAddress('');
+    setManualPayMethod(MANUAL_PAYMENT_METHODS[0]);
+    setManualStatus('delivered');
+    setManualShippingFee('0');
+    setManualNote('');
+    setManualModalOpen(true);
+  };
+
+  const handleSaveManualSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualProdId) {
+      notify('Veuillez choisir un produit du catalogue.');
+      return;
+    }
+    const qtyNum = Math.max(1, Math.round(Number(manualQty) || 1));
+    const unitNum = Math.max(0, Math.round(Number(manualUnitPrice) || 0));
+    if (unitNum <= 0) {
+      notify('Veuillez renseigner un prix unitaire valide.');
+      return;
+    }
+    const matchedVar = manualVarId ? selectedManualProduct?.variants?.find((v) => v.id === manualVarId) : null;
+    setSavingManual(true);
+    try {
+      const res = await SellerCenterAPI.createManualOrder({
+        product_id: manualProdId,
+        variant_id: matchedVar?.id || '',
+        variant_label: matchedVar?.label || '',
+        quantity: qtyNum,
+        unit_price: unitNum,
+        buyer_name: manualBuyerName.trim() || 'Client boutique',
+        buyer_phone: manualBuyerPhone.trim(),
+        shipping_city: manualCity.trim() || data.shopProfile?.shop_city || 'Abidjan',
+        shipping_address: manualAddress.trim(),
+        payment_method: manualPayMethod,
+        shipping_fee: Math.max(0, Math.round(Number(manualShippingFee) || 0)),
+        status: manualStatus,
+        note: manualNote.trim(),
+      });
+      window.dispatchEvent(new Event('studycloud_products_updated'));
+      notify(
+        manualStatus === 'delivered'
+          ? `Vente manuelle #${res?.order?.order_ref || ''} enregistrée ! Stock et chiffre d’affaires mis à jour.`
+          : `Commande manuelle #${res?.order?.order_ref || ''} enregistrée (stock réservé).`
+      );
+      setManualModalOpen(false);
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || "Impossible d'enregistrer la vente manuelle.");
+    } finally {
+      setSavingManual(false);
+    }
   };
 
   const filteredOrders = useMemo(() => {
@@ -162,12 +270,11 @@ export const OrdersAndShippingView: React.FC<Props> = ({
     }
   };
 
-  const openShippingModal = (o: SellerOrder, defaultNextStatus: 'shipped' | 'in_transit' = 'shipped') => {
+  const openShippingModal = (o: SellerOrder) => {
     setTrackingModal(o);
-    setTrackingStatus(o.status === 'shipped' ? 'in_transit' : defaultNextStatus);
     setCarrierInput(o.carrier || (o.payment_method === 'Retrait en boutique' ? 'Retrait en boutique' : 'Coursier boutique'));
     setCourierPhoneInput(o.courier_phone || '');
-    setTrackingInput(o.tracking_number || `SUIVI-${(o.order_ref || o.id.slice(-6)).replace(/^CMD-/, '')}`);
+    setTrackingInput(o.tracking_number || '');
     setShippingFeeInput(String(Math.max(0, Number(o.shipping_fee || 0))));
   };
 
@@ -179,26 +286,22 @@ export const OrdersAndShippingView: React.FC<Props> = ({
       const cleanCarrier = carrierInput.trim() || 'Coursier boutique';
       const feeNum = Math.max(0, Math.round(Number(shippingFeeInput) || 0));
       await SellerCenterAPI.orderAction(trackingModal.id, {
-        status: trackingStatus,
+        status: 'shipped',
         carrier: cleanCarrier,
         courier_phone: courierPhoneInput.trim(),
         tracking_number: trackingInput.trim(),
         shipping_fee: feeNum,
         event_label:
-          trackingStatus === 'in_transit'
-            ? `Colis en transit (${cleanCarrier})`
-            : `Expédiée via ${cleanCarrier}`,
+          cleanCarrier === 'Retrait en boutique'
+            ? 'Commande prête pour retrait en boutique'
+            : `Mise en livraison (${cleanCarrier})`,
       });
-      notify(
-        trackingStatus === 'in_transit'
-          ? 'Statut passé à « En transit » et suivi mis à jour !'
-          : 'Expédition confirmée ! Le client voit désormais son suivi en direct.'
-      );
+      notify('Commande passée « En livraison » ! Le client voit les infos du livreur en direct.');
       setTrackingModal(null);
       setDetailOrder(null);
       onRefresh();
     } catch (err: any) {
-      notify(err?.message || "Impossible d'enregistrer l'expédition.");
+      notify(err?.message || "Impossible d'enregistrer la mise en livraison.");
     } finally {
       setSavingTracking(false);
     }
@@ -335,7 +438,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
     };
   }, [data.orders]);
 
-  // Action principale rapide (un seul clic adapté à l'étape exacte)
+  // Action principale rapide (parcours naturel en 4 étapes : En attente → Confirmée → En livraison → Livrée)
   const renderPrimaryQuickAction = (o: SellerOrder) => {
     const busy = busyOrderId === o.id;
     if (['new', 'pending', 'to_confirm'].includes(o.status)) {
@@ -353,32 +456,35 @@ export const OrdersAndShippingView: React.FC<Props> = ({
         </button>
       );
     }
-    if (['confirmed', 'preparing'].includes(o.status)) {
+    if (['confirmed', 'preparing', 'ready_to_ship'].includes(o.status)) {
       return (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() =>
-            updateOrder(o, { status: 'ready_to_ship', event_label: 'Colis préparé et prêt à expédier' }, 'Colis prêt à expédier !')
-          }
-          className="px-2.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-        >
-          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PackageCheck className="w-3.5 h-3.5" />}
-          <span>Colis prêt</span>
-        </button>
-      );
-    }
-    if (o.status === 'ready_to_ship') {
-      return (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => openShippingModal(o, 'shipped')}
-          className="px-2.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-        >
-          <Truck className="w-3.5 h-3.5" />
-          <span>Expédier</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => openShippingModal(o)}
+            className="px-2.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>En livraison</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            title="Valider directement en livrée (retrait boutique ou remise en main propre)"
+            onClick={() =>
+              updateOrder(
+                o,
+                { status: 'delivered', event_label: 'Remise & livraison confirmée par le vendeur' },
+                'Commande marquée livrée !'
+              )
+            }
+            className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>Livrée</span>
+          </button>
+        </div>
       );
     }
     if (['shipped', 'in_transit'].includes(o.status)) {
@@ -416,7 +522,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
     return null;
   };
 
-  // Menu d'actions contextuel (affiche uniquement les actions logiques selon le statut)
+  // Menu d'actions contextuel (affiche uniquement les actions utiles au vendeur autonome)
   const renderOrderActions = (o: SellerOrder) => {
     const actions: { label: string; icon?: React.ReactNode; onClick: () => void; danger?: boolean }[] = [];
     const s = o.status;
@@ -435,27 +541,43 @@ export const OrdersAndShippingView: React.FC<Props> = ({
       });
     }
 
-    if (['confirmed', 'preparing'].includes(s)) {
-      actions.push({
-        label: 'Marquer prête à expédier',
-        icon: <PackageCheck className="w-3.5 h-3.5 text-indigo-400" />,
-        onClick: () => updateOrder(o, { status: 'ready_to_ship', event_label: 'Colis préparé et prêt à expédier' }, 'Colis marqué prêt à expédier !'),
-      });
-    }
-
     if (['confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(s)) {
       actions.push({
-        label: ['shipped', 'in_transit'].includes(s) ? 'Modifier livreur / suivi' : 'Expédier + infos livreur',
+        label: ['shipped', 'in_transit'].includes(s) ? 'Modifier livreur / suivi' : 'Mettre en livraison (+ livreur)',
         icon: <Truck className="w-3.5 h-3.5 text-cyan-400" />,
-        onClick: () => openShippingModal(o, s === 'shipped' ? 'in_transit' : 'shipped'),
+        onClick: () => openShippingModal(o),
       });
     }
 
-    if (['ready_to_ship', 'shipped', 'in_transit', 'dispute'].includes(s)) {
+    if (['confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit', 'dispute'].includes(s)) {
       actions.push({
         label: 'Confirmer livraison reçue',
         icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />,
         onClick: () => updateOrder(o, { status: 'delivered', event_label: 'Livraison confirmée — paiement validé' }, 'Commande marquée livrée !'),
+      });
+    }
+
+    // Bascule manuelle Payée / Non payée (utile pour Mobile Money reçu avant livraison)
+    if (!['cancelled', 'refunded'].includes(s)) {
+      const isPaid = String(o.payment_status || '').toLowerCase() === 'paid';
+      actions.push({
+        label: isPaid ? 'Marquer non payée' : 'Marquer payée (encaissement reçu)',
+        icon: <CreditCard className={`w-3.5 h-3.5 ${isPaid ? 'text-amber-400' : 'text-emerald-400'}`} />,
+        onClick: () =>
+          updateOrder(
+            o,
+            {
+              payment_status: isPaid
+                ? String(o.payment_method || '').toLowerCase().includes('livraison')
+                  ? 'cod'
+                  : 'pending'
+                : 'paid',
+              event_label: isPaid
+                ? 'Paiement remis en attente par le vendeur'
+                : 'Paiement reçu et confirmé manuellement',
+            },
+            isPaid ? 'Commande repassée en non payée.' : 'Paiement marqué comme reçu !'
+          ),
       });
     }
 
@@ -498,11 +620,15 @@ export const OrdersAndShippingView: React.FC<Props> = ({
         icon: <Download className="w-3.5 h-3.5 text-sky-400" />,
         onClick: () => generateOrderPdf(o, 'receipt', shopName, shopMeta),
       },
-      {
-        label: 'Contacter le client (ClipTok)',
-        icon: <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />,
-        onClick: () => handleContactBuyer(o),
-      }
+      ...(!String(o.buyer_id || '').startsWith('manual_')
+        ? [
+            {
+              label: 'Contacter le client (ClipTok)',
+              icon: <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />,
+              onClick: () => handleContactBuyer(o),
+            },
+          ]
+        : [])
     );
 
     return actions;
@@ -581,13 +707,13 @@ export const OrdersAndShippingView: React.FC<Props> = ({
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {[
               {
-                title: `À préparer / Prêtes (${toPack.length})`,
+                title: `Confirmées à livrer (${toPack.length})`,
                 items: toPack,
                 color: 'text-indigo-400',
-                empty: 'Aucune commande confirmée en attente de préparation.',
+                empty: 'Aucune commande confirmée en attente de remise au livreur.',
               },
               {
-                title: `Expédiées / En transit (${inDelivery.length})`,
+                title: `En livraison (${inDelivery.length})`,
                 items: inDelivery,
                 color: 'text-cyan-400',
                 empty: 'Aucun colis actuellement en cours de livraison.',
@@ -703,12 +829,30 @@ export const OrdersAndShippingView: React.FC<Props> = ({
         </>
       ) : (
         <>
+          {/* En-tête Commandes + Bouton Vente Manuelle */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <h2 className="text-base sm:text-lg font-black">Commandes & Ventes</h2>
+              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Flux simple en 4 étapes (En attente → Confirmée → En livraison → Livrée) + saisie des ventes en boutique ou WhatsApp
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openManualSaleModal}
+              className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-orange-500/20 cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Vente manuelle (boutique / WhatsApp)</span>
+            </button>
+          </div>
+
           {/* MODE COMMANDES : 4 KPIs clairs */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
             {[
               { l: 'En attente d’action', v: data.orders.filter((o) => ['new', 'pending', 'to_confirm'].includes(o.status)).length, c: 'text-orange-400' },
-              { l: 'En préparation / transit', v: data.orders.filter((o) => ['confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)).length, c: 'text-sky-400' },
-              { l: 'Livrées / Complétées', v: data.orders.filter((o) => o.status === 'delivered').length, c: 'text-emerald-400' },
+              { l: 'Confirmées / En livraison', v: data.orders.filter((o) => ['confirmed', 'preparing', 'ready_to_ship', 'shipped', 'in_transit'].includes(o.status)).length, c: 'text-sky-400' },
+              { l: 'Livrées / Encaissées', v: data.orders.filter((o) => o.status === 'delivered').length, c: 'text-emerald-400' },
               { l: 'Annulées / Retours', v: data.orders.filter((o) => ['cancelled', 'returned', 'refunded', 'dispute'].includes(o.status)).length, c: 'text-rose-400' },
             ].map((k, i) => (
               <SellerCard key={i} isDark={isDark} className="p-3.5">
@@ -978,8 +1122,41 @@ export const OrdersAndShippingView: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Actions rapides PDF */}
+              {/* Actions rapides Paiement & PDF */}
               <div className="flex flex-wrap gap-1.5">
+                {!['cancelled', 'refunded'].includes(detailOrder.status) && (() => {
+                  const isPaid = String(detailOrder.payment_status || '').toLowerCase() === 'paid';
+                  return (
+                    <button
+                      type="button"
+                      disabled={busyOrderId === detailOrder.id}
+                      onClick={() =>
+                        updateOrder(
+                          detailOrder,
+                          {
+                            payment_status: isPaid
+                              ? String(detailOrder.payment_method || '').toLowerCase().includes('livraison')
+                                ? 'cod'
+                                : 'pending'
+                              : 'paid',
+                            event_label: isPaid
+                              ? 'Paiement remis en attente par le vendeur'
+                              : 'Paiement reçu et confirmé manuellement',
+                          },
+                          isPaid ? 'Commande repassée en non payée.' : 'Paiement marqué comme reçu !'
+                        )
+                      }
+                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                        isPaid
+                          ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-400'
+                          : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-400'
+                      }`}
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>{isPaid ? 'Marquer non payée' : 'Marquer payée'}</span>
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => generateOrderPdf(detailOrder, 'shipping_label', shopName, shopMeta)}
@@ -1108,28 +1285,15 @@ export const OrdersAndShippingView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-bold mb-1">Numéro de suivi</label>
-                <input
-                  type="text"
-                  value={trackingInput}
-                  onChange={(e) => setTrackingInput(e.target.value)}
-                  placeholder="Ex : SUIVI-8421"
-                  className={sellerInputClass(isDark)}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Étape de livraison</label>
-                <select
-                  value={trackingStatus}
-                  onChange={(e) => setTrackingStatus(e.target.value as 'shipped' | 'in_transit')}
-                  className={sellerInputClass(isDark)}
-                >
-                  <option value="shipped">Expédiée (remise au livreur)</option>
-                  <option value="in_transit">En transit (en chemin)</option>
-                </select>
-              </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Référence / n° de suivi (optionnel — ex: colis inter-villes)</label>
+              <input
+                type="text"
+                value={trackingInput}
+                onChange={(e) => setTrackingInput(e.target.value)}
+                placeholder="Laissez vide pour une livraison locale par coursier"
+                className={sellerInputClass(isDark)}
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -1146,7 +1310,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {savingTracking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Truck className="w-3.5 h-3.5" />}
-                <span>Confirmer l’expédition</span>
+                <span>Confirmer la mise en livraison</span>
               </button>
             </div>
           </form>
@@ -1235,6 +1399,212 @@ export const OrdersAndShippingView: React.FC<Props> = ({
               >
                 {savingDispute ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                 <span>Enregistrer le dossier</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </SellerModal>
+
+      {/* ================================================================== */}
+      {/* MODALE 4 : VENTE MANUELLE (BOUTIQUE PHYSIQUE / WHATSAPP)           */}
+      {/* ================================================================== */}
+      <SellerModal
+        open={manualModalOpen}
+        onClose={() => setManualModalOpen(false)}
+        title="Enregistrer une vente manuelle"
+        subtitle="Vente conclue en boutique, sur WhatsApp ou par téléphone — met à jour le stock, le CA, les bénéfices et les PDF"
+        isDark={isDark}
+        maxWidthClass="max-w-lg"
+      >
+        {(data.products || []).length === 0 ? (
+          <div className="py-6 text-center text-xs opacity-75 space-y-2">
+            <div>Vous n’avez encore aucun produit dans votre catalogue.</div>
+            <div>Publiez d’abord un produit dans « Mes produits » pour enregistrer une vente manuelle.</div>
+          </div>
+        ) : (
+          <form onSubmit={handleSaveManualSale} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-bold mb-1">Produit vendu *</label>
+              <select
+                required
+                value={manualProdId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setManualProdId(nextId);
+                  setManualVarId('');
+                  const q = Math.max(1, Math.round(Number(manualQty) || 1));
+                  setManualUnitPrice(String(computeSuggestedUnitPrice(nextId, '', q)));
+                }}
+                className={sellerInputClass(isDark)}
+              >
+                {(data.products || []).map((p) => (
+                  <option key={p.id} value={p.id} disabled={Number(p.stock_qty || 0) <= 0}>
+                    {p.title} — {formatFcfa(p.price_num)} ({Number(p.stock_qty || 0) > 0 ? `${p.stock_qty} en stock` : 'Rupture'})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedManualProduct && (selectedManualProduct.variants || []).length > 0 && (
+              <div>
+                <label className="block font-bold mb-1">Variante (optionnel)</label>
+                <select
+                  value={manualVarId}
+                  onChange={(e) => {
+                    const nextVar = e.target.value;
+                    setManualVarId(nextVar);
+                    const q = Math.max(1, Math.round(Number(manualQty) || 1));
+                    setManualUnitPrice(String(computeSuggestedUnitPrice(manualProdId, nextVar, q)));
+                  }}
+                  className={sellerInputClass(isDark)}
+                >
+                  <option value="">Standard (sans variante précise)</option>
+                  {(selectedManualProduct.variants || []).map((v) => (
+                    <option key={v.id} value={v.id} disabled={Number(v.stock || 0) <= 0}>
+                      {v.label} {Number(v.price || 0) > 0 ? `• ${formatFcfa(Number(v.price))}` : ''} ({v.stock} dispo)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold mb-1">Quantité *</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, Number(selectedManualProduct?.stock_qty || 999))}
+                  required
+                  value={manualQty}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setManualQty(val);
+                    const q = Math.max(1, Math.round(Number(val) || 1));
+                    const sug = computeSuggestedUnitPrice(manualProdId, manualVarId, q);
+                    if (sug > 0) setManualUnitPrice(String(sug));
+                  }}
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Prix unitaire négocié (FCFA) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={manualUnitPrice}
+                  onChange={(e) => setManualUnitPrice(e.target.value)}
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+            </div>
+
+            <div className={`p-3 rounded-xl border flex items-center justify-between ${isDark ? 'bg-emerald-500/10 border-emerald-500/25' : 'bg-emerald-50 border-emerald-200'}`}>
+              <span className="font-bold text-emerald-400">Montant total encaissé (0 % commission)</span>
+              <span className="text-sm font-black text-emerald-400">
+                {formatFcfa(Math.max(1, Math.round(Number(manualQty) || 1)) * Math.max(0, Math.round(Number(manualUnitPrice) || 0)))}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold mb-1">Nom du client</label>
+                <input
+                  type="text"
+                  value={manualBuyerName}
+                  onChange={(e) => setManualBuyerName(e.target.value)}
+                  placeholder="Ex : Kouassi Jean (Client WhatsApp)"
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Téléphone (optionnel)</label>
+                <input
+                  type="tel"
+                  value={manualBuyerPhone}
+                  onChange={(e) => setManualBuyerPhone(e.target.value)}
+                  placeholder="Ex : +225 07..."
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold mb-1">Mode de paiement</label>
+                <select
+                  value={manualPayMethod}
+                  onChange={(e) => setManualPayMethod(e.target.value)}
+                  className={sellerInputClass(isDark)}
+                >
+                  {MANUAL_PAYMENT_METHODS.map((pm) => (
+                    <option key={pm} value={pm}>{pm}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Statut immédiat</label>
+                <select
+                  value={manualStatus}
+                  onChange={(e) => setManualStatus(e.target.value as 'delivered' | 'confirmed')}
+                  className={sellerInputClass(isDark)}
+                >
+                  <option value="delivered">Livrée & encaissée (déduit le stock + ajoute au CA)</option>
+                  <option value="confirmed">Confirmée à livrer plus tard (réserve le stock)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-bold mb-1">Ville / Quartier (optionnel)</label>
+                <input
+                  type="text"
+                  value={manualAddress}
+                  onChange={(e) => setManualAddress(e.target.value)}
+                  placeholder="Ex : Cocody Angré / En boutique"
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Frais de livraison (FCFA)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={manualShippingFee}
+                  onChange={(e) => setManualShippingFee(e.target.value)}
+                  className={sellerInputClass(isDark)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Note interne (optionnel)</label>
+              <input
+                type="text"
+                value={manualNote}
+                onChange={(e) => setManualNote(e.target.value)}
+                placeholder="Ex : Remise accordée au comptoir, payé par Wave..."
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManualModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingManual}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingManual ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                <span>Enregistrer la vente</span>
               </button>
             </div>
           </form>

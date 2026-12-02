@@ -17010,6 +17010,54 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Comptes de paiement publics d'une boutique (Mobile Money / IBAN au checkout acheteur)
+      // ----------------------------------------------------------------------
+      const shopPayAccountsMatch = path.match(/^\/api\/shops\/([^/]+)\/payment-accounts$/);
+      if (shopPayAccountsMatch && method === 'GET') {
+        await ensureSellerCenterTables(env.DB);
+        const shopSellerId = decodeURIComponent(shopPayAccountsMatch[1]);
+        const { results } = await env.DB.prepare(
+          `SELECT id, provider, account_label, account_number, is_default
+           FROM seller_payout_methods
+           WHERE seller_id = ?
+           ORDER BY is_default DESC, datetime(created_at) DESC
+           LIMIT 10`
+        ).bind(shopSellerId).all<any>().catch(() => ({ results: [] }));
+        return jsonResponse({ success: true, accounts: results || [] }, 200, origin);
+      }
+
+      // Helper partagé : prix unitaire effectif (variante personnalisée > palier dégressif > prix catalogue)
+      const resolveEffectiveUnitPrice = (
+        prod: any,
+        qty: number,
+        matchedVariant: any,
+        parsePriceFn: (s?: string) => number
+      ): { unitNum: number; appliedTier: { min_qty: number; unit_price: number } | null } => {
+        const hasVariantCustomPrice = Boolean(matchedVariant && Number(matchedVariant.price || 0) > 0);
+        let unitNum = hasVariantCustomPrice ? Number(matchedVariant.price) : parsePriceFn(prod?.price);
+        let appliedTier: { min_qty: number; unit_price: number } | null = null;
+        if (!hasVariantCustomPrice && prod?.tiered_pricing_json) {
+          try {
+            const tiers = JSON.parse(prod.tiered_pricing_json);
+            if (Array.isArray(tiers)) {
+              const eligible = tiers
+                .map((t: any) => ({
+                  min_qty: Math.round(Number(t?.min_qty || 0)),
+                  unit_price: Math.round(Number(t?.unit_price || 0)),
+                }))
+                .filter((t) => t.min_qty >= 2 && t.unit_price > 0 && qty >= t.min_qty)
+                .sort((a, b) => b.min_qty - a.min_qty);
+              if (eligible.length > 0 && (unitNum <= 0 || eligible[0].unit_price < unitNum)) {
+                unitNum = eligible[0].unit_price;
+                appliedTier = eligible[0];
+              }
+            }
+          } catch {}
+        }
+        return { unitNum, appliedTier };
+      };
+
+      // ----------------------------------------------------------------------
       // Validation en direct d'un code promo boutique (Checkout acheteur)
       // ----------------------------------------------------------------------
       if (path === '/api/marketplace/promo/validate' && method === 'POST') {
@@ -17031,28 +17079,30 @@ a:hover{transform:translateY(-2px)}
           for (const entry of body.items.slice(0, 40)) {
             const pId = String(entry?.productId || '').trim();
             if (!pId) continue;
-            const qty = Math.max(1, Math.min(99, Math.round(Number(entry?.quantity || 1))));
-            const prod: any = await env.DB.prepare('SELECT id, seller_id, price, variants_json FROM products WHERE id = ? LIMIT 1')
+            const qty = Math.max(1, Math.min(999, Math.round(Number(entry?.quantity || 1))));
+            const prod: any = await env.DB.prepare(
+              'SELECT id, seller_id, price, variants_json, tiered_pricing_json, min_order_qty FROM products WHERE id = ? LIMIT 1'
+            )
               .bind(pId)
               .first()
               .catch(() => null);
             if (!prod) continue;
-            let unitNum = parsePriceNum(prod.price);
             const variantId = String(entry?.variantId || '').trim();
             const variantLabel = String(entry?.variantLabel || '').trim();
+            let matchedVariant: any = null;
             if ((variantId || variantLabel) && prod.variants_json) {
               try {
                 const vars = JSON.parse(prod.variants_json);
                 if (Array.isArray(vars)) {
-                  const matched = vars.find(
+                  matchedVariant = vars.find(
                     (v: any) =>
                       (variantId && String(v.id || '') === variantId) ||
                       (variantLabel && String(v.label || '').toLowerCase() === variantLabel.toLowerCase())
                   );
-                  if (matched && Number(matched.price || 0) > 0) unitNum = Number(matched.price);
                 }
               } catch {}
             }
+            const { unitNum } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum);
             const lineTotal = Math.round(unitNum * qty);
             const sid = String(prod.seller_id || 'default-seller');
             sellerSubtotals[sid] = (sellerSubtotals[sid] || 0) + lineTotal;
@@ -17255,6 +17305,7 @@ a:hover{transform:translateY(-2px)}
             variantLabel: string;
             matchedVariant: any;
             unitNum: number;
+            appliedTier: { min_qty: number; unit_price: number } | null;
             lineSubtotal: number;
             sellerId: string;
             shopRow: any;
@@ -17266,17 +17317,22 @@ a:hover{transform:translateY(-2px)}
           for (const entry of rawItems.slice(0, 40)) {
             const pId = String(entry.productId || '').trim();
             if (!pId) continue;
-            const qty = Math.max(1, Math.min(99, Math.round(Number(entry.quantity || 1))));
+            const qty = Math.max(1, Math.min(999, Math.round(Number(entry.quantity || 1))));
             const prod: any = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1')
               .bind(pId)
               .first()
               .catch(() => null);
             if (!prod) continue;
 
+            const minQty = Math.max(1, Math.round(Number(prod.min_order_qty || 1)));
+            if (qty < minQty) {
+              const minMsg = `Quantité minimale requise pour « ${prod.title || 'cet article'} » : ${minQty} unité(s).`;
+              return errorResponse(minMsg, 400, origin);
+            }
+
             const curStock = Math.max(0, Number(prod.stock_qty ?? 10));
             let variantLabel = cleanStr((entry as any).variantLabel || '', 100);
             const variantId = cleanStr((entry as any).variantId || '', 80);
-            let unitNum = parsePriceNum(prod.price);
             let matchedVariant: any = null;
             if ((variantId || variantLabel) && prod.variants_json) {
               try {
@@ -17289,7 +17345,6 @@ a:hover{transform:translateY(-2px)}
                   );
                   if (matchedVariant) {
                     if (!variantLabel && matchedVariant.label) variantLabel = cleanStr(matchedVariant.label, 100);
-                    if (Number(matchedVariant.price || 0) > 0) unitNum = Number(matchedVariant.price);
                     const varStock = Math.max(0, Number(matchedVariant.stock ?? 0));
                     if (varStock < qty) {
                       const varMsg =
@@ -17304,6 +17359,8 @@ a:hover{transform:translateY(-2px)}
                 }
               } catch {}
             }
+
+            const { unitNum, appliedTier } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum);
 
             if (curStock < qty) {
               const stockMsg =
@@ -17339,6 +17396,7 @@ a:hover{transform:translateY(-2px)}
               variantLabel,
               matchedVariant,
               unitNum,
+              appliedTier,
               lineSubtotal,
               sellerId,
               shopRow,
@@ -17389,7 +17447,7 @@ a:hover{transform:translateY(-2px)}
 
           // Passe 2 : Créer chaque commande en base D1 avec le montant net remisé & réserver le stock
           for (const item of preparedEntries) {
-            const { prod, qty, variantLabel, matchedVariant, unitNum, lineSubtotal, sellerId, shopRow, firstImg, discountAmount } = item;
+            const { prod, qty, variantLabel, matchedVariant, unitNum, appliedTier, lineSubtotal, sellerId, shopRow, firstImg, discountAmount } = item;
             const totalAmount = Math.max(0, lineSubtotal - discountAmount);
             const appliedCodeForLine = discountAmount > 0 && appliedPromo ? appliedPromo.code : '';
             const unitPriceFormatted = `${Math.round(unitNum).toLocaleString('fr-FR')} FCFA`;
@@ -17399,6 +17457,9 @@ a:hover{transform:translateY(-2px)}
             const sellerAvatar = String(shopRow?.shop_avatar_url || prod.seller_avatar_url || '');
             const sellerPhone = String(shopRow?.shop_whatsapp || shopRow?.shop_phone || prod.seller_whatsapp || prod.seller_phone || '');
             const initCarrier = paymentMethod === 'Retrait en boutique' ? 'Retrait en boutique' : '';
+            const tierEventNote = appliedTier
+              ? `Tarif dégressif (${appliedTier.unit_price.toLocaleString('fr-FR')} FCFA/u. dès ${appliedTier.min_qty})`
+              : '';
             const promoEventNote =
               appliedCodeForLine && discountAmount > 0
                 ? `Code promo ${appliedCodeForLine} (-${discountAmount.toLocaleString('fr-FR')} FCFA)`
@@ -17408,7 +17469,7 @@ a:hover{transform:translateY(-2px)}
                 at: nowIso,
                 status: 'pending',
                 label: 'Commande passée par le client',
-                note: [paymentMethod, shippingAddress ? `${shippingAddress}, ${shippingCity}` : shippingCity, promoEventNote]
+                note: [paymentMethod, shippingAddress ? `${shippingAddress}, ${shippingCity}` : shippingCity, tierEventNote, promoEventNote]
                   .filter(Boolean)
                   .join(' • '),
                 actor: buyerName,
@@ -17441,7 +17502,7 @@ a:hover{transform:translateY(-2px)}
               sellerPhone,
               String(prod.id),
               String(prod.title || 'Produit'),
-              matchedVariant ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
+              matchedVariant || appliedTier ? unitPriceFormatted : String(prod.price || unitPriceFormatted),
               firstImg,
               variantLabel,
               qty,

@@ -170,12 +170,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
     editingProduct?.dimensions?._units || {}
   );
   const [customSpecs, setCustomSpecs] = useState<CustomSpecItem[]>(editingProduct?.custom_specs || []);
-  const [pkgDims, setPkgDims] = useState<{ length_cm: string; width_cm: string; height_cm: string; weight_kg: string }>({
-    length_cm: String(editingProduct?.package_dimensions?.length_cm || ''),
-    width_cm: String(editingProduct?.package_dimensions?.width_cm || ''),
-    height_cm: String(editingProduct?.package_dimensions?.height_cm || ''),
-    weight_kg: String(editingProduct?.package_dimensions?.weight_kg || ''),
-  });
 
   // 4. Variantes (Optionnelles)
   const [variants, setVariants] = useState<ProductVariant[]>(editingProduct?.variants || []);
@@ -194,7 +188,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
   const [extraFees, setExtraFees] = useState<string>(
     editingProduct?.extra_fees ? String(editingProduct.extra_fees) : ''
   );
-  const [commissionRate] = useState<number>(Number(editingProduct?.commission_rate ?? 5));
+  const commissionRate = 0;
   const [stockQty, setStockQty] = useState<string>(String(editingProduct?.stock_qty ?? 10));
   const [lowStockThreshold, setLowStockThreshold] = useState<string>(
     String(editingProduct?.low_stock_threshold ?? 5)
@@ -203,10 +197,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
   // 6. Visibilité & Publication
   const [tagsText, setTagsText] = useState((editingProduct?.tags || []).join(', '));
   const [keywords, setKeywords] = useState(editingProduct?.keywords || '');
-  const [targetAudience, setTargetAudience] = useState(editingProduct?.target_audience || 'Tous publics');
-  const [availableCountries, setAvailableCountries] = useState(
-    editingProduct?.available_countries || "Côte d'Ivoire"
-  );
   const [visibility, setVisibility] = useState<'public' | 'private'>(editingProduct?.visibility || 'public');
   const [publishMode, setPublishMode] = useState<'published' | 'draft' | 'scheduled'>(
     editingProduct?.status === 'draft'
@@ -281,8 +271,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
     const checks: { ok: boolean; label: string; optional?: boolean }[] = [];
 
     const c1 = images.length >= 3;
-    if (c1) score += 22;
-    else if (images.length >= 1) score += 12;
+    if (c1) score += 24;
+    else if (images.length >= 1) score += 14;
     checks.push({ ok: c1, label: 'Au moins 3 photos nettes du produit (1 obligatoire)' });
 
     const c2 = title.trim().length >= 12;
@@ -290,8 +280,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
     checks.push({ ok: c2, label: 'Titre clair et descriptif (>= 12 caractères)' });
 
     const c3 = description.trim().length >= 100;
-    if (c3) score += 18;
-    else if (description.trim().length >= 35) score += 10;
+    if (c3) score += 20;
+    else if (description.trim().length >= 35) score += 11;
     checks.push({ ok: c3, label: 'Description détaillée (>= 100 caractères)' });
 
     const c4 = Number(priceNum) > 0;
@@ -304,12 +294,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
     if (c5) score += 12;
     checks.push({ ok: c5, label: 'Dimensions / caractéristiques techniques (optionnel)', optional: true });
 
-    const c6 = Boolean(pkgDims.weight_kg || pkgDims.length_cm);
-    if (c6) score += 6;
-    checks.push({ ok: c6, label: 'Dimensions / poids du colis (optionnel)', optional: true });
-
     const c7 = Number(stockQty) > 0;
-    if (c7) score += 8;
+    if (c7) score += 10;
     checks.push({ ok: c7, label: 'Stock disponible (> 0)' });
 
     if (sku.trim().length > 0) score += 3;
@@ -319,7 +305,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
     checks.push({ ok: c8, label: 'Vidéo de démonstration <= 60s (optionnel)', optional: true });
 
     return { score: Math.min(100, score), checks };
-  }, [images, title, description, priceNum, dimensions, customSpecs, pkgDims, stockQty, sku, videoUrl, clearVideo]);
+  }, [images, title, description, priceNum, dimensions, customSpecs, stockQty, sku, videoUrl, clearVideo]);
 
   if (!open) return null;
 
@@ -431,7 +417,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
         price: Number(priceNum) || 0,
         stock: 5,
         sku: `${sku}-V${prev.length + 1}`,
-        weight_kg: Number(pkgDims.weight_kg) || 0,
+        weight_kg: 0,
         image_url: images[0]?.url || '',
       },
     ]);
@@ -505,7 +491,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
         min_order_qty: Math.max(1, Number(minOrderQty) || 1),
         cost_price: Number(costPrice) || 0,
         extra_fees: Number(extraFees) || 0,
-        commission_rate: commissionRate,
+        commission_rate: 0,
         stock_qty: Math.max(0, Number(stockQty) || 0),
         low_stock_threshold: Math.max(1, Number(lowStockThreshold) || 5),
         tags: tagsText
@@ -513,18 +499,10 @@ export const ProductPublisherModal: React.FC<Props> = ({
           .map((t) => t.trim())
           .filter(Boolean),
         keywords: keywords.trim(),
-        target_audience: targetAudience.trim() || 'Tous publics',
-        available_countries: availableCountries.trim() || "Côte d'Ivoire",
         visibility,
         status: publishMode,
         scheduled_publish_at: publishMode === 'scheduled' ? scheduledPublishAt : '',
         dimensions: { ...dimensions, _units: unitOverrides },
-        package_dimensions: {
-          length_cm: Number(pkgDims.length_cm) || 0,
-          width_cm: Number(pkgDims.width_cm) || 0,
-          height_cm: Number(pkgDims.height_cm) || 0,
-          weight_kg: Number(pkgDims.weight_kg) || 0,
-        },
         custom_specs: customSpecs.filter((s) => s.key.trim() && s.value.trim()),
         variants,
         tiered_pricing: tieredPricing.filter((t) => t.min_qty >= 2 && t.unit_price > 0),
@@ -1093,31 +1071,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Dimensions du COLIS (optionnelles) */}
-              <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-sky-500/30' : 'bg-sky-50/50 border-sky-200'}`}>
-                <div className="text-xs font-black text-sky-400">
-                  📦 Dimensions du colis emballé (optionnel — aide au calcul de livraison)
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Longueur colis (cm)</label>
-                    <input type="number" step="0.1" value={pkgDims.length_cm} onChange={(e) => setPkgDims({ ...pkgDims, length_cm: e.target.value })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Largeur colis (cm)</label>
-                    <input type="number" step="0.1" value={pkgDims.width_cm} onChange={(e) => setPkgDims({ ...pkgDims, width_cm: e.target.value })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Hauteur colis (cm)</label>
-                    <input type="number" step="0.1" value={pkgDims.height_cm} onChange={(e) => setPkgDims({ ...pkgDims, height_cm: e.target.value })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Poids total colis (kg)</label>
-                    <input type="number" step="0.01" value={pkgDims.weight_kg} onChange={(e) => setPkgDims({ ...pkgDims, weight_kg: e.target.value })} className={sellerInputClass(isDark)} />
-                  </div>
-                </div>
-              </div>
-
               {/* Caractéristiques personnalisées */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -1379,8 +1332,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
                   <div className="text-sm font-black mt-0.5">{formatFcfa(financials.curPrice)}</div>
                 </div>
                 <div>
-                  <div className="opacity-65">Commission ({commissionRate}%)</div>
-                  <div className="text-sm font-black text-amber-400 mt-0.5">-{formatFcfa(financials.comm)}</div>
+                  <div className="opacity-65">Commission StudyCloud (0%)</div>
+                  <div className="text-sm font-black text-emerald-400 mt-0.5">0 FCFA</div>
                 </div>
                 <div>
                   <div className="opacity-65">Bénéfice net estimé</div>
@@ -1396,10 +1349,13 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Tarifs dégressifs selon quantité (conservés!) */}
+              {/* Tarifs dégressifs selon quantité (appliqués automatiquement au checkout acheteur) */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-black">Tarifs dégressifs par quantité (optionnel — ex: dès 5 articles = prix réduit)</span>
+                  <div>
+                    <span className="text-xs font-black">Tarifs dégressifs par quantité (optionnel)</span>
+                    <div className="text-[10.5px] opacity-65">Appliqués automatiquement côté acheteur dès que la quantité atteinte correspond au palier.</div>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
@@ -1498,14 +1454,6 @@ export const ProductPublisherModal: React.FC<Props> = ({
                   placeholder="calculatrice, scientifique, maths, examen"
                   className={sellerInputClass(isDark)}
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Public cible</label>
-                <input type="text" value={targetAudience} onChange={(e) => setTargetAudience(e.target.value)} className={sellerInputClass(isDark)} />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Pays de livraison / disponibilité</label>
-                <input type="text" value={availableCountries} onChange={(e) => setAvailableCountries(e.target.value)} className={sellerInputClass(isDark)} />
               </div>
             </div>
           )}

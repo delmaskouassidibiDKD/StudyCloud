@@ -213,17 +213,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   const [activityDetail, setActivityDetail] = useState<any | null>(null);
   const [selectedActivityMonth, setSelectedActivityMonth] = useState<string>('all');
 
-  // Sécurité & Demande de vérification (2FA supprimé — synchronisé en direct avec D1)
-  const [secForm, setSecForm] = useState({
-    loginAlerts: data.metaSettings.security?.loginAlerts !== false,
-    newOrderAlerts: data.metaSettings.security?.newOrderAlerts !== false,
-  });
-  useEffect(() => {
-    setSecForm({
-      loginAlerts: data.metaSettings.security?.loginAlerts !== false,
-      newOrderAlerts: data.metaSettings.security?.newOrderAlerts !== false,
-    });
-  }, [data.metaSettings.security?.loginAlerts, data.metaSettings.security?.newOrderAlerts]);
+  // Demande de vérification boutique (synchronisée en direct)
   const [verifNote, setVerifNote] = useState('');
   const [submittingVerif, setSubmittingVerif] = useState(false);
 
@@ -1697,57 +1687,31 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-orange-400" />
                 <div>
-                  <h3 className="text-sm font-black">Préférences d’alertes & Protection</h3>
-                  <p className="opacity-65">Notifications temps réel liées à votre boutique</p>
+                  <h3 className="text-sm font-black">Protection & Gestion de la boutique</h3>
+                  <p className="opacity-65">Traçabilité automatique et zone de suppression</p>
                 </div>
               </div>
 
               <div className="space-y-2.5">
-                <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
-                  <div>
-                    <div className="font-bold">Alertes de sécurité & connexions collaborateurs</div>
-                    <div className="opacity-65 text-[11px]">Être alerté des connexions sur votre espace boutique</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={secForm.loginAlerts}
-                    onChange={(e) => setSecForm({ ...secForm, loginAlerts: e.target.checked })}
-                    className="w-4 h-4 accent-orange-500"
-                  />
-                </label>
-                <label className="flex items-center justify-between p-3 rounded-xl bg-white/5 cursor-pointer">
-                  <div>
-                    <div className="font-bold">Notifications temps réel nouvelles commandes</div>
-                    <div className="opacity-65 text-[11px]">Alerte immédiate dès qu’une nouvelle commande arrive</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={secForm.newOrderAlerts}
-                    onChange={(e) => setSecForm({ ...secForm, newOrderAlerts: e.target.checked })}
-                    className="w-4 h-4 accent-orange-500"
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={onDeleteShopRequest}
-                  className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 font-bold cursor-pointer"
-                >
-                  Supprimer la boutique
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await SellerCenterAPI.saveMetaSettings({ security: secForm });
-                    notify('Préférences d’alertes enregistrées !');
-                    onRefresh();
-                  }}
-                  className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold cursor-pointer"
-                >
-                  Enregistrer sécurité
-                </button>
+                <div className={`p-3 rounded-xl border ${isDark ? 'bg-emerald-500/10 border-emerald-500/25' : 'bg-emerald-50 border-emerald-200'}`}>
+                  <div className="font-bold text-emerald-400">Journalisation & alertes toujours actives</div>
+                  <p className="opacity-80 text-[11px] mt-1 leading-relaxed">
+                    Toutes les actions sensibles (modifications de produits, commandes, stocks, finances et connexions collaborateurs) sont enregistrées automatiquement dans le journal ci-contre, et la cloche en haut du tableau de bord vous signale chaque nouvelle commande en direct.
+                  </p>
+                </div>
+                <div className={`p-3 rounded-xl border ${isDark ? 'bg-rose-500/5 border-rose-500/25' : 'bg-rose-50 border-rose-200'}`}>
+                  <div className="font-bold text-rose-400">Zone sensible — Fermeture de la boutique</div>
+                  <p className="opacity-75 text-[11px] mt-1 leading-relaxed">
+                    La suppression retire votre vitrine et vos produits de StudyMarket. Cette action demande votre confirmation explicite.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onDeleteShopRequest}
+                    className="mt-3 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 font-bold cursor-pointer"
+                  >
+                    Supprimer la boutique
+                  </button>
+                </div>
               </div>
             </SellerCard>
 

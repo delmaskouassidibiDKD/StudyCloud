@@ -98,11 +98,28 @@ export const SellerCenterAPI = {
     sellerFetch<{ success: boolean }>(`/api/seller/shop-categories/${encodeURIComponent(id)}`, 'DELETE'),
 
   orderAction: (orderId: string, payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; status: string; tracking_number?: string; shipping_label_ref?: string; events?: any[] }>(
+    sellerFetch<{ success: boolean; status: string; tracking_number?: string; shipping_label_ref?: string; payment_status?: string; events?: any[] }>(
       `/api/seller/orders/${encodeURIComponent(orderId)}/action`,
       'POST',
       payload
     ),
+
+  createManualOrder: (payload: {
+    product_id: string;
+    variant_id?: string;
+    variant_label?: string;
+    quantity: number;
+    unit_price?: number;
+    buyer_name?: string;
+    buyer_phone?: string;
+    shipping_city?: string;
+    shipping_address?: string;
+    payment_method?: string;
+    shipping_fee?: number;
+    status?: 'delivered' | 'confirmed';
+    note?: string;
+  }) =>
+    sellerFetch<{ success: boolean; order: any }>('/api/seller/orders/manual', 'POST', payload),
 
   adjustStock: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; next_stock: number; movement_id: string }>('/api/seller/inventory/adjust', 'POST', payload),
@@ -514,7 +531,12 @@ export async function generateOrderPdf(
   order: SellerOrder,
   docKind: 'invoice' | 'purchase_order' | 'receipt' | 'shipping_label',
   shopName: string,
-  shopMeta?: { phone?: string; city?: string; address?: string }
+  shopMeta?: {
+    phone?: string;
+    city?: string;
+    address?: string;
+    paymentAccounts?: Array<{ provider: string; account_label: string; account_number: string; is_default?: number }>;
+  }
 ) {
   const titles: Record<typeof docKind, string> = {
     invoice: 'Facture de Vente',
@@ -528,10 +550,17 @@ export async function generateOrderPdf(
   const shopLine = [shopName, shopMeta?.phone, shopMeta?.city || shopMeta?.address].filter(Boolean).join(' • ');
   const addrText = [order.shipping_address, order.shipping_city, order.shipping_country].filter(Boolean).join(', ') || 'A confirmer';
   const carrierText = order.carrier
-    ? `${order.carrier}${order.courier_phone ? ` (Tel: ${order.courier_phone})` : ''} — Suivi: ${order.tracking_number || 'N/A'}`
+    ? `${order.carrier}${order.courier_phone ? ` (Tel: ${order.courier_phone})` : ''}${order.tracking_number ? ` — Ref: ${order.tracking_number}` : ''}`
     : order.tracking_number
-    ? `Suivi: ${order.tracking_number}`
+    ? `Ref: ${order.tracking_number}`
     : 'A attribuer';
+  const paymentAccountsText =
+    Array.isArray(shopMeta?.paymentAccounts) && shopMeta!.paymentAccounts.length > 0
+      ? shopMeta!.paymentAccounts
+          .slice(0, 3)
+          .map((a) => `${a.provider}: ${a.account_number}${a.account_label ? ` (${a.account_label})` : ''}`)
+          .join(' | ')
+      : '';
 
   const lines =
     docKind === 'shipping_label'
@@ -552,6 +581,9 @@ export async function generateOrderPdf(
           { label: 'Adresse de livraison', value: addrText },
           { label: 'Livreur / Suivi', value: carrierText },
           { label: 'Mode de paiement', value: `${order.payment_method || 'Paiement a la livraison'} (${payLabel})` },
+          ...(paymentAccountsText && (docKind === 'invoice' || docKind === 'purchase_order')
+            ? [{ label: 'Reglement boutique', value: paymentAccountsText }]
+            : []),
           { label: 'Date commande', value: new Date(order.created_at).toLocaleString('fr-FR') },
         ];
 

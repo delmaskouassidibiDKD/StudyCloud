@@ -72,9 +72,9 @@ function computeProductQualityScore(p: any): { score: number; tips: string[] } {
   let score = 0;
   const tips: string[] = [];
   const imgs = parseJsonSafe<string[]>(p.image_urls_json, []);
-  if (imgs.length >= 3) score += 22;
+  if (imgs.length >= 3) score += 24;
   else if (imgs.length >= 1) {
-    score += 12;
+    score += 14;
     tips.push('Ajoutez au moins 3 photos nettes pour augmenter les ventes.');
   } else {
     tips.push('Ajoutez des photos nettes du produit.');
@@ -85,9 +85,9 @@ function computeProductQualityScore(p: any): { score: number; tips: string[] } {
   else tips.push('Rédigez un titre plus descriptif (au moins 12 caractères).');
 
   const descLen = String(p.description || '').trim().length;
-  if (descLen >= 100) score += 18;
+  if (descLen >= 100) score += 20;
   else if (descLen >= 35) {
-    score += 10;
+    score += 11;
     tips.push('Enrichissez la description (bénéfices, matériaux, utilisation — min. 100 caractères).');
   } else {
     tips.push('Ajoutez une description détaillée du produit.');
@@ -102,11 +102,7 @@ function computeProductQualityScore(p: any): { score: number; tips: string[] } {
   if (hasDimVal || specs.length > 0) score += 12;
   else tips.push('Optionnel : ajoutez les dimensions ou caractéristiques techniques.');
 
-  const pkgDims = parseJsonSafe<Record<string, any>>(p.package_dimensions_json, {});
-  if (Number(pkgDims?.weight_kg || 0) > 0 || Number(pkgDims?.length_cm || 0) > 0) score += 6;
-  else tips.push('Optionnel : renseignez le poids ou les dimensions du colis.');
-
-  if (Number(p.stock_qty ?? 0) > 0) score += 8;
+  if (Number(p.stock_qty ?? 0) > 0) score += 10;
   else tips.push('Mettez à jour le stock disponible (actuellement en rupture).');
 
   if (String(p.sku || '').trim().length > 0) score += 3;
@@ -363,7 +359,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE products ADD COLUMN min_order_qty INTEGER DEFAULT 1",
     "ALTER TABLE products ADD COLUMN cost_price REAL DEFAULT 0",
     "ALTER TABLE products ADD COLUMN extra_fees REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN commission_rate REAL DEFAULT 5.0",
+    "ALTER TABLE products ADD COLUMN commission_rate REAL DEFAULT 0",
     "ALTER TABLE products ADD COLUMN stock_qty INTEGER DEFAULT 10",
     "ALTER TABLE products ADD COLUMN stock_reserved INTEGER DEFAULT 0",
     "ALTER TABLE products ADD COLUMN stock_in_transit INTEGER DEFAULT 0",
@@ -1113,7 +1109,7 @@ export async function applyOrderStockTransition(
         [Math.max(0, curReserved - qty), curTransit + qty, prod.id]
       );
       await safeExec(db, `UPDATE marketplace_orders SET stock_state = 'in_transit' WHERE id = ?`, [order.id]);
-      await recordMove('order_shipped', 0, curAvail, `Expédition commande #${ref} (en transit)`);
+      await recordMove('order_shipped', 0, curAvail, `Expédition commande #${ref} (en livraison)`);
     }
     return;
   }
@@ -2226,6 +2222,7 @@ export async function handleSellerCenterRoutes(
 
       return {
         ...p,
+        commission_rate: 0,
         price_num: priceNum,
         compare_at_price: compareAt > priceNum ? compareAt : 0,
         original_price: Number(p.original_price || priceNum),
@@ -3014,7 +3011,7 @@ export async function handleSellerCenterRoutes(
         Math.max(1, parseInt(String(body.min_order_qty || 1), 10) || 1),
         Math.max(0, Math.round(Number(body.cost_price || 0))),
         Math.max(0, Math.round(Number(body.extra_fees || 0))),
-        Math.max(0, Math.min(50, Number(body.commission_rate ?? 5.0))),
+        0,
         safeStockQty,
         safeLowStock,
         JSON.stringify(cleanTags),
@@ -3302,6 +3299,8 @@ export async function handleSellerCenterRoutes(
     const net = Math.max(0, total - comm);
 
     const events = parseJsonSafe<any[]>(order.events_json, []);
+    const statusChanged = nextStatus !== String(order.status || 'pending');
+    const payChanged = nextPaymentStatus !== String(order.payment_status || 'cod');
     const eventNoteParts = [
       cleanPlainText(body.note, 250),
       carrier && (nextStatus === 'shipped' || nextStatus === 'in_transit') ? `Livreur : ${carrier}${courierPhone ? ` (${courierPhone})` : ''}` : '',
@@ -3310,10 +3309,17 @@ export async function handleSellerCenterRoutes(
       nextStatus === 'returned' || nextStatus === 'refunded' ? returnReason : '',
     ].filter(Boolean);
 
+    const defaultEventLabel =
+      !statusChanged && payChanged
+        ? nextPaymentStatus === 'paid'
+          ? 'Paiement confirmé manuellement par le vendeur'
+          : 'Paiement remis en attente par le vendeur'
+        : `Statut passé à : ${nextStatus}`;
+
     events.push({
       at: new Date().toISOString(),
       status: nextStatus,
-      label: cleanPlainText(body.event_label, 140) || `Statut passé à : ${nextStatus}`,
+      label: cleanPlainText(body.event_label, 140) || defaultEventLabel,
       note: eventNoteParts.join(' • '),
       actor: actorLabel,
     });
@@ -3398,6 +3404,279 @@ export async function handleSellerCenterRoutes(
         events,
       },
       200,
+      origin
+    );
+  }
+
+  // ==========================================================================
+  // 3B. VENTE MANUELLE (BOUTIQUE PHYSIQUE / WHATSAPP / HORS-LIGNE)
+  // ==========================================================================
+  if (path === '/api/seller/orders/manual' && method === 'POST') {
+    const productId = cleanPlainText(body.product_id, 90);
+    if (!productId) return errorResponse('Veuillez sélectionner un produit du catalogue.', 400, origin);
+
+    const prod = await safeFirst(db, 'SELECT * FROM products WHERE id = ? AND seller_id = ?', [productId, sellerId]);
+    if (!prod) return errorResponse('Produit introuvable dans votre boutique.', 404, origin);
+
+    const qty = Math.max(1, Math.min(999, Math.round(Number(body.quantity || 1))));
+    const curAvail = Math.max(0, Number(prod.stock_qty ?? 0));
+    if (curAvail < qty) {
+      return errorResponse(
+        curAvail === 0
+          ? `« ${prod.title || 'Ce produit'} » est en rupture de stock (0 disponible).`
+          : `Stock insuffisant pour « ${prod.title || 'ce produit'} » (${curAvail} disponible(s)).`,
+        409,
+        origin
+      );
+    }
+
+    const reqVarId = cleanPlainText(body.variant_id, 80);
+    let variantLabel = cleanPlainText(body.variant_label, 100);
+    const variants = parseJsonSafe<any[]>(prod.variants_json, []);
+    let matchedVarIdx = -1;
+    let matchedVar: any = null;
+    if ((reqVarId || variantLabel) && Array.isArray(variants) && variants.length > 0) {
+      matchedVarIdx = variants.findIndex(
+        (v: any) =>
+          (reqVarId && String(v?.id || '') === reqVarId) ||
+          (variantLabel && String(v?.label || '').toLowerCase() === variantLabel.toLowerCase())
+      );
+      if (matchedVarIdx >= 0) {
+        matchedVar = variants[matchedVarIdx];
+        if (!variantLabel && matchedVar.label) variantLabel = cleanPlainText(matchedVar.label, 100);
+        const varStock = Math.max(0, Number(matchedVar.stock ?? 0));
+        if (varStock < qty) {
+          return errorResponse(
+            `Stock insuffisant pour la variante « ${variantLabel} » (${varStock} disponible(s)).`,
+            409,
+            origin
+          );
+        }
+      }
+    }
+
+    // Prix unitaire : valeur saisie par le vendeur ou prix catalogue / variante / palier dégressif
+    const customUnitPrice = Math.round(Number(body.unit_price || 0));
+    let unitNum = customUnitPrice > 0 ? customUnitPrice : Number(matchedVar?.price || 0) > 0 ? Math.round(Number(matchedVar.price)) : parsePriceNumber(prod.price);
+    if (customUnitPrice <= 0 && !(matchedVar && Number(matchedVar.price || 0) > 0)) {
+      const tiers = parseJsonSafe<any[]>(prod.tiered_pricing_json, [])
+        .map((t: any) => ({ min_qty: Math.round(Number(t?.min_qty || 0)), unit_price: Math.round(Number(t?.unit_price || 0)) }))
+        .filter((t) => t.min_qty >= 2 && t.unit_price > 0 && qty >= t.min_qty)
+        .sort((a, b) => b.min_qty - a.min_qty);
+      if (tiers.length > 0 && (unitNum <= 0 || tiers[0].unit_price < unitNum)) {
+        unitNum = tiers[0].unit_price;
+      }
+    }
+    if (unitNum <= 0) {
+      return errorResponse('Veuillez indiquer un prix unitaire valide (en FCFA).', 400, origin);
+    }
+
+    const totalAmount = Math.round(unitNum * qty);
+    const shippingFee = Math.max(0, Math.min(10000000, Math.round(Number(body.shipping_fee || 0))));
+    const ALLOWED_MANUAL_PAYS = [
+      'Espèces (Boutique)',
+      'Mobile Money',
+      'Paiement à la livraison',
+      'Retrait en boutique',
+      'Virement / Autre',
+    ];
+    const rawPayMethod = cleanPlainText(body.payment_method, 60);
+    const paymentMethod = ALLOWED_MANUAL_PAYS.includes(rawPayMethod) ? rawPayMethod : 'Espèces (Boutique)';
+    const nextStatus = String(body.status || 'delivered').trim().toLowerCase() === 'confirmed' ? 'confirmed' : 'delivered';
+    const nextPaymentStatus =
+      nextStatus === 'delivered'
+        ? 'paid'
+        : paymentMethod === 'Paiement à la livraison'
+        ? 'cod'
+        : String(body.payment_status || '').trim().toLowerCase() === 'paid'
+        ? 'paid'
+        : 'pending';
+
+    const shopRow = await safeFirst(
+      db,
+      'SELECT shop_name, shop_avatar_url, shop_phone, shop_whatsapp, shop_city FROM shop_profiles WHERE user_id = ?',
+      [sellerId]
+    );
+    const buyerName = cleanPlainText(body.buyer_name, 100) || 'Client boutique';
+    const buyerPhone = cleanPlainText(body.buyer_phone, 36);
+    const shippingCity = cleanPlainText(body.shipping_city, 80) || String(shopRow?.shop_city || 'Abidjan');
+    const shippingAddress =
+      cleanPlainText(body.shipping_address, 240) ||
+      (paymentMethod === 'Espèces (Boutique)' || paymentMethod === 'Retrait en boutique' ? 'Vente directe en boutique' : '');
+    const orderNote = cleanPlainText(body.note, 400);
+
+    const imgs = parseJsonSafe<string[]>(prod.image_urls_json, []);
+    const firstImg = imgs[0] || '';
+    const orderId = `ord-man-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const orderRef = `MAN-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const buyerId = `manual_${sellerId.slice(0, 10)}_${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const unitPriceFormatted = `${unitNum.toLocaleString('fr-FR')} FCFA`;
+    const carrier =
+      paymentMethod === 'Espèces (Boutique)' || paymentMethod === 'Retrait en boutique'
+        ? 'Remise directe boutique'
+        : cleanPlainText(body.carrier, 90);
+    const initEvents = [
+      {
+        at: nowIso,
+        status: nextStatus,
+        label:
+          nextStatus === 'delivered'
+            ? 'Vente manuelle enregistrée (livrée & encaissée)'
+            : 'Commande manuelle enregistrée (confirmée)',
+        note: [paymentMethod, buyerName, orderNote].filter(Boolean).join(' • '),
+        actor: actorLabel,
+      },
+    ];
+
+    await db
+      .prepare(
+        `INSERT INTO marketplace_orders (
+          id, order_ref, buyer_id, buyer_name, buyer_phone,
+          shipping_address, shipping_city, shipping_country,
+          seller_id, seller_name, seller_avatar, seller_phone,
+          product_id, product_title, product_price, product_image, variant_label,
+          quantity, total_amount, shipping_fee, commission_amount, net_seller_amount,
+          promo_code, discount_amount,
+          payment_method, payment_status, carrier,
+          status, stock_state, funds_released, events_json, note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        orderId,
+        orderRef,
+        buyerId,
+        buyerName,
+        buyerPhone,
+        shippingAddress,
+        shippingCity,
+        "Côte d'Ivoire",
+        sellerId,
+        String(shopRow?.shop_name || 'Ma Boutique'),
+        String(shopRow?.shop_avatar_url || ''),
+        String(shopRow?.shop_whatsapp || shopRow?.shop_phone || ''),
+        String(prod.id),
+        String(prod.title || 'Produit'),
+        unitPriceFormatted,
+        firstImg,
+        variantLabel,
+        qty,
+        totalAmount,
+        shippingFee,
+        totalAmount,
+        paymentMethod,
+        nextPaymentStatus,
+        carrier,
+        nextStatus,
+        nextStatus === 'delivered' ? 'delivered' : '',
+        nextStatus === 'delivered' ? 1 : 0,
+        JSON.stringify(initEvents),
+        orderNote,
+        nowIso,
+        nowIso
+      )
+      .run();
+
+    if (nextStatus === 'delivered') {
+      const nextAvail = Math.max(0, curAvail - qty);
+      if (matchedVarIdx >= 0) {
+        variants[matchedVarIdx] = {
+          ...variants[matchedVarIdx],
+          stock: Math.max(0, Number(variants[matchedVarIdx].stock ?? 0) - qty),
+        };
+        await safeExec(
+          db,
+          `UPDATE products SET stock_qty = ?, variants_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, JSON.stringify(variants), prod.id]
+        );
+      } else {
+        await safeExec(
+          db,
+          `UPDATE products SET stock_qty = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextAvail, prod.id]
+        );
+      }
+      await safeExec(
+        db,
+        `UPDATE products
+         SET sales = COALESCE((SELECT SUM(COALESCE(quantity, 1)) FROM marketplace_orders WHERE product_id = ? AND status = 'delivered'), 0)
+         WHERE id = ?`,
+        [prod.id, prod.id]
+      );
+      const mvId = `mv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await safeExec(
+        db,
+        `INSERT INTO seller_stock_movements (id, seller_id, product_id, product_title, warehouse_id, target_warehouse_id, movement_type, qty_delta, stock_after, reason, actor_user_id, actor_name)
+         VALUES (?, ?, ?, ?, '', '', 'manual_sale', ?, ?, ?, ?, ?)`,
+        [
+          mvId,
+          sellerId,
+          String(prod.id),
+          String(prod.title || 'Produit'),
+          -qty,
+          nextAvail,
+          `Vente manuelle #${orderRef} (${buyerName})`,
+          actorUserId,
+          actorLabel,
+        ]
+      );
+      await safeExec(
+        db,
+        `INSERT OR IGNORE INTO seller_wallet_transactions (id, seller_id, tx_type, origin, reference, amount, fee_amount, net_amount, status, note)
+         VALUES (?, ?, 'sale', ?, ?, ?, 0, ?, 'available', ?)`,
+        [
+          `tx_ord_${orderId}`,
+          sellerId,
+          `Vente manuelle #${orderRef}`,
+          orderRef,
+          totalAmount,
+          totalAmount,
+          `${prod.title || 'Produit'} (${paymentMethod})`,
+        ]
+      );
+    } else {
+      await reserveOrderStockOnCreate(db, {
+        product: prod,
+        orderId,
+        orderRef,
+        quantity: qty,
+        variantLabel,
+        buyerId,
+        buyerName,
+      });
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Vente manuelle #${orderRef} (${nextStatus === 'delivered' ? 'livrée' : 'confirmée'})`,
+      `${prod.title || 'Produit'} ×${qty} • ${totalAmount.toLocaleString('fr-FR')} FCFA • ${buyerName}`,
+      actorUserId,
+      'orders'
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        order: {
+          id: orderId,
+          order_ref: orderRef,
+          product_id: String(prod.id),
+          product_title: String(prod.title || 'Produit'),
+          variant_label: variantLabel,
+          quantity: qty,
+          total_amount: totalAmount,
+          shipping_fee: shippingFee,
+          status: nextStatus,
+          payment_method: paymentMethod,
+          payment_status: nextPaymentStatus,
+          buyer_name: buyerName,
+          buyer_phone: buyerPhone,
+          created_at: nowIso,
+        },
+      },
+      201,
       origin
     );
   }

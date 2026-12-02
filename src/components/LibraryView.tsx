@@ -954,10 +954,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           price: matched.price,
           imageUrl: matched.imageUrl,
           imageUrls: matched.imageUrls,
+          sellerId: matched.sellerId || matched.seller_id,
+          seller_id: matched.seller_id || matched.sellerId,
           sellerName: matched.sellerName,
           seller_name: matched.seller_name,
           shop_name: matched.shop_name,
           stock_qty: matched.stock_qty,
+          min_order_qty: matched.min_order_qty,
+          tiered_pricing: matched.tiered_pricing,
           variants: matched.variants,
         }
       : {
@@ -966,9 +970,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           price: product.price,
           imageUrl: product.imageUrl,
           imageUrls: product.imageUrls,
+          sellerId: product.sellerId || product.seller_id,
+          seller_id: product.seller_id || product.sellerId,
           sellerName: product.sellerName,
           shop_name: product.shop_name,
           stock_qty: product.stock_qty,
+          min_order_qty: product.min_order_qty,
+          tiered_pricing: product.tiered_pricing,
           variants: product.variants,
         };
     setCheckoutModalState({ items: [fullItem], isCart: false });
@@ -992,9 +1000,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               price: matched.price,
               imageUrl: matched.imageUrl,
               imageUrls: matched.imageUrls,
+              sellerId: matched.sellerId || matched.seller_id,
+              seller_id: matched.seller_id || matched.sellerId,
               sellerName: matched.sellerName,
               shop_name: matched.shop_name,
               stock_qty: matched.stock_qty,
+              min_order_qty: matched.min_order_qty,
+              tiered_pricing: matched.tiered_pricing,
               variants: matched.variants,
             }
           : {
@@ -1003,7 +1015,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               price: p.price,
               imageUrl: p.imageUrl,
               imageUrls: p.imageUrls,
+              sellerId: p.sellerId || p.seller_id,
+              seller_id: p.seller_id || p.sellerId,
               stock_qty: p.stock_qty,
+              min_order_qty: p.min_order_qty,
+              tiered_pricing: p.tiered_pricing,
             };
       }),
       isCart: true,
