@@ -829,6 +829,11 @@ export const OrdersAndShippingView: React.FC<Props> = ({
                       <div className="flex items-center justify-between md:justify-end gap-2.5 pt-2 md:pt-0 border-t md:border-t-0 border-white/10 shrink-0">
                         <div className="text-left md:text-right">
                           <div className="text-sm font-black text-orange-400">{formatFcfa(o.total_amount)}</div>
+                          {o.promo_code && Number(o.discount_amount || 0) > 0 && (
+                            <div className="text-[10px] text-amber-400 font-bold">
+                              🎟 {o.promo_code} (-{formatFcfa(Number(o.discount_amount || 0))})
+                            </div>
+                          )}
                           <div className="text-[10px] text-emerald-400 font-bold">
                             Net vendeur : {formatFcfa(o.net_seller_amount)}
                             {o.commission_amount === 0 ? ' (0% comm.)' : ''}
@@ -920,6 +925,14 @@ export const OrdersAndShippingView: React.FC<Props> = ({
                 <div>
                   <span className="opacity-60">Total produit :</span> <strong>{formatFcfa(detailOrder.total_amount)}</strong>
                 </div>
+                {detailOrder.promo_code && Number(detailOrder.discount_amount || 0) > 0 && (
+                  <div>
+                    <span className="opacity-60">Code promo appliqué :</span>{' '}
+                    <strong className="text-amber-400">
+                      {detailOrder.promo_code} (-{formatFcfa(Number(detailOrder.discount_amount || 0))})
+                    </strong>
+                  </div>
+                )}
                 <div>
                   <span className="opacity-60">Frais livraison :</span>{' '}
                   <strong>{detailOrder.shipping_fee > 0 ? formatFcfa(detailOrder.shipping_fee) : '0 FCFA (Gratuite)'}</strong>

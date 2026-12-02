@@ -2436,6 +2436,60 @@ export const StudyCloudAPI = {
     }>(`/api/shops/${encodeURIComponent(sellerId)}/announcements`);
   },
 
+  async getShopVideos(sellerId: string) {
+    return request<{
+      success: boolean;
+      videos: Array<{
+        id: string;
+        seller_id: string;
+        title: string;
+        description?: string;
+        video_url: string;
+        thumbnail_url?: string;
+        duration_sec: number;
+        product_id?: string;
+        product_title?: string;
+        views: number;
+        created_at: string;
+      }>;
+    }>(`/api/shops/${encodeURIComponent(sellerId)}/videos`);
+  },
+
+  async trackShopVideoView(videoId: string) {
+    return request<{ success: boolean; views: number }>(`/api/shops/videos/${encodeURIComponent(videoId)}/view`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  async validateMarketplacePromo(payload: {
+    code: string;
+    items?: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }>;
+    sellerId?: string;
+    subtotal?: number;
+  }) {
+    return request<{
+      success: boolean;
+      valid: boolean;
+      promo?: {
+        id: string;
+        seller_id: string;
+        title: string;
+        code: string;
+        discount_type: 'percent' | 'fixed';
+        discount_value: number;
+        min_purchase: number;
+      };
+      eligibleSubtotal?: number;
+      discountAmount?: number;
+      finalTotal?: number;
+      error?: string;
+    }>('/api/marketplace/promo/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async postProductReview(productId: string, payload: { rating: number; comment: string; userName?: string }) {
     return request<{
       success: boolean;
@@ -2480,6 +2534,8 @@ export const StudyCloudAPI = {
         quantity: number;
         total_amount: number;
         shipping_fee?: number;
+        promo_code?: string;
+        discount_amount?: number;
         payment_method?: string;
         payment_status?: string;
         carrier?: string;
@@ -2507,10 +2563,11 @@ export const StudyCloudAPI = {
       shippingCountry?: string;
       paymentMethod?: string;
       note?: string;
+      promoCode?: string;
       clearCart?: boolean;
     }
   ) {
-    return request<{ success: boolean; orders: any[] }>('/api/marketplace/orders', {
+    return request<{ success: boolean; orders: any[]; appliedPromo?: any }>('/api/marketplace/orders', {
       method: 'POST',
       body: JSON.stringify({
         items,
@@ -2520,6 +2577,7 @@ export const StudyCloudAPI = {
         shippingCountry: options?.shippingCountry || "Côte d'Ivoire",
         paymentMethod: options?.paymentMethod || 'Paiement à la livraison',
         note: options?.note || '',
+        promoCode: options?.promoCode || '',
         clearCart: Boolean(options?.clearCart),
       }),
     });

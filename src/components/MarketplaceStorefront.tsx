@@ -51,6 +51,8 @@ import {
   Loader2,
   PackageCheck,
   ExternalLink,
+  Play,
+  Eye,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
@@ -159,6 +161,8 @@ interface MarketplaceOrderItem {
   quantity: number;
   total_amount: number;
   shipping_fee?: number;
+  promo_code?: string;
+  discount_amount?: number;
   payment_method?: string;
   payment_status?: string;
   carrier?: string;
@@ -863,15 +867,57 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, []);
 
-  // Réinitialiser le rayon boutique sélectionné & charger les actualités en direct quand on ouvre une boutique
+  // Réinitialiser le rayon boutique sélectionné & charger les actualités + vidéos en direct quand on ouvre une boutique
   const [shopAnnouncements, setShopAnnouncements] = useState<
     { id: string; seller_id: string; title: string; body: string; kind: string; product_id?: string; created_at: string }[]
   >([]);
+  const [shopVideos, setShopVideos] = useState<
+    {
+      id: string;
+      seller_id: string;
+      title: string;
+      description?: string;
+      video_url: string;
+      thumbnail_url?: string;
+      duration_sec: number;
+      product_id?: string;
+      product_title?: string;
+      views: number;
+      created_at: string;
+    }[]
+  >([]);
+  const [activeShopVideo, setActiveShopVideo] = useState<{
+    id: string;
+    seller_id: string;
+    title: string;
+    description?: string;
+    video_url: string;
+    thumbnail_url?: string;
+    duration_sec: number;
+    product_id?: string;
+    product_title?: string;
+    views: number;
+    created_at: string;
+  } | null>(null);
+
+  const handleOpenShopVideo = (vid: (typeof shopVideos)[number]) => {
+    setActiveShopVideo(vid);
+    StudyCloudAPI.trackShopVideoView(vid.id)
+      .then((res) => {
+        if (res?.success && typeof res.views === 'number') {
+          setShopVideos((prev) => prev.map((v) => (v.id === vid.id ? { ...v, views: res.views } : v)));
+          setActiveShopVideo((cur) => (cur && cur.id === vid.id ? { ...cur, views: res.views } : cur));
+        }
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     setSelectedShopCategoryId('all');
     if (!selectedShop?.id) {
       setShopAnnouncements([]);
+      setShopVideos([]);
+      setActiveShopVideo(null);
       return;
     }
     let alive = true;
@@ -883,6 +929,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       })
       .catch(() => {
         if (alive) setShopAnnouncements([]);
+      });
+    StudyCloudAPI.getShopVideos(selectedShop.id)
+      .then((res) => {
+        if (alive && res?.success && Array.isArray(res.videos)) {
+          setShopVideos(res.videos);
+        }
+      })
+      .catch(() => {
+        if (alive) setShopVideos([]);
       });
     return () => {
       alive = false;
@@ -4149,6 +4204,64 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </div>
                 )}
 
+                {/* Vidéos produits publiées par cette boutique */}
+                {shopVideos.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-stone-900 dark:text-white">
+                      <Video className="w-3.5 h-3.5" style={{ color: lightAccent ? '#ea580c' : accentColor }} />
+                      <span>Vidéos de la boutique ({shopVideos.length})</span>
+                    </div>
+                    <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                      {shopVideos.map((vid) => {
+                        const linkedProd = vid.product_id
+                          ? allShopProducts.find((p) => p.id === vid.product_id)
+                          : null;
+                        const posterImg = vid.thumbnail_url || (linkedProd ? getProductImage(linkedProd) : '');
+                        return (
+                          <button
+                            key={vid.id}
+                            type="button"
+                            onClick={() => handleOpenShopVideo(vid)}
+                            className="group min-w-[185px] sm:min-w-[210px] max-w-[220px] shrink-0 text-left rounded-xl overflow-hidden bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-orange-400/70 shadow-xs transition cursor-pointer"
+                          >
+                            <div className="relative h-28 bg-stone-950 flex items-center justify-center overflow-hidden">
+                              {posterImg ? (
+                                <img
+                                  src={posterImg}
+                                  alt={vid.title}
+                                  className="w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <Video className="w-8 h-8 text-stone-600" />
+                              )}
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent flex items-center justify-center">
+                                <div className="w-9 h-9 rounded-full bg-orange-500/90 group-hover:bg-orange-500 text-white flex items-center justify-center shadow-lg transition-transform group-hover:scale-110">
+                                  <Play className="w-4 h-4 fill-white ml-0.5" />
+                                </div>
+                              </div>
+                              <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9.5px] font-black">
+                                {vid.duration_sec}s
+                              </span>
+                              <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9.5px] font-bold flex items-center gap-0.5">
+                                <Eye className="w-2.5 h-2.5 text-sky-300" />
+                                {Number(vid.views || 0).toLocaleString('fr-FR')}
+                              </span>
+                            </div>
+                            <div className="p-2.5 space-y-0.5">
+                              <div className="text-[11.5px] font-extrabold text-stone-950 dark:text-white line-clamp-1">
+                                {vid.title}
+                              </div>
+                              <div className="text-[10px] text-orange-500 font-bold truncate">
+                                {linkedProd?.title || vid.product_title || 'Présentation boutique'}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Sections / Catégories personnalisées de cette boutique (« Tout » + rayons créés par le vendeur) */}
                 {shopOwnCategories.length > 0 && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
@@ -5471,6 +5584,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               <span className="hidden sm:inline">{statusMeta.label}</span>
                               <span className="sm:hidden">{statusMeta.shortLabel}</span>
                             </span>
+
+                            {ord.promo_code && Number(ord.discount_amount || 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                                🎟 {ord.promo_code} (-{Math.round(Number(ord.discount_amount)).toLocaleString('fr-FR')} FCFA)
+                              </span>
+                            )}
                           </div>
 
                           {/* Infos livreur / suivi en direct si expédiée */}
@@ -6023,6 +6142,81 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           </div>
         </div>
       )}
+      {/* Lecteur modal d'une vidéo produit de la boutique */}
+      {activeShopVideo && (() => {
+        const linkedProd = activeShopVideo.product_id
+          ? productsList.find((p) => p.id === activeShopVideo.product_id)
+          : null;
+        return (
+          <div
+            className="fixed inset-0 z-[100030] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-fadeIn"
+            onClick={() => setActiveShopVideo(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#101522] text-white border border-white/10 shadow-2xl"
+            >
+              <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="text-sm font-black truncate">{activeShopVideo.title}</h4>
+                  <div className="text-[11px] text-slate-400 flex items-center gap-2">
+                    <span>⏱ {activeShopVideo.duration_sec}s</span>
+                    <span>•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Eye className="w-3 h-3 text-sky-400" /> {Number(activeShopVideo.views || 0).toLocaleString('fr-FR')} vue(s)
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveShopVideo(null)}
+                  className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="Fermer la vidéo"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="bg-black flex items-center justify-center max-h-[65vh]">
+                <video
+                  src={activeShopVideo.video_url}
+                  poster={activeShopVideo.thumbnail_url || undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full max-h-[65vh] object-contain"
+                />
+              </div>
+              {(activeShopVideo.description || linkedProd) && (
+                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/10">
+                  <div className="min-w-0 space-y-0.5">
+                    {activeShopVideo.description && (
+                      <p className="text-xs text-slate-300 leading-relaxed">{activeShopVideo.description}</p>
+                    )}
+                    {linkedProd && (
+                      <div className="text-[11px] text-orange-400 font-bold truncate">
+                        📦 {linkedProd.title} • {linkedProd.price}
+                      </div>
+                    )}
+                  </div>
+                  {linkedProd && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveShopVideo(null);
+                        onSelectProduct(linkedProd);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-black shrink-0 cursor-pointer"
+                    >
+                      Voir le produit →
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* =================================================================== */}
       {/* BARRE DE NAVIGATION FIXE EN BAS SUR TÉLÉPHONE (IMAGE 1)             */}
       {/* Collée juste au-dessus de la barre noire principale StudyCloud      */}

@@ -124,7 +124,10 @@ export const SellerCenterAPI = {
     sellerFetch<{ success: boolean }>('/api/seller/ads/status', 'POST', { id, status }),
 
   savePromotion: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/promotions', 'POST', payload),
+    sellerFetch<{ success: boolean; id: string; code?: string }>('/api/seller/promotions', 'POST', payload),
+
+  togglePromotionStatus: (id: string, status: 'active' | 'paused') =>
+    sellerFetch<{ success: boolean; id: string; status: string }>('/api/seller/promotions/status', 'POST', { id, status }),
 
   deletePromotion: (id: string) =>
     sellerFetch<{ success: boolean }>('/api/seller/promotions/delete', 'POST', { id }),
@@ -169,13 +172,10 @@ export const SellerCenterAPI = {
     sellerFetch<{ success: boolean; id: string }>('/api/seller/collections', 'POST', payload),
 
   saveVideo: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string; feed_expires_at: string }>('/api/seller/media/videos', 'POST', payload),
+    sellerFetch<{ success: boolean; id: string; video_url?: string; product_id?: string }>('/api/seller/media/videos', 'POST', payload),
 
   deleteVideo: (id: string) =>
     sellerFetch<{ success: boolean }>('/api/seller/media/videos/delete', 'POST', { id }),
-
-  saveLive: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/media/lives', 'POST', payload),
 
   saveShopSettings: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean }>('/api/seller/settings/profile', 'POST', payload),

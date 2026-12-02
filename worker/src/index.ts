@@ -34,6 +34,7 @@ import {
   ensureMarketplaceCategoriesSeeded,
   reserveOrderStockOnCreate,
   applyOrderStockTransition,
+  evaluateSellerPromoCode,
 } from './sellerCenter';
 
 interface D1PreparedStatement {
@@ -16890,6 +16891,112 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Vidéos produits publiques d'une boutique + compteur de vues réel
+      // ----------------------------------------------------------------------
+      const shopVidMatch = path.match(/^\/api\/shops\/([^/]+)\/videos$/);
+      if (shopVidMatch && method === 'GET') {
+        await ensureSellerCenterTables(env.DB);
+        const shopSellerId = decodeURIComponent(shopVidMatch[1]);
+        const { results } = await env.DB.prepare(
+          `SELECT id, seller_id, title, description, video_url, thumbnail_url, duration_sec,
+                  product_id, product_title, COALESCE(views, 0) AS views, created_at
+           FROM seller_videos
+           WHERE seller_id = ? AND status = 'published' AND COALESCE(TRIM(video_url), '') != ''
+           ORDER BY datetime(created_at) DESC
+           LIMIT 20`
+        ).bind(shopSellerId).all<any>().catch(() => ({ results: [] }));
+        return jsonResponse({ success: true, videos: results || [] }, 200, origin);
+      }
+
+      const shopVidViewMatch = path.match(/^\/api\/shops\/videos\/([^/]+)\/view$/);
+      if (shopVidViewMatch && method === 'POST') {
+        await ensureSellerCenterTables(env.DB);
+        const videoId = decodeURIComponent(shopVidViewMatch[1]);
+        await env.DB.prepare(
+          `UPDATE seller_videos SET views = COALESCE(views, 0) + 1 WHERE id = ?`
+        ).bind(videoId).run().catch(() => {});
+        const row: any = await env.DB.prepare(
+          `SELECT COALESCE(views, 0) AS views FROM seller_videos WHERE id = ? LIMIT 1`
+        ).bind(videoId).first().catch(() => null);
+        return jsonResponse({ success: true, views: Number(row?.views || 0) }, 200, origin);
+      }
+
+      // ----------------------------------------------------------------------
+      // Validation en direct d'un code promo boutique (Checkout acheteur)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/promo/validate' && method === 'POST') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const body: any = await request.json().catch(() => ({}));
+        const rawCode = String(body.code || '').trim();
+        const parsePriceNum = (priceStr?: string): number => {
+          if (!priceStr) return 0;
+          const cleaned = String(priceStr).replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
+          const num = parseFloat(cleaned);
+          return isNaN(num) || num <= 0 ? 0 : num;
+        };
+
+        const sellerSubtotals: Record<string, number> = {};
+        let grandSubtotal = 0;
+
+        if (Array.isArray(body.items) && body.items.length > 0) {
+          for (const entry of body.items.slice(0, 40)) {
+            const pId = String(entry?.productId || '').trim();
+            if (!pId) continue;
+            const qty = Math.max(1, Math.min(99, Math.round(Number(entry?.quantity || 1))));
+            const prod: any = await env.DB.prepare('SELECT id, seller_id, price, variants_json FROM products WHERE id = ? LIMIT 1')
+              .bind(pId)
+              .first()
+              .catch(() => null);
+            if (!prod) continue;
+            let unitNum = parsePriceNum(prod.price);
+            const variantId = String(entry?.variantId || '').trim();
+            const variantLabel = String(entry?.variantLabel || '').trim();
+            if ((variantId || variantLabel) && prod.variants_json) {
+              try {
+                const vars = JSON.parse(prod.variants_json);
+                if (Array.isArray(vars)) {
+                  const matched = vars.find(
+                    (v: any) =>
+                      (variantId && String(v.id || '') === variantId) ||
+                      (variantLabel && String(v.label || '').toLowerCase() === variantLabel.toLowerCase())
+                  );
+                  if (matched && Number(matched.price || 0) > 0) unitNum = Number(matched.price);
+                }
+              } catch {}
+            }
+            const lineTotal = Math.round(unitNum * qty);
+            const sid = String(prod.seller_id || 'default-seller');
+            sellerSubtotals[sid] = (sellerSubtotals[sid] || 0) + lineTotal;
+            grandSubtotal += lineTotal;
+          }
+        } else if (body.sellerId && Number(body.subtotal || 0) > 0) {
+          const sid = String(body.sellerId).trim();
+          const sub = Math.round(Number(body.subtotal));
+          sellerSubtotals[sid] = sub;
+          grandSubtotal = sub;
+        }
+
+        const evaluated = await evaluateSellerPromoCode(env.DB, rawCode, sellerSubtotals);
+        if (!evaluated.valid || !evaluated.promo) {
+          return jsonResponse({ success: false, valid: false, error: evaluated.error || 'Code promo invalide.' }, 400, origin);
+        }
+        const discAmt = Number(evaluated.discountAmount || 0);
+        return jsonResponse(
+          {
+            success: true,
+            valid: true,
+            promo: evaluated.promo,
+            eligibleSubtotal: Number(evaluated.eligibleSubtotal || 0),
+            discountAmount: discAmt,
+            finalTotal: Math.max(0, grandSubtotal - discAmt),
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
       // Commandes StudyMarket (Création simple & panier complet, liste & statuts D1)
       // ----------------------------------------------------------------------
       if (path === '/api/marketplace/orders' || path.match(/^\/api\/marketplace\/orders\/[^/]+\/status$/)) {
@@ -16986,6 +17093,8 @@ a:hover{transform:translateY(-2px)}
               quantity: Math.max(1, Number(row.quantity || 1)),
               total_amount: Number(row.total_amount || 0),
               shipping_fee: Math.max(0, Number(row.shipping_fee || 0)),
+              promo_code: String(row.promo_code || ''),
+              discount_amount: Math.max(0, Number(row.discount_amount || 0)),
               payment_method: payMethod,
               payment_status: payStatus,
               carrier: String(row.carrier || ''),
@@ -17035,12 +17144,13 @@ a:hover{transform:translateY(-2px)}
           const paymentMethod = ALLOWED_PAY_METHODS.includes(rawPayMethod) ? rawPayMethod : 'Paiement à la livraison';
           const paymentStatus = paymentMethod === 'Paiement à la livraison' ? 'cod' : 'pending';
           const orderNote = cleanStr(body.note || '', 400);
+          const rawPromoCode = cleanStr(body.promoCode || body.promo_code || '', 32);
           const clearCart = Boolean(body.clearCart);
           const nowIso = new Date().toISOString();
           const createdOrders: any[] = [];
           const outOfStockMessages: string[] = [];
 
-          // Garantir que les colonnes stock_qty / stock_state / courier_phone existent AVANT de lire les produits
+          // Garantir que les colonnes stock_qty / stock_state / courier_phone / promo_code existent AVANT de lire les produits
           await ensureSellerCenterTables(env.DB);
 
           const parsePriceNum = (priceStr?: string): number => {
@@ -17049,6 +17159,21 @@ a:hover{transform:translateY(-2px)}
             const num = parseFloat(cleaned);
             return isNaN(num) || num <= 0 ? 0 : num;
           };
+
+          // Passe 1 : Valider tous les produits, variantes et stocks avant d'appliquer un code promo et d'insérer
+          const preparedEntries: Array<{
+            prod: any;
+            qty: number;
+            variantLabel: string;
+            matchedVariant: any;
+            unitNum: number;
+            lineSubtotal: number;
+            sellerId: string;
+            shopRow: any;
+            firstImg: string;
+            discountAmount: number;
+          }> = [];
+          const sellerSubtotals: Record<string, number> = {};
 
           for (const entry of rawItems.slice(0, 40)) {
             const pId = String(entry.productId || '').trim();
@@ -17060,7 +17185,6 @@ a:hover{transform:translateY(-2px)}
               .catch(() => null);
             if (!prod) continue;
 
-            // Vérifier le stock disponible en temps réel (et le stock de la variante si sélectionnée)
             const curStock = Math.max(0, Number(prod.stock_qty ?? 10));
             let variantLabel = cleanStr((entry as any).variantLabel || '', 100);
             const variantId = cleanStr((entry as any).variantId || '', 80);
@@ -17119,7 +17243,67 @@ a:hover{transform:translateY(-2px)}
               if (Array.isArray(parsedImgs) && parsedImgs[0]) firstImg = String(parsedImgs[0]);
             } catch {}
 
-            const totalAmount = unitNum * qty;
+            const lineSubtotal = Math.round(unitNum * qty);
+            sellerSubtotals[sellerId] = (sellerSubtotals[sellerId] || 0) + lineSubtotal;
+            preparedEntries.push({
+              prod,
+              qty,
+              variantLabel,
+              matchedVariant,
+              unitNum,
+              lineSubtotal,
+              sellerId,
+              shopRow,
+              firstImg,
+              discountAmount: 0,
+            });
+          }
+
+          if (preparedEntries.length === 0) {
+            if (outOfStockMessages.length > 0) {
+              return errorResponse(outOfStockMessages[0], 409, origin);
+            }
+            return errorResponse('Aucun produit valide trouvé pour créer la commande.', 404, origin);
+          }
+
+          // Validation & répartition atomique du code promo boutique (si saisi)
+          let appliedPromo: { id: string; code: string; title: string; seller_id: string; discountAmount: number } | null = null;
+          if (rawPromoCode) {
+            const promoCheck = await evaluateSellerPromoCode(env.DB, rawPromoCode, sellerSubtotals);
+            if (!promoCheck.valid || !promoCheck.promo) {
+              return errorResponse(promoCheck.error || 'Code promo invalide.', 400, origin);
+            }
+            const promoDiscount = Number(promoCheck.discountAmount || 0);
+            const promoEligibleSubtotal = Number(promoCheck.eligibleSubtotal || 0);
+            appliedPromo = {
+              id: promoCheck.promo.id,
+              code: promoCheck.promo.code,
+              title: promoCheck.promo.title,
+              seller_id: promoCheck.promo.seller_id,
+              discountAmount: promoDiscount,
+            };
+            const eligibleLines = preparedEntries.filter((e) => e.sellerId === promoCheck.promo!.seller_id);
+            let remainingDisc = promoDiscount;
+            eligibleLines.forEach((line, idx) => {
+              if (idx === eligibleLines.length - 1) {
+                line.discountAmount = Math.min(line.lineSubtotal, Math.max(0, remainingDisc));
+              } else {
+                const share =
+                  promoEligibleSubtotal > 0
+                    ? Math.round((promoDiscount * line.lineSubtotal) / promoEligibleSubtotal)
+                    : 0;
+                const clamped = Math.min(line.lineSubtotal, Math.max(0, Math.min(remainingDisc, share)));
+                line.discountAmount = clamped;
+                remainingDisc -= clamped;
+              }
+            });
+          }
+
+          // Passe 2 : Créer chaque commande en base D1 avec le montant net remisé & réserver le stock
+          for (const item of preparedEntries) {
+            const { prod, qty, variantLabel, matchedVariant, unitNum, lineSubtotal, sellerId, shopRow, firstImg, discountAmount } = item;
+            const totalAmount = Math.max(0, lineSubtotal - discountAmount);
+            const appliedCodeForLine = discountAmount > 0 && appliedPromo ? appliedPromo.code : '';
             const unitPriceFormatted = `${Math.round(unitNum).toLocaleString('fr-FR')} FCFA`;
             const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             const orderRef = `CMD-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
@@ -17127,12 +17311,18 @@ a:hover{transform:translateY(-2px)}
             const sellerAvatar = String(shopRow?.shop_avatar_url || prod.seller_avatar_url || '');
             const sellerPhone = String(shopRow?.shop_whatsapp || shopRow?.shop_phone || prod.seller_whatsapp || prod.seller_phone || '');
             const initCarrier = paymentMethod === 'Retrait en boutique' ? 'Retrait en boutique' : '';
+            const promoEventNote =
+              appliedCodeForLine && discountAmount > 0
+                ? `Code promo ${appliedCodeForLine} (-${discountAmount.toLocaleString('fr-FR')} FCFA)`
+                : '';
             const initEvents = [
               {
                 at: nowIso,
                 status: 'pending',
                 label: 'Commande passée par le client',
-                note: [paymentMethod, shippingAddress ? `${shippingAddress}, ${shippingCity}` : shippingCity].filter(Boolean).join(' • '),
+                note: [paymentMethod, shippingAddress ? `${shippingAddress}, ${shippingCity}` : shippingCity, promoEventNote]
+                  .filter(Boolean)
+                  .join(' • '),
                 actor: buyerName,
               },
             ];
@@ -17144,9 +17334,10 @@ a:hover{transform:translateY(-2px)}
                 seller_id, seller_name, seller_avatar, seller_phone,
                 product_id, product_title, product_price, product_image, variant_label,
                 quantity, total_amount, shipping_fee, commission_amount, net_seller_amount,
+                promo_code, discount_amount,
                 payment_method, payment_status, carrier,
                 status, stock_state, events_json, note, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 'pending', 'reserved', ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 'pending', 'reserved', ?, ?, ?, ?)
             `).bind(
               orderId,
               orderRef,
@@ -17168,6 +17359,8 @@ a:hover{transform:translateY(-2px)}
               qty,
               totalAmount,
               totalAmount,
+              appliedCodeForLine,
+              discountAmount,
               paymentMethod,
               paymentStatus,
               initCarrier,
@@ -17221,6 +17414,8 @@ a:hover{transform:translateY(-2px)}
               quantity: qty,
               total_amount: totalAmount,
               shipping_fee: 0,
+              promo_code: appliedCodeForLine,
+              discount_amount: discountAmount,
               payment_method: paymentMethod,
               payment_status: paymentStatus,
               carrier: initCarrier,
@@ -17235,14 +17430,19 @@ a:hover{transform:translateY(-2px)}
             });
           }
 
-          if (createdOrders.length === 0) {
-            if (outOfStockMessages.length > 0) {
-              return errorResponse(outOfStockMessages[0], 409, origin);
-            }
-            return errorResponse('Aucun produit valide trouvé pour créer la commande.', 404, origin);
+          // Incrémenter atomiquement le compteur d'utilisations du code promo appliqué
+          if (appliedPromo) {
+            await env.DB.prepare(
+              `UPDATE seller_promotions
+               SET usage_count = COALESCE(usage_count, 0) + 1
+               WHERE id = ? AND (COALESCE(usage_limit, 0) <= 0 OR COALESCE(usage_count, 0) < usage_limit)`
+            )
+              .bind(appliedPromo.id)
+              .run()
+              .catch(() => {});
           }
 
-          return jsonResponse({ success: true, orders: createdOrders }, 201, origin);
+          return jsonResponse({ success: true, orders: createdOrders, appliedPromo }, 201, origin);
         }
 
         // 3. Mettre à jour le statut d'une commande (acheteur : annuler / confirmer réception / demander retour ou litige)

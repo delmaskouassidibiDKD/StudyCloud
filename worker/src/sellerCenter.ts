@@ -425,6 +425,8 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "ALTER TABLE marketplace_orders ADD COLUMN store_id TEXT DEFAULT ''",
     "ALTER TABLE marketplace_orders ADD COLUMN funds_released INTEGER DEFAULT 0",
     "ALTER TABLE marketplace_orders ADD COLUMN stock_state TEXT DEFAULT ''",
+    "ALTER TABLE marketplace_orders ADD COLUMN promo_code TEXT DEFAULT ''",
+    "ALTER TABLE marketplace_orders ADD COLUMN discount_amount REAL DEFAULT 0",
   ];
   for (const sql of orderAlters) await safeExec(db, sql);
 
@@ -1183,6 +1185,117 @@ export async function applyOrderStockTransition(
   }
 }
 
+export async function evaluateSellerPromoCode(
+  db: any,
+  rawCode: string,
+  sellerSubtotals: Record<string, number>
+): Promise<{
+  valid: boolean;
+  error?: string;
+  promo?: {
+    id: string;
+    seller_id: string;
+    title: string;
+    code: string;
+    discount_type: 'percent' | 'fixed';
+    discount_value: number;
+    min_purchase: number;
+    usage_count: number;
+    usage_limit: number;
+  };
+  eligibleSubtotal?: number;
+  discountAmount?: number;
+}> {
+  await ensureSellerCenterTables(db);
+  const cleanCode = String(rawCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+  if (!cleanCode) {
+    return { valid: false, error: 'Veuillez saisir un code promo.' };
+  }
+
+  const sellerIds = Object.keys(sellerSubtotals).filter((k) => k && Number(sellerSubtotals[k] || 0) > 0);
+  if (sellerIds.length === 0) {
+    return { valid: false, error: 'Aucun article éligible dans votre commande.' };
+  }
+
+  const placeholders = sellerIds.map(() => '?').join(', ');
+  const rows = await safeAll(
+    db,
+    `SELECT * FROM seller_promotions
+     WHERE UPPER(TRIM(code)) = ? AND seller_id IN (${placeholders})
+     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC
+     LIMIT 5`,
+    [cleanCode, ...sellerIds]
+  );
+
+  if (rows.length === 0) {
+    return { valid: false, error: 'Code promo introuvable pour cette boutique.' };
+  }
+
+  const promo = rows[0];
+  const status = String(promo.status || 'active').toLowerCase();
+  if (status !== 'active') {
+    return { valid: false, error: 'Ce code promo est actuellement désactivé par le vendeur.' };
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const startDate = String(promo.start_date || '').trim().slice(0, 10);
+  const endDate = String(promo.end_date || '').trim().slice(0, 10);
+  if (startDate && today < startDate) {
+    return { valid: false, error: `Ce code promo sera valable à partir du ${startDate}.` };
+  }
+  if (endDate && today > endDate) {
+    return { valid: false, error: 'Ce code promo a expiré.' };
+  }
+
+  const usageCount = Math.max(0, Number(promo.usage_count || 0));
+  const usageLimit = Math.max(0, Number(promo.usage_limit || 0));
+  if (usageLimit > 0 && usageCount >= usageLimit) {
+    return { valid: false, error: "Ce code promo a atteint sa limite d'utilisations." };
+  }
+
+  const sellerId = String(promo.seller_id || '');
+  const eligibleSubtotal = Math.max(0, Math.round(Number(sellerSubtotals[sellerId] || 0)));
+  const minPurchase = Math.max(0, Math.round(Number(promo.min_purchase || 0)));
+  if (minPurchase > 0 && eligibleSubtotal < minPurchase) {
+    return {
+      valid: false,
+      error: `Montant minimum requis chez cette boutique : ${minPurchase.toLocaleString('fr-FR')} FCFA.`,
+    };
+  }
+
+  const discountType: 'percent' | 'fixed' = String(promo.discount_type || 'percent') === 'fixed' ? 'fixed' : 'percent';
+  const discountValue = Number(promo.discount_value || 0);
+  const discountAmount =
+    discountType === 'percent'
+      ? Math.min(eligibleSubtotal, Math.round((eligibleSubtotal * Math.min(90, Math.max(1, discountValue))) / 100))
+      : Math.min(eligibleSubtotal, Math.max(0, Math.round(discountValue)));
+
+  if (discountAmount <= 0) {
+    return { valid: false, error: 'Ce code promo ne génère aucune remise sur cette commande.' };
+  }
+
+  return {
+    valid: true,
+    promo: {
+      id: String(promo.id),
+      seller_id: sellerId,
+      title: String(promo.title || cleanCode),
+      code: cleanCode,
+      discount_type: discountType,
+      discount_value: discountValue,
+      min_purchase: minPurchase,
+      usage_count: usageCount,
+      usage_limit: usageLimit,
+    },
+    eligibleSubtotal,
+    discountAmount,
+  };
+}
+
 export async function handleSellerCenterRoutes(
   request: Request,
   url: URL,
@@ -1860,7 +1973,7 @@ export async function handleSellerCenterRoutes(
       safeAll(db, 'SELECT * FROM seller_payout_methods WHERE seller_id = ? ORDER BY is_default DESC, created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_payout_requests WHERE seller_id = ? ORDER BY created_at DESC LIMIT 100', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_videos WHERE seller_id = ? ORDER BY created_at DESC LIMIT 100', [sellerId]),
-      safeAll(db, 'SELECT * FROM seller_lives WHERE seller_id = ? ORDER BY scheduled_at DESC LIMIT 50', [sellerId]),
+      Promise.resolve([]),
       safeAll(db, 'SELECT * FROM seller_customer_groups WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_quick_replies WHERE seller_id = ? ORDER BY created_at ASC', [sellerId]),
       safeAll(db, 'SELECT * FROM seller_announcements WHERE seller_id = ? ORDER BY created_at DESC LIMIT 60', [sellerId]),
@@ -2122,6 +2235,8 @@ export async function handleSellerCenterRoutes(
         shipping_fee: Math.max(0, Number(o.shipping_fee || 0)),
         commission_amount: comm,
         net_seller_amount: net,
+        promo_code: String(o.promo_code || ''),
+        discount_amount: Math.max(0, Number(o.discount_amount || 0)),
         payment_method: payMethod,
         payment_status: payStatus,
         carrier: String(o.carrier || ''),
@@ -2341,13 +2456,7 @@ export async function handleSellerCenterRoutes(
               payoutRequests: [],
             },
         videos: hasPerm('videos_lives') ? videosRaw : [],
-        lives: hasPerm('videos_lives')
-          ? livesRaw.map((l: any) => ({
-              ...l,
-              product_ids: parseJsonSafe<string[]>(l.product_ids_json, []),
-              comments: parseJsonSafe<any[]>(l.comments_json, []),
-            }))
-          : [],
+        lives: [],
         customerGroups: hasPerm('messages_crm')
           ? customerGroupsRaw.map((g: any) => ({
               ...g,
@@ -3388,106 +3497,156 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 5. DKD ADS CENTER (PUBLICITÉS) & PROMOTIONS / COUPONS
+  // 5. PUBLICITÉS (EN PRÉPARATION / PAUSE SÉCURISÉE) & CODES PROMO BOUTIQUE
   // ==========================================================================
   if (path === '/api/seller/ads' && method === 'POST') {
-    const id = String(body.id || `ad_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const name = String(body.name || 'Campagne DKD').trim();
-    const targetIds = Array.isArray(body.target_ids) ? body.target_ids : [];
-    const duration = Math.max(1, parseInt(body.duration_days || 7, 10));
-    const dailyBudget = Math.max(500, Number(body.daily_budget || 1000));
-    const totalBudget = Math.max(dailyBudget, Number(body.total_budget || dailyBudget * duration));
-    const status = String(body.status || 'active');
-
-    await db
-      .prepare(
-        `INSERT INTO seller_ad_campaigns (
-          id, seller_id, name, promote_type, target_ids_json, objective, targeting_json,
-          daily_budget, total_budget, duration_days, start_date, end_date, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          name = excluded.name, promote_type = excluded.promote_type, target_ids_json = excluded.target_ids_json,
-          objective = excluded.objective, targeting_json = excluded.targeting_json,
-          daily_budget = excluded.daily_budget, total_budget = excluded.total_budget,
-          duration_days = excluded.duration_days, start_date = excluded.start_date,
-          end_date = excluded.end_date, status = excluded.status`
-      )
-      .bind(
-        id,
-        sellerId,
-        name,
-        String(body.promote_type || 'product'),
-        JSON.stringify(targetIds),
-        String(body.objective || 'sales'),
-        JSON.stringify(body.targeting || {}),
-        dailyBudget,
-        totalBudget,
-        duration,
-        String(body.start_date || new Date().toISOString().slice(0, 10)),
-        String(body.end_date || new Date(Date.now() + duration * 86400000).toISOString().slice(0, 10)),
-        status
-      )
-      .run();
-
-    // Synchroniser aussi le drapeau is_boosted sur les produits ciblés dans la marketplace
-    for (const pid of targetIds) {
-      await safeExec(
-        db,
-        `UPDATE products SET is_boosted = ?, boost_formula = ?, boost_end_date = ? WHERE id = ? AND seller_id = ?`,
-        [status === 'active' ? 1 : 0, name, String(body.end_date || ''), pid, sellerId]
-      );
-    }
-
-    await logSellerAction(db, sellerId, 'Vendeur', `Campagne pub : ${name}`, `${totalBudget} FCFA (${status})`);
-    return jsonResponse({ success: true, id }, 201, origin);
+    return errorResponse(
+      'Le module Publicités & mise en avant (Boost) est momentanément en préparation et sera activé prochainement.',
+      403,
+      origin
+    );
   }
 
   if (path === '/api/seller/ads/status' && method === 'POST') {
-    const id = String(body.id || '').trim();
-    const status = String(body.status || 'paused').trim();
-    await safeExec(db, 'UPDATE seller_ad_campaigns SET status = ? WHERE id = ? AND seller_id = ?', [status, id, sellerId]);
-    return jsonResponse({ success: true, id, status }, 200, origin);
+    const id = cleanPlainText(body.id, 80);
+    const reqStatus = String(body.status || 'paused').trim().toLowerCase();
+    if (reqStatus === 'active') {
+      return errorResponse(
+        'Le module Publicités & mise en avant est momentanément en pause. Impossible de réactiver une campagne pour le moment.',
+        403,
+        origin
+      );
+    }
+    const safeStatus = reqStatus === 'stopped' ? 'stopped' : 'paused';
+    const existingAd = await safeFirst(
+      db,
+      'SELECT id, target_ids_json FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?',
+      [id, sellerId]
+    );
+    if (!existingAd) return errorResponse('Campagne introuvable.', 404, origin);
+
+    await safeExec(
+      db,
+      'UPDATE seller_ad_campaigns SET status = ? WHERE id = ? AND seller_id = ?',
+      [safeStatus, id, sellerId]
+    );
+    const targetIds = parseJsonSafe<string[]>(existingAd.target_ids_json, []);
+    for (const pid of targetIds) {
+      await safeExec(
+        db,
+        `UPDATE products SET is_boosted = 0, boost_formula = '', boost_end_date = '' WHERE id = ? AND seller_id = ?`,
+        [pid, sellerId]
+      );
+    }
+    await logSellerAction(db, sellerId, actorLabel, `Campagne pub ${safeStatus === 'stopped' ? 'arrêtée' : 'en pause'}`, id, actorUserId, 'ads');
+    return jsonResponse({ success: true, id, status: safeStatus }, 200, origin);
   }
 
   if (path === '/api/seller/promotions' && method === 'POST') {
-    const id = String(body.id || `prm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    await db
-      .prepare(
-        `INSERT INTO seller_promotions (
-          id, seller_id, promo_type, title, code, discount_type, discount_value,
-          min_purchase, min_qty, tiers_json, product_ids_json, audience, start_date, end_date, usage_limit, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          title = excluded.title, code = excluded.code, discount_type = excluded.discount_type,
-          discount_value = excluded.discount_value, min_purchase = excluded.min_purchase,
-          min_qty = excluded.min_qty, tiers_json = excluded.tiers_json, product_ids_json = excluded.product_ids_json,
-          audience = excluded.audience, start_date = excluded.start_date, end_date = excluded.end_date,
-          usage_limit = excluded.usage_limit, status = excluded.status`
-      )
-      .bind(
-        id,
-        sellerId,
-        String(body.promo_type || 'coupon'),
-        String(body.title || 'Offre promotionnelle'),
-        String(body.code || '').toUpperCase().trim(),
-        String(body.discount_type || 'percent'),
-        Number(body.discount_value || 10),
-        Number(body.min_purchase || 0),
-        Math.max(1, parseInt(body.min_qty || 1, 10)),
-        JSON.stringify(Array.isArray(body.tiers) ? body.tiers : []),
-        JSON.stringify(Array.isArray(body.product_ids) ? body.product_ids : []),
-        String(body.audience || 'all'),
-        String(body.start_date || new Date().toISOString().slice(0, 10)),
-        String(body.end_date || ''),
-        parseInt(body.usage_limit || 0, 10),
-        String(body.status || 'active')
-      )
-      .run();
-    return jsonResponse({ success: true, id }, 201, origin);
+    const id = cleanPlainText(body.id, 80) || `prm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = await safeFirst(db, 'SELECT id, seller_id FROM seller_promotions WHERE id = ?', [id]);
+    if (existing && String(existing.seller_id) !== sellerId) {
+      return errorResponse('Accès refusé à ce code promo.', 403, origin);
+    }
+
+    const cleanCode = String(body.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+    if (cleanCode.length < 3) {
+      return errorResponse('Le code promo doit contenir au moins 3 caractères (lettres ou chiffres).', 400, origin);
+    }
+
+    const dupCode = await safeFirst(
+      db,
+      'SELECT id FROM seller_promotions WHERE seller_id = ? AND UPPER(TRIM(code)) = ? AND id != ?',
+      [sellerId, cleanCode, id]
+    );
+    if (dupCode) {
+      return errorResponse(`Le code promo « ${cleanCode} » existe déjà dans votre boutique.`, 409, origin);
+    }
+
+    const discountType: 'percent' | 'fixed' = String(body.discount_type || 'percent') === 'fixed' ? 'fixed' : 'percent';
+    const rawVal = Math.round(Number(body.discount_value || 0));
+    if (discountType === 'percent' && (rawVal < 1 || rawVal > 90)) {
+      return errorResponse('La remise en pourcentage doit être comprise entre 1 % et 90 %.', 400, origin);
+    }
+    if (discountType === 'fixed' && (rawVal < 50 || rawVal > 50_000_000)) {
+      return errorResponse('La remise fixe doit être au minimum de 50 FCFA.', 400, origin);
+    }
+
+    const title = cleanPlainText(body.title, 100) || `Code ${cleanCode}`;
+    const minPurchase = Math.max(0, Math.min(500_000_000, Math.round(Number(body.min_purchase || 0))));
+    const usageLimit = Math.max(0, Math.min(1_000_000, parseInt(String(body.usage_limit || 0), 10) || 0));
+    const startDate = cleanPlainText(body.start_date, 16) || new Date().toISOString().slice(0, 10);
+    const endDate = cleanPlainText(body.end_date, 16);
+    if (endDate && startDate && endDate < startDate) {
+      return errorResponse('La date de fin doit être postérieure à la date de début.', 400, origin);
+    }
+    const status = String(body.status || 'active') === 'paused' ? 'paused' : 'active';
+
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE seller_promotions
+           SET promo_type = 'promo_code', title = ?, code = ?, discount_type = ?, discount_value = ?,
+               min_purchase = ?, start_date = ?, end_date = ?, usage_limit = ?, status = ?
+           WHERE id = ? AND seller_id = ?`
+        )
+        .bind(title, cleanCode, discountType, rawVal, minPurchase, startDate, endDate, usageLimit, status, id, sellerId)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO seller_promotions (
+            id, seller_id, promo_type, title, code, discount_type, discount_value,
+            min_purchase, min_qty, tiers_json, product_ids_json, audience, start_date, end_date, usage_limit, status
+          ) VALUES (?, ?, 'promo_code', ?, ?, ?, ?, ?, 1, '[]', '[]', 'all', ?, ?, ?, ?)`
+        )
+        .bind(id, sellerId, title, cleanCode, discountType, rawVal, minPurchase, startDate, endDate, usageLimit, status)
+        .run();
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      existing ? `Code promo modifié : ${cleanCode}` : `Code promo créé : ${cleanCode}`,
+      `${discountType === 'percent' ? `-${rawVal}%` : `-${rawVal} FCFA`}${minPurchase > 0 ? ` • Min ${minPurchase} FCFA` : ''}`,
+      actorUserId,
+      'promotions'
+    );
+    return jsonResponse({ success: true, id, code: cleanCode }, existing ? 200 : 201, origin);
+  }
+
+  if (path === '/api/seller/promotions/status' && method === 'POST') {
+    const id = cleanPlainText(body.id, 80);
+    const nextStatus = String(body.status || '').trim().toLowerCase() === 'paused' ? 'paused' : 'active';
+    const existing = await safeFirst(db, 'SELECT id, code FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    if (!existing) return errorResponse('Code promo introuvable.', 404, origin);
+    await safeExec(
+      db,
+      'UPDATE seller_promotions SET status = ? WHERE id = ? AND seller_id = ?',
+      [nextStatus, id, sellerId]
+    );
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Code promo ${nextStatus === 'active' ? 'activé' : 'mis en pause'}`,
+      String(existing.code || id),
+      actorUserId,
+      'promotions'
+    );
+    return jsonResponse({ success: true, id, status: nextStatus }, 200, origin);
   }
 
   if (path === '/api/seller/promotions/delete' && method === 'POST') {
-    await safeExec(db, 'DELETE FROM seller_promotions WHERE id = ? AND seller_id = ?', [String(body.id || ''), sellerId]);
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Code promo introuvable.', 400, origin);
+    await safeExec(db, 'DELETE FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    await logSellerAction(db, sellerId, actorLabel, 'Code promo supprimé', id, actorUserId, 'promotions');
     return jsonResponse({ success: true }, 200, origin);
   }
 
@@ -3721,65 +3880,124 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 9. VIDÉOS (<= 60s / 7 JOURS) & LIVES COMMERCIAUX
+  // 9. VIDÉOS PRODUITS (<= 60s — SYNCHRONISÉES AVEC PRODUITS & VITRINE BOUTIQUE)
   // ==========================================================================
   if (path === '/api/seller/media/videos' && method === 'POST') {
-    const duration = Math.max(1, Math.min(60, parseInt(body.duration_sec || 30, 10)));
-    if (Number(body.duration_sec || 0) > 60) {
-      return errorResponse('Règle DKD : la durée maximale d’une vidéo commerciale est de 60 secondes.', 400, origin);
+    const rawDuration = Number(body.duration_sec || 0);
+    if (rawDuration > 60) {
+      return errorResponse('Règle boutique : la durée maximale d’une vidéo produit est de 60 secondes.', 400, origin);
     }
-    const id = String(body.id || `vid_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
-    await db
-      .prepare(
-        `INSERT INTO seller_videos (id, seller_id, title, description, video_url, thumbnail_url, duration_sec, product_id, product_title, feed_expires_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description, product_id = excluded.product_id, product_title = excluded.product_title`
-      )
-      .bind(
-        id,
-        sellerId,
-        String(body.title || 'Vidéo produit'),
-        String(body.description || ''),
-        String(body.video_url || ''),
-        String(body.thumbnail_url || ''),
-        duration,
-        String(body.product_id || ''),
-        String(body.product_title || ''),
-        expiresAt
-      )
-      .run();
-    return jsonResponse({ success: true, id, feed_expires_at: expiresAt }, 201, origin);
+    const duration = Math.max(1, Math.min(60, Math.round(rawDuration || 30)));
+    const safeVideoUrl = sanitizeSafeMediaUrl(body.video_url);
+    if (!safeVideoUrl) {
+      return errorResponse('Veuillez importer une vidéo valide (MP4 / WebM / MOV, max 60s).', 400, origin);
+    }
+
+    const id = cleanPlainText(body.id, 80) || `vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = await safeFirst(db, 'SELECT id, seller_id FROM seller_videos WHERE id = ?', [id]);
+    if (existing && String(existing.seller_id) !== sellerId) {
+      return errorResponse('Accès refusé à cette vidéo.', 403, origin);
+    }
+
+    let linkedProductId = cleanPlainText(body.product_id, 90);
+    let linkedProductTitle = '';
+    let fallbackThumb = sanitizeSafeMediaUrl(body.thumbnail_url);
+
+    if (linkedProductId) {
+      const prod = await safeFirst(
+        db,
+        'SELECT id, title, image_urls_json FROM products WHERE id = ? AND seller_id = ?',
+        [linkedProductId, sellerId]
+      );
+      if (prod) {
+        linkedProductTitle = String(prod.title || '');
+        if (!fallbackThumb) {
+          const imgs = parseJsonSafe<string[]>(prod.image_urls_json, []);
+          fallbackThumb = sanitizeSafeMediaUrl(imgs[0] || '');
+        }
+      } else {
+        linkedProductId = '';
+      }
+    }
+
+    const safeTitle = cleanPlainText(body.title, 120) || linkedProductTitle || 'Vidéo produit';
+    const safeDesc = cleanPlainText(body.description, 500);
+
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE seller_videos
+           SET title = ?, description = ?, video_url = ?, thumbnail_url = ?, duration_sec = ?, product_id = ?, product_title = ?, status = 'published'
+           WHERE id = ? AND seller_id = ?`
+        )
+        .bind(safeTitle, safeDesc, safeVideoUrl, fallbackThumb, duration, linkedProductId, linkedProductTitle, id, sellerId)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO seller_videos (
+            id, seller_id, title, description, video_url, thumbnail_url, duration_sec,
+            product_id, product_title, views, likes, comments_count, shares, subs_gained, orders_attributed,
+            avg_watch_sec, retention_pct, feed_expires_at, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, '', 'published')`
+        )
+        .bind(id, sellerId, safeTitle, safeDesc, safeVideoUrl, fallbackThumb, duration, linkedProductId, linkedProductTitle)
+        .run();
+    }
+
+    // Synchroniser automatiquement avec la fiche produit (bouton Vidéo côté acheteur)
+    if (linkedProductId) {
+      await safeExec(
+        db,
+        `UPDATE products SET video_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?`,
+        [safeVideoUrl, linkedProductId, sellerId]
+      );
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      existing ? 'Vidéo produit modifiée' : 'Vidéo produit publiée',
+      `${safeTitle} (${duration}s)${linkedProductTitle ? ` • ${linkedProductTitle}` : ''}`,
+      actorUserId,
+      'videos_lives'
+    );
+    return jsonResponse({ success: true, id, video_url: safeVideoUrl, product_id: linkedProductId }, existing ? 200 : 201, origin);
   }
 
   if (path === '/api/seller/media/videos/delete' && method === 'POST') {
-    await safeExec(db, 'DELETE FROM seller_videos WHERE id = ? AND seller_id = ?', [String(body.id || ''), sellerId]);
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Vidéo introuvable.', 400, origin);
+    const existing = await safeFirst(
+      db,
+      'SELECT id, title, video_url, product_id FROM seller_videos WHERE id = ? AND seller_id = ?',
+      [id, sellerId]
+    );
+    if (!existing) return errorResponse('Vidéo introuvable.', 404, origin);
+
+    await safeExec(db, 'DELETE FROM seller_videos WHERE id = ? AND seller_id = ?', [id, sellerId]);
+
+    // Si cette vidéo était celle affichée sur la fiche produit, basculer vers une autre vidéo du produit ou vider proprement
+    if (existing.product_id && existing.video_url) {
+      const nextVid = await safeFirst(
+        db,
+        `SELECT video_url FROM seller_videos WHERE seller_id = ? AND product_id = ? AND COALESCE(video_url, '') != '' ORDER BY datetime(created_at) DESC LIMIT 1`,
+        [sellerId, existing.product_id]
+      );
+      await safeExec(
+        db,
+        `UPDATE products SET video_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ? AND video_url = ?`,
+        [String(nextVid?.video_url || ''), existing.product_id, sellerId, existing.video_url]
+      );
+    }
+
+    await logSellerAction(db, sellerId, actorLabel, 'Vidéo produit supprimée', String(existing.title || id), actorUserId, 'videos_lives');
     return jsonResponse({ success: true }, 200, origin);
   }
 
   if (path === '/api/seller/media/lives' && method === 'POST') {
-    const id = String(body.id || `live_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
-    await db
-      .prepare(
-        `INSERT INTO seller_lives (id, seller_id, title, scheduled_at, status, product_ids_json, pinned_product_id, comments_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           title = excluded.title, scheduled_at = excluded.scheduled_at, status = excluded.status,
-           product_ids_json = excluded.product_ids_json, pinned_product_id = excluded.pinned_product_id,
-           comments_json = excluded.comments_json`
-      )
-      .bind(
-        id,
-        sellerId,
-        String(body.title || 'Live Shopping DKD'),
-        String(body.scheduled_at || new Date().toISOString()),
-        String(body.status || 'scheduled'),
-        JSON.stringify(Array.isArray(body.product_ids) ? body.product_ids : []),
-        String(body.pinned_product_id || ''),
-        JSON.stringify(Array.isArray(body.comments) ? body.comments : [])
-      )
-      .run();
-    return jsonResponse({ success: true, id }, 201, origin);
+    return errorResponse('Les Lives commerciaux ne sont pas actifs. Utilisez les Vidéos produits (≤ 60s).', 410, origin);
   }
 
   // ==========================================================================

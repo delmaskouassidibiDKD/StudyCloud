@@ -1,16 +1,8 @@
 /**
- * DKD Ads Center (Pages 22–27) + Promotions, Coupons, Smart Bundles & Abandoned Cart Recovery (Pages 26, 39–40)
+ * Promotions & Codes Promo (100 % réels, appliqués au checkout acheteur) + Relance Paniers Abandonnés
+ * + Module Publicités & Marketing (en préparation / pause sécurisée)
  */
 import React, { useState, useMemo } from 'react';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from 'recharts';
 import {
   Megaphone,
   Plus,
@@ -21,26 +13,18 @@ import {
   ShoppingCart,
   Send,
   Trash2,
-  CheckCircle2,
+  Copy,
+  Check,
+  Edit3,
+  Clock,
   Sparkles,
+  Loader2,
+  Wand2,
 } from 'lucide-react';
 import { EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
-import type { SellerBootstrapData } from './types';
+import type { SellerBootstrapData, SellerPromotion } from './types';
 import { SellerCenterAPI, formatFcfa } from '../../services/sellerCenterApi';
 import { openClipTokConversation, sendClipTokMessage } from '../../services/api';
-
-const PROMO_TYPES = [
-  { id: 'promo_code', label: 'Code promotionnel' },
-  { id: 'coupon', label: 'Coupon personnalisé' },
-  { id: 'flash_sale', label: 'Vente flash' },
-  { id: 'loyalty', label: 'Réduction de fidélité' },
-  { id: 'welcome', label: 'Offre de bienvenue' },
-  { id: 'volume', label: 'Offre de quantité / Tarif dégressif' },
-  { id: 'bundle', label: 'Pack de produits (Smart Bundle / Group Buying)' },
-  { id: 'subscriber', label: 'Promotion réservée aux abonnés' },
-  { id: 'referral', label: 'Offre de parrainage' },
-  { id: 'affiliate', label: "Programme d'affiliation" },
-];
 
 interface Props {
   mode: 'ads' | 'promotions';
@@ -50,123 +34,152 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRefresh, notify }) => {
-  // === DKD ADS CENTER STATE ===
-  const [adModal, setAdModal] = useState(false);
-  const [adStep, setAdStep] = useState<'form' | 'confirm'>('form');
-  const [adForm, setAdForm] = useState({
-    id: '',
-    name: '',
-    promote_type: 'product',
-    target_ids: [] as string[],
-    objective: 'sales',
-    country: "Côte d'Ivoire",
-    city: 'Abidjan',
-    category: data.shopProfile?.shop_category || 'Électronique',
-    interests: 'Étudiants, High-Tech, Mode',
-    customerType: 'Tous',
-    audienceSegment: 'all',
-    consentRetargeting: false,
-    daily_budget: 1500,
-    duration_days: 7,
-    start_date: new Date().toISOString().slice(0, 10),
-  });
+function getPromoVisualStatus(pr: SellerPromotion): { label: string; cls: string; isActiveNow: boolean } {
+  const today = new Date().toISOString().slice(0, 10);
+  if (pr.status === 'paused') {
+    return { label: 'En pause', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30', isActiveNow: false };
+  }
+  if (pr.end_date && today > pr.end_date.slice(0, 10)) {
+    return { label: 'Expiré', cls: 'bg-slate-500/15 text-slate-400 border-slate-500/30', isActiveNow: false };
+  }
+  if (pr.usage_limit > 0 && pr.usage_count >= pr.usage_limit) {
+    return { label: 'Limite atteinte', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30', isActiveNow: false };
+  }
+  if (pr.start_date && today < pr.start_date.slice(0, 10)) {
+    return { label: 'Programmé', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30', isActiveNow: false };
+  }
+  return { label: 'Actif', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30', isActiveNow: true };
+}
 
-  // === PROMOTIONS & COUPONS STATE ===
+export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRefresh, notify }) => {
+  // === PROMOTIONS & CODES PROMO STATE ===
   const [promoSubTab, setPromoSubTab] = useState<'offers' | 'carts'>('offers');
   const [promoModal, setPromoModal] = useState(false);
+  const [savingPromo, setSavingPromo] = useState(false);
+  const [copiedId, setCopiedId] = useState<string>('');
+  const [selectedRecoveryCode, setSelectedRecoveryCode] = useState<string>('');
   const [promoForm, setPromoForm] = useState({
-    promo_type: 'promo_code',
+    id: '',
     title: '',
-    code: 'DKD10',
+    code: '',
     discount_type: 'percent' as 'percent' | 'fixed',
     discount_value: 10,
-    min_purchase: 5000,
-    min_qty: 1,
-    audience: 'all',
+    min_purchase: 0,
     start_date: new Date().toISOString().slice(0, 10),
-    end_date: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-    usage_limit: 100,
-    tiers: [
-      { min_qty: 1, unit_price: 5000 },
-      { min_qty: 5, unit_price: 4500 },
-      { min_qty: 10, unit_price: 4000 },
-    ],
+    end_date: '',
+    usage_limit: 0,
+    status: 'active' as 'active' | 'paused',
   });
 
-  const adStats = useMemo(() => {
-    const impressions = data.adCampaigns.reduce((s, c) => s + Number(c.impressions || 0), 0);
-    const clicks = data.adCampaigns.reduce((s, c) => s + Number(c.clicks || 0), 0);
-    const spent = data.adCampaigns.reduce((s, c) => s + Number(c.spent || 0), 0);
-    const rev = data.adCampaigns.reduce((s, c) => s + Number(c.revenue_generated || 0), 0);
-    const orders = data.adCampaigns.reduce((s, c) => s + Number(c.orders_generated || 0), 0);
-    const ctr = impressions > 0 ? +((clicks / impressions) * 100).toFixed(2) : 0;
-    const roas = spent > 0 ? +(rev / spent).toFixed(2) : 0;
-    return { impressions, clicks, spent, rev, orders, ctr, roas };
-  }, [data.adCampaigns]);
+  const promoMetrics = useMemo(() => {
+    const activeCount = data.promotions.filter((p) => getPromoVisualStatus(p).isActiveNow).length;
+    const totalUses = data.promotions.reduce((s, p) => s + Math.max(0, Number(p.usage_count || 0)), 0);
+    return { activeCount, totalUses };
+  }, [data.promotions]);
 
-  const weeklyAdsChart = useMemo(
-    () =>
-      ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map((day, idx) => ({
-        day,
-        impressions: Math.max(0, Math.round((adStats.impressions / 7) * (0.8 + (idx % 3) * 0.2))),
-        clics: Math.max(0, Math.round((adStats.clicks / 7) * (0.7 + (idx % 4) * 0.2))),
-      })),
-    [adStats]
+  const activePromoCodes = useMemo(
+    () => data.promotions.filter((p) => p.code && getPromoVisualStatus(p).isActiveNow),
+    [data.promotions]
   );
 
-  const estimatedTotalBudget = Math.max(500, adForm.daily_budget * adForm.duration_days);
-  const estimatedReach = Math.round(estimatedTotalBudget * 2.4);
+  const openCreatePromoModal = () => {
+    const prefix = (data.shopProfile?.shop_name || 'PROMO')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 5) || 'PROMO';
+    setPromoForm({
+      id: '',
+      title: '',
+      code: `${prefix}10`,
+      discount_type: 'percent',
+      discount_value: 10,
+      min_purchase: 0,
+      start_date: new Date().toISOString().slice(0, 10),
+      end_date: '',
+      usage_limit: 0,
+      status: 'active',
+    });
+    setPromoModal(true);
+  };
 
-  const handleConfirmAd = async () => {
-    try {
-      const endDate = new Date(new Date(adForm.start_date).getTime() + adForm.duration_days * 86400000)
-        .toISOString()
-        .slice(0, 10);
-      await SellerCenterAPI.saveAdCampaign({
-        id: adForm.id || undefined,
-        name: adForm.name.trim() || `Campagne ${adForm.promote_type} ${new Date().toLocaleDateString('fr-FR')}`,
-        promote_type: adForm.promote_type,
-        target_ids: adForm.target_ids,
-        objective: adForm.objective,
-        targeting: {
-          country: adForm.country,
-          city: adForm.city,
-          category: adForm.category,
-          interests: adForm.interests,
-          customerType: adForm.customerType,
-          audienceSegment: adForm.audienceSegment,
-          consentRetargeting: adForm.consentRetargeting,
-        },
-        daily_budget: adForm.daily_budget,
-        total_budget: estimatedTotalBudget,
-        duration_days: adForm.duration_days,
-        start_date: adForm.start_date,
-        end_date: endDate,
-        status: 'active',
-      });
-      setAdModal(false);
-      setAdStep('form');
-      notify('Campagne publicitaire lancée avec succès !');
-      onRefresh();
-    } catch (e: any) {
-      notify(e.message || 'Erreur lancement campagne');
-    }
+  const openEditPromoModal = (pr: SellerPromotion) => {
+    setPromoForm({
+      id: pr.id,
+      title: pr.title || '',
+      code: pr.code || '',
+      discount_type: pr.discount_type === 'fixed' ? 'fixed' : 'percent',
+      discount_value: Number(pr.discount_value || 10),
+      min_purchase: Number(pr.min_purchase || 0),
+      start_date: (pr.start_date || '').slice(0, 10) || new Date().toISOString().slice(0, 10),
+      end_date: (pr.end_date || '').slice(0, 10),
+      usage_limit: Number(pr.usage_limit || 0),
+      status: pr.status === 'paused' ? 'paused' : 'active',
+    });
+    setPromoModal(true);
+  };
+
+  const generateRandomCode = () => {
+    const words = ['VIP', 'CAMPUS', 'PROMO', 'OFFRE', 'BONUS', 'SHOP'];
+    const word = words[Math.floor(Math.random() * words.length)];
+    const num = Math.floor(10 + Math.random() * 89);
+    setPromoForm((f) => ({ ...f, code: `${word}${num}` }));
   };
 
   const handleSavePromo = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanCode = promoForm.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (cleanCode.length < 3) {
+      notify('Le code promo doit contenir au moins 3 caractères (lettres ou chiffres).');
+      return;
+    }
+    setSavingPromo(true);
     try {
       await SellerCenterAPI.savePromotion({
-        ...promoForm,
-        title: promoForm.title.trim() || PROMO_TYPES.find((t) => t.id === promoForm.promo_type)?.label || 'Promotion',
+        id: promoForm.id || undefined,
+        promo_type: 'promo_code',
+        title: promoForm.title.trim() || `Code ${cleanCode}`,
+        code: cleanCode,
+        discount_type: promoForm.discount_type,
+        discount_value: Number(promoForm.discount_value || 0),
+        min_purchase: Math.max(0, Number(promoForm.min_purchase || 0)),
+        start_date: promoForm.start_date,
+        end_date: promoForm.end_date,
+        usage_limit: Math.max(0, Number(promoForm.usage_limit || 0)),
+        status: promoForm.status,
       });
       setPromoModal(false);
-      setPromoForm((p) => ({ ...p, title: '' }));
-      notify('Offre promotionnelle publiée avec succès !');
+      notify(
+        promoForm.id
+          ? `Code promo « ${cleanCode} » mis à jour !`
+          : `Code promo « ${cleanCode} » activé ! Vos clients peuvent l'utiliser dès maintenant à la commande.`
+      );
       onRefresh();
     } catch (err: any) {
-      notify(err.message);
+      notify(err?.message || 'Impossible d’enregistrer ce code promo.');
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const handleCopyCode = async (pr: SellerPromotion) => {
+    try {
+      await navigator.clipboard.writeText(pr.code);
+      setCopiedId(pr.id);
+      notify(`Code « ${pr.code} » copié !`);
+      setTimeout(() => setCopiedId(''), 1800);
+    } catch {
+      notify(`Code promo : ${pr.code}`);
+    }
+  };
+
+  const handleTogglePromoStatus = async (pr: SellerPromotion) => {
+    const nextStatus = pr.status === 'paused' ? 'active' : 'paused';
+    try {
+      await SellerCenterAPI.togglePromotionStatus(pr.id, nextStatus);
+      notify(nextStatus === 'active' ? `Code « ${pr.code} » réactivé.` : `Code « ${pr.code} » mis en pause.`);
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible de modifier le statut.');
     }
   };
 
@@ -182,325 +195,196 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
         productImage: cart.product_image,
       });
       const convId = conv?.conversation?.id;
+      const chosenPromo = selectedRecoveryCode
+        ? activePromoCodes.find((p) => p.code === selectedRecoveryCode)
+        : null;
+      const promoLine = chosenPromo
+        ? ` Utilisez le code promo ${chosenPromo.code} (${
+            chosenPromo.discount_type === 'percent'
+              ? `-${chosenPromo.discount_value}%`
+              : `-${formatFcfa(chosenPromo.discount_value)}`
+          }) directement lors de votre commande !`
+        : '';
+
       if (convId) {
         await sendClipTokMessage(convId, {
-          body: `Bonjour ${cart.buyer_name || ''} 👋 Votre article « ${cart.product_title} » vous attend dans votre panier ! Profitez d'une livraison rapide sur ${data.shopProfile?.shop_name || 'notre boutique'}.`,
+          body: `Bonjour ${cart.buyer_name || ''} 👋 Votre article « ${cart.product_title} » vous attend dans votre panier sur ${data.shopProfile?.shop_name || 'notre boutique'}.${promoLine}`,
           productId: cart.product_id,
           productTitle: cart.product_title,
           productPrice: cart.product_price,
           productImage: cart.product_image,
         });
       }
-      notify(`Relance panier envoyée à ${cart.buyer_name || 'cet acheteur'} !`);
+      notify(`Message de relance envoyé à ${cart.buyer_name || 'cet acheteur'} sur ClipTok !`);
     } catch (e: any) {
-      notify(e.message || 'Impossible d’envoyer la relance');
+      notify(e?.message || 'Impossible d’envoyer la relance.');
     }
   };
 
   // ============================================================================
-  // MODE PUBLICITÉS & MARKETING — DKD ADS CENTER (Pages 22–27)
+  // MODE PUBLICITÉS & MARKETING — CONSERVÉ EN PAUSE PROPRE (BIENTÔT DISPONIBLE)
   // ============================================================================
   if (mode === 'ads') {
     return (
       <div className="space-y-4 animate-fadeIn">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h2 className="text-base sm:text-lg font-black">DKD Ads Center — Publicités & Marketing</h2>
+            <h2 className="text-base sm:text-lg font-black">Publicités & marketing</h2>
             <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Créez des campagnes ciblées, maîtrisez votre budget quotidien et suivez votre ROAS en temps réel
+              Mise en avant de produits, campagnes ciblées et suivi des performances
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setAdForm((p) => ({ ...p, id: '', name: '' }));
-              setAdStep('form');
-              setAdModal(true);
-            }}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md shadow-orange-500/25 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Créer une campagne</span>
-          </button>
+          <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[11px] font-black flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5" /> En préparation
+          </span>
         </div>
 
-        {/* Insights & Graphique Impressions / Clics (Style Imprezia Page 22) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <SellerCard isDark={isDark} className="p-4">
-            <div className="text-[11px] opacity-65">Impressions totales</div>
-            <div className="text-xl font-black text-amber-400 mt-1">{adStats.impressions.toLocaleString('fr-FR')}</div>
-          </SellerCard>
-          <SellerCard isDark={isDark} className="p-4">
-            <div className="text-[11px] opacity-65">Clics & CTR moyen</div>
-            <div className="text-xl font-black text-sky-400 mt-1">{adStats.clicks.toLocaleString('fr-FR')} ({adStats.ctr}%)</div>
-          </SellerCard>
-          <SellerCard isDark={isDark} className="p-4">
-            <div className="text-[11px] opacity-65">Dépenses totales</div>
-            <div className="text-xl font-black text-orange-400 mt-1">{formatFcfa(adStats.spent)}</div>
-          </SellerCard>
-          <SellerCard isDark={isDark} className="p-4">
-            <div className="text-[11px] opacity-65">ROAS & Commandes pub</div>
-            <div className="text-xl font-black text-emerald-400 mt-1">{adStats.roas}x ({adStats.orders} cmd)</div>
-          </SellerCard>
-        </div>
+        <SellerCard isDark={isDark} className="p-6 sm:p-8 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-500/20 to-amber-500/20 border border-orange-500/30 text-orange-400 flex items-center justify-center mx-auto">
+            <Megaphone className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-lg mx-auto">
+            <h3 className="text-base sm:text-lg font-black">Module Publicités & Boost bientôt disponible</h3>
+            <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+              Cet espace est conservé pour activer prochainement la mise en avant sponsorisée de vos produits et de votre boutique, avec suivi réel des vues et des clics. En attendant, utilisez vos{' '}
+              <strong>Codes promo</strong>, vos <strong>Annonces boutique</strong> et vos <strong>Vidéos produits</strong> pour booster vos ventes gratuitement.
+            </p>
+          </div>
 
-        <SellerCard isDark={isDark} className="p-4 space-y-2">
-          <h3 className="text-xs font-black">Marketing Insights — Impressions vs Clics (7 jours)</h3>
-          <div className="h-[200px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={weeklyAdsChart}>
-                <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e2536' : '#e2e8f0'} />
-                <XAxis dataKey="day" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip contentStyle={{ backgroundColor: isDark ? '#0f131f' : '#fff', borderRadius: 12, fontSize: 12 }} />
-                <Bar dataKey="impressions" name="Impressions" fill="#f59e0b" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="clics" name="Clics" fill="#38bdf8" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto pt-2 text-left text-xs">
+            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="font-black text-orange-400 mb-1">1. Mise en avant ciblée</div>
+              <p className="text-[11px] opacity-75">Positionnement prioritaire de vos articles sur l’accueil StudyMarket.</p>
+            </div>
+            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="font-black text-sky-400 mb-1">2. Statistiques vérifiées</div>
+              <p className="text-[11px] opacity-75">Comptage réel des impressions, clics et commandes attribuées.</p>
+            </div>
+            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="font-black text-emerald-400 mb-1">3. Maîtrise du budget</div>
+              <p className="text-[11px] opacity-75">Activation à la demande, durée contrôlée et arrêt en un clic.</p>
+            </div>
           </div>
         </SellerCard>
 
-        {/* Liste des Campagnes (11 métriques + Pause/Reprendre/Arrêter) */}
-        {data.adCampaigns.length === 0 ? (
-          <EmptySellerState
-            icon={<Megaphone className="w-6 h-6" />}
-            title="Aucune campagne publicitaire active"
-            description="Boostez un produit, une vidéo, une collection ou toute votre boutique auprès d’acheteurs ciblés."
-            actionLabel="Lancer ma première campagne"
-            onAction={() => setAdModal(true)}
-            isDark={isDark}
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {data.adCampaigns.map((c) => {
-              const cpc = c.clicks > 0 ? Math.round(c.spent / c.clicks) : 0;
-              const cpo = c.orders_generated > 0 ? Math.round(c.spent / c.orders_generated) : 0;
-              const roas = c.spent > 0 ? +(c.revenue_generated / c.spent).toFixed(2) : 0;
-              const postAdProfit = Math.round(c.revenue_generated * 0.35 - c.spent);
-              return (
-                <SellerCard key={c.id} isDark={isDark} className="p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-black">{c.name}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                          c.status === 'active' ? 'bg-emerald-500/20 text-emerald-400' : c.status === 'paused' ? 'bg-amber-500/20 text-amber-400' : 'bg-rose-500/20 text-rose-400'
-                        }`}>
-                          {c.status}
-                        </span>
-                      </div>
-                      <div className="text-[11px] opacity-65 mt-0.5">
-                        Cible : {c.promote_type} • Objectif : {c.objective} • Budget : {formatFcfa(c.daily_budget)}/j ({formatFcfa(c.total_budget)} total) • {c.start_date} → {c.end_date}
-                      </div>
+        {/* Historique en lecture seule si d'anciennes campagnes existent */}
+        {data.adCampaigns.length > 0 && (
+          <SellerCard isDark={isDark} className="p-4 space-y-2.5">
+            <div className="text-xs font-black opacity-80">Historique des campagnes enregistrées ({data.adCampaigns.length})</div>
+            <div className="space-y-2">
+              {data.adCampaigns.map((c) => (
+                <div
+                  key={c.id}
+                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-black">{c.name}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-500/20 text-slate-400 uppercase">
+                        {c.status}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      {c.status === 'active' ? (
-                        <button
-                          type="button"
-                          onClick={async () => { await SellerCenterAPI.setAdStatus(c.id, 'paused'); notify('Campagne mise en pause.'); onRefresh(); }}
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-amber-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pause className="w-3.5 h-3.5" /> Pause
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={async () => { await SellerCenterAPI.setAdStatus(c.id, 'active'); notify('Campagne reprise !'); onRefresh(); }}
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5" /> Reprendre
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => { await SellerCenterAPI.setAdStatus(c.id, 'stopped'); notify('Campagne arrêtée.'); onRefresh(); }}
-                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Square className="w-3 h-3" /> Arrêter
-                      </button>
+                    <div className="text-[11px] opacity-65 mt-0.5">
+                      {c.start_date} → {c.end_date} • Budget prévu : {formatFcfa(c.total_budget)}
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] pt-2 border-t border-white/10">
-                    <div><span className="opacity-60 block">Impressions / Portée</span><strong>{c.impressions} / {c.reach}</strong></div>
-                    <div><span className="opacity-60 block">Clics / Vues vidéo</span><strong>{c.clicks} / {c.video_views}</strong></div>
-                    <div><span className="opacity-60 block">Paniers / Cmd</span><strong>{c.add_to_cart} / {c.orders_generated}</strong></div>
-                    <div><span className="opacity-60 block">CPC / CPO</span><strong>{formatFcfa(cpc)} / {formatFcfa(cpo)}</strong></div>
-                    <div><span className="opacity-60 block">ROAS</span><strong className="text-emerald-400">{roas}x</strong></div>
-                    <div><span className="opacity-60 block">Bénéf. après pub</span><strong className={postAdProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{formatFcfa(postAdProfit)}</strong></div>
-                  </div>
-                </SellerCard>
-              );
-            })}
-          </div>
+                  {c.status === 'active' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await SellerCenterAPI.setAdStatus(c.id, 'stopped');
+                          notify('Campagne arrêtée.');
+                          onRefresh();
+                        } catch (err: any) {
+                          notify(err?.message || 'Erreur lors de l’arrêt.');
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Square className="w-3 h-3" /> Arrêter
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </SellerCard>
         )}
-
-        {/* Modale Création de Campagne + Confirmation avant paiement */}
-        <SellerModal open={adModal} onClose={() => setAdModal(false)} title="Créer une campagne DKD Ads" subtitle="Ciblage précis, budget maîtrisé et confirmation avant paiement" isDark={isDark}>
-          {adStep === 'form' ? (
-            <div className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block font-bold mb-1">Nom de la campagne *</label>
-                  <input value={adForm.name} onChange={(e) => setAdForm({ ...adForm, name: e.target.value })} placeholder="Ex: Boost Rentrée Campus 2026" className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">A. Que souhaitez-vous promouvoir ?</label>
-                  <select value={adForm.promote_type} onChange={(e) => setAdForm({ ...adForm, promote_type: e.target.value })} className={sellerInputClass(isDark)}>
-                    <option value="product">Un produit</option>
-                    <option value="multi_products">Plusieurs produits</option>
-                    <option value="shop">Toute ma boutique</option>
-                    <option value="video">Une vidéo produit</option>
-                    <option value="collection">Une collection</option>
-                    <option value="promo">Une offre promotionnelle</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">B. Objectif publicitaire</label>
-                  <select value={adForm.objective} onChange={(e) => setAdForm({ ...adForm, objective: e.target.value })} className={sellerInputClass(isDark)}>
-                    <option value="views">Augmenter les vues</option>
-                    <option value="clicks">Obtenir plus de clics</option>
-                    <option value="sales">Augmenter les ventes</option>
-                    <option value="messages">Obtenir plus de messages</option>
-                    <option value="followers">Gagner des abonnés</option>
-                    <option value="visits">Augmenter les visites de la boutique</option>
-                    <option value="collection">Faire connaître une nouvelle collection</option>
-                  </select>
-                </div>
-              </div>
-
-              {(adForm.promote_type === 'product' || adForm.promote_type === 'multi_products') && (
-                <div>
-                  <label className="block font-bold mb-1">Sélectionner le(s) produit(s) à promouvoir</label>
-                  <div className="max-h-32 overflow-y-auto border border-white/10 rounded-xl p-2 space-y-1">
-                    {data.products.map((p) => (
-                      <label key={p.id} className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={adForm.target_ids.includes(p.id)}
-                          onChange={(e) =>
-                            setAdForm((f) => ({
-                              ...f,
-                              target_ids: e.target.checked ? [...f.target_ids, p.id] : f.target_ids.filter((x) => x !== p.id),
-                            }))
-                          }
-                          className="accent-orange-500"
-                        />
-                        <span className="truncate">{p.title} ({formatFcfa(p.price_num)})</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
-                <div className="font-black text-orange-400">C. Ciblage publicitaire</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  <input placeholder="Pays" value={adForm.country} onChange={(e) => setAdForm({ ...adForm, country: e.target.value })} className={sellerInputClass(isDark)} />
-                  <input placeholder="Ville / Zone" value={adForm.city} onChange={(e) => setAdForm({ ...adForm, city: e.target.value })} className={sellerInputClass(isDark)} />
-                  <input placeholder="Catégorie" value={adForm.category} onChange={(e) => setAdForm({ ...adForm, category: e.target.value })} className={sellerInputClass(isDark)} />
-                  <input placeholder="Centres d'intérêt" value={adForm.interests} onChange={(e) => setAdForm({ ...adForm, interests: e.target.value })} className={sellerInputClass(isDark)} />
-                  <input placeholder="Type clientèle" value={adForm.customerType} onChange={(e) => setAdForm({ ...adForm, customerType: e.target.value })} className={sellerInputClass(isDark)} />
-                  <select value={adForm.audienceSegment} onChange={(e) => setAdForm({ ...adForm, audienceSegment: e.target.value })} className={sellerInputClass(isDark)}>
-                    <option value="all">Tous clients</option>
-                    <option value="new">Nouveaux clients</option>
-                    <option value="returning">Anciens clients</option>
-                    <option value="retargeting">Visiteurs ayant déjà consulté</option>
-                  </select>
-                </div>
-                <label className="flex items-center gap-2 text-[11px] cursor-pointer">
-                  <input type="checkbox" checked={adForm.consentRetargeting} onChange={(e) => setAdForm({ ...adForm, consentRetargeting: e.target.checked })} className="accent-orange-500" />
-                  <span>Recibler les visiteurs ayant consulté mes produits (selon consentement et règles de confidentialité DKD)</span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block font-bold mb-1">Budget / jour (FCFA)</label>
-                  <input type="number" min={500} step={500} value={adForm.daily_budget} onChange={(e) => setAdForm({ ...adForm, daily_budget: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">Durée (jours)</label>
-                  <input type="number" min={1} max={90} value={adForm.duration_days} onChange={(e) => setAdForm({ ...adForm, duration_days: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                </div>
-                <div>
-                  <label className="block font-bold mb-1">Date début</label>
-                  <input type="date" value={adForm.start_date} onChange={(e) => setAdForm({ ...adForm, start_date: e.target.value })} className={sellerInputClass(isDark)} />
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-between">
-                <span>Coût total estimé ({adForm.duration_days}j) • Portée ~{estimatedReach.toLocaleString('fr-FR')} vues</span>
-                <strong className="text-base text-orange-400">{formatFcfa(estimatedTotalBudget)}</strong>
-              </div>
-
-              <div className="flex justify-end">
-                <button type="button" onClick={() => setAdStep('confirm')} className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">
-                  Continuer vers confirmation →
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4 text-xs">
-              <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
-                <div className="font-black text-emerald-400 flex items-center gap-1.5 text-sm">
-                  <CheckCircle2 className="w-4 h-4" /> Confirmation avant paiement & lancement
-                </div>
-                <div>Campagne : <strong>{adForm.name || 'Nouvelle campagne DKD'}</strong></div>
-                <div>Cible : <strong>{adForm.promote_type}</strong> • Objectif : <strong>{adForm.objective}</strong></div>
-                <div>Zone : <strong>{adForm.city}, {adForm.country}</strong> • Durée : <strong>{adForm.duration_days} jour(s)</strong></div>
-                <div className="text-base font-black text-orange-400 pt-1">Budget total validé : {formatFcfa(estimatedTotalBudget)}</div>
-              </div>
-              <div className="flex justify-between">
-                <button type="button" onClick={() => setAdStep('form')} className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer">← Modifier</button>
-                <button type="button" onClick={handleConfirmAd} className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-black cursor-pointer">
-                  Confirmer & Lancer la campagne
-                </button>
-              </div>
-            </div>
-          )}
-        </SellerModal>
       </div>
     );
   }
 
   // ============================================================================
-  // MODE PROMOTIONS, COUPONS, SMART BUNDLES & ABANDONED CART RECOVERY (Pages 26, 39–40)
+  // MODE PROMOTIONS & CODES PROMO (100 % RÉEL + PANIERS ABANDONNÉS)
   // ============================================================================
   return (
     <div className="space-y-4 animate-fadeIn">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h2 className="text-base sm:text-lg font-black">Promotions, Coupons, Smart Bundles & Paniers Abandonnés</h2>
+          <h2 className="text-base sm:text-lg font-black">Promotions & codes promo</h2>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Codes promos, ventes flash, tarifs dégressifs par lot, parrainage, affiliation et relance paniers abandonnés
+            Créez de vrais codes de réduction applicables directement par vos acheteurs lors de la commande, et relancez les paniers abandonnés
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setPromoModal(true)}
-          className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+          onClick={openCreatePromoModal}
+          className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm shadow-orange-500/20 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>Créer une offre / pack</span>
+          <span>Créer un code promo</span>
         </button>
       </div>
 
-      <div className="flex items-center gap-2">
+      {/* 3 KPIs 100 % réels */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <SellerCard isDark={isDark} className="p-4">
+          <div className="text-[11px] opacity-65 flex items-center gap-1.5">
+            <TicketPercent className="w-3.5 h-3.5 text-emerald-400" /> Codes promo actifs
+          </div>
+          <div className="text-2xl font-black text-emerald-400 mt-1">{promoMetrics.activeCount}</div>
+        </SellerCard>
+        <SellerCard isDark={isDark} className="p-4">
+          <div className="text-[11px] opacity-65 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-orange-400" /> Utilisations réelles
+          </div>
+          <div className="text-2xl font-black text-orange-400 mt-1">{promoMetrics.totalUses}</div>
+        </SellerCard>
+        <SellerCard isDark={isDark} className="p-4">
+          <div className="text-[11px] opacity-65 flex items-center gap-1.5">
+            <ShoppingCart className="w-3.5 h-3.5 text-sky-400" /> Paniers en attente
+          </div>
+          <div className="text-2xl font-black text-sky-400 mt-1">{data.abandonedCarts.length}</div>
+        </SellerCard>
+      </div>
+
+      {/* Sous-onglets */}
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={() => setPromoSubTab('offers')}
           className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
-            promoSubTab === 'offers' ? 'bg-orange-500 text-white' : isDark ? 'bg-[#161b29] text-slate-300' : 'bg-white border border-slate-200'
+            promoSubTab === 'offers'
+              ? 'bg-orange-500 text-white'
+              : isDark
+              ? 'bg-[#161b29] text-slate-300 border border-white/10'
+              : 'bg-white border border-slate-200 text-slate-700'
           }`}
         >
           <TicketPercent className="w-4 h-4" />
-          <span>Promotions & Packs ({data.promotions.length})</span>
+          <span>Codes promo boutique ({data.promotions.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setPromoSubTab('carts')}
           className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
-            promoSubTab === 'carts' ? 'bg-orange-500 text-white' : isDark ? 'bg-[#161b29] text-slate-300' : 'bg-white border border-slate-200'
+            promoSubTab === 'carts'
+              ? 'bg-orange-500 text-white'
+              : isDark
+              ? 'bg-[#161b29] text-slate-300 border border-white/10'
+              : 'bg-white border border-slate-200 text-slate-700'
           }`}
         >
           <ShoppingCart className="w-4 h-4" />
@@ -512,46 +396,133 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
         data.promotions.length === 0 ? (
           <EmptySellerState
             icon={<TicketPercent className="w-6 h-6" />}
-            title="Aucune promotion active"
-            description="Créez des codes promos, ventes flash, offres de bienvenue, lots Smart Bundle ou programmes d'affiliation."
-            actionLabel="Créer ma première offre"
-            onAction={() => setPromoModal(true)}
+            title="Aucun code promo créé"
+            description="Créez un code de réduction (en % ou en FCFA) et partagez-le à vos clients : la remise est vérifiée et déduite automatiquement au moment de leur commande."
+            actionLabel="Créer mon premier code promo"
+            onAction={openCreatePromoModal}
             isDark={isDark}
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {data.promotions.map((pr) => (
-              <SellerCard key={pr.id} isDark={isDark} className="p-4 flex items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-black">{pr.title}</span>
-                    {pr.code && <code className="px-2 py-0.5 rounded bg-orange-500/20 text-orange-400 font-black text-[10.5px]">{pr.code}</code>}
+            {data.promotions.map((pr) => {
+              const st = getPromoVisualStatus(pr);
+              const discText = pr.discount_type === 'fixed' ? `-${formatFcfa(pr.discount_value)}` : `-${pr.discount_value}%`;
+              return (
+                <SellerCard key={pr.id} isDark={isDark} className="p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {pr.code && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCode(pr)}
+                            className="px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-400 font-mono font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                            title="Cliquer pour copier le code"
+                          >
+                            <span>{pr.code}</span>
+                            {copiedId === pr.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          </button>
+                        )}
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-black text-xs">
+                          {discText}
+                        </span>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black shrink-0 ${st.cls}`}>
+                        {st.label}
+                      </span>
+                    </div>
+
+                    <div className="text-sm font-black">{pr.title}</div>
+
+                    <div className={`text-[11px] space-y-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      <div>
+                        Achat minimum : <strong>{pr.min_purchase > 0 ? formatFcfa(pr.min_purchase) : 'Aucun minimum'}</strong>
+                      </div>
+                      <div>
+                        Utilisations : <strong>{pr.usage_count}</strong> / {pr.usage_limit > 0 ? pr.usage_limit : 'Illimité'}
+                      </div>
+                      <div>
+                        Validité : {pr.start_date ? pr.start_date.slice(0, 10) : 'Immédiat'} → {pr.end_date ? pr.end_date.slice(0, 10) : 'Sans limite'}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-xs opacity-75">
-                    Type : <strong>{PROMO_TYPES.find((t) => t.id === pr.promo_type)?.label || pr.promo_type}</strong> • Remise : <strong className="text-emerald-400">{pr.discount_type === 'percent' ? `-${pr.discount_value}%` : `-${formatFcfa(pr.discount_value)}`}</strong>
+
+                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePromoStatus(pr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        pr.status === 'paused'
+                          ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                          : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                      }`}
+                    >
+                      {pr.status === 'paused' ? (
+                        <>
+                          <Play className="w-3 h-3" /> Activer
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-3 h-3" /> Pause
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditPromoModal(pr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        isDark ? 'bg-white/10 hover:bg-white/15 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <Edit3 className="w-3 h-3" /> Modifier
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await SellerCenterAPI.deletePromotion(pr.id);
+                          notify('Code promo supprimé.');
+                          onRefresh();
+                        } catch (err: any) {
+                          notify(err?.message || 'Erreur lors de la suppression.');
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                      title="Supprimer ce code promo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <div className="text-[10.5px] opacity-60">
-                    Min achat : {formatFcfa(pr.min_purchase)} • Utilisations : {pr.usage_count}/{pr.usage_limit || '∞'} • {pr.start_date} → {pr.end_date || 'Illimité'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => { await SellerCenterAPI.deletePromotion(pr.id); notify('Promotion supprimée.'); onRefresh(); }}
-                  className="p-2 rounded-xl bg-rose-500/15 text-rose-400 cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </SellerCard>
-            ))}
+                </SellerCard>
+              );
+            })}
           </div>
         )
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          {data.abandonedCarts.length > 0 && activePromoCodes.length > 0 && (
+            <SellerCard isDark={isDark} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold">Joindre un code promo à vos relances ClipTok (optionnel) :</span>
+              <select
+                value={selectedRecoveryCode}
+                onChange={(e) => setSelectedRecoveryCode(e.target.value)}
+                className={`${sellerInputClass(isDark)} !w-auto min-w-[200px]`}
+              >
+                <option value="">Sans code promo</option>
+                {activePromoCodes.map((p) => (
+                  <option key={p.id} value={p.code}>
+                    {p.code} ({p.discount_type === 'percent' ? `-${p.discount_value}%` : `-${formatFcfa(p.discount_value)}`})
+                  </option>
+                ))}
+              </select>
+            </SellerCard>
+          )}
+
           {data.abandonedCarts.length === 0 ? (
             <EmptySellerState
               icon={<ShoppingCart className="w-6 h-6" />}
               title="Aucun panier abandonné détecté"
-              description="Lorsqu’un visiteur ajoute l’un de vos produits au panier sans finaliser sa commande, vous pourrez le relancer ici."
+              description="Lorsqu’un client ajoute l’un de vos produits à son panier sans finaliser sa commande, vous pourrez le relancer en un clic sur ClipTok ici."
               isDark={isDark}
             />
           ) : (
@@ -562,7 +533,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
                   <div className="min-w-0">
                     <div className="text-xs font-black truncate">{c.product_title} × {c.quantity}</div>
                     <div className="text-[11px] opacity-70">
-                      👤 {c.buyer_name || 'Visiteur'} • Valeur : <strong className="text-orange-400">{formatFcfa(c.unit_price * c.quantity)}</strong> • {new Date(c.added_at).toLocaleDateString('fr-FR')}
+                      👤 {c.buyer_name || 'Client StudyCloud'} • Valeur : <strong className="text-orange-400">{formatFcfa(c.unit_price * c.quantity)}</strong> • {new Date(c.added_at).toLocaleDateString('fr-FR')}
                     </div>
                   </div>
                 </div>
@@ -571,7 +542,8 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
                   onClick={() => handleRecoverAbandonedCart(c)}
                   className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" /> Relancer le client
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{selectedRecoveryCode ? `Relancer avec ${selectedRecoveryCode}` : 'Relancer sur ClipTok'}</span>
                 </button>
               </SellerCard>
             ))
@@ -579,72 +551,156 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
         </div>
       )}
 
-      {/* Modale Création Promotion / Smart Bundle */}
-      <SellerModal open={promoModal} onClose={() => setPromoModal(false)} title="Nouvelle offre marketing / Smart Bundle" isDark={isDark}>
+      {/* Modale Créer / Modifier un Code Promo */}
+      <SellerModal
+        open={promoModal}
+        onClose={() => setPromoModal(false)}
+        title={promoForm.id ? 'Modifier le code promo' : 'Nouveau code promo boutique'}
+        subtitle="Vérifié automatiquement et déduit du montant lors de la commande acheteur"
+        isDark={isDark}
+        maxWidthClass="max-w-lg"
+      >
         <form onSubmit={handleSavePromo} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold mb-1">Type d’outil marketing</label>
-              <select value={promoForm.promo_type} onChange={(e) => setPromoForm({ ...promoForm, promo_type: e.target.value })} className={sellerInputClass(isDark)}>
-                {PROMO_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              <label className="block font-bold mb-1">Code à saisir par le client *</label>
+              <div className="flex gap-1.5">
+                <input
+                  required
+                  minLength={3}
+                  maxLength={24}
+                  value={promoForm.code}
+                  onChange={(e) => setPromoForm({ ...promoForm, code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '') })}
+                  placeholder="EX: RENTREE10"
+                  className={`${sellerInputClass(isDark)} font-mono font-black uppercase`}
+                />
+                <button
+                  type="button"
+                  onClick={generateRandomCode}
+                  className={`px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer ${
+                    isDark ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-slate-100 border-slate-200 hover:bg-slate-200'
+                  }`}
+                  title="Générer un code automatiquement"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-orange-400" />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Nom de l’offre *</label>
+              <input
+                required
+                value={promoForm.title}
+                onChange={(e) => setPromoForm({ ...promoForm, title: e.target.value })}
+                placeholder="Ex : Remise rentrée -15%"
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Type de remise</label>
+              <select
+                value={promoForm.discount_type}
+                onChange={(e) => {
+                  const nextType = e.target.value === 'fixed' ? 'fixed' : 'percent';
+                  setPromoForm({
+                    ...promoForm,
+                    discount_type: nextType,
+                    discount_value: nextType === 'percent' ? Math.min(90, Math.max(1, promoForm.discount_value || 10)) : Math.max(500, promoForm.discount_value || 1000),
+                  });
+                }}
+                className={sellerInputClass(isDark)}
+              >
+                <option value="percent">Pourcentage (%)</option>
+                <option value="fixed">Montant fixe (FCFA)</option>
               </select>
             </div>
+
             <div>
-              <label className="block font-bold mb-1">Titre de l’offre *</label>
-              <input required value={promoForm.title} onChange={(e) => setPromoForm({ ...promoForm, title: e.target.value })} placeholder="Ex: Vente Flash Week-End -20%" className={sellerInputClass(isDark)} />
+              <label className="block font-bold mb-1">
+                {promoForm.discount_type === 'percent' ? 'Remise (1 à 90 %)' : 'Remise fixe (FCFA)'}
+              </label>
+              <input
+                type="number"
+                required
+                min={promoForm.discount_type === 'percent' ? 1 : 50}
+                max={promoForm.discount_type === 'percent' ? 90 : 50000000}
+                value={promoForm.discount_value}
+                onChange={(e) => setPromoForm({ ...promoForm, discount_value: Number(e.target.value) })}
+                className={sellerInputClass(isDark)}
+              />
             </div>
+
             <div>
-              <label className="block font-bold mb-1">Code promo / coupon</label>
-              <input value={promoForm.code} onChange={(e) => setPromoForm({ ...promoForm, code: e.target.value.toUpperCase() })} className={sellerInputClass(isDark)} />
+              <label className="block font-bold mb-1">Achat minimum (FCFA, 0 = aucun)</label>
+              <input
+                type="number"
+                min={0}
+                value={promoForm.min_purchase}
+                onChange={(e) => setPromoForm({ ...promoForm, min_purchase: Number(e.target.value) })}
+                className={sellerInputClass(isDark)}
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block font-bold mb-1">Type remise</label>
-                <select value={promoForm.discount_type} onChange={(e) => setPromoForm({ ...promoForm, discount_type: e.target.value as any })} className={sellerInputClass(isDark)}>
-                  <option value="percent">% Pourcentage</option>
-                  <option value="fixed">FCFA Fixe</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold mb-1">Valeur</label>
-                <input type="number" value={promoForm.discount_value} onChange={(e) => setPromoForm({ ...promoForm, discount_value: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-              </div>
-            </div>
+
             <div>
-              <label className="block font-bold mb-1">Achat minimum (FCFA)</label>
-              <input type="number" value={promoForm.min_purchase} onChange={(e) => setPromoForm({ ...promoForm, min_purchase: Number(e.target.value) })} className={sellerInputClass(isDark)} />
+              <label className="block font-bold mb-1">Limite d’utilisations (0 = illimité)</label>
+              <input
+                type="number"
+                min={0}
+                value={promoForm.usage_limit}
+                onChange={(e) => setPromoForm({ ...promoForm, usage_limit: Number(e.target.value) })}
+                className={sellerInputClass(isDark)}
+              />
             </div>
+
             <div>
-              <label className="block font-bold mb-1">Limite d’utilisations</label>
-              <input type="number" value={promoForm.usage_limit} onChange={(e) => setPromoForm({ ...promoForm, usage_limit: Number(e.target.value) })} className={sellerInputClass(isDark)} />
+              <label className="block font-bold mb-1">Date de début</label>
+              <input
+                type="date"
+                value={promoForm.start_date}
+                onChange={(e) => setPromoForm({ ...promoForm, start_date: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
             </div>
+
             <div>
-              <label className="block font-bold mb-1">Date début</label>
-              <input type="date" value={promoForm.start_date} onChange={(e) => setPromoForm({ ...promoForm, start_date: e.target.value })} className={sellerInputClass(isDark)} />
-            </div>
-            <div>
-              <label className="block font-bold mb-1">Date fin</label>
-              <input type="date" value={promoForm.end_date} onChange={(e) => setPromoForm({ ...promoForm, end_date: e.target.value })} className={sellerInputClass(isDark)} />
+              <label className="block font-bold mb-1">Date de fin (optionnelle)</label>
+              <input
+                type="date"
+                value={promoForm.end_date}
+                onChange={(e) => setPromoForm({ ...promoForm, end_date: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
             </div>
           </div>
 
-          {(promoForm.promo_type === 'bundle' || promoForm.promo_type === 'volume') && (
-            <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/30 space-y-2">
-              <div className="font-black text-orange-400 flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5" /> Paliers Smart Bundle & Group Buying (ex: 1 @ 5000 F, 5 @ 4500 F, 10 @ 4000 F)
-              </div>
-              {promoForm.tiers.map((tr, i) => (
-                <div key={i} className="grid grid-cols-2 gap-2">
-                  <input type="number" value={tr.min_qty} onChange={(e) => setPromoForm((p) => ({ ...p, tiers: p.tiers.map((x, idx) => (idx === i ? { ...x, min_qty: Number(e.target.value) } : x)) }))} className={sellerInputClass(isDark)} placeholder="Qté min" />
-                  <input type="number" value={tr.unit_price} onChange={(e) => setPromoForm((p) => ({ ...p, tiers: p.tiers.map((x, idx) => (idx === i ? { ...x, unit_price: Number(e.target.value) } : x)) }))} className={sellerInputClass(isDark)} placeholder="Prix unitaire FCFA" />
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] leading-relaxed">
+            <span className="font-black text-emerald-400">Aperçu acheteur :</span> en saisissant{' '}
+            <code className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400 font-black">{promoForm.code || 'CODE'}</code>, votre client obtiendra{' '}
+            <strong>
+              {promoForm.discount_type === 'percent'
+                ? `-${Math.min(90, Math.max(1, promoForm.discount_value || 0))}%`
+                : `-${formatFcfa(promoForm.discount_value || 0)}`}
+            </strong>
+            {promoForm.min_purchase > 0 ? ` dès ${formatFcfa(promoForm.min_purchase)} d’achat` : ' sans minimum d’achat'} dans votre boutique.
+          </div>
 
-          <div className="flex justify-end pt-2">
-            <button type="submit" className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">
-              Publier cette offre
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setPromoModal(false)}
+              className={`px-3.5 py-2 rounded-xl font-bold cursor-pointer ${isDark ? 'bg-white/5 hover:bg-white/10' : 'bg-slate-100 hover:bg-slate-200'}`}
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={savingPromo}
+              className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {savingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{promoForm.id ? 'Enregistrer' : 'Activer ce code promo'}</span>
             </button>
           </div>
         </form>

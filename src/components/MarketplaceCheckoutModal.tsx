@@ -20,6 +20,7 @@ import {
   Minus,
   Plus,
   Package,
+  TicketPercent,
 } from 'lucide-react';
 import { StudyCloudAPI } from '../services/api';
 
@@ -110,6 +111,17 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
   const [shippingAddress, setShippingAddress] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<string>('Paiement à la livraison');
   const [note, setNote] = useState<string>('');
+  const [promoInput, setPromoInput] = useState<string>('');
+  const [checkingPromo, setCheckingPromo] = useState(false);
+  const [promoError, setPromoError] = useState<string>('');
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    title: string;
+    discountType: 'percent' | 'fixed';
+    discountValue: number;
+    discountAmount: number;
+    finalTotal: number;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [createdOrders, setCreatedOrders] = useState<any[] | null>(null);
@@ -123,6 +135,9 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     setQuantity(1);
     setSelectedVariantIdx(0);
     setNote('');
+    setPromoInput('');
+    setPromoError('');
+    setAppliedPromo(null);
     try {
       const savedPhone =
         localStorage.getItem('sc_checkout_phone') ||
@@ -139,9 +154,52 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     } catch {}
   }, [open, items]);
 
+  const activeVariant = isSingle && singleVariants.length > 0 ? singleVariants[selectedVariantIdx] || singleVariants[0] : null;
+
+  // Recalculer automatiquement le code promo si la quantité ou la variante change
+  useEffect(() => {
+    if (!open || !appliedPromo?.code) return;
+    let alive = true;
+    const payloadItems = isSingle && singleProduct
+      ? [
+          {
+            productId: singleProduct.id,
+            quantity,
+            variantLabel: activeVariant?.label || '',
+            variantId: activeVariant?.id || '',
+          },
+        ]
+      : items.map((p) => ({ productId: p.id, quantity: 1 }));
+    StudyCloudAPI.validateMarketplacePromo({ code: appliedPromo.code, items: payloadItems })
+      .then((res) => {
+        if (!alive) return;
+        if (res?.valid && res.promo && Number(res.discountAmount || 0) > 0) {
+          setAppliedPromo({
+            code: res.promo.code,
+            title: res.promo.title,
+            discountType: res.promo.discount_type,
+            discountValue: res.promo.discount_value,
+            discountAmount: Number(res.discountAmount || 0),
+            finalTotal: Number(res.finalTotal || 0),
+          });
+          setPromoError('');
+        } else {
+          setAppliedPromo(null);
+          setPromoError(res?.error || 'Ce code promo ne s’applique plus à cette sélection.');
+        }
+      })
+      .catch((err: any) => {
+        if (!alive) return;
+        setAppliedPromo(null);
+        setPromoError(err?.message || 'Code promo non applicable.');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [quantity, selectedVariantIdx]);
+
   if (!open || items.length === 0) return null;
 
-  const activeVariant = isSingle && singleVariants.length > 0 ? singleVariants[selectedVariantIdx] || singleVariants[0] : null;
   const maxSingleStock = isSingle
     ? Math.max(
         1,
@@ -166,7 +224,54 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     ? singleUnitPrice * quantity
     : items.reduce((sum, p) => sum + parsePriceNum(p.price), 0);
 
+  const finalTotalEstimate = appliedPromo
+    ? Math.max(0, totalEstimate - appliedPromo.discountAmount)
+    : totalEstimate;
+
   const isPickup = paymentMethod === 'Retrait en boutique';
+
+  const handleApplyPromo = async () => {
+    const clean = promoInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    setPromoError('');
+    if (!clean) {
+      setPromoError('Saisissez un code promo à appliquer.');
+      return;
+    }
+    setCheckingPromo(true);
+    try {
+      const payloadItems = isSingle && singleProduct
+        ? [
+            {
+              productId: singleProduct.id,
+              quantity,
+              variantLabel: activeVariant?.label || '',
+              variantId: activeVariant?.id || '',
+            },
+          ]
+        : items.map((p) => ({ productId: p.id, quantity: 1 }));
+      const res = await StudyCloudAPI.validateMarketplacePromo({ code: clean, items: payloadItems });
+      if (res?.valid && res.promo && Number(res.discountAmount || 0) > 0) {
+        setAppliedPromo({
+          code: res.promo.code,
+          title: res.promo.title,
+          discountType: res.promo.discount_type,
+          discountValue: res.promo.discount_value,
+          discountAmount: Number(res.discountAmount || 0),
+          finalTotal: Number(res.finalTotal || 0),
+        });
+        setPromoInput(res.promo.code);
+        setPromoError('');
+      } else {
+        setAppliedPromo(null);
+        setPromoError(res?.error || 'Code promo invalide ou expiré.');
+      }
+    } catch (err: any) {
+      setAppliedPromo(null);
+      setPromoError(err?.message || 'Code promo invalide pour cette boutique.');
+    } finally {
+      setCheckingPromo(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +320,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
         shippingAddress: isPickup ? 'Retrait en boutique' : shippingAddress.trim(),
         paymentMethod,
         note: note.trim(),
+        promoCode: appliedPromo?.code || '',
         clearCart: isCartCheckout,
       });
 
@@ -307,11 +413,18 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
 
             <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-900/60 p-3 text-left text-xs space-y-1.5">
               {createdOrders.map((ord) => (
-                <div key={ord.id} className="flex items-center justify-between gap-2">
-                  <span className="font-bold truncate">
-                    #{ord.order_ref} — {ord.product_title} ×{ord.quantity}
-                  </span>
-                  <span className="font-black text-orange-500 shrink-0">{formatFcfa(ord.total_amount)}</span>
+                <div key={ord.id} className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold truncate">
+                      #{ord.order_ref} — {ord.product_title} ×{ord.quantity}
+                    </span>
+                    <span className="font-black text-orange-500 shrink-0">{formatFcfa(ord.total_amount)}</span>
+                  </div>
+                  {ord.promo_code && Number(ord.discount_amount || 0) > 0 && (
+                    <div className="text-[10.5px] font-bold text-emerald-500">
+                      🎟 Code {ord.promo_code} appliqué (-{formatFcfa(Number(ord.discount_amount || 0))})
+                    </div>
+                  )}
                 </div>
               ))}
               <div className="pt-1.5 border-t border-stone-200 dark:border-slate-800 text-[11px] text-stone-500 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
@@ -508,6 +621,70 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Code promo boutique (optionnel) */}
+            <div className="p-3 rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50/80 dark:bg-slate-900/40 space-y-2">
+              <label className="text-xs font-extrabold flex items-center gap-1.5">
+                <TicketPercent className="w-3.5 h-3.5 text-orange-500" />
+                <span>Code promo boutique (optionnel)</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={promoInput}
+                  disabled={Boolean(appliedPromo)}
+                  onChange={(e) => {
+                    setPromoInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''));
+                    if (promoError) setPromoError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !appliedPromo) {
+                      e.preventDefault();
+                      handleApplyPromo();
+                    }
+                  }}
+                  placeholder="Ex : RENTREE10"
+                  className="flex-1 px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold uppercase outline-none focus:border-orange-500 disabled:opacity-70"
+                />
+                {appliedPromo ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedPromo(null);
+                      setPromoInput('');
+                      setPromoError('');
+                    }}
+                    className="px-3 py-2 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-500 text-xs font-extrabold cursor-pointer shrink-0"
+                  >
+                    Retirer
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={checkingPromo || !promoInput.trim()}
+                    onClick={handleApplyPromo}
+                    className="px-3.5 py-2 rounded-xl bg-stone-900 dark:bg-orange-500 hover:brightness-110 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-45"
+                  >
+                    {checkingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Appliquer</span>
+                  </button>
+                )}
+              </div>
+              {appliedPromo && (
+                <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Code <strong>{appliedPromo.code}</strong> appliqué : -{formatFcfa(appliedPromo.discountAmount)}
+                  </span>
+                </div>
+              )}
+              {promoError && (
+                <div className="text-[11px] font-bold text-rose-500 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{promoError}</span>
+                </div>
+              )}
+            </div>
+
             {/* Note optionnelle */}
             <div>
               <label className="block text-xs font-bold mb-1">Note au vendeur (optionnel)</label>
@@ -530,8 +707,17 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
             {/* Total + Bouton valider */}
             <div className="pt-2 border-t border-stone-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div>
-                <div className="text-[10.5px] text-stone-500 dark:text-slate-400">Total articles</div>
-                <div className="text-base font-black text-orange-500">{formatFcfa(totalEstimate)}</div>
+                <div className="text-[10.5px] text-stone-500 dark:text-slate-400">
+                  {appliedPromo ? 'Total après remise' : 'Total articles'}
+                </div>
+                {appliedPromo ? (
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <span className="text-base font-black text-orange-500">{formatFcfa(finalTotalEstimate)}</span>
+                    <span className="text-[11px] line-through text-stone-400">{formatFcfa(totalEstimate)}</span>
+                  </div>
+                ) : (
+                  <div className="text-base font-black text-orange-500">{formatFcfa(totalEstimate)}</div>
+                )}
               </div>
               <button
                 type="submit"

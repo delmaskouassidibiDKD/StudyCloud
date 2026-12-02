@@ -42,12 +42,12 @@ export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
   { id: 'products', label: 'Mes produits', group: 'Catalogue', desc: 'Publier, modifier, dupliquer, catégoriser ou archiver les produits' },
   { id: 'inventory', label: 'Inventaire & stocks', group: 'Catalogue', desc: 'Gérer les stocks, variantes, mouvements et import/export Excel' },
   { id: 'statistics', label: 'Statistiques & Outils IA', group: 'Croissance', desc: 'Consulter les analyses avancées et simulateurs' },
-  { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', desc: 'Créer et piloter les campagnes DKD Ads' },
-  { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo, ventes flash et bundles' },
+  { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', desc: 'Campagnes et mise en avant (bientôt disponible)' },
+  { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo boutique et relancer les paniers abandonnés' },
   { id: 'messages_crm', label: 'Messages & clients', group: 'Relation client', desc: 'Répondre aux clients ClipTok et gérer le CRM' },
   { id: 'reviews', label: 'Avis & évaluations', group: 'Relation client', desc: 'Consulter et répondre aux avis clients' },
   { id: 'loyalty', label: 'Communauté & annonces', group: 'Relation client', desc: 'Publier des annonces boutique, voir les abonnés et favoris' },
-  { id: 'videos_lives', label: 'Vidéos & lives', group: 'Contenu', desc: 'Publier des vidéos produits et animer des lives' },
+  { id: 'videos_lives', label: 'Vidéos produits', group: 'Contenu', desc: 'Publier des vidéos produits courtes (≤ 60s) sur votre vitrine' },
   { id: 'finances', label: 'Finances & portefeuille', group: 'Opérations', desc: 'Comptabilité boutique, chiffre d’affaires, dépenses & bilans' },
   { id: 'shipping_returns', label: 'Livraisons & retours', group: 'Opérations', desc: 'Expéditions, numéros de suivi, retours et litiges' },
   { id: 'invoices_docs', label: 'Factures & documents', group: 'Administration', desc: 'Télécharger factures, rapports, QR et catalogue PDF' },
@@ -331,6 +331,8 @@ export interface SellerOrder {
   shipping_fee: number;
   commission_amount: number;
   net_seller_amount: number;
+  promo_code?: string;
+  discount_amount?: number;
   payment_method: string;
   payment_status: string;
   status: OrderStatus;
