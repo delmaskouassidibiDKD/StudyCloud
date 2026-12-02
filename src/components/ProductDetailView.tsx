@@ -29,6 +29,11 @@ import {
   ArrowRight,
   Video,
   Play,
+  ThumbsUp,
+  Layers,
+  Minus,
+  Plus,
+  Tag,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
@@ -38,10 +43,17 @@ import { ReportContentTarget } from './ReportContentModal';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
 import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
+import {
+  getAvailableOrderModes,
+  resolveModePricing,
+  getCurrencySymbol,
+  findUnitByName,
+} from './seller-center/dkdMarketCatalog';
 
 interface ProductReviewItem {
   id: string;
   product_id: string;
+  product_title?: string;
   user_id: string;
   user_name: string;
   user_avatar?: string;
@@ -49,8 +61,18 @@ interface ProductReviewItem {
   comment: string;
   seller_reply?: string;
   seller_reply_at?: string;
+  helpful_count?: number;
+  user_has_helpful?: boolean;
   created_at: string;
 }
+
+type OrderProductPayload = MarketplaceProductItem & {
+  initialOrderMode?: 'retail' | 'wholesale';
+  initialUnitIndex?: number;
+  initialQuantity?: number;
+  initialColor?: string;
+  initialSize?: string;
+};
 
 interface ProductDetailViewProps {
   product: MarketplaceProductItem;
@@ -67,7 +89,7 @@ interface ProductDetailViewProps {
   onClose: () => void;
   onSelectProduct: (item: MarketplaceProductItem) => void;
   onToggleCart: (productId: string, title?: string) => void;
-  onOrderProduct: (item: MarketplaceProductItem) => void;
+  onOrderProduct: (item: OrderProductPayload) => void;
   onReport: (target: ReportContentTarget) => void;
   onOpenClipTok?: (target: ClipTokInitialTarget) => void;
   triggerToast: (msg: string) => void;
@@ -148,12 +170,92 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [noVideoNotice, setNoVideoNotice] = useState(false);
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
 
+  // DKD-MARKET : mode d'achat (détail / gros), unité, couleur, taille, quantité simulée
+  const availableOrderModes = useMemo(() => getAvailableOrderModes(product), [product]);
+  const [selectedOrderMode, setSelectedOrderMode] = useState<'retail' | 'wholesale'>('retail');
+  const [selectedUnitIdx, setSelectedUnitIdx] = useState<number>(0);
+  const [selectedColorName, setSelectedColorName] = useState<string>('');
+  const [selectedSizeName, setSelectedSizeName] = useState<string>('');
+  const [previewQty, setPreviewQty] = useState<number>(1);
+
   useEffect(() => {
     setIsVideoModalOpen(false);
     setNoVideoNotice(false);
     const vars = Array.isArray(product.variants) ? product.variants : [];
     setSelectedVariantId(vars.length > 0 ? String(vars[0].id || '') : '');
+    const modes = getAvailableOrderModes(product);
+    const defaultMode = modes[0] || 'retail';
+    setSelectedOrderMode(defaultMode);
+    setSelectedUnitIdx(0);
+    const rp = resolveModePricing(product, defaultMode, 0, 1);
+    setPreviewQty(rp.minOrder);
+    const firstCol = rp.colors[0]?.name || '';
+    setSelectedColorName(firstCol);
+    const colObj = rp.colors[0];
+    const firstSz = (colObj && colObj.linkedSizes[0]) || rp.sizes[0] || '';
+    setSelectedSizeName(firstSz);
   }, [product.id]);
+
+  const activeModeUnits = useMemo(() => {
+    if (selectedOrderMode === 'wholesale' && Array.isArray(product.wholesale_params) && product.wholesale_params.length > 0) {
+      return product.wholesale_params.map((wp: any, idx: number) => {
+        const uInfo = findUnitByName(wp.unit);
+        return {
+          idx,
+          name: String(wp.unit || uInfo.name),
+          abbr: String(wp.unit_abbr || uInfo.abbr),
+          hint: [wp.color, wp.size].filter(Boolean).join(' · '),
+        };
+      });
+    }
+    if (selectedOrderMode === 'retail' && Array.isArray(product.unit_pricing) && product.unit_pricing.length > 0) {
+      return product.unit_pricing.map((up: any, idx: number) => {
+        const uInfo = findUnitByName(up.unit);
+        return {
+          idx,
+          name: String(up.unit || uInfo.name),
+          abbr: String(up.unit_abbr || uInfo.abbr),
+          hint: '',
+        };
+      });
+    }
+    return [];
+  }, [product, selectedOrderMode]);
+
+  const resolvedDkdPricing = useMemo(
+    () => resolveModePricing(product, selectedOrderMode, selectedUnitIdx, previewQty),
+    [product, selectedOrderMode, selectedUnitIdx, previewQty]
+  );
+
+  const handleDetailSwitchMode = (nextMode: 'retail' | 'wholesale') => {
+    setSelectedOrderMode(nextMode);
+    setSelectedUnitIdx(0);
+    const rp = resolveModePricing(product, nextMode, 0, 1);
+    setPreviewQty(rp.minOrder);
+    const firstCol = rp.colors[0]?.name || '';
+    setSelectedColorName(firstCol);
+    setSelectedSizeName((rp.colors[0]?.linkedSizes[0]) || rp.sizes[0] || '');
+  };
+
+  const handleDetailSwitchUnit = (nextIdx: number) => {
+    setSelectedUnitIdx(nextIdx);
+    const rp = resolveModePricing(product, selectedOrderMode, nextIdx, 1);
+    setPreviewQty(rp.minOrder);
+    const firstCol = rp.colors[0]?.name || '';
+    setSelectedColorName(firstCol);
+    setSelectedSizeName((rp.colors[0]?.linkedSizes[0]) || rp.sizes[0] || '');
+  };
+
+  const handleOrderCurrentConfig = () => {
+    onOrderProduct({
+      ...product,
+      initialOrderMode: selectedOrderMode,
+      initialUnitIndex: selectedUnitIdx,
+      initialQuantity: Math.max(resolvedDkdPricing.minOrder, previewQty),
+      initialColor: selectedColorName || undefined,
+      initialSize: selectedSizeName || undefined,
+    });
+  };
 
   // Favoris (cœur synchronisé avec StudyMarket + D1 en temps réel)
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
@@ -185,9 +287,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     handleToggleItemFavorite(product.id);
   };
 
-  // Avis & Commentaires (Cloudflare D1 en direct)
+  // Avis & Commentaires (structure DKD-MARKET : onglets Avis produits / Avis boutique, ScoreBlock, Utile 👍, Voir plus)
   const [reviews, setReviews] = useState<ProductReviewItem[]>([]);
   const [averageRating, setAverageRating] = useState<number>(0);
+  const [ratingDistribution, setRatingDistribution] = useState<Record<number, number>>({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
+  const [shopReviews, setShopReviews] = useState<ProductReviewItem[]>([]);
+  const [shopAverageRating, setShopAverageRating] = useState<number>(0);
+  const [shopRatingDistribution, setShopRatingDistribution] = useState<Record<number, number>>({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
+  const [activeReviewsTab, setActiveReviewsTab] = useState<'product' | 'shop'>('product');
+  const [expandedReviewIds, setExpandedReviewIds] = useState<Record<string, boolean>>({});
+  const [helpfulBusyId, setHelpfulBusyId] = useState<string | null>(null);
   const [isLoadingReviews, setIsLoadingReviews] = useState(false);
   const [reviewRatingInput, setReviewRatingInput] = useState<number>(5);
   const [reviewHoverRating, setReviewHoverRating] = useState<number>(0);
@@ -299,6 +408,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         if (res && res.success && Array.isArray(res.reviews)) {
           setReviews(res.reviews);
           setAverageRating(Number(res.averageRating || 0));
+          if (res.ratingDistribution) setRatingDistribution(res.ratingDistribution);
+          else {
+            const d: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+            res.reviews.forEach((r: any) => {
+              const s = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5)));
+              d[s] = (d[s] || 0) + 1;
+            });
+            setRatingDistribution(d);
+          }
+          setShopReviews(Array.isArray(res.shopReviews) ? res.shopReviews : []);
+          setShopAverageRating(Number(res.shopAverageRating || 0));
+          if (res.shopRatingDistribution) setShopRatingDistribution(res.shopRatingDistribution);
           const mine = currentUserId ? res.reviews.find((r: any) => String(r.user_id) === String(currentUserId)) : null;
           if (mine) {
             setReviewRatingInput(Math.max(1, Math.min(5, Number(mine.rating) || 5)));
@@ -765,6 +886,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <span>Vidéo</span>
               </div>
             )}
+            {item.sale_mode === 'wholesale_only' ? (
+              <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-red-600 text-white text-[8px] font-black uppercase tracking-wide shadow-xs">
+                EN GROS
+              </span>
+            ) : item.product_label ? (
+              <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#FF6B00] text-white text-[8px] font-black shadow-xs">
+                {item.product_label}
+              </span>
+            ) : null}
 
             {/* Bouton Cœur Favoris synchronisé (présent sur toutes les cartes similaires et boutique) */}
             <button
@@ -883,167 +1013,331 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     );
   };
 
-  // Bloc Avis & Commentaires partagé (plat dans le fond de la page, zéro bloc encadré)
-  const renderReviewsBlock = (sectionRef: React.RefObject<HTMLDivElement | null>) => (
-    <section
-      ref={sectionRef}
-      className="pt-5 mt-5 border-t border-stone-200/80 dark:border-slate-800 space-y-4"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+  const handleToggleHelpfulReview = async (rev: ProductReviewItem) => {
+    if (!currentUserId || currentUserId === 'default-user') {
+      triggerToast('Connectez-vous pour indiquer qu’un avis est utile.');
+      return;
+    }
+    if (helpfulBusyId === rev.id) return;
+    setHelpfulBusyId(rev.id);
+    try {
+      const res = await StudyCloudAPI.toggleProductReviewHelpful(rev.product_id || product.id, rev.id);
+      if (res?.success) {
+        const updateList = (list: ProductReviewItem[]) =>
+          list.map((r) =>
+            r.id === rev.id ? { ...r, helpful_count: res.helpful_count, user_has_helpful: res.helpful } : r
+          );
+        setReviews(updateList);
+        setShopReviews(updateList);
+      }
+    } catch {
+      triggerToast('Action impossible pour le moment.');
+    } finally {
+      setHelpfulBusyId(null);
+    }
+  };
+
+  // Bloc Avis & Commentaires structuré selon DKD-MARKET (Onglets Produit / Boutique + ScoreBlock + Cartes Utile 👍 + Voir plus)
+  const renderReviewsBlock = (sectionRef: React.RefObject<HTMLDivElement | null>) => {
+    const displayedList = activeReviewsTab === 'product' ? reviews : shopReviews;
+    const displayedScore = activeReviewsTab === 'product' ? averageRating : shopAverageRating;
+    const displayedDist = activeReviewsTab === 'product' ? ratingDistribution : shopRatingDistribution;
+    const totalForTab = displayedList.length;
+    const scoreQualLabel =
+      totalForTab === 0
+        ? 'Aucun avis'
+        : displayedScore >= 4.8
+        ? 'Exceptionnel'
+        : displayedScore >= 4.5
+        ? 'Très satisfait'
+        : displayedScore >= 4.0
+        ? 'Satisfait'
+        : displayedScore >= 3.0
+        ? 'Correct'
+        : 'À améliorer';
+
+    return (
+      <section
+        ref={sectionRef}
+        className="pt-5 mt-5 border-t border-stone-200/80 dark:border-slate-800 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm sm:text-[15px] font-black text-stone-950 dark:text-white tracking-tight">
             Avis &amp; Commentaires
           </h3>
           <span className="inline-flex items-center gap-1 text-xs font-bold text-stone-700 dark:text-slate-300">
             <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
             <span>{displayedAvgRating}</span>
-            {reviews.length > 0 && (
-              <span className="text-stone-400 font-medium">({reviews.length})</span>
-            )}
+            {reviews.length > 0 && <span className="text-stone-400 font-medium">({reviews.length})</span>}
           </span>
         </div>
-      </div>
 
-      {/* Formulaire compact d'avis unique & modifiable (bloqué pour le propriétaire du produit) */}
-      {isOwnProduct ? (
-        <p className="text-xs text-stone-500 dark:text-slate-400 italic py-1">
-          Vous êtes le vendeur de cet article : vous pouvez répondre aux avis clients depuis votre espace vendeur.
-        </p>
-      ) : (
-      <form onSubmit={handleSubmitReview} className="space-y-2.5">
-        {myExistingReview && (
-          <div className="text-[11px] font-semibold text-orange-600 dark:text-orange-400">
-            Vous avez déjà noté ce produit ({myExistingReview.rating}★) — vous pouvez modifier votre note ou votre commentaire ci-dessous.
+        {/* Onglets DKD-MARKET : Avis produits / Avis boutique */}
+        <div className="grid grid-cols-2 border-b border-stone-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveReviewsTab('product')}
+            className={`py-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px ${
+              activeReviewsTab === 'product'
+                ? 'border-[#FF6B00] text-[#FF6B00]'
+                : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+            }`}
+          >
+            Avis produits ({reviews.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveReviewsTab('shop')}
+            className={`py-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px ${
+              activeReviewsTab === 'shop'
+                ? 'border-[#FF6B00] text-[#FF6B00]'
+                : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+            }`}
+          >
+            Avis boutique ({shopReviews.length})
+          </button>
+        </div>
+
+        {/* ScoreBlock DKD-MARKET (Note globale + barres réelles 5★ → 1★) */}
+        <div className="rounded-2xl border border-stone-200/90 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#131926] p-3.5 flex items-center gap-4">
+          <div className="flex flex-col items-center justify-center min-w-[82px] text-center gap-1">
+            <span className="text-3xl font-black text-stone-950 dark:text-white leading-none">
+              {totalForTab > 0 ? displayedScore.toFixed(1) : '—'}
+            </span>
+            <div className="flex items-center gap-0.5">
+              {[1, 2, 3, 4, 5].map((s) => (
+                <Star
+                  key={s}
+                  className={`w-3 h-3 ${
+                    s <= Math.round(displayedScore) && totalForTab > 0
+                      ? 'fill-amber-400 text-amber-400'
+                      : 'text-stone-300 dark:text-slate-700'
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="text-[10.5px] font-bold text-stone-500 dark:text-slate-400">{scoreQualLabel}</span>
           </div>
-        )}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-stone-600 dark:text-slate-400">
-            {myExistingReview ? 'Modifier votre note :' : 'Votre note :'}
-          </span>
-          <div className="flex items-center gap-1">
-            {[1, 2, 3, 4, 5].map((starVal) => {
-              const filled = starVal <= (reviewHoverRating || reviewRatingInput);
+
+          <div className="w-px self-stretch bg-stone-200 dark:bg-slate-800" />
+
+          <div className="flex-1 space-y-1.5">
+            {[5, 4, 3, 2, 1].map((starNum) => {
+              const cnt = Number(displayedDist[starNum] || 0);
+              const pct = totalForTab > 0 ? Math.round((cnt / totalForTab) * 100) : 0;
               return (
-                <button
-                  key={starVal}
-                  type="button"
-                  onMouseEnter={() => setReviewHoverRating(starVal)}
-                  onMouseLeave={() => setReviewHoverRating(0)}
-                  onClick={() => setReviewRatingInput(starVal)}
-                  className="p-0.5 cursor-pointer transition-transform active:scale-90"
-                  aria-label={`${starVal} étoile${starVal > 1 ? 's' : ''}`}
-                >
-                  <Star
-                    className={`w-4 h-4 transition-colors ${
-                      filled
-                        ? 'fill-amber-400 text-amber-400'
-                        : 'text-stone-300 dark:text-slate-600'
-                    }`}
-                  />
-                </button>
+                <div key={starNum} className="flex items-center gap-2 text-[11px]">
+                  <span className="font-bold text-stone-600 dark:text-slate-400 w-7 shrink-0">{starNum}★</span>
+                  <div className="flex-1 h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#FF6B00] transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400 w-6 text-right shrink-0">
+                    {cnt}
+                  </span>
+                </div>
               );
             })}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={reviewCommentInput}
-            onChange={(e) => setReviewCommentInput(e.target.value)}
-            maxLength={500}
-            placeholder={myExistingReview ? 'Modifier votre avis sur ce produit...' : 'Écrire un avis sur ce produit...'}
-            className="flex-1 min-w-0 bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200 dark:border-slate-700 focus:border-stone-900 dark:focus:border-slate-400 rounded-lg px-3 py-2 text-xs text-stone-900 dark:text-white placeholder-stone-400 outline-none transition-colors"
-          />
-          <button
-            type="submit"
-            disabled={isSubmittingReview || reviewCommentInput.trim().length < 2}
-            className="px-3.5 py-2 rounded-lg bg-stone-950 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{myExistingReview ? 'Modifier mon avis' : 'Publier'}</span>
-          </button>
-        </div>
-      </form>
-      )}
-
-      {/* Liste des commentaires réels (lignes fines, aucun bloc lourd) */}
-      {isLoadingReviews ? (
-        <p className="text-xs text-stone-400 font-medium py-2">Chargement des avis...</p>
-      ) : reviews.length === 0 ? (
-        <p className="text-xs text-stone-500 dark:text-slate-400 py-1">
-          Aucun avis pour le moment. Soyez le premier à donner votre avis sur ce produit.
-        </p>
-      ) : (
-        <div className="divide-y divide-stone-200/75 dark:divide-slate-800/80">
-          {reviews.map((rev) => (
-            <div key={rev.id} className="py-3 first:pt-1 space-y-1.5">
+        {/* Formulaire d'avis unique & modifiable (uniquement dans l'onglet Avis produits, bloqué pour le vendeur) */}
+        {activeReviewsTab === 'product' &&
+          (isOwnProduct ? (
+            <p className="text-xs text-stone-500 dark:text-slate-400 italic py-1">
+              Vous êtes le vendeur de cet article : vous pouvez répondre aux avis clients depuis votre espace vendeur.
+            </p>
+          ) : (
+            <form
+              onSubmit={handleSubmitReview}
+              className="rounded-2xl border border-stone-200/80 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#131926] p-3 space-y-2.5"
+            >
+              {myExistingReview && (
+                <div className="text-[11px] font-semibold text-[#FF6B00]">
+                  Vous avez déjà noté ce produit ({myExistingReview.rating}★) — vous pouvez modifier votre note ou votre commentaire ci-dessous.
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-slate-800 text-stone-800 dark:text-slate-200 font-black text-[10px] flex items-center justify-center overflow-hidden shrink-0">
-                    {rev.user_avatar ? (
-                      <img src={rev.user_avatar} alt={rev.user_name} className="w-full h-full object-cover" />
-                    ) : (
-                      (rev.user_name || 'C').slice(0, 2).toUpperCase()
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-stone-950 dark:text-white truncate">
-                      {rev.user_name}
+                <span className="text-xs font-bold text-stone-700 dark:text-slate-300">
+                  {myExistingReview ? 'Modifier votre note :' : 'Votre note :'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((starVal) => {
+                    const filled = starVal <= (reviewHoverRating || reviewRatingInput);
+                    return (
+                      <button
+                        key={starVal}
+                        type="button"
+                        onMouseEnter={() => setReviewHoverRating(starVal)}
+                        onMouseLeave={() => setReviewHoverRating(0)}
+                        onClick={() => setReviewRatingInput(starVal)}
+                        className="p-0.5 cursor-pointer transition-transform active:scale-90"
+                        aria-label={`${starVal} étoile${starVal > 1 ? 's' : ''}`}
+                      >
+                        <Star
+                          className={`w-4 h-4 transition-colors ${
+                            filled ? 'fill-amber-400 text-amber-400' : 'text-stone-300 dark:text-slate-600'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={reviewCommentInput}
+                  onChange={(e) => setReviewCommentInput(e.target.value)}
+                  maxLength={500}
+                  placeholder={myExistingReview ? 'Modifier votre avis...' : 'Partagez votre avis sur ce produit...'}
+                  className="flex-1 min-w-0 bg-stone-50 dark:bg-[#0D1117] border border-stone-200 dark:border-slate-700 focus:border-[#FF6B00] rounded-xl px-3 py-2 text-xs text-stone-900 dark:text-white placeholder-stone-400 outline-none transition-colors"
+                />
+                <button
+                  type="submit"
+                  disabled={isSubmittingReview || reviewCommentInput.trim().length < 2}
+                  className="px-3.5 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#ea6200] text-white font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{myExistingReview ? 'Modifier' : 'Publier'}</span>
+                </button>
+              </div>
+            </form>
+          ))}
+
+        {/* Liste des ReviewCards DKD-MARKET (Voir plus + Utile 👍 + Réponse vendeur) */}
+        {isLoadingReviews ? (
+          <p className="text-xs text-stone-400 font-medium py-2">Chargement des avis...</p>
+        ) : displayedList.length === 0 ? (
+          <div className="rounded-2xl border border-stone-200/80 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#131926] py-6 px-4 text-center space-y-1.5">
+            <MessageCircle className="w-6 h-6 text-stone-400 mx-auto" />
+            <p className="text-xs font-semibold text-stone-500 dark:text-slate-400">
+              {activeReviewsTab === 'product'
+                ? 'Aucun avis pour le moment. Soyez le premier à donner votre avis sur ce produit.'
+                : 'Aucun avis boutique pour le moment.'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {displayedList.map((rev) => {
+              const SHORT_LIMIT = 110;
+              const isLong = (rev.comment || '').length > SHORT_LIMIT;
+              const isExpanded = Boolean(expandedReviewIds[rev.id]);
+              const helpfulCount = Number(rev.helpful_count || 0);
+              const isHelpful = Boolean(rev.user_has_helpful);
+
+              return (
+                <div
+                  key={rev.id}
+                  className="rounded-2xl border border-stone-200/85 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#131926] p-3.5 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-slate-800 text-stone-800 dark:text-slate-200 font-black text-[11px] flex items-center justify-center overflow-hidden shrink-0">
+                        {rev.user_avatar ? (
+                          <img src={rev.user_avatar} alt={rev.user_name} className="w-full h-full object-cover" />
+                        ) : (
+                          (rev.user_name || 'C').slice(0, 2).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-stone-950 dark:text-white truncate">{rev.user_name}</div>
+                        <div className="text-[10.5px] text-stone-400 font-medium">
+                          {formatReviewDate(rev.created_at)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <div className="flex items-center gap-0.5">
                         {[1, 2, 3, 4, 5].map((s) => (
                           <Star
                             key={s}
-                            className={`w-2.5 h-2.5 ${
-                              s <= rev.rating
-                                ? 'fill-amber-400 text-amber-400'
-                                : 'text-stone-300 dark:text-slate-700'
+                            className={`w-3 h-3 ${
+                              s <= rev.rating ? 'fill-amber-400 text-amber-400' : 'text-stone-300 dark:text-slate-700'
                             }`}
                           />
                         ))}
                       </div>
-                      <span className="text-[10px] text-stone-400 font-medium">
-                        {formatReviewDate(rev.created_at)}
-                      </span>
+                      {activeReviewsTab === 'product' && currentUserId && rev.user_id === currentUserId && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteReview(rev.id)}
+                          className="p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer"
+                          title="Supprimer mon avis"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                </div>
 
-                {currentUserId && rev.user_id === currentUserId && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteReview(rev.id)}
-                    className="p-1 text-stone-400 hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
-                    title="Supprimer mon avis"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <p className="text-xs text-stone-700 dark:text-slate-300 leading-relaxed pl-9">
-                {rev.comment}
-              </p>
-              {rev.seller_reply && (
-                <div className="ml-9 mt-1.5 p-2.5 rounded-xl bg-orange-50/90 dark:bg-orange-500/10 border border-orange-200/80 dark:border-orange-500/25 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                    <span className="font-black text-orange-600 dark:text-orange-400 inline-flex items-center gap-1">
-                      <Store className="w-3 h-3" /> Réponse de {product.shop_name || product.sellerName || 'la boutique'}
-                    </span>
-                    {rev.seller_reply_at && (
-                      <span className="text-[10px] text-stone-400">{formatReviewDate(rev.seller_reply_at)}</span>
+                  {activeReviewsTab === 'shop' && rev.product_title && (
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-[10px] font-bold text-stone-600 dark:text-slate-300">
+                      <Package className="w-3 h-3 text-[#FF6B00]" />
+                      <span className="truncate max-w-[240px]">{rev.product_title}</span>
+                    </div>
+                  )}
+
+                  <p className="text-xs text-stone-700 dark:text-slate-300 leading-relaxed">
+                    {!isExpanded && isLong ? `${rev.comment.slice(0, SHORT_LIMIT)}…` : rev.comment}
+                  </p>
+
+                  {/* Pied de carte DKD-MARKET : Voir plus / Réduire + Utile 👍 (count) */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {isLong ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedReviewIds((prev) => ({ ...prev, [rev.id]: !prev[rev.id] }))
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-stone-100 dark:bg-slate-800 text-[11px] font-bold text-stone-600 dark:text-slate-300 hover:text-stone-950 dark:hover:text-white cursor-pointer transition"
+                      >
+                        {isExpanded ? 'Réduire ∧' : 'Voir plus ∨'}
+                      </button>
+                    ) : (
+                      <span />
                     )}
+
+                    <button
+                      type="button"
+                      disabled={helpfulBusyId === rev.id}
+                      onClick={() => handleToggleHelpfulReview(rev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold transition cursor-pointer ${
+                        isHelpful
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'border-stone-300 dark:border-slate-700 text-stone-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-500'
+                      }`}
+                    >
+                      <ThumbsUp className="w-3 h-3" />
+                      <span>Utile ({helpfulCount})</span>
+                    </button>
                   </div>
-                  <p className="text-xs text-stone-800 dark:text-slate-200 leading-relaxed">{rev.seller_reply}</p>
+
+                  {rev.seller_reply && (
+                    <div className="mt-1.5 p-2.5 rounded-xl bg-orange-50/90 dark:bg-orange-500/10 border border-orange-200/80 dark:border-orange-500/25 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="font-black text-[#FF6B00] inline-flex items-center gap-1">
+                          <Store className="w-3 h-3" /> Réponse de {product.shop_name || product.sellerName || 'la boutique'}
+                        </span>
+                        {rev.seller_reply_at && (
+                          <span className="text-[10px] text-stone-400">{formatReviewDate(rev.seller_reply_at)}</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-stone-800 dark:text-slate-200 leading-relaxed">{rev.seller_reply}</p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  );
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  };
 
   // Bloc Galerie + Détails du produit (100 % plat dans le fond de la page, identique Mobile & Gauche PC)
   const renderFlatProductShowcase = (mode: 'mobile' | 'desktop') => (
@@ -1164,8 +1458,32 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
       )}
 
+      {/* Badges Étiquette + Mode de vente DKD-MARKET */}
+      {(product.product_label || product.sale_mode === 'wholesale_only' || product.sale_mode === 'normal_with_wholesale') && (
+        <div className="mt-3.5 flex items-center flex-wrap gap-1.5">
+          {product.product_label && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FF6B00]/15 text-[#FF6B00] text-[10.5px] font-black">
+              <Tag className="w-3 h-3" />
+              <span>{product.product_label}</span>
+            </span>
+          )}
+          {product.sale_mode === 'wholesale_only' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black uppercase tracking-wide">
+              <Layers className="w-3 h-3" />
+              <span>En gros uniquement</span>
+            </span>
+          )}
+          {product.sale_mode === 'normal_with_wholesale' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-600/15 text-blue-600 dark:text-blue-400 text-[10.5px] font-black">
+              <Layers className="w-3 h-3" />
+              <span>Détail &amp; Gros</span>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Titre (noir) + Petit bouton Cœur à droite — directement sur le fond */}
-      <div className="mt-4 flex items-start justify-between gap-3">
+      <div className="mt-2.5 flex items-start justify-between gap-3">
         <h1 className="text-[19px] sm:text-[21px] font-black text-stone-950 dark:text-white leading-snug tracking-tight">
           {product.title}
         </h1>
@@ -1184,17 +1502,22 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </button>
       </div>
 
-      {/* Prix réel + Prix barré & badge -XX% UNIQUEMENT si prix baissé après publication + Stock réel */}
+      {/* Prix dynamique selon le mode/unité/palier actif + Prix barré + Stock réel */}
       <div className="mt-1.5 flex items-center gap-2.5 flex-wrap">
         <span className="text-2xl sm:text-[26px] font-black text-stone-950 dark:text-white tracking-tight">
-          {effectiveDisplayPrice}
+          {resolvedDkdPricing.unitPrice > 0
+            ? `${Math.round(resolvedDkdPricing.unitPrice).toLocaleString('fr-FR')} ${getCurrencySymbol(product.currency)}`
+            : effectiveDisplayPrice}
+          {resolvedDkdPricing.unitAbbr && (
+            <span className="text-xs font-bold text-stone-500 dark:text-slate-400 ml-1">
+              /{resolvedDkdPricing.unitAbbr}
+            </span>
+          )}
         </span>
-        {oldPrice && (
-          <span className="text-xs sm:text-sm text-stone-400 line-through font-medium">
-            {oldPrice}
-          </span>
+        {oldPrice && selectedOrderMode === 'retail' && (
+          <span className="text-xs sm:text-sm text-stone-400 line-through font-medium">{oldPrice}</span>
         )}
-        {realPromo && !activeVariant && (
+        {realPromo && !activeVariant && selectedOrderMode === 'retail' && (
           <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-xs font-black">
             -{realPromo.discountPct} %
           </span>
@@ -1216,8 +1539,142 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </span>
       </div>
 
-      {/* Sélecteur de variantes (Couleur, Taille, Capacité) si configurées */}
-      {productVariants.length > 0 && (
+      {/* ── SÉLECTEUR MODE D'ACHAT (Détail / Gros) DKD-MARKET ── */}
+      {availableOrderModes.length > 1 && (
+        <div className="mt-3.5 grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-stone-200/70 dark:bg-[#131926] border border-stone-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => handleDetailSwitchMode('retail')}
+            className={`py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              selectedOrderMode === 'retail'
+                ? 'bg-[#FF6B00] text-white shadow-xs'
+                : 'text-stone-600 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white'
+            }`}
+          >
+            <ShoppingCart className="w-3.5 h-3.5" />
+            <span>À l&apos;unité</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDetailSwitchMode('wholesale')}
+            className={`py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              selectedOrderMode === 'wholesale'
+                ? 'bg-[#FF6B00] text-white shadow-xs'
+                : 'text-stone-600 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Achat en gros</span>
+          </button>
+        </div>
+      )}
+
+      {/* ── SÉLECTEUR D'UNITÉ(S) (Pièce, Carton, Sac...) ── */}
+      {activeModeUnits.length > 1 && (
+        <div className="mt-3 space-y-1.5">
+          <div className="text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-slate-400">
+            Unité de vente
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {activeModeUnits.map((u) => {
+              const active = u.idx === selectedUnitIdx;
+              return (
+                <button
+                  key={`${u.name}-${u.idx}`}
+                  type="button"
+                  onClick={() => handleDetailSwitchUnit(u.idx)}
+                  className={`px-3 py-1.5 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer ${
+                    active
+                      ? 'border-[#FF6B00] bg-[#FF6B00]/12 text-[#FF6B00]'
+                      : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-[#151C2B] text-stone-800 dark:text-slate-200 hover:border-stone-400'
+                  }`}
+                >
+                  {u.name} ({u.abbr})
+                  {u.hint ? <span className="ml-1 opacity-70 font-normal">· {u.hint}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── COULEURS VISUELLES (PASTILLES HEX DKD-MARKET) ── */}
+      {resolvedDkdPricing.colors.length > 0 && (
+        <div className="mt-3.5 space-y-1.5">
+          <div className="text-xs font-black text-stone-900 dark:text-white">
+            Couleur{' '}
+            {selectedColorName && <span className="font-semibold text-[#FF6B00]">— {selectedColorName}</span>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {resolvedDkdPricing.colors.map((c) => {
+              const active = selectedColorName === c.name;
+              return (
+                <button
+                  key={c.name}
+                  type="button"
+                  onClick={() => {
+                    setSelectedColorName(c.name);
+                    if (c.linkedSizes.length > 0 && !c.linkedSizes.includes(selectedSizeName)) {
+                      setSelectedSizeName(c.linkedSizes[0]);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 text-xs font-bold transition cursor-pointer ${
+                    active
+                      ? 'border-[#FF6B00] bg-[#FF6B00]/10 text-[#FF6B00]'
+                      : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-[#151C2B] text-stone-800 dark:text-slate-200'
+                  }`}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/15 shrink-0"
+                    style={{ backgroundColor: c.hex }}
+                  />
+                  <span>{c.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── TAILLES (EXACT STYLE PILULES ORANGE DKD-MARKET) ── */}
+      {(() => {
+        const activeColorObj = resolvedDkdPricing.colors.find((c) => c.name === selectedColorName);
+        const visibleSizes =
+          activeColorObj && activeColorObj.linkedSizes.length > 0
+            ? activeColorObj.linkedSizes
+            : resolvedDkdPricing.sizes;
+        if (visibleSizes.length === 0) return null;
+        return (
+          <div className="mt-3 space-y-1.5">
+            <div className="text-xs font-black text-stone-900 dark:text-white">
+              Taille{' '}
+              {selectedSizeName && <span className="font-semibold text-[#FF6B00]">— {selectedSizeName}</span>}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {visibleSizes.map((sz) => {
+                const active = selectedSizeName === sz;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setSelectedSizeName(sz)}
+                    className={`min-w-[44px] h-9 px-3 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer ${
+                      active
+                        ? 'border-[#FF6B00] bg-[#FF6B00] text-white'
+                        : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-[#151C2B] text-stone-800 dark:text-slate-200 hover:border-stone-400'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Sélecteur de variantes legacy (si le produit n'a pas de couleurs/tailles DKD-MARKET) */}
+      {resolvedDkdPricing.colors.length === 0 && resolvedDkdPricing.sizes.length === 0 && productVariants.length > 0 && (
         <div className="mt-3.5 space-y-1.5">
           <div className="text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-slate-400">
             Choisir une variante
@@ -1235,7 +1692,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   onClick={() => setSelectedVariantId(vId)}
                   className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
                     selected
-                      ? 'bg-stone-950 dark:bg-orange-500 text-white border-transparent shadow-xs'
+                      ? 'bg-stone-950 dark:bg-[#FF6B00] text-white border-transparent shadow-xs'
                       : 'bg-white dark:bg-[#151C2B] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-stone-400'
                   } ${vOut ? 'opacity-50 line-through' : ''}`}
                 >
@@ -1247,27 +1704,99 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
       )}
 
-      {/* Tarifs dégressifs / Prix de gros si définis par le vendeur */}
-      {((Array.isArray(product.tiered_pricing) && product.tiered_pricing.length > 0) ||
-        Number(product.wholesale_price || 0) > 0) && (
-        <div className="mt-3 p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 space-y-1">
-          <div className="text-[11px] font-black text-emerald-800 dark:text-emerald-300">
-            Tarifs dégressifs & Achat en gros
+      {/* ── PRIX DÉGRESSIF PAR QUANTITÉ (TABLEAU STYLE DKD-MARKET CLIQUABLE) ── */}
+      {resolvedDkdPricing.tiers.length > 0 && (
+        <div className="mt-4 space-y-1.5">
+          <div className="text-xs font-black text-stone-950 dark:text-white flex items-center justify-between">
+            <span>Prix dégressif par quantité</span>
+            <span className="text-[10.5px] font-bold text-[#FF6B00]">{resolvedDkdPricing.unitName}</span>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-[11px] font-bold text-stone-800 dark:text-slate-200">
-            {(product.tiered_pricing || []).map((t: any, idx: number) => (
-              <span key={idx} className="px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-500/30">
-                Dès {t.min_qty} u. : {Number(t.unit_price).toLocaleString('fr-FR')} {product.currency || 'FCFA'}/u
-              </span>
-            ))}
-            {Number(product.wholesale_price || 0) > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-500/30">
-                Prix de gros : {Number(product.wholesale_price).toLocaleString('fr-FR')} {product.currency || 'FCFA'}
-              </span>
-            )}
+          <div className="rounded-2xl border-2 border-dashed border-stone-300 dark:border-slate-700 bg-white dark:bg-[#131926] overflow-hidden divide-y divide-stone-200/75 dark:divide-slate-800">
+            {resolvedDkdPricing.tiers.map((tier, idx) => {
+              const isActive = idx === resolvedDkdPricing.activeTierIndex;
+              return (
+                <button
+                  key={`${tier.from}-${idx}`}
+                  type="button"
+                  onClick={() => setPreviewQty(Math.max(resolvedDkdPricing.minOrder, tier.from))}
+                  className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition cursor-pointer ${
+                    isActive ? 'bg-[#FF6B00]/12 dark:bg-[#FF6B00]/20' : 'hover:bg-stone-50 dark:hover:bg-slate-800/40'
+                  }`}
+                >
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      isActive ? 'bg-[#FF6B00]' : 'bg-stone-300 dark:bg-slate-700'
+                    }`}
+                  />
+                  <span
+                    className={`flex-1 text-xs ${
+                      isActive
+                        ? 'font-black text-[#FF6B00]'
+                        : 'font-medium text-stone-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {tier.label}
+                  </span>
+                  {tier.discountPct > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                        isActive ? 'bg-[#FF6B00] text-white' : 'bg-[#FF6B00]/15 text-[#FF6B00]'
+                      }`}
+                    >
+                      -{tier.discountPct}%
+                    </span>
+                  )}
+                  <span
+                    className={`text-xs font-black ${
+                      isActive ? 'text-[#FF6B00]' : 'text-stone-900 dark:text-white'
+                    }`}
+                  >
+                    {Math.round(tier.price).toLocaleString('fr-FR')} {getCurrencySymbol(product.currency)}/
+                    {resolvedDkdPricing.unitAbbr}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {/* ── SIMULATEUR QUANTITÉ & TOTAL EN DIRECT (STYLE DKD-MARKET product/[id].tsx) ── */}
+      <div className="mt-3.5 rounded-2xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#131926] p-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={previewQty <= resolvedDkdPricing.minOrder}
+            onClick={() => setPreviewQty((q) => Math.max(resolvedDkdPricing.minOrder, q - 1))}
+            className="w-8 h-8 rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 flex items-center justify-center cursor-pointer disabled:opacity-40"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <span className="min-w-[32px] text-center text-sm font-black text-stone-950 dark:text-white">
+            {previewQty}
+          </span>
+          <button
+            type="button"
+            disabled={previewQty >= Math.max(resolvedDkdPricing.minOrder, effectiveStock)}
+            onClick={() => setPreviewQty((q) => q + 1)}
+            className="w-8 h-8 rounded-lg bg-[#FF6B00] text-white flex items-center justify-center cursor-pointer disabled:opacity-40"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <span className="text-[11px] font-bold text-stone-500 dark:text-slate-400">
+            {resolvedDkdPricing.unitAbbr}
+            {resolvedDkdPricing.minOrder > 1 ? ` (Min. ${resolvedDkdPricing.minOrder})` : ''}
+          </span>
+        </div>
+
+        <div className="text-right">
+          <div className="text-[10px] text-stone-400 font-semibold">Total estimé</div>
+          <div className="text-sm font-black text-[#FF6B00]">
+            {Math.round(resolvedDkdPricing.unitPrice * previewQty).toLocaleString('fr-FR')}{' '}
+            {getCurrencySymbol(product.currency)}
+          </div>
+        </div>
+      </div>
 
       {/* Ligne professionnelle : Étoiles / Avis + Petit bouton S'abonner + Bouton Voir la boutique (mobile) */}
       <div className="mt-3.5 flex items-center flex-wrap gap-2">
@@ -1368,7 +1897,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           <button
             type="button"
             disabled={isOutOfStock}
-            onClick={() => !isOutOfStock && onOrderProduct(product)}
+            onClick={() => !isOutOfStock && handleOrderCurrentConfig()}
             className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] disabled:bg-stone-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
           >
             {isOutOfStock ? 'Rupture de stock' : 'Commander'}
@@ -1658,7 +2187,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <button
                 type="button"
                 disabled={isOutOfStock}
-                onClick={() => !isOutOfStock && onOrderProduct(product)}
+                onClick={() => !isOutOfStock && handleOrderCurrentConfig()}
                 className="flex-1 h-11 px-4 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] disabled:bg-stone-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-extrabold text-sm transition-colors cursor-pointer text-center active:scale-[0.98]"
               >
                 {isOutOfStock ? 'Rupture de stock' : 'Commander'}

@@ -114,6 +114,13 @@ export interface MarketplaceProductItem {
   min_order_qty?: number;
   variants?: any[];
   tiered_pricing?: any[];
+  sale_mode?: 'normal_with_wholesale' | 'normal_only' | 'wholesale_only' | string;
+  unit?: string;
+  units?: string[];
+  unit_pricing?: any[];
+  wholesale_params?: any[];
+  product_label?: string;
+  diff_prices?: boolean;
   dimensions?: Record<string, any>;
   custom_specs?: { key: string; value: string; unit?: string }[];
   avg_rating?: number;
@@ -1860,11 +1867,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
             )}
 
-            {isOutOfStock && (
+            {isOutOfStock ? (
               <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[8.5px] font-black uppercase">
                 Rupture
               </div>
-            )}
+            ) : item.sale_mode === 'wholesale_only' ? (
+              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-red-600 text-white text-[8px] font-black uppercase tracking-wide shadow-2xs">
+                EN GROS{Number(item.min_order_qty || 0) > 1 ? ` · Min ${item.min_order_qty}` : ''}
+              </div>
+            ) : item.sale_mode === 'normal_with_wholesale' ? (
+              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-blue-600/90 text-white text-[8px] font-black shadow-2xs">
+                Détail &amp; Gros
+              </div>
+            ) : item.product_label ? (
+              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#FF6B00] text-white text-[8px] font-black shadow-2xs">
+                {item.product_label}
+              </div>
+            ) : null}
 
             {/* Bouton Cœur Favoris */}
             <button

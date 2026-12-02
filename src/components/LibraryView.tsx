@@ -357,6 +357,13 @@ interface ProductItem {
   min_order_qty?: number;
   variants?: any[];
   tiered_pricing?: any[];
+  sale_mode?: 'normal_with_wholesale' | 'normal_only' | 'wholesale_only' | string;
+  unit?: string;
+  units?: string[];
+  unit_pricing?: any[];
+  wholesale_params?: any[];
+  product_label?: string;
+  diff_prices?: boolean;
   dimensions?: Record<string, any>;
   custom_specs?: { key: string; value: string; unit?: string }[];
   avg_rating?: number;
@@ -952,6 +959,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           id: matched.id,
           title: matched.title,
           price: matched.price,
+          currency: matched.currency,
           imageUrl: matched.imageUrl,
           imageUrls: matched.imageUrls,
           sellerId: matched.sellerId || matched.seller_id,
@@ -961,13 +969,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           shop_name: matched.shop_name,
           stock_qty: matched.stock_qty,
           min_order_qty: matched.min_order_qty,
+          wholesale_price: matched.wholesale_price,
           tiered_pricing: matched.tiered_pricing,
           variants: matched.variants,
+          sale_mode: matched.sale_mode,
+          unit: matched.unit,
+          units: matched.units,
+          unit_pricing: matched.unit_pricing,
+          wholesale_params: matched.wholesale_params,
+          product_label: matched.product_label,
+          initialOrderMode: product.initialOrderMode,
+          initialUnitIndex: product.initialUnitIndex,
+          initialQuantity: product.initialQuantity,
+          initialColor: product.initialColor,
+          initialSize: product.initialSize,
         }
       : {
           id: product.id,
           title: product.title,
           price: product.price,
+          currency: product.currency,
           imageUrl: product.imageUrl,
           imageUrls: product.imageUrls,
           sellerId: product.sellerId || product.seller_id,
@@ -976,8 +997,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           shop_name: product.shop_name,
           stock_qty: product.stock_qty,
           min_order_qty: product.min_order_qty,
+          wholesale_price: product.wholesale_price,
           tiered_pricing: product.tiered_pricing,
           variants: product.variants,
+          sale_mode: product.sale_mode,
+          unit: product.unit,
+          units: product.units,
+          unit_pricing: product.unit_pricing,
+          wholesale_params: product.wholesale_params,
+          product_label: product.product_label,
+          initialOrderMode: product.initialOrderMode,
+          initialUnitIndex: product.initialUnitIndex,
+          initialQuantity: product.initialQuantity,
+          initialColor: product.initialColor,
+          initialSize: product.initialSize,
         };
     setCheckoutModalState({ items: [fullItem], isCart: false });
   };
@@ -998,6 +1031,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               id: matched.id,
               title: matched.title,
               price: matched.price,
+              currency: matched.currency,
               imageUrl: matched.imageUrl,
               imageUrls: matched.imageUrls,
               sellerId: matched.sellerId || matched.seller_id,
@@ -1006,20 +1040,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               shop_name: matched.shop_name,
               stock_qty: matched.stock_qty,
               min_order_qty: matched.min_order_qty,
+              wholesale_price: matched.wholesale_price,
               tiered_pricing: matched.tiered_pricing,
               variants: matched.variants,
+              sale_mode: matched.sale_mode,
+              unit: matched.unit,
+              units: matched.units,
+              unit_pricing: matched.unit_pricing,
+              wholesale_params: matched.wholesale_params,
+              product_label: matched.product_label,
             }
           : {
               id: p.id,
               title: p.title,
               price: p.price,
+              currency: p.currency,
               imageUrl: p.imageUrl,
               imageUrls: p.imageUrls,
               sellerId: p.sellerId || p.seller_id,
               seller_id: p.seller_id || p.sellerId,
               stock_qty: p.stock_qty,
               min_order_qty: p.min_order_qty,
+              wholesale_price: p.wholesale_price,
               tiered_pricing: p.tiered_pricing,
+              sale_mode: p.sale_mode,
+              unit: p.unit,
+              units: p.units,
+              unit_pricing: p.unit_pricing,
+              wholesale_params: p.wholesale_params,
+              product_label: p.product_label,
             };
       }),
       isCart: true,
@@ -1086,6 +1135,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     tiered_pricing: (() => {
       try { return row.tiered_pricing_json ? JSON.parse(row.tiered_pricing_json) : []; } catch { return []; }
     })(),
+    sale_mode: row.sale_mode || 'normal_only',
+    unit: row.unit || 'Pièce',
+    units: (() => {
+      try { return row.units_json ? JSON.parse(row.units_json) : []; } catch { return []; }
+    })(),
+    unit_pricing: (() => {
+      try { return row.unit_pricing_json ? JSON.parse(row.unit_pricing_json) : []; } catch { return []; }
+    })(),
+    wholesale_params: (() => {
+      try { return row.wholesale_params_json ? JSON.parse(row.wholesale_params_json) : []; } catch { return []; }
+    })(),
+    product_label: row.product_label || '',
+    diff_prices: Boolean(Number(row.diff_prices || 0)),
     dimensions: (() => {
       try { return row.dimensions_json ? JSON.parse(row.dimensions_json) : {}; } catch { return {}; }
     })(),

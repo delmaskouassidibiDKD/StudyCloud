@@ -16454,7 +16454,24 @@ a:hover{transform:translateY(-2px)}
             `).run();
           } catch {}
 
-          let query = `SELECT products.*,
+          let query = `SELECT
+              products.id, products.seller_id, products.seller_name, products.seller_school,
+              products.seller_filiere, products.seller_country, products.seller_phone,
+              products.seller_whatsapp, products.seller_avatar_url, products.title,
+              products.description, products.price, products.currency, products.category,
+              products.subcategory, products.shop_category_id, products.shop_category_name,
+              products.image_urls_json, products.views, products.sales, products.is_boosted,
+              products.boost_formula, products.boost_views_target, products.boost_end_date,
+              products.created_at, products.updated_at, products.sku, products.brand,
+              products.origin_country, products.condition_state, products.warranty,
+              products.prep_delay, products.origin_type, products.promo_price,
+              products.compare_at_price, products.original_price, products.was_published,
+              products.wholesale_price, products.min_order_qty, products.stock_qty,
+              products.low_stock_threshold, products.video_url, products.favorites_count,
+              products.variants_json, products.tiered_pricing_json, products.dimensions_json,
+              products.custom_specs_json, products.sale_mode, products.unit,
+              products.units_json, products.unit_pricing_json, products.wholesale_params_json,
+              products.product_label, products.diff_prices,
               COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
               COALESCE(shop_profiles.shop_category, '') AS shop_category,
               COALESCE(NULLIF(shop_profiles.shop_avatar_url, ''), products.seller_avatar_url) AS shop_avatar_url,
@@ -16471,29 +16488,11 @@ a:hover{transform:translateY(-2px)}
               COALESCE(shop_profiles.banner_fit_mode, 'full') AS shop_banner_fit_mode,
               COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
               COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified,
-              COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name,
-              COALESCE(pr_stats.avg_rating, 0) AS avg_rating,
-              COALESCE(pr_stats.reviews_count, 0) AS reviews_count
+              COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name
             FROM products
             LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
             LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
             LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
-            LEFT JOIN (
-              SELECT pr.product_id,
-                     ROUND(AVG(pr.rating), 1) AS avg_rating,
-                     COUNT(DISTINCT pr.user_id) AS reviews_count
-              FROM product_reviews pr
-              INNER JOIN products p2 ON p2.id = pr.product_id
-              WHERE COALESCE(pr.user_id, '') != ''
-                AND pr.user_id != p2.seller_id
-                AND pr.id = (
-                  SELECT pr2.id FROM product_reviews pr2
-                  WHERE pr2.product_id = pr.product_id AND pr2.user_id = pr.user_id
-                  ORDER BY datetime(pr2.created_at) DESC, pr2.rowid DESC
-                  LIMIT 1
-                )
-              GROUP BY pr.product_id
-            ) pr_stats ON pr_stats.product_id = products.id
             WHERE COALESCE(products.moderation_status, 'active') = 'active'
               AND COALESCE(products.status, 'published') = 'published'
               AND COALESCE(products.visibility, 'public') = 'public'
@@ -16522,6 +16521,45 @@ a:hover{transform:translateY(-2px)}
           query += ' ORDER BY products.created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();
           let productsList: any[] = results || [];
+
+          // Agrégation fiable & unique des notes (1 seule note par utilisateur unique, jamais d'auto-note du vendeur)
+          if (productsList.length > 0) {
+            try {
+              const revRowsRes = await env.DB.prepare(
+                `SELECT pr.product_id, pr.user_id, pr.rating, pr.created_at
+                 FROM product_reviews pr
+                 WHERE COALESCE(pr.user_id, '') != ''
+                 ORDER BY datetime(pr.created_at) DESC`
+              ).all<any>();
+              const sellerByProduct = new Map<string, string>();
+              for (const p of productsList) sellerByProduct.set(String(p.id), String(p.seller_id || ''));
+              const seenPairs = new Set<string>();
+              const statsByProd = new Map<string, { sum: number; count: number }>();
+              for (const r of revRowsRes.results || []) {
+                const pid = String(r.product_id || '');
+                const uid = String(r.user_id || '').trim();
+                if (!pid || !uid || !sellerByProduct.has(pid)) continue;
+                if (sellerByProduct.get(pid) && uid === sellerByProduct.get(pid)) continue;
+                const pairKey = `${pid}::${uid}`;
+                if (seenPairs.has(pairKey)) continue;
+                seenPairs.add(pairKey);
+                const cur = statsByProd.get(pid) || { sum: 0, count: 0 };
+                cur.sum += Math.max(1, Math.min(5, Number(r.rating) || 5));
+                cur.count += 1;
+                statsByProd.set(pid, cur);
+              }
+              productsList = productsList.map((p: any) => {
+                const st = statsByProd.get(String(p.id));
+                return {
+                  ...p,
+                  avg_rating: st && st.count > 0 ? Number((st.sum / st.count).toFixed(1)) : 0,
+                  reviews_count: st ? st.count : 0,
+                };
+              });
+            } catch {
+              productsList = productsList.map((p: any) => ({ ...p, avg_rating: 0, reviews_count: 0 }));
+            }
+          }
 
           // ALGORITHME DE RECOMMANDATION INTELLIGENT PERSONNALISÉ POUR PRODUITS & LIBRAIRIE
           if (userId && productsList.length > 0) {
@@ -16777,8 +16815,37 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
-      // Avis & Commentaires Produits (Étoiles 1-5 + Commentaires D1 en direct)
+      // Avis & Commentaires Produits (Étoiles 1-5 + Commentaires + Votes Utile + Avis boutique D1 en direct)
       // ----------------------------------------------------------------------
+      const productReviewHelpfulMatch = path.match(/^\/api\/products\/([^/]+)\/reviews\/([^/]+)\/helpful$/);
+      if (productReviewHelpfulMatch && method === 'POST') {
+        await ensureSellerCenterTables(env.DB);
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || reqUserId === 'default-user') {
+          return errorResponse('Connexion requise pour voter sur un avis.', 401, origin);
+        }
+        const reviewId = decodeURIComponent(productReviewHelpfulMatch[2]);
+        const existingVote: any = await env.DB.prepare(
+          'SELECT review_id FROM product_review_helpful WHERE review_id = ? AND user_id = ? LIMIT 1'
+        ).bind(reviewId, reqUserId).first().catch(() => null);
+        let helpful = false;
+        if (existingVote) {
+          await env.DB.prepare(
+            'DELETE FROM product_review_helpful WHERE review_id = ? AND user_id = ?'
+          ).bind(reviewId, reqUserId).run();
+          helpful = false;
+        } else {
+          await env.DB.prepare(
+            'INSERT OR IGNORE INTO product_review_helpful (review_id, user_id, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)'
+          ).bind(reviewId, reqUserId).run();
+          helpful = true;
+        }
+        const countRow: any = await env.DB.prepare(
+          'SELECT COUNT(*) AS cnt FROM product_review_helpful WHERE review_id = ?'
+        ).bind(reviewId).first().catch(() => ({ cnt: 0 }));
+        return jsonResponse({ success: true, helpful, helpful_count: Number(countRow?.cnt || 0) }, 200, origin);
+      }
+
       const productReviewMatch = path.match(/^\/api\/products\/([^/]+)\/reviews(?:\/([^/]+))?$/);
       if (productReviewMatch) {
         const productId = decodeURIComponent(productReviewMatch[1]);
@@ -16803,6 +16870,7 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'GET' && !reviewIdParam) {
           await ensureSellerCenterTables(env.DB);
+          const viewerId = (await extractRequestUserId().catch(() => null)) || '';
           const prodOwnerRow: any = await env.DB.prepare('SELECT seller_id FROM products WHERE id = ? LIMIT 1')
             .bind(productId)
             .first()
@@ -16814,17 +16882,103 @@ a:hover{transform:translateY(-2px)}
           // 1 seul avis/note par utilisateur unique (le plus récent) et jamais d'auto-note du vendeur
           const seenUsers = new Set<string>();
           const list: any[] = [];
+          const dist: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
           for (const r of results || []) {
             const uid = String(r.user_id || '').trim();
             if (!uid || (ownerId && uid === ownerId) || seenUsers.has(uid)) continue;
             seenUsers.add(uid);
-            list.push(r);
+            const stars = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5)));
+            dist[stars] = (dist[stars] || 0) + 1;
+            list.push({ ...r, rating: stars, helpful_count: 0, user_has_helpful: false });
           }
+
+          // Charger les vrais votes "Utile" (1 vote unique par utilisateur)
+          if (list.length > 0) {
+            const helpfulRows = await env.DB.prepare(
+              `SELECT review_id, COUNT(*) AS cnt FROM product_review_helpful WHERE review_id IN (${list.map(() => '?').join(',')}) GROUP BY review_id`
+            ).bind(...list.map((r) => r.id)).all<any>().catch(() => ({ results: [] }));
+            const helpfulMap = new Map<string, number>();
+            for (const hr of helpfulRows.results || []) helpfulMap.set(String(hr.review_id), Number(hr.cnt || 0));
+
+            const myHelpfulSet = new Set<string>();
+            if (viewerId && viewerId !== 'default-user') {
+              const myRows = await env.DB.prepare(
+                `SELECT review_id FROM product_review_helpful WHERE user_id = ? AND review_id IN (${list.map(() => '?').join(',')})`
+              ).bind(viewerId, ...list.map((r) => r.id)).all<any>().catch(() => ({ results: [] }));
+              for (const mr of myRows.results || []) myHelpfulSet.add(String(mr.review_id));
+            }
+            for (const r of list) {
+              r.helpful_count = helpfulMap.get(String(r.id)) || 0;
+              r.user_has_helpful = myHelpfulSet.has(String(r.id));
+            }
+          }
+
+          // Charger les vrais avis de la boutique (tous produits du même vendeur) pour l'onglet "Avis boutique"
+          let shopReviews: any[] = [];
+          let shopAverageRating = 0;
+          let shopTotalReviews = 0;
+          const shopDist: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+          if (ownerId) {
+            const shopRevRes = await env.DB.prepare(
+              `SELECT pr.id, pr.product_id, pr.user_id, pr.user_name, pr.user_avatar, pr.rating, pr.comment, pr.seller_reply, pr.seller_reply_at, pr.created_at, p.title AS product_title
+               FROM product_reviews pr
+               INNER JOIN products p ON p.id = pr.product_id
+               WHERE p.seller_id = ? AND COALESCE(pr.user_id, '') != '' AND pr.user_id != ?
+               ORDER BY datetime(pr.created_at) DESC
+               LIMIT 150`
+            ).bind(ownerId, ownerId).all<any>().catch(() => ({ results: [] }));
+            const seenShopPair = new Set<string>();
+            for (const sr of shopRevRes.results || []) {
+              const pairKey = `${sr.product_id}::${sr.user_id}`;
+              if (seenShopPair.has(pairKey)) continue;
+              seenShopPair.add(pairKey);
+              const stars = Math.max(1, Math.min(5, Math.round(Number(sr.rating) || 5)));
+              shopDist[stars] = (shopDist[stars] || 0) + 1;
+              shopReviews.push({ ...sr, rating: stars, helpful_count: 0, user_has_helpful: false });
+            }
+            if (shopReviews.length > 0) {
+              const sHelpRows = await env.DB.prepare(
+                `SELECT review_id, COUNT(*) AS cnt FROM product_review_helpful WHERE review_id IN (${shopReviews.map(() => '?').join(',')}) GROUP BY review_id`
+              ).bind(...shopReviews.map((r) => r.id)).all<any>().catch(() => ({ results: [] }));
+              const sHelpMap = new Map<string, number>();
+              for (const hr of sHelpRows.results || []) sHelpMap.set(String(hr.review_id), Number(hr.cnt || 0));
+              const mySHelpSet = new Set<string>();
+              if (viewerId && viewerId !== 'default-user') {
+                const mySRows = await env.DB.prepare(
+                  `SELECT review_id FROM product_review_helpful WHERE user_id = ? AND review_id IN (${shopReviews.map(() => '?').join(',')})`
+                ).bind(viewerId, ...shopReviews.map((r) => r.id)).all<any>().catch(() => ({ results: [] }));
+                for (const mr of mySRows.results || []) mySHelpSet.add(String(mr.review_id));
+              }
+              for (const sr of shopReviews) {
+                sr.helpful_count = sHelpMap.get(String(sr.id)) || 0;
+                sr.user_has_helpful = mySHelpSet.has(String(sr.id));
+              }
+            }
+            shopTotalReviews = shopReviews.length;
+            shopAverageRating = shopTotalReviews > 0
+              ? Number((shopReviews.reduce((s, r) => s + r.rating, 0) / shopTotalReviews).toFixed(1))
+              : 0;
+          }
+
           const totalReviews = list.length;
           const averageRating = totalReviews > 0
-            ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
+            ? Number((list.reduce((sum: number, r: any) => sum + r.rating, 0) / totalReviews).toFixed(1))
             : 0;
-          return jsonResponse({ success: true, reviews: list, averageRating, totalReviews }, 200, origin);
+          return jsonResponse(
+            {
+              success: true,
+              reviews: list,
+              averageRating,
+              totalReviews,
+              ratingDistribution: dist,
+              shopReviews,
+              shopAverageRating,
+              shopTotalReviews,
+              shopRatingDistribution: shopDist,
+            },
+            200,
+            origin
+          );
         }
 
         if (method === 'POST' && !reviewIdParam) {
@@ -17026,13 +17180,98 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, accounts: results || [] }, 200, origin);
       }
 
-      // Helper partagé : prix unitaire effectif (variante personnalisée > palier dégressif > prix catalogue)
+      // Helper partagé : prix unitaire effectif (mode gros DKD-MARKET > unité détail DKD-MARKET > variante > palier dégressif > prix catalogue)
       const resolveEffectiveUnitPrice = (
         prod: any,
         qty: number,
         matchedVariant: any,
-        parsePriceFn: (s?: string) => number
-      ): { unitNum: number; appliedTier: { min_qty: number; unit_price: number } | null } => {
+        parsePriceFn: (s?: string) => number,
+        opts?: { orderMode?: string; selectedUnit?: string; unitIndex?: number }
+      ): { unitNum: number; minRequired: number; appliedTier: { min_qty: number; unit_price: number; unit?: string } | null } => {
+        const saleMode = String(prod?.sale_mode || 'normal_only');
+        const requestedMode =
+          saleMode === 'wholesale_only'
+            ? 'wholesale'
+            : opts?.orderMode === 'wholesale' && saleMode !== 'normal_only'
+            ? 'wholesale'
+            : 'retail';
+        const selectedUnit = String(opts?.selectedUnit || '').trim().toLowerCase();
+        const requestedIdx = typeof opts?.unitIndex === 'number' && opts.unitIndex >= 0 ? opts.unitIndex : -1;
+
+        // 1. Mode Vente en gros DKD-MARKET (wholesale_params_json)
+        if (requestedMode === 'wholesale' && prod?.wholesale_params_json) {
+          try {
+            const wParams = JSON.parse(prod.wholesale_params_json);
+            if (Array.isArray(wParams) && wParams.length > 0) {
+              let block = requestedIdx >= 0 && requestedIdx < wParams.length ? wParams[requestedIdx] : null;
+              if (!block && selectedUnit) {
+                block = wParams.find((p: any) => String(p?.unit || '').trim().toLowerCase() === selectedUnit) || null;
+              }
+              if (!block) block = wParams[0];
+              const tiers = (Array.isArray(block?.tiers) ? block.tiers : [])
+                .map((t: any) => ({
+                  from: Math.max(1, Math.round(Number(t?.from || block?.min_order || 1))),
+                  to: t?.to !== null && t?.to !== undefined && Number(t.to) > 0 ? Math.round(Number(t.to)) : null,
+                  price: Math.max(0, Math.round(Number(t?.price || 0))),
+                }))
+                .filter((t: any) => t.price > 0)
+                .sort((a: any, b: any) => a.from - b.from);
+              const minReq = Math.max(1, Math.round(Number(block?.min_order || tiers[0]?.from || prod?.min_order_qty || 1)));
+              if (tiers.length > 0) {
+                let matched = tiers[0];
+                for (const t of tiers) {
+                  if (qty >= t.from && (t.to === null || qty <= t.to)) {
+                    matched = t;
+                    break;
+                  }
+                  if (qty >= t.from) matched = t;
+                }
+                return {
+                  unitNum: matched.price,
+                  minRequired: minReq,
+                  appliedTier: { min_qty: matched.from, unit_price: matched.price, unit: String(block?.unit || '') },
+                };
+              }
+            }
+          } catch {}
+        }
+
+        // 2. Mode Vente à l'unité DKD-MARKET (unit_pricing_json)
+        if (requestedMode === 'retail' && prod?.unit_pricing_json) {
+          try {
+            const uParams = JSON.parse(prod.unit_pricing_json);
+            if (Array.isArray(uParams) && uParams.length > 0) {
+              let block = requestedIdx >= 0 && requestedIdx < uParams.length ? uParams[requestedIdx] : null;
+              if (!block && selectedUnit) {
+                block = uParams.find((p: any) => String(p?.unit || '').trim().toLowerCase() === selectedUnit) || null;
+              }
+              if (!block) block = uParams[0];
+              const tiers = (Array.isArray(block?.tiers) ? block.tiers : [])
+                .map((t: any) => ({
+                  qty: Math.max(1, Math.round(Number(t?.qty || 1))),
+                  price: Math.max(0, Math.round(Number(t?.price || 0))),
+                }))
+                .filter((t: any) => t.price > 0)
+                .sort((a: any, b: any) => a.qty - b.qty);
+              if (tiers.length > 0) {
+                let matched = tiers[0];
+                for (const t of tiers) {
+                  if (qty >= t.qty) matched = t;
+                }
+                return {
+                  unitNum: matched.price,
+                  minRequired: tiers[0].qty || 1,
+                  appliedTier:
+                    tiers.length > 1 || selectedUnit
+                      ? { min_qty: matched.qty, unit_price: matched.price, unit: String(block?.unit || '') }
+                      : null,
+                };
+              }
+            }
+          } catch {}
+        }
+
+        // 3. Fallback produits StudyCloud existants (variante > tiered_pricing_json > prix catalogue)
         const hasVariantCustomPrice = Boolean(matchedVariant && Number(matchedVariant.price || 0) > 0);
         let unitNum = hasVariantCustomPrice ? Number(matchedVariant.price) : parsePriceFn(prod?.price);
         let appliedTier: { min_qty: number; unit_price: number } | null = null;
@@ -17054,7 +17293,7 @@ a:hover{transform:translateY(-2px)}
             }
           } catch {}
         }
-        return { unitNum, appliedTier };
+        return { unitNum, minRequired: Math.max(1, Math.round(Number(prod?.min_order_qty || 1))), appliedTier };
       };
 
       // ----------------------------------------------------------------------
@@ -17081,7 +17320,7 @@ a:hover{transform:translateY(-2px)}
             if (!pId) continue;
             const qty = Math.max(1, Math.min(999, Math.round(Number(entry?.quantity || 1))));
             const prod: any = await env.DB.prepare(
-              'SELECT id, seller_id, price, variants_json, tiered_pricing_json, min_order_qty FROM products WHERE id = ? LIMIT 1'
+              'SELECT id, seller_id, price, variants_json, tiered_pricing_json, min_order_qty, sale_mode, unit_pricing_json, wholesale_params_json FROM products WHERE id = ? LIMIT 1'
             )
               .bind(pId)
               .first()
@@ -17102,7 +17341,11 @@ a:hover{transform:translateY(-2px)}
                 }
               } catch {}
             }
-            const { unitNum } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum);
+            const { unitNum } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum, {
+              orderMode: entry?.orderMode,
+              selectedUnit: entry?.selectedUnit,
+              unitIndex: typeof entry?.unitIndex === 'number' ? entry.unitIndex : undefined,
+            });
             const lineTotal = Math.round(unitNum * qty);
             const sid = String(prod.seller_id || 'default-seller');
             sellerSubtotals[sid] = (sellerSubtotals[sid] || 0) + lineTotal;
@@ -17324,14 +17567,8 @@ a:hover{transform:translateY(-2px)}
               .catch(() => null);
             if (!prod) continue;
 
-            const minQty = Math.max(1, Math.round(Number(prod.min_order_qty || 1)));
-            if (qty < minQty) {
-              const minMsg = `Quantité minimale requise pour « ${prod.title || 'cet article'} » : ${minQty} unité(s).`;
-              return errorResponse(minMsg, 400, origin);
-            }
-
             const curStock = Math.max(0, Number(prod.stock_qty ?? 10));
-            let variantLabel = cleanStr((entry as any).variantLabel || '', 100);
+            let variantLabel = cleanStr((entry as any).variantLabel || '', 260);
             const variantId = cleanStr((entry as any).variantId || '', 80);
             let matchedVariant: any = null;
             if ((variantId || variantLabel) && prod.variants_json) {
@@ -17344,7 +17581,7 @@ a:hover{transform:translateY(-2px)}
                       (variantLabel && String(v.label || '').toLowerCase() === variantLabel.toLowerCase())
                   );
                   if (matchedVariant) {
-                    if (!variantLabel && matchedVariant.label) variantLabel = cleanStr(matchedVariant.label, 100);
+                    if (!variantLabel && matchedVariant.label) variantLabel = cleanStr(matchedVariant.label, 260);
                     const varStock = Math.max(0, Number(matchedVariant.stock ?? 0));
                     if (varStock < qty) {
                       const varMsg =
@@ -17360,7 +17597,15 @@ a:hover{transform:translateY(-2px)}
               } catch {}
             }
 
-            const { unitNum, appliedTier } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum);
+            const { unitNum, minRequired, appliedTier } = resolveEffectiveUnitPrice(prod, qty, matchedVariant, parsePriceNum, {
+              orderMode: (entry as any).orderMode,
+              selectedUnit: (entry as any).selectedUnit,
+              unitIndex: typeof (entry as any).unitIndex === 'number' ? (entry as any).unitIndex : undefined,
+            });
+            if (qty < minRequired) {
+              const minMsg = `Quantité minimale requise pour « ${prod.title || 'cet article'} » : ${minRequired} ${(entry as any).selectedUnit || prod.unit || 'unité(s)'}.`;
+              return errorResponse(minMsg, 400, origin);
+            }
 
             if (curStock < qty) {
               const stockMsg =
@@ -18190,8 +18435,20 @@ a:hover{transform:translateY(-2px)}
         const userId = url.searchParams.get('userId');
         if (method === 'GET') {
           if (!userId) return errorResponse('userId requis', 400, origin);
+          await ensureShopAndProductTables(env.DB);
+          await ensureSellerCenterTables(env.DB);
           const { results } = await env.DB.prepare(`
-            SELECT c.id as cart_item_id, c.quantity, p.*
+            SELECT c.id as cart_item_id, c.quantity, c.product_id,
+              p.id, p.seller_id, p.seller_name, p.seller_school, p.seller_filiere,
+              p.seller_country, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
+              p.title, p.description, p.price, p.currency, p.category, p.subcategory,
+              p.shop_category_id, p.shop_category_name, p.image_urls_json, p.views,
+              p.sales, p.is_boosted, p.created_at, p.updated_at, p.sku, p.brand,
+              p.condition_state, p.warranty, p.prep_delay, p.promo_price,
+              p.compare_at_price, p.original_price, p.wholesale_price, p.min_order_qty,
+              p.stock_qty, p.low_stock_threshold, p.video_url, p.variants_json,
+              p.tiered_pricing_json, p.sale_mode, p.unit, p.units_json,
+              p.unit_pricing_json, p.wholesale_params_json, p.product_label, p.diff_prices
             FROM cart_items c
             JOIN products p ON c.product_id = p.id
             WHERE c.user_id = ?

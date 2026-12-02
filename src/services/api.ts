@@ -2414,11 +2414,39 @@ export const StudyCloudAPI = {
         comment: string;
         seller_reply?: string;
         seller_reply_at?: string;
+        helpful_count?: number;
+        user_has_helpful?: boolean;
         created_at: string;
       }>;
       averageRating: number;
       totalReviews: number;
+      ratingDistribution?: Record<number, number>;
+      shopReviews?: Array<{
+        id: string;
+        product_id: string;
+        product_title?: string;
+        user_id: string;
+        user_name: string;
+        user_avatar?: string;
+        rating: number;
+        comment: string;
+        seller_reply?: string;
+        seller_reply_at?: string;
+        helpful_count?: number;
+        user_has_helpful?: boolean;
+        created_at: string;
+      }>;
+      shopAverageRating?: number;
+      shopTotalReviews?: number;
+      shopRatingDistribution?: Record<number, number>;
     }>(`/api/products/${encodeURIComponent(productId)}/reviews`);
+  },
+
+  async toggleProductReviewHelpful(productId: string, reviewId: string) {
+    return request<{ success: boolean; helpful: boolean; helpful_count: number }>(
+      `/api/products/${encodeURIComponent(productId)}/reviews/${encodeURIComponent(reviewId)}/helpful`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
   },
 
   async getShopAnnouncements(sellerId: string) {
@@ -2477,7 +2505,15 @@ export const StudyCloudAPI = {
 
   async validateMarketplacePromo(payload: {
     code: string;
-    items?: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }>;
+    items?: Array<{
+      productId: string;
+      quantity?: number;
+      variantLabel?: string;
+      variantId?: string;
+      orderMode?: 'retail' | 'wholesale';
+      selectedUnit?: string;
+      unitIndex?: number;
+    }>;
     sellerId?: string;
     subtotal?: number;
   }) {
@@ -2569,7 +2605,15 @@ export const StudyCloudAPI = {
   },
 
   async createMarketplaceOrders(
-    items: Array<{ productId: string; quantity?: number; variantLabel?: string; variantId?: string }>,
+    items: Array<{
+      productId: string;
+      quantity?: number;
+      variantLabel?: string;
+      variantId?: string;
+      orderMode?: 'retail' | 'wholesale';
+      selectedUnit?: string;
+      unitIndex?: number;
+    }>,
     options?: {
       buyerPhone?: string;
       shippingAddress?: string;

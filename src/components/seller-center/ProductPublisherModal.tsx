@@ -1,58 +1,82 @@
 /**
- * Formulaire Simplifié & Professionnel de Publication & Édition Produit (7 Sections)
- * - 1. Général (Nom*, Description*, Catégorie officielle Admin*, Catégorie boutique, État*, Préparation*, Origine*)
- * - 2. Médias (Photos obligatoires + Glisser-déposer + Vidéo démo optionnelle <= 60s avec aperçu & suppression)
- * - 3. Dimensions (Optionnel — adaptées à la catégorie + Convertisseur d'unités + Dimensions colis + Specs libres)
- * - 4. Variantes (Optionnel — Couleur, Taille, Capacité, Prix, Stock, SKU)
- * - 5. Prix, Stock & Marge (Prix*, Stock*, Promo auto post-publication uniquement, Prix de gros, Tarifs dégressifs)
- * - 6. Visibilité & Publication (Publique/Privée, Immédiate/Brouillon/Programmée, Tags & Mots-clés)
- * - 7. Aperçu client StudyMarket & Score de qualité
+ * Menu de Publication & Édition Produit — Portage complet de DKD-MARKET (add-product.tsx)
+ * Intégré nativement au Tableau de Bord Vendeur StudyCloud :
+ *  - 3 modes de vente : Vente au détail + Vente en gros | Vente au détail — Prix unique | Vente en gros uniquement
+ *  - Guide complet interactif (?) en 8 étapes
+ *  - 34 unités standard + créateur d'unités personnalisées + sélection multi-unités numérotée
+ *  - Section Vente à l'unité : switch "Appliquer des prix différents", paliers, variantes Couleur & Taille liées
+ *  - Section Vente en gros : blocs par unité duplicables, commande minimum synchronisée, 5 paliers chaînés validés en direct
+ *  - Sélecteur visuel 51 couleurs + tailles (vêtements, pointures, autres, personnalisé)
+ *  - IA Fiche Produit StudyCloud (Moyen / Puissant + Crédits IA), 0 % commission, catégories officielles & rayon boutique,
+ *    upload photos/vidéo, et options avancées repliables (état, délai, dimensions, brouillon/programmé).
  */
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   X,
-  Upload,
-  Star,
-  Trash2,
   Plus,
+  Trash2,
   Loader2,
-  ArrowLeftRight,
-  Eye,
+  Check,
   CheckCircle2,
   AlertTriangle,
-  Video,
-  GripVertical,
-  Package,
+  HelpCircle,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Layers,
   Tag,
-  ShieldCheck,
-  FolderPlus,
-  TrendingDown,
-  Info,
+  Package,
+  ShoppingCart,
+  Palette,
+  Ruler,
+  Camera,
+  Video,
   Sparkles,
   Languages,
   Zap,
   Coins,
+  Lock,
+  ArrowRight,
+  Copy,
+  SlidersHorizontal,
+  Upload,
+  FolderPlus,
+  Star,
 } from 'lucide-react';
 import {
   SMART_PRODUCT_CATEGORIES,
   type CustomSpecItem,
   type MarketplaceOfficialCategory,
-  type ProductVariant,
   type SellerProduct,
   type SellerShopCategory,
-  type TieredPriceRule,
 } from './types';
 import {
+  DKD_SALE_MODE_OPTIONS,
+  DKD_CURRENCIES,
+  DKD_LABELS,
+  DKD_UNITS,
+  DKD_COLORS,
+  DKD_CLOTHING_SIZES,
+  DKD_SHOE_SIZES,
+  DKD_OTHER_SIZES,
+  findColorHex,
+  findUnitByName,
+  getCurrencySymbol,
+  type SaleMode,
+  type DkdUnitItem,
+  type DkdColorEntry,
+  type DkdSizeEntry,
+  type DkdUnitPricingParam,
+  type DkdWholesaleParam,
+} from './dkdMarketCatalog';
+import {
   SellerCenterAPI,
-  analyzeImageQuality,
-  convertMeasurementUnit,
   formatFcfa,
   getVideoDurationSeconds,
   optimizeSellerProductWithAi,
   uploadSellerFileToR2,
 } from '../../services/sellerCenterApi';
 import { getOpenRouterPublicStatus, type OpenRouterPublicStatus } from '../../services/api';
-import { sellerInputClass } from './SellerUiPrimitives';
 
 interface Props {
   open: boolean;
@@ -67,15 +91,43 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-const SECTIONS = [
-  { id: 1, label: '1. Général' },
-  { id: 2, label: '2. Médias' },
-  { id: 3, label: '3. Dimensions' },
-  { id: 4, label: '4. Variantes' },
-  { id: 5, label: '5. Prix & Stock' },
-  { id: 6, label: '6. Visibilité' },
-  { id: 7, label: '7. Aperçu' },
-];
+interface NormalTierForm {
+  qty: string;
+  price: string;
+  colorEnabled: boolean;
+  sizeEnabled: boolean;
+  colorEntries: DkdColorEntry[];
+  sizeEntries: DkdSizeEntry[];
+}
+
+interface NormalUnitParamForm {
+  unit: DkdUnitItem;
+  normal_tiers: NormalTierForm[];
+}
+
+interface WholesaleTierForm {
+  from: string;
+  to: string;
+  price: string;
+}
+
+interface WholesaleParamForm {
+  unit: DkdUnitItem;
+  min_order: string;
+  colorEnabled: boolean;
+  sizeEnabled: boolean;
+  colorEntries: DkdColorEntry[];
+  sizeEntries: DkdSizeEntry[];
+  tiers: WholesaleTierForm[];
+}
+
+type VariantTarget = {
+  scope: 'wholesale' | 'normal';
+  entryType: 'color' | 'size';
+  pi: number;
+  ei: number;
+  ti?: number;
+};
 
 const FALLBACK_OFFICIAL_CATEGORIES: MarketplaceOfficialCategory[] = [
   {
@@ -112,6 +164,93 @@ const FALLBACK_OFFICIAL_CATEGORIES: MarketplaceOfficialCategory[] = [
   },
 ];
 
+const defaultNormalTier = (price = ''): NormalTierForm => ({
+  qty: '1',
+  price,
+  colorEnabled: false,
+  sizeEnabled: false,
+  colorEntries: [],
+  sizeEntries: [],
+});
+
+const defaultNormalParam = (unit: DkdUnitItem, price = ''): NormalUnitParamForm => ({
+  unit,
+  normal_tiers: [defaultNormalTier(price)],
+});
+
+const defaultWholesaleParam = (unit: DkdUnitItem): WholesaleParamForm => ({
+  unit,
+  min_order: '10',
+  colorEnabled: false,
+  sizeEnabled: false,
+  colorEntries: [],
+  sizeEntries: [],
+  tiers: [{ from: '10', to: '', price: '' }],
+});
+
+const HELP_GUIDE_SECTIONS = [
+  {
+    color: '#FF6B00',
+    title: '1. Les 3 modes de vente',
+    body:
+      "Choisissez le mode qui correspond à votre activité :\n\n" +
+      "• Vente au détail + Vente en gros : vendez à la fois à l'unité ET en grande quantité aux revendeurs.\n" +
+      "  Ex : Huile 5L à 3 500 FCFA l'unité pour les particuliers, et 2 800 FCFA par carton dès 12 unités.\n\n" +
+      "• Vente au détail — Prix unique : un seul prix public fixe pour tout le monde (boutiques, mode, campus, électronique).\n\n" +
+      "• Vente en gros uniquement : exclusivement par grandes quantités avec paliers dégressifs. Le prix au détail est verrouillé.",
+  },
+  {
+    color: '#3B82F6',
+    title: '2. Prix de vente, promotions & marge (0 % commission)',
+    body:
+      "Le prix de vente est le montant que le client paie normalement.\n\n" +
+      "Si vous faites une promotion, remplissez aussi « Prix promo » : l'ancien prix sera automatiquement barré sur la fiche produit et le pourcentage de remise affiché.\n\n" +
+      "StudyCloud prélève 0 % de commission : vous conservez 100 % de vos ventes. Le champ Coût d'achat est privé et sert à calculer votre marge nette réelle.",
+  },
+  {
+    color: '#8B5CF6',
+    title: '3. Paliers de prix (Prix différents par quantité)',
+    body:
+      "Activez « Appliquer des prix différents » en vente au détail ou ajoutez jusqu'à 5 paliers chaînés en vente en gros :\n" +
+      "• 10 à 49 cartons → 5 000 FCFA / carton\n" +
+      "• 50 à 99 cartons → 4 500 FCFA / carton\n" +
+      "• 100 cartons et plus (∞) → 4 000 FCFA / carton\n\n" +
+      "La fin de chaque palier fixe automatiquement le début du palier suivant, et le prix doit être strictement décroissant.",
+  },
+  {
+    color: '#22C55E',
+    title: '4. Unités de vente (34 standards + personnalisées)',
+    body:
+      "L'unité indique comment votre article est vendu : Pièce, Kg, Litre, Carton, Sac, Paire, Lot, Douzaine...\n\n" +
+      "Vous pouvez sélectionner plusieurs unités (ex : vendu au Kg ET au Carton) ou créer vos propres unités personnalisées. En mode gros, utilisez « Dupliquer » pour créer des grilles séparées par couleur ou variante.",
+  },
+  {
+    color: '#F59E0B',
+    title: '5. Variantes — Couleurs et tailles liées',
+    body:
+      "Activez 🎨 Couleur et/ou 📐 Taille sur n'importe quel palier détail ou bloc gros.\n\n" +
+      "Vous pouvez lier chaque couleur à une taille précise (ex : Rouge ↔ XL, Noir ↔ M) depuis le sélecteur visuel de 51 couleurs et tailles. Lors de la commande, l'acheteur pourra répartir facilement ses quantités par couleur et par taille !",
+  },
+  {
+    color: '#14B8A6',
+    title: '6. Photos (max 6) et vidéo de démonstration',
+    body:
+      "Ajoutez des photos nettes (minimum 1 requise, 3+ recommandées pour un score de qualité maximal) et une courte vidéo démo optionnelle (max 60 secondes) pour rassurer les acheteurs et vendre jusqu'à 5× plus vite.",
+  },
+  {
+    color: '#A855F7',
+    title: '7. Catégorie officielle, rayon boutique et stock',
+    body:
+      "Choisissez une catégorie officielle StudyMarket pour que les acheteurs vous trouvent immédiatement, et classez l'article dans un rayon de votre boutique si vous le souhaitez.",
+  },
+  {
+    color: '#EF4444',
+    title: '8. Champs obligatoires et vérifications',
+    body:
+      "Les champs marqués d'un * orange sont obligatoires. En cas d'oubli ou d'incohérence sur un palier (quantité ou prix), les champs concernés s'affichent en rouge avec une explication claire.",
+  },
+];
+
 export const ProductPublisherModal: React.FC<Props> = ({
   open,
   onClose,
@@ -125,12 +264,62 @@ export const ProductPublisherModal: React.FC<Props> = ({
 }) => {
   const officialCats = marketplaceCategories.length > 0 ? marketplaceCategories : FALLBACK_OFFICIAL_CATEGORIES;
 
-  const [step, setStep] = useState(1);
+  // ── Core DKD-MARKET State ──
+  const [saleMode, setSaleMode] = useState<SaleMode | ''>('');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [priceStr, setPriceStr] = useState('');
+  const [promoPriceStr, setPromoPriceStr] = useState('');
+  const [currency, setCurrency] = useState('FCFA');
+  const [stockStr, setStockStr] = useState('10');
+  const [costPriceStr, setCostPriceStr] = useState('');
+  const [extraFeesStr, setExtraFeesStr] = useState('');
+  const [category, setCategory] = useState('');
+  const [subcategory, setSubcategory] = useState('');
+  const [shopCategoryId, setShopCategoryId] = useState('');
+  const [productLabel, setProductLabel] = useState('');
+  const [diffPrices, setDiffPrices] = useState(false);
+
+  // Retail units & params
+  const [normalUnits, setNormalUnits] = useState<DkdUnitItem[]>([DKD_UNITS[0]]);
+  const [normalParams, setNormalParams] = useState<NormalUnitParamForm[]>([defaultNormalParam(DKD_UNITS[0])]);
+
+  // Wholesale units & params
+  const [wholesaleUnits, setWholesaleUnits] = useState<DkdUnitItem[]>([]);
+  const [wholesaleParams, setWholesaleParams] = useState<WholesaleParamForm[]>([]);
+
+  // Media
+  const [images, setImages] = useState<string[]>([]);
+  const [videoUrl, setVideoUrl] = useState('');
+  const [clearVideoFlag, setClearVideoFlag] = useState(false);
+
+  // StudyCloud optional advanced fields (collapsible)
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [sku, setSku] = useState('');
+  const [brand, setBrand] = useState('');
+  const [conditionState, setConditionState] = useState<'neuf' | 'occasion' | 'reconditionne'>('neuf');
+  const [warranty, setWarranty] = useState('');
+  const [prepDelay, setPrepDelay] = useState('24h');
+  const [originType, setOriginType] = useState<'local' | 'importe'>('local');
+  const [originCountry, setOriginCountry] = useState("Côte d'Ivoire");
+  const [lowStockThreshold, setLowStockThreshold] = useState('5');
+  const [visibility, setVisibility] = useState<'public' | 'private'>('public');
+  const [status, setStatus] = useState<'published' | 'draft' | 'scheduled'>('published');
+  const [scheduledPublishAt, setScheduledPublishAt] = useState('');
+  const [tagsText, setTagsText] = useState('');
+  const [keywords, setKeywords] = useState('');
+  const [dimensions, setDimensions] = useState<Record<string, any>>({});
+  const [customSpecs, setCustomSpecs] = useState<CustomSpecItem[]>([]);
+
+  // Validation & Busy states
+  const [errors, setErrors] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+
+  // StudyCloud AI Fiche Produit (Moyen / Puissant + Crédits IA)
   const [aiBusy, setAiBusy] = useState<'optimize' | 'translate_en' | null>(null);
   const [aiMode, setAiMode] = useState<'standard' | 'powerful'>('standard');
-  const [aiError, setAiError] = useState<string>('');
+  const [aiError, setAiError] = useState('');
   const [powerStatus, setPowerStatus] = useState<OpenRouterPublicStatus>({
     powerModeEnabled: true,
     isBudgetAvailable: true,
@@ -140,6 +329,36 @@ export const ProductPublisherModal: React.FC<Props> = ({
     minUserCreditsRequired: 0.5,
   });
 
+  // Sub-modals (exact DKD-MARKET modals)
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showCurrencyModal, setShowCurrencyModal] = useState(false);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [categorySearch, setCategorySearch] = useState('');
+  const [showLabelModal, setShowLabelModal] = useState(false);
+
+  // Multi-Unit Picker Modal
+  const [showUnitModal, setShowUnitModal] = useState(false);
+  const [unitModalTarget, setUnitModalTarget] = useState<'normal' | 'wholesale'>('normal');
+  const [unitModalView, setUnitModalView] = useState<'list' | 'custom'>('list');
+  const [unitSearch, setUnitSearch] = useState('');
+  const [tempSelectedUnits, setTempSelectedUnits] = useState<DkdUnitItem[]>([]);
+  const [customUnits, setCustomUnits] = useState<DkdUnitItem[]>([]);
+  const [customForms, setCustomForms] = useState<Array<{ name: string; abbr: string; description: string }>>([
+    { name: '', abbr: '', description: '' },
+  ]);
+
+  // Color / Size Picker Modal
+  const [showVariantPicker, setShowVariantPicker] = useState<'color' | 'size' | null>(null);
+  const [variantTarget, setVariantTarget] = useState<VariantTarget | null>(null);
+  const [variantSearch, setVariantSearch] = useState('');
+  const [showCustomVariant, setShowCustomVariant] = useState(false);
+  const [customVariantValue, setCustomVariantValue] = useState('');
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+
+  // Load OpenRouter AI status on open
   useEffect(() => {
     if (!open) return;
     getOpenRouterPublicStatus()
@@ -150,9 +369,325 @@ export const ProductPublisherModal: React.FC<Props> = ({
       .catch(() => {});
   }, [open]);
 
+  // Hydrate form when opening for creation or edition
+  useEffect(() => {
+    if (!open) return;
+    setErrors({});
+    setAiError('');
+    setShowAdvanced(false);
+
+    if (editingProduct) {
+      const p = editingProduct;
+      const mode: SaleMode =
+        p.sale_mode === 'normal_with_wholesale' || p.sale_mode === 'wholesale_only' || p.sale_mode === 'normal_only'
+          ? p.sale_mode
+          : (Array.isArray(p.wholesale_params) && p.wholesale_params.length > 0) ||
+            Number(p.wholesale_price || 0) > 0
+          ? 'normal_with_wholesale'
+          : 'normal_only';
+
+      setSaleMode(mode);
+      setTitle(p.title || '');
+      setDescription(p.description || '');
+      const hasComparePromo = Number(p.compare_at_price || 0) > Number(p.price_num || 0) && Number(p.price_num || 0) > 0;
+      setPriceStr(
+        mode === 'wholesale_only'
+          ? ''
+          : hasComparePromo
+          ? String(Math.round(Number(p.compare_at_price)))
+          : p.price_num > 0
+          ? String(Math.round(p.price_num))
+          : ''
+      );
+      setPromoPriceStr(
+        mode === 'wholesale_only' ? '' : hasComparePromo ? String(Math.round(Number(p.price_num))) : ''
+      );
+      setCurrency(p.currency || 'FCFA');
+      setStockStr(String(p.stock_qty ?? 10));
+      setCostPriceStr(p.cost_price ? String(p.cost_price) : '');
+      setExtraFeesStr(p.extra_fees ? String(p.extra_fees) : '');
+      setCategory(p.category || officialCats[0]?.name || '');
+      setSubcategory(p.subcategory || '');
+      setShopCategoryId(p.shop_category_id || '');
+      setProductLabel(p.product_label || '');
+      setDiffPrices(Boolean(p.diff_prices));
+
+      // Hydrate retail unit_pricing
+      const existingUp = Array.isArray(p.unit_pricing) ? p.unit_pricing : [];
+      if (existingUp.length > 0) {
+        const hydratedNormalUnits: DkdUnitItem[] = [];
+        const hydratedNormalParams: NormalUnitParamForm[] = existingUp.map((up) => {
+          const uItem = findUnitByName(up.unit);
+          if (up.unit_abbr) uItem.abbr = up.unit_abbr;
+          if (!hydratedNormalUnits.some((x) => x.id === uItem.id)) hydratedNormalUnits.push(uItem);
+          const tiers: NormalTierForm[] = (Array.isArray(up.tiers) && up.tiers.length > 0 ? up.tiers : [{ qty: 1, price: p.price_num || 0 }]).map(
+            (t) => {
+              const cEntries: DkdColorEntry[] = Array.isArray(t.colors)
+                ? t.colors.map((c) => ({ value: String(c.value || ''), linkedSize: String(c.linkedSize || '') })).filter((c) => c.value)
+                : t.color
+                ? String(t.color)
+                    .split(',')
+                    .map((x) => ({ value: x.trim(), linkedSize: '' }))
+                    .filter((x) => x.value)
+                : [];
+              const sEntries: DkdSizeEntry[] = Array.isArray(t.sizes)
+                ? t.sizes.map((s) => ({ value: String(s.value || ''), linkedColor: String(s.linkedColor || '') })).filter((s) => s.value)
+                : t.size
+                ? String(t.size)
+                    .split(',')
+                    .map((x) => ({ value: x.trim(), linkedColor: '' }))
+                    .filter((x) => x.value)
+                : [];
+              return {
+                qty: String(t.qty || 1),
+                price: t.price ? String(Math.round(t.price)) : '',
+                colorEnabled: cEntries.length > 0,
+                sizeEnabled: sEntries.length > 0,
+                colorEntries: cEntries,
+                sizeEntries: sEntries,
+              };
+            }
+          );
+          return { unit: uItem, normal_tiers: tiers };
+        });
+        setNormalUnits(hydratedNormalUnits.length > 0 ? hydratedNormalUnits : [findUnitByName(p.unit || 'Pièce')]);
+        setNormalParams(hydratedNormalParams);
+      } else {
+        const mainU = findUnitByName(p.unit || 'Pièce');
+        const legacyColors: DkdColorEntry[] = [];
+        const legacySizes: DkdSizeEntry[] = [];
+        (p.variants || []).forEach((v) => {
+          if (v.color && !legacyColors.some((c) => c.value === v.color)) {
+            legacyColors.push({ value: v.color, linkedSize: v.size || '' });
+          }
+          if (v.size && !legacySizes.some((s) => s.value === v.size)) {
+            legacySizes.push({ value: v.size, linkedColor: v.color || '' });
+          }
+        });
+        setNormalUnits([mainU]);
+        setNormalParams([
+          {
+            unit: mainU,
+            normal_tiers: [
+              {
+                qty: '1',
+                price: p.price_num > 0 ? String(Math.round(p.price_num)) : '',
+                colorEnabled: legacyColors.length > 0,
+                sizeEnabled: legacySizes.length > 0,
+                colorEntries: legacyColors,
+                sizeEntries: legacySizes,
+              },
+            ],
+          },
+        ]);
+      }
+
+      // Hydrate wholesale_params
+      const existingWp = Array.isArray(p.wholesale_params) ? p.wholesale_params : [];
+      if (existingWp.length > 0) {
+        const hydratedWUnits: DkdUnitItem[] = [];
+        const hydratedWParams: WholesaleParamForm[] = existingWp.map((wp) => {
+          const uItem = findUnitByName(wp.unit);
+          if (wp.unit_abbr) uItem.abbr = wp.unit_abbr;
+          if (!hydratedWUnits.some((x) => x.id === uItem.id)) hydratedWUnits.push(uItem);
+          const cEntries: DkdColorEntry[] = Array.isArray(wp.colors)
+            ? wp.colors.map((c) => ({ value: String(c.value || ''), linkedSize: String(c.linkedSize || '') })).filter((c) => c.value)
+            : wp.color
+            ? String(wp.color)
+                .split(',')
+                .map((x) => ({ value: x.trim(), linkedSize: '' }))
+                .filter((x) => x.value)
+            : [];
+          const sEntries: DkdSizeEntry[] = Array.isArray(wp.sizes)
+            ? wp.sizes.map((s) => ({ value: String(s.value || ''), linkedColor: String(s.linkedColor || '') })).filter((s) => s.value)
+            : wp.size
+            ? String(wp.size)
+                .split(',')
+                .map((x) => ({ value: x.trim(), linkedColor: '' }))
+                .filter((x) => x.value)
+            : [];
+          const tiers: WholesaleTierForm[] = (Array.isArray(wp.tiers) && wp.tiers.length > 0
+            ? wp.tiers
+            : [{ from: wp.min_order || 10, to: null, price: p.wholesale_price || 0 }]
+          ).map((t) => ({
+            from: String(t.from || wp.min_order || 10),
+            to: t.to !== null && t.to !== undefined ? String(t.to) : '',
+            price: t.price ? String(Math.round(t.price)) : '',
+          }));
+          return {
+            unit: uItem,
+            min_order: String(wp.min_order || tiers[0]?.from || 10),
+            colorEnabled: cEntries.length > 0,
+            sizeEnabled: sEntries.length > 0,
+            colorEntries: cEntries,
+            sizeEntries: sEntries,
+            tiers,
+          };
+        });
+        setWholesaleUnits(hydratedWUnits);
+        setWholesaleParams(hydratedWParams);
+      } else if (
+        mode !== 'normal_only' &&
+        (Number(p.wholesale_price || 0) > 0 || (Array.isArray(p.tiered_pricing) && p.tiered_pricing.length > 0))
+      ) {
+        const wUnit = findUnitByName(p.unit || 'Pièce');
+        const tiers: WholesaleTierForm[] =
+          Array.isArray(p.tiered_pricing) && p.tiered_pricing.length > 0
+            ? p.tiered_pricing.map((t, idx, arr) => ({
+                from: String(t.min_qty),
+                to: arr[idx + 1] ? String(Math.max(t.min_qty, arr[idx + 1].min_qty - 1)) : '',
+                price: String(Math.round(t.unit_price)),
+              }))
+            : [{ from: String(Math.max(2, Number(p.min_order_qty || 10))), to: '', price: String(Math.round(Number(p.wholesale_price || 0))) }];
+        setWholesaleUnits([wUnit]);
+        setWholesaleParams([
+          {
+            unit: wUnit,
+            min_order: tiers[0]?.from || '10',
+            colorEnabled: false,
+            sizeEnabled: false,
+            colorEntries: [],
+            sizeEntries: [],
+            tiers,
+          },
+        ]);
+      } else {
+        setWholesaleUnits([]);
+        setWholesaleParams([]);
+      }
+
+      setImages(Array.isArray(p.images) && p.images.length > 0 ? p.images : p.imageUrl ? [p.imageUrl] : []);
+      setVideoUrl(p.video_url || '');
+      setClearVideoFlag(false);
+      setSku(p.sku || '');
+      setBrand(p.brand || '');
+      setConditionState(p.condition_state || 'neuf');
+      setWarranty(p.warranty || '');
+      setPrepDelay(p.prep_delay || '24h');
+      setOriginType(p.origin_type || 'local');
+      setOriginCountry(p.origin_country || "Côte d'Ivoire");
+      setLowStockThreshold(String(p.low_stock_threshold ?? 5));
+      setVisibility(p.visibility === 'private' ? 'private' : 'public');
+      setStatus(p.status === 'draft' ? 'draft' : p.status === 'scheduled' ? 'scheduled' : 'published');
+      setScheduledPublishAt(p.scheduled_publish_at || '');
+      setTagsText((p.tags || []).join(', '));
+      setKeywords(p.keywords || '');
+      setDimensions(p.dimensions || {});
+      setCustomSpecs(Array.isArray(p.custom_specs) ? p.custom_specs : []);
+    } else {
+      // Fresh creation form (matches DKD-MARKET add-product.tsx)
+      setSaleMode('');
+      setTitle('');
+      setDescription('');
+      setPriceStr('');
+      setPromoPriceStr('');
+      setCurrency('FCFA');
+      setStockStr('10');
+      setCostPriceStr('');
+      setExtraFeesStr('');
+      setCategory('');
+      setSubcategory('');
+      setShopCategoryId('');
+      setProductLabel('');
+      setDiffPrices(false);
+      setNormalUnits([DKD_UNITS[0]]);
+      setNormalParams([defaultNormalParam(DKD_UNITS[0])]);
+      setWholesaleUnits([]);
+      setWholesaleParams([]);
+      setImages([]);
+      setVideoUrl('');
+      setClearVideoFlag(false);
+      setSku('');
+      setBrand('');
+      setConditionState('neuf');
+      setWarranty('');
+      setPrepDelay('24h');
+      setOriginType('local');
+      setOriginCountry("Côte d'Ivoire");
+      setLowStockThreshold('5');
+      setVisibility('public');
+      setStatus('published');
+      setScheduledPublishAt('');
+      setTagsText('');
+      setKeywords('');
+      setDimensions({});
+      setCustomSpecs([]);
+    }
+  }, [open, editingProduct]);
+
+  const hasNormal = saleMode === 'normal_only' || saleMode === 'normal_with_wholesale';
+  const hasWholesale = saleMode === 'wholesale_only' || saleMode === 'normal_with_wholesale';
+  const isWholesaleOnly = saleMode === 'wholesale_only';
+  const currSymbol = getCurrencySymbol(currency);
+
+  const selectedOfficialCat = useMemo(
+    () => officialCats.find((c) => c.name.toLowerCase() === category.toLowerCase()) || null,
+    [officialCats, category]
+  );
+
+  const smartProfileKey = useMemo(() => {
+    const raw = selectedOfficialCat?.smart_profile || 'Électronique';
+    return SMART_PRODUCT_CATEGORIES[raw] ? raw : 'Électronique';
+  }, [selectedOfficialCat]);
+
+  const effectiveRetailPriceNum = useMemo(() => {
+    const p = Number(priceStr || 0);
+    const pr = Number(promoPriceStr || 0);
+    if (pr > 0 && pr < p) return pr;
+    return p > 0 ? p : 0;
+  }, [priceStr, promoPriceStr]);
+
+  // Sync normal unit prices automatically when diffPrices is OFF (exact DKD-MARKET logic!)
+  useEffect(() => {
+    if (diffPrices || isWholesaleOnly) return;
+    const synced = effectiveRetailPriceNum > 0 ? String(Math.round(effectiveRetailPriceNum)) : '';
+    setNormalParams((prev) =>
+      prev.map((np) => ({
+        ...np,
+        normal_tiers: np.normal_tiers.map((t, idx) => (idx === 0 ? { ...t, price: synced } : t)),
+      }))
+    );
+  }, [effectiveRetailPriceNum, diffPrices, isWholesaleOnly]);
+
+  // Live Quality Score
+  const qualityScore = useMemo(() => {
+    let score = 0;
+    if (images.length >= 3) score += 24;
+    else if (images.length >= 1) score += 14;
+    if (title.trim().length >= 12) score += 14;
+    else if (title.trim().length >= 3) score += 7;
+    if (description.trim().length >= 100) score += 20;
+    else if (description.trim().length >= 35) score += 11;
+    const anyPrice =
+      effectiveRetailPriceNum > 0 ||
+      normalParams.some((np) => np.normal_tiers.some((t) => Number(t.price) > 0)) ||
+      wholesaleParams.some((wp) => wp.tiers.some((t) => Number(t.price) > 0));
+    if (anyPrice) score += 14;
+    if (category) score += 8;
+    if (Number(stockStr || 0) > 0) score += 10;
+    if (videoUrl) score += 5;
+    if (sku.trim() || customSpecs.length > 0 || productLabel) score += 5;
+    return Math.min(100, score);
+  }, [images.length, title, description, effectiveRetailPriceNum, normalParams, wholesaleParams, category, stockStr, videoUrl, sku, customSpecs.length, productLabel]);
+
+  // Margin preview (0% commission)
+  const netMarginPreview = useMemo(() => {
+    const sell =
+      isWholesaleOnly
+        ? Number(wholesaleParams[0]?.tiers?.[0]?.price || 0)
+        : effectiveRetailPriceNum || Number(normalParams[0]?.normal_tiers?.[0]?.price || 0);
+    const cost = Number(costPriceStr || 0);
+    const fees = Number(extraFeesStr || 0);
+    if (sell <= 0 || (cost <= 0 && fees <= 0)) return null;
+    const net = sell - cost - fees;
+    const pct = Math.round((net / sell) * 100);
+    return { sell, net, pct };
+  }, [isWholesaleOnly, wholesaleParams, effectiveRetailPriceNum, normalParams, costPriceStr, extraFeesStr]);
+
+  // ── StudyCloud Real AI Fiche Produit ──
   const handleRunProductAi = async (action: 'optimize' | 'translate_en') => {
     if (!title.trim() || title.trim().length < 3) {
-      notify('Saisissez d’abord au moins un nom de produit (3 caractères minimum).');
+      notify("Saisissez d'abord le nom de l'article (3 caractères minimum).");
       return;
     }
     setAiError('');
@@ -164,1589 +699,3018 @@ export const ProductPublisherModal: React.FC<Props> = ({
         action,
         title: title.trim(),
         description: description.trim(),
-        category,
-        price: priceNum ? `${priceNum} ${currency}` : undefined,
+        category: category || 'Général',
+        price: effectiveRetailPriceNum > 0 ? `${effectiveRetailPriceNum} ${currency}` : undefined,
         activePowerModelId: powerStatus.activeModelId,
       });
       if (out.title) setTitle(out.title);
       if (out.description) setDescription(out.description);
       if (out.tags && out.tags.length > 0) setTagsText(out.tags.join(', '));
       if (out.keywords) setKeywords(out.keywords);
-      const credNote = out.creditsDeducted && out.creditsDeducted > 0
-        ? ` (${out.creditsDeducted.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} crédit IA)`
-        : '';
+      const credNote =
+        out.creditsDeducted && out.creditsDeducted > 0
+          ? ` (${out.creditsDeducted.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} crédit IA)`
+          : '';
       notify(
         action === 'translate_en'
-          ? `Fiche traduite en anglais avec succès${credNote} !`
-          : `Titre, description et mots-clés optimisés par l’IA${credNote} !`
+          ? `Fiche traduite en anglais${credNote} !`
+          : `Description et titre optimisés par l'IA${credNote} !`
       );
     } catch (err: any) {
-      if (err?.isPurchasedCreditsRequired || err?.code === 'PURCHASED_CREDITS_REQUIRED') {
-        setAiError("Le Mode Puissant nécessite des crédits IA achetés. Passez en Mode Moyen ou rechargez vos crédits.");
-      } else if (err?.isInsufficientCredits || err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402) {
-        setAiError("Votre solde de crédits IA est épuisé (0 crédit). Rechargez vos crédits IA pour utiliser cette option.");
-      } else {
-        setAiError(err?.message || "Erreur lors de l'optimisation par IA.");
-      }
+      const msg = err?.message || "Impossible d'exécuter l'IA pour le moment.";
+      setAiError(msg);
+      notify(msg);
     } finally {
       setAiBusy(null);
     }
   };
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const imgInputRef = useRef<HTMLInputElement>(null);
-  const vidInputRef = useRef<HTMLInputElement>(null);
 
-  // Catégories boutique locales (synchronisées + création instantanée)
-  const [localShopCats, setLocalShopCats] = useState<SellerShopCategory[]>(shopCategories || []);
-  const [creatingShopCat, setCreatingShopCat] = useState(false);
-  const [newShopCatName, setNewShopCatName] = useState('');
-  const [savingShopCat, setSavingShopCat] = useState(false);
-
-  // 1. Infos générales
-  const [title, setTitle] = useState(editingProduct?.title || '');
-  const [description, setDescription] = useState(editingProduct?.description || '');
-  const [brand, setBrand] = useState(editingProduct?.brand || '');
-  const [sku, setSku] = useState(editingProduct?.sku || `DKD-${Date.now().toString().slice(-6)}`);
-  const [originCountry, setOriginCountry] = useState(editingProduct?.origin_country || "Côte d'Ivoire");
-  const [conditionState, setConditionState] = useState<'neuf' | 'occasion' | 'reconditionne'>(
-    editingProduct?.condition_state || 'neuf'
-  );
-  const [warranty, setWarranty] = useState(editingProduct?.warranty || '');
-  const [prepDelay, setPrepDelay] = useState(editingProduct?.prep_delay || '24h');
-  const [originType, setOriginType] = useState<'local' | 'importe'>(editingProduct?.origin_type || 'local');
-
-  // Catégorie officielle Admin (OBLIGATOIRE) + Catégorie personnelle de la boutique (OPTIONNELLE)
-  const initialCat = editingProduct?.category || officialCats[0]?.name || 'Fournitures & Scolaire';
-  const [category, setCategory] = useState(initialCat);
-  const matchedOfficialCat = useMemo(
-    () => officialCats.find((c) => c.name.toLowerCase() === category.toLowerCase()) || officialCats[0],
-    [officialCats, category]
-  );
-  const [subcategory, setSubcategory] = useState(
-    editingProduct?.subcategory || matchedOfficialCat?.subcategories?.[0] || ''
-  );
-  const [shopCategoryId, setShopCategoryId] = useState(editingProduct?.shop_category_id || '');
-
-  // 2. Médias
-  const [images, setImages] = useState<{ url: string; quality?: string; warning?: string }[]>(
-    (editingProduct?.images || []).map((u) => ({ url: u, quality: 'Excellente' }))
-  );
-  const [videoUrl, setVideoUrl] = useState(editingProduct?.video_url || '');
-  const [clearVideo, setClearVideo] = useState(false);
-
-  // 3. Dimensions intelligentes (Optionnelles)
-  const [dimensions, setDimensions] = useState<Record<string, any>>(editingProduct?.dimensions || {});
-  const [unitOverrides, setUnitOverrides] = useState<Record<string, string>>(
-    editingProduct?.dimensions?._units || {}
-  );
-  const [customSpecs, setCustomSpecs] = useState<CustomSpecItem[]>(editingProduct?.custom_specs || []);
-
-  // 4. Variantes (Optionnelles)
-  const [variants, setVariants] = useState<ProductVariant[]>(editingProduct?.variants || []);
-
-  // 5. Prix, Stock & Commercialisation
-  const [priceNum, setPriceNum] = useState<string>(editingProduct?.price_num ? String(editingProduct.price_num) : '');
-  const [currency, setCurrency] = useState(editingProduct?.currency || 'FCFA');
-  const [wholesalePrice, setWholesalePrice] = useState<string>(
-    editingProduct?.wholesale_price ? String(editingProduct.wholesale_price) : ''
-  );
-  const [minOrderQty, setMinOrderQty] = useState<string>(String(editingProduct?.min_order_qty || 1));
-  const [tieredPricing, setTieredPricing] = useState<TieredPriceRule[]>(editingProduct?.tiered_pricing || []);
-  const [costPrice, setCostPrice] = useState<string>(
-    editingProduct?.cost_price ? String(editingProduct.cost_price) : ''
-  );
-  const [extraFees, setExtraFees] = useState<string>(
-    editingProduct?.extra_fees ? String(editingProduct.extra_fees) : ''
-  );
-  const commissionRate = 0;
-  const [stockQty, setStockQty] = useState<string>(String(editingProduct?.stock_qty ?? 10));
-  const [lowStockThreshold, setLowStockThreshold] = useState<string>(
-    String(editingProduct?.low_stock_threshold ?? 5)
-  );
-
-  // 6. Visibilité & Publication
-  const [tagsText, setTagsText] = useState((editingProduct?.tags || []).join(', '));
-  const [keywords, setKeywords] = useState(editingProduct?.keywords || '');
-  const [visibility, setVisibility] = useState<'public' | 'private'>(editingProduct?.visibility || 'public');
-  const [publishMode, setPublishMode] = useState<'published' | 'draft' | 'scheduled'>(
-    editingProduct?.status === 'draft'
-      ? 'draft'
-      : editingProduct?.status === 'scheduled'
-      ? 'scheduled'
-      : 'published'
-  );
-  const [scheduledPublishAt, setScheduledPublishAt] = useState(editingProduct?.scheduled_publish_at || '');
-
-  // Calcul en direct de la règle Promo Post-Publication + Marge nette
-  const isAlreadyPublished = Boolean(
-    editingProduct &&
-      (Number(editingProduct.was_published || 0) === 1 || editingProduct.status === 'published')
-  );
-  const prevPublishedPrice = Math.round(Number(editingProduct?.price_num || 0));
-  const prevCompareAtPrice = Math.round(Number(editingProduct?.compare_at_price || 0));
-
-  const financials = useMemo(() => {
-    const curPrice = Math.round(Number(priceNum) || 0);
-    let previewCompareAt = 0;
-    let discountPct = 0;
-    let priceChangeStatus: 'none' | 'reduced' | 'increased' | 'unchanged' = 'none';
-
-    if (isAlreadyPublished && curPrice > 0) {
-      if (curPrice < prevPublishedPrice) {
-        previewCompareAt = prevCompareAtPrice > prevPublishedPrice ? prevCompareAtPrice : prevPublishedPrice;
-        discountPct = previewCompareAt > curPrice ? Math.round(((previewCompareAt - curPrice) / previewCompareAt) * 100) : 0;
-        priceChangeStatus = 'reduced';
-      } else if (curPrice > prevPublishedPrice) {
-        previewCompareAt = 0;
-        discountPct = 0;
-        priceChangeStatus = 'increased';
-      } else {
-        previewCompareAt = prevCompareAtPrice > curPrice ? prevCompareAtPrice : 0;
-        discountPct = previewCompareAt > curPrice ? Math.round(((previewCompareAt - curPrice) / previewCompareAt) * 100) : 0;
-        priceChangeStatus = 'unchanged';
-      }
+  // ── Mode Switch Handler (exact DKD-MARKET logic) ──
+  const handleSelectSaleMode = (nextMode: SaleMode) => {
+    setSaleMode(nextMode);
+    setErrors((e) => ({ ...e, saleMode: false }));
+    if (nextMode === 'wholesale_only') {
+      setPriceStr('');
+      setPromoPriceStr('');
+      setDiffPrices(false);
     }
+    if ((nextMode === 'normal_only' || nextMode === 'normal_with_wholesale') && normalUnits.length === 0) {
+      setNormalUnits([DKD_UNITS[0]]);
+      setNormalParams([defaultNormalParam(DKD_UNITS[0], effectiveRetailPriceNum > 0 ? String(effectiveRetailPriceNum) : '')]);
+    }
+  };
 
-    const comm = Math.round((curPrice * commissionRate) / 100);
-    const cost = Number(costPrice) || 0;
-    const extra = Number(extraFees) || 0;
-    const netMargin = Math.round(curPrice - cost - extra - comm);
-    const marginPct = curPrice > 0 ? Math.round((netMargin / curPrice) * 100) : 0;
-    return { curPrice, previewCompareAt, discountPct, priceChangeStatus, comm, netMargin, marginPct };
-  }, [priceNum, isAlreadyPublished, prevPublishedPrice, prevCompareAtPrice, commissionRate, costPrice, extraFees]);
+  // ── Multi-Unit Picker Apply (exact DKD-MARKET logic) ──
+  const applyUnitSelection = () => {
+    if (unitModalTarget === 'normal') {
+      const chosen = tempSelectedUnits;
+      setNormalUnits(chosen);
+      setNormalParams((prev) =>
+        chosen.map((u) => {
+          const existing = prev.find((p) => p.unit.id === u.id);
+          return existing || defaultNormalParam(u, !diffPrices && effectiveRetailPriceNum > 0 ? String(effectiveRetailPriceNum) : '');
+        })
+      );
+      if (chosen.length > 0) setErrors((e) => ({ ...e, normalUnits: false }));
+    } else {
+      const chosen = tempSelectedUnits;
+      setWholesaleUnits(chosen);
+      setWholesaleParams((prev) => {
+        const next: WholesaleParamForm[] = [];
+        for (const u of chosen) {
+          const matches = prev.filter((p) => p.unit.id === u.id);
+          if (matches.length > 0) next.push(...matches);
+          else next.push(defaultWholesaleParam(u));
+        }
+        return next;
+      });
+      if (chosen.length > 0) setErrors((e) => ({ ...e, units: false }));
+    }
+    setShowUnitModal(false);
+  };
 
-  // Profil de dimensions intelligent selon la catégorie Admin sélectionnée
-  const smartProfileKey = useMemo(() => {
-    const prof = matchedOfficialCat?.smart_profile || '';
-    if (prof && SMART_PRODUCT_CATEGORIES[prof]) return prof;
-    if (SMART_PRODUCT_CATEGORIES[category]) return category;
-    const lower = category.toLowerCase();
-    if (lower.includes('fourniture') || lower.includes('scolaire')) return 'Fournitures';
-    if (lower.includes('livre') || lower.includes('pdf') || lower.includes('document')) return 'Livres';
-    if (lower.includes('vêtement') || lower.includes('mode')) return 'Vêtements';
-    if (lower.includes('chaussure')) return 'Chaussures';
-    if (lower.includes('cosmétique') || lower.includes('beauté')) return 'Cosmétiques';
-    if (lower.includes('sac') || lower.includes('bagage')) return 'Sacs';
-    if (lower.includes('meuble') || lower.includes('maison')) return 'Meubles';
-    if (lower.includes('aliment')) return 'Alimentation';
-    if (lower.includes('sport')) return 'Sport';
-    if (lower.includes('service') || lower.includes('formation')) return 'Services';
-    return 'Électronique';
-  }, [matchedOfficialCat, category]);
-
-  const catSpec = SMART_PRODUCT_CATEGORIES[smartProfileKey] || SMART_PRODUCT_CATEGORIES['Électronique'];
-
-  const qualityAudit = useMemo(() => {
-    let score = 0;
-    const checks: { ok: boolean; label: string; optional?: boolean }[] = [];
-
-    const c1 = images.length >= 3;
-    if (c1) score += 24;
-    else if (images.length >= 1) score += 14;
-    checks.push({ ok: c1, label: 'Au moins 3 photos nettes du produit (1 obligatoire)' });
-
-    const c2 = title.trim().length >= 12;
-    if (c2) score += 14;
-    checks.push({ ok: c2, label: 'Titre clair et descriptif (>= 12 caractères)' });
-
-    const c3 = description.trim().length >= 100;
-    if (c3) score += 20;
-    else if (description.trim().length >= 35) score += 11;
-    checks.push({ ok: c3, label: 'Description détaillée (>= 100 caractères)' });
-
-    const c4 = Number(priceNum) > 0;
-    if (c4) score += 12;
-    checks.push({ ok: c4, label: 'Prix de vente renseigné' });
-
-    const c5 =
-      Object.entries(dimensions).some(([k, v]) => k !== '_units' && String(v || '').trim() !== '') ||
-      customSpecs.length > 0;
-    if (c5) score += 12;
-    checks.push({ ok: c5, label: 'Dimensions / caractéristiques techniques (optionnel)', optional: true });
-
-    const c7 = Number(stockQty) > 0;
-    if (c7) score += 10;
-    checks.push({ ok: c7, label: 'Stock disponible (> 0)' });
-
-    if (sku.trim().length > 0) score += 3;
-
-    const c8 = Boolean(videoUrl.trim() && !clearVideo);
-    if (c8) score += 5;
-    checks.push({ ok: c8, label: 'Vidéo de démonstration <= 60s (optionnel)', optional: true });
-
-    return { score: Math.min(100, score), checks };
-  }, [images, title, description, priceNum, dimensions, customSpecs, stockQty, sku, videoUrl, clearVideo]);
-
-  if (!open) return null;
-
-  const handleQuickCreateShopCat = async () => {
-    const clean = newShopCatName.trim();
-    if (clean.length < 2) {
-      notify('Entrez au moins 2 caractères pour le nom de la catégorie boutique.');
+  const handleSaveCustomUnits = () => {
+    const valid = customForms.filter((cf) => cf.name.trim().length > 0);
+    if (valid.length === 0) {
+      notify('Saisissez au moins un nom d’unité personnalisée.');
       return;
     }
-    setSavingShopCat(true);
-    try {
-      const res = await SellerCenterAPI.saveShopCategory({ name: clean });
-      if (res.category) {
-        setLocalShopCats((prev) => [...prev, res.category]);
-        setShopCategoryId(res.category.id);
-        setNewShopCatName('');
-        setCreatingShopCat(false);
-        notify(`Catégorie boutique « ${res.category.name} » créée et sélectionnée !`);
-      }
-    } catch (err: any) {
-      notify(err?.message || 'Impossible de créer cette catégorie boutique.');
-    } finally {
-      setSavingShopCat(false);
-    }
+    const created: DkdUnitItem[] = valid.map((cf, i) => ({
+      id: `custom_${Date.now()}_${i}`,
+      name: cf.name.trim(),
+      abbr: cf.abbr.trim() || cf.name.trim().slice(0, 4),
+      examples: cf.description.trim() || undefined,
+      custom: true,
+    }));
+    setCustomUnits((prev) => [...prev, ...created]);
+    setTempSelectedUnits((prev) => [...prev, ...created]);
+    setUnitModalView('list');
   };
 
-  const handlePhotoUpload = async (files: FileList | null) => {
+  // ── Normal Tiers & Variants Helpers (exact DKD-MARKET logic) ──
+  const updateNormalTierField = (pi: number, ti: number, field: 'qty' | 'price', val: string) => {
+    const clean = val.replace(/[^0-9]/g, '');
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) => (j === ti ? { ...t, [field]: clean } : t)),
+            }
+          : np
+      )
+    );
+  };
+
+  const addNormalTier = (pi: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: [
+                ...np.normal_tiers,
+                defaultNormalTier(!diffPrices && effectiveRetailPriceNum > 0 ? String(effectiveRetailPriceNum) : ''),
+              ],
+            }
+          : np
+      )
+    );
+  };
+
+  const removeNormalTier = (pi: number, ti: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi ? { ...np, normal_tiers: np.normal_tiers.filter((_, j) => j !== ti) } : np
+      )
+    );
+  };
+
+  const updateNormalTierProps = (pi: number, ti: number, patch: Partial<NormalTierForm>) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) => (j === ti ? { ...t, ...patch } : t)),
+            }
+          : np
+      )
+    );
+  };
+
+  const addNormalColorEntry = (pi: number, ti: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) =>
+                j === ti
+                  ? { ...t, colorEnabled: true, colorEntries: [...t.colorEntries, { value: '', linkedSize: '' }] }
+                  : t
+              ),
+            }
+          : np
+      )
+    );
+  };
+
+  const addNormalSizeEntry = (pi: number, ti: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) =>
+                j === ti
+                  ? { ...t, sizeEnabled: true, sizeEntries: [...t.sizeEntries, { value: '', linkedColor: '' }] }
+                  : t
+              ),
+            }
+          : np
+      )
+    );
+  };
+
+  const updateNormalColorEntry = (pi: number, ti: number, ei: number, patch: Partial<DkdColorEntry>) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) =>
+                j === ti
+                  ? { ...t, colorEntries: t.colorEntries.map((c, k) => (k === ei ? { ...c, ...patch } : c)) }
+                  : t
+              ),
+            }
+          : np
+      )
+    );
+  };
+
+  const removeNormalColorEntry = (pi: number, ti: number, ei: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) => {
+                if (j !== ti) return t;
+                const next = t.colorEntries.filter((_, k) => k !== ei);
+                return { ...t, colorEntries: next, colorEnabled: next.length > 0 };
+              }),
+            }
+          : np
+      )
+    );
+  };
+
+  const updateNormalSizeEntry = (pi: number, ti: number, ei: number, patch: Partial<DkdSizeEntry>) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) =>
+                j === ti
+                  ? { ...t, sizeEntries: t.sizeEntries.map((s, k) => (k === ei ? { ...s, ...patch } : s)) }
+                  : t
+              ),
+            }
+          : np
+      )
+    );
+  };
+
+  const removeNormalSizeEntry = (pi: number, ti: number, ei: number) => {
+    setNormalParams((prev) =>
+      prev.map((np, i) =>
+        i === pi
+          ? {
+              ...np,
+              normal_tiers: np.normal_tiers.map((t, j) => {
+                if (j !== ti) return t;
+                const next = t.sizeEntries.filter((_, k) => k !== ei);
+                return { ...t, sizeEntries: next, sizeEnabled: next.length > 0 };
+              }),
+            }
+          : np
+      )
+    );
+  };
+
+  // ── Wholesale Params, Chained Tiers & Variants Helpers (exact DKD-MARKET logic!) ──
+  const duplicateWholesaleParam = (pi: number) => {
+    setWholesaleParams((prev) => {
+      const orig = prev[pi];
+      if (!orig) return prev;
+      const clone: WholesaleParamForm = {
+        ...orig,
+        colorEntries: orig.colorEntries.map((c) => ({ ...c })),
+        sizeEntries: orig.sizeEntries.map((s) => ({ ...s })),
+        tiers: orig.tiers.map((t) => ({ ...t })),
+      };
+      const next = [...prev];
+      next.splice(pi + 1, 0, clone);
+      return next;
+    });
+  };
+
+  const removeWholesaleParam = (pi: number) => {
+    setWholesaleParams((prev) => prev.filter((_, i) => i !== pi));
+  };
+
+  const updateWholesaleParam = (pi: number, patch: Partial<WholesaleParamForm>) => {
+    setWholesaleParams((prev) => prev.map((p, i) => (i === pi ? { ...p, ...patch } : p)));
+  };
+
+  const handleMinOrderChange = (pi: number, raw: string) => {
+    const clean = raw.replace(/[^0-9]/g, '');
+    setWholesaleParams((prev) =>
+      prev.map((p, i) => {
+        if (i !== pi) return p;
+        const tiers = p.tiers.map((t, ti) => (ti === 0 ? { ...t, from: clean } : t));
+        return { ...p, min_order: clean, tiers };
+      })
+    );
+    if (errors[`min_order_${pi}`]) setErrors((e) => ({ ...e, [`min_order_${pi}`]: false }));
+  };
+
+  const addWholesaleTier = (pi: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) => {
+        if (i !== pi || p.tiers.length >= 5) return p;
+        const last = p.tiers[p.tiers.length - 1];
+        const nextFrom = last?.to ? String(Number(last.to)) : '';
+        return { ...p, tiers: [...p.tiers, { from: nextFrom, to: '', price: '' }] };
+      })
+    );
+  };
+
+  const removeWholesaleTier = (pi: number, ti: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) =>
+        i === pi && p.tiers.length > 1 ? { ...p, tiers: p.tiers.filter((_, j) => j !== ti) } : p
+      )
+    );
+  };
+
+  const updateWholesaleTier = (pi: number, ti: number, field: 'from' | 'to' | 'price', raw: string) => {
+    const clean = raw.replace(/[^0-9]/g, '');
+    setWholesaleParams((prev) =>
+      prev.map((p, i) => {
+        if (i !== pi) return p;
+        const tiers = p.tiers.map((t) => ({ ...t }));
+        tiers[ti][field] = clean;
+        // Chain: Palier 1 "from" syncs back to min_order
+        let min_order = p.min_order;
+        if (ti === 0 && field === 'from') min_order = clean;
+        // Chain: Tier i "to" sets Tier i+1 "from" automatically (exact DKD-MARKET rule)
+        if (field === 'to' && ti + 1 < tiers.length) {
+          tiers[ti + 1].from = clean;
+        }
+        return { ...p, min_order, tiers };
+      })
+    );
+    if (errors[`tiers_${pi}`]) setErrors((e) => ({ ...e, [`tiers_${pi}`]: false }));
+  };
+
+  const addWholesaleColorEntry = (pi: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) =>
+        i === pi ? { ...p, colorEnabled: true, colorEntries: [...p.colorEntries, { value: '', linkedSize: '' }] } : p
+      )
+    );
+  };
+
+  const addWholesaleSizeEntry = (pi: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) =>
+        i === pi ? { ...p, sizeEnabled: true, sizeEntries: [...p.sizeEntries, { value: '', linkedColor: '' }] } : p
+      )
+    );
+  };
+
+  const updateWholesaleColorEntry = (pi: number, ei: number, patch: Partial<DkdColorEntry>) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) =>
+        i === pi ? { ...p, colorEntries: p.colorEntries.map((c, k) => (k === ei ? { ...c, ...patch } : c)) } : p
+      )
+    );
+  };
+
+  const removeWholesaleColorEntry = (pi: number, ei: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) => {
+        if (i !== pi) return p;
+        const next = p.colorEntries.filter((_, k) => k !== ei);
+        return { ...p, colorEntries: next, colorEnabled: next.length > 0 };
+      })
+    );
+  };
+
+  const updateWholesaleSizeEntry = (pi: number, ei: number, patch: Partial<DkdSizeEntry>) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) =>
+        i === pi ? { ...p, sizeEntries: p.sizeEntries.map((s, k) => (k === ei ? { ...s, ...patch } : s)) } : p
+      )
+    );
+  };
+
+  const removeWholesaleSizeEntry = (pi: number, ei: number) => {
+    setWholesaleParams((prev) =>
+      prev.map((p, i) => {
+        if (i !== pi) return p;
+        const next = p.sizeEntries.filter((_, k) => k !== ei);
+        return { ...p, sizeEntries: next, sizeEnabled: next.length > 0 };
+      })
+    );
+  };
+
+  // ── Variant Picker Apply (exact DKD-MARKET cross-linking logic!) ──
+  const openVariantPicker = (
+    kind: 'color' | 'size',
+    entryType: 'color' | 'size',
+    scope: 'wholesale' | 'normal',
+    pi: number,
+    ei: number,
+    ti?: number
+  ) => {
+    setVariantTarget({ scope, entryType, pi, ei, ti });
+    setVariantSearch('');
+    setShowCustomVariant(false);
+    setCustomVariantValue('');
+    setShowVariantPicker(kind);
+  };
+
+  const applyVariantSelection = (val: string) => {
+    if (!variantTarget || !showVariantPicker) return;
+    const { scope, entryType, pi, ei, ti = 0 } = variantTarget;
+    if (scope === 'wholesale') {
+      if (entryType === 'color') {
+        if (showVariantPicker === 'color') updateWholesaleColorEntry(pi, ei, { value: val });
+        else updateWholesaleColorEntry(pi, ei, { linkedSize: val });
+      } else {
+        if (showVariantPicker === 'size') updateWholesaleSizeEntry(pi, ei, { value: val });
+        else updateWholesaleSizeEntry(pi, ei, { linkedColor: val });
+      }
+    } else {
+      if (entryType === 'color') {
+        if (showVariantPicker === 'color') updateNormalColorEntry(pi, ti, ei, { value: val });
+        else updateNormalColorEntry(pi, ti, ei, { linkedSize: val });
+      } else {
+        if (showVariantPicker === 'size') updateNormalSizeEntry(pi, ti, ei, { value: val });
+        else updateNormalSizeEntry(pi, ti, ei, { linkedColor: val });
+      }
+    }
+    setShowVariantPicker(null);
+    setShowCustomVariant(false);
+    setCustomVariantValue('');
+  };
+
+  // ── Media Upload Handlers (StudyCloud storage) ──
+  const handleUploadPhotos = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const remaining = Math.max(0, 6 - images.length);
+    if (remaining === 0) {
+      notify('Maximum 6 photos par article.');
+      return;
+    }
+    const list = Array.from(files).slice(0, remaining);
     setUploadingMedia(true);
     try {
-      for (const file of Array.from(files).slice(0, 8)) {
-        if (!file.type.startsWith('image/')) {
-          notify(`Fichier ignoré : « ${file.name} » n’est pas une image.`);
-          continue;
-        }
-        const qa = await analyzeImageQuality(file);
-        const uploaded = await uploadSellerFileToR2(file, 'products');
-        setImages((prev) => [
-          ...prev,
-          { url: uploaded.url, quality: qa.qualityLabel, warning: qa.warning },
-        ]);
+      const uploaded: string[] = [];
+      for (const f of list) {
+        if (!f.type.startsWith('image/')) continue;
+        const uploadedObj = await uploadSellerFileToR2(f, 'products');
+        if (uploadedObj?.url) uploaded.push(uploadedObj.url);
       }
-      notify('Photo(s) ajoutée(s) avec succès !');
+      if (uploaded.length > 0) {
+        setImages((prev) => [...prev, ...uploaded].slice(0, 6));
+        setErrors((e) => ({ ...e, images: false }));
+        notify(`${uploaded.length} photo(s) ajoutée(s) !`);
+      }
     } catch (err: any) {
-      notify(err?.message || 'Échec de l’importation de la photo.');
+      notify(err?.message || "Erreur lors de l'envoi des photos.");
     } finally {
       setUploadingMedia(false);
-      if (imgInputRef.current) imgInputRef.current.value = '';
+      if (photoInputRef.current) photoInputRef.current.value = '';
     }
   };
 
-  const handleVideoUpload = async (file: File | null) => {
+  const handleUploadVideo = async (files: FileList | null) => {
+    const file = files?.[0];
     if (!file) return;
     if (!file.type.startsWith('video/')) {
-      notify('Veuillez choisir un fichier vidéo valide (MP4 ou WebM).');
+      notify('Sélectionnez un fichier vidéo valide (MP4 / WebM).');
       return;
     }
     if (file.size > 35 * 1024 * 1024) {
-      notify('Vidéo trop lourde (maximum 35 Mo pour 1 minute). Compressez votre vidéo avant envoi.');
+      notify('La vidéo ne doit pas dépasser 35 Mo.');
       return;
     }
     setUploadingMedia(true);
     try {
-      const dur = await getVideoDurationSeconds(file);
-      if (dur > 60) {
-        notify(`Vidéo refusée (${dur} secondes) : la durée maximale autorisée est strictement de 1 minute (60 secondes).`);
+      const duration = await getVideoDurationSeconds(file).catch(() => 0);
+      if (duration > 62) {
+        notify('La vidéo doit durer 60 secondes maximum.');
         return;
       }
-      const uploaded = await uploadSellerFileToR2(file, 'videos');
-      setVideoUrl(uploaded.url);
-      setClearVideo(false);
-      notify(`Vidéo de démonstration (${dur}s) rattachée à l’article avec succès !`);
+      const uploadedObj = await uploadSellerFileToR2(file, 'videos');
+      if (uploadedObj?.url) {
+        setVideoUrl(uploadedObj.url);
+        setClearVideoFlag(false);
+        notify('Vidéo de démonstration ajoutée !');
+      }
     } catch (err: any) {
-      notify(err?.message || 'Impossible d’importer cette vidéo.');
+      notify(err?.message || "Erreur lors de l'envoi de la vidéo.");
     } finally {
       setUploadingMedia(false);
-      if (vidInputRef.current) vidInputRef.current.value = '';
+      if (videoInputRef.current) videoInputRef.current.value = '';
     }
   };
 
-  const handleRemoveVideo = () => {
-    setVideoUrl('');
-    setClearVideo(true);
-    notify('Vidéo retirée de l’article — enregistrez pour confirmer.');
-  };
+  // ── Validate & Submit ──
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const errs: Record<string, boolean> = {};
 
-  const handleToggleUnit = (fieldKey: string, baseUnit: string, altUnit: string) => {
-    const curUnit = unitOverrides[fieldKey] || baseUnit;
-    const nextUnit = curUnit === baseUnit ? altUnit : baseUnit;
-    const curVal = Number(dimensions[fieldKey]);
-    if (Number.isFinite(curVal) && curVal !== 0) {
-      const converted = convertMeasurementUnit(curVal, curUnit, nextUnit);
-      setDimensions((prev) => ({ ...prev, [fieldKey]: converted }));
-    }
-    setUnitOverrides((prev) => ({ ...prev, [fieldKey]: nextUnit }));
-  };
+    if (!saleMode) errs.saleMode = true;
+    if (title.trim().length < 3) errs.title = true;
+    if (description.trim().length < 10) errs.description = true;
+    if (!category) errs.category = true;
+    if (images.length < 1) errs.images = true;
 
-  const addVariant = () => {
-    setVariants((prev) => [
-      ...prev,
-      {
-        id: `var_${Date.now()}_${prev.length}`,
-        label: `Variante #${prev.length + 1}`,
-        color: '',
-        size: '',
-        capacity: '',
-        material: '',
-        model: '',
-        price: Number(priceNum) || 0,
-        stock: 5,
-        sku: `${sku}-V${prev.length + 1}`,
-        weight_kg: 0,
-        image_url: images[0]?.url || '',
-      },
-    ]);
-  };
+    const parsedPrice = Number(priceStr || 0);
+    const parsedPromo = Number(promoPriceStr || 0);
+    if (!isWholesaleOnly && !diffPrices) {
+      if (!parsedPrice || parsedPrice <= 0) errs.price = true;
+      if (promoPriceStr && (parsedPromo <= 0 || parsedPromo >= parsedPrice)) errs.promo = true;
+    }
 
-  const handleSubmit = async () => {
-    // Validation stricte de TOUS les champs obligatoires (tout sauf vidéo, dimensions/cm, variantes, prix de gros, catégorie boutique)
-    if (!title.trim() || title.trim().length < 3) {
-      setStep(1);
-      notify('Champ obligatoire : le nom du produit doit contenir au moins 3 caractères.');
+    if (hasNormal) {
+      if (normalUnits.length === 0) errs.normalUnits = true;
+      if (diffPrices) {
+        const hasValidNormalTier = normalParams.some((np) => np.normal_tiers.some((t) => Number(t.price) > 0));
+        if (!hasValidNormalTier) errs.normalTiers = true;
+      }
+    }
+
+    if (hasWholesale) {
+      if (wholesaleUnits.length === 0 || wholesaleParams.length === 0) errs.units = true;
+      wholesaleParams.forEach((wp, pi) => {
+        if (!wp.min_order || Number(wp.min_order) < 1) errs[`min_order_${pi}`] = true;
+        const validTiers = wp.tiers.filter((t) => Number(t.from) > 0 && Number(t.price) > 0);
+        if (validTiers.length === 0) errs[`tiers_${pi}`] = true;
+        for (let ti = 0; ti < wp.tiers.length; ti++) {
+          const t = wp.tiers[ti];
+          if (t.to && Number(t.to) <= Number(t.from)) errs[`tiers_${pi}`] = true;
+          if (ti > 0 && Number(t.price) > 0 && Number(wp.tiers[ti - 1].price) > 0 && Number(t.price) >= Number(wp.tiers[ti - 1].price)) {
+            errs[`tiers_${pi}`] = true;
+          }
+        }
+      });
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      notify('Veuillez compléter les champs obligatoires marqués en rouge.');
       return;
     }
-    if (!description.trim() || description.trim().length < 10) {
-      setStep(1);
-      notify('Champ obligatoire : la description détaillée doit contenir au moins 10 caractères.');
-      return;
-    }
-    if (!category.trim()) {
-      setStep(1);
-      notify('Champ obligatoire : choisissez une catégorie officielle StudyMarket.');
-      return;
-    }
-    if (!prepDelay.trim() || !originCountry.trim()) {
-      setStep(1);
-      notify('Champs obligatoires : renseignez le délai de préparation et le pays.');
-      return;
-    }
-    if (images.length === 0) {
-      setStep(2);
-      notify('Champ obligatoire : ajoutez au moins 1 photo de votre produit.');
-      return;
-    }
-    if (!priceNum || Number(priceNum) <= 0) {
-      setStep(5);
-      notify('Champ obligatoire : indiquez un prix de vente valide (> 0).');
-      return;
-    }
-    if (stockQty === '' || Number(stockQty) < 0) {
-      setStep(5);
-      notify('Champ obligatoire : indiquez la quantité disponible en stock.');
-      return;
-    }
-    if (publishMode === 'scheduled' && !scheduledPublishAt) {
-      setStep(6);
-      notify('Indiquez la date et l’heure de publication programmée.');
-      return;
-    }
+
+    // Build unit_pricing payload (exact DKD-MARKET structure)
+    const unitPricingPayload: DkdUnitPricingParam[] = hasNormal
+      ? normalParams
+          .map((np) => ({
+            unit: np.unit.name,
+            unit_abbr: np.unit.abbr,
+            tiers: np.normal_tiers
+              .map((t) => {
+                const effectivePrice = !diffPrices ? effectiveRetailPriceNum : Math.round(Number(t.price || 0));
+                const colors = t.colorEnabled ? t.colorEntries.filter((c) => c.value.trim()) : [];
+                const sizes = t.sizeEnabled ? t.sizeEntries.filter((s) => s.value.trim()) : [];
+                const colorStr = colors
+                  .map((c) => (c.linkedSize ? `${c.value.trim()} (${c.linkedSize.trim()})` : c.value.trim()))
+                  .join(', ');
+                const sizeStr = sizes
+                  .map((s) => (s.linkedColor ? `${s.value.trim()} (${s.linkedColor.trim()})` : s.value.trim()))
+                  .join(', ');
+                return {
+                  qty: Math.max(1, parseInt(t.qty || '1', 10) || 1),
+                  price: effectivePrice,
+                  ...(colorStr ? { color: colorStr } : {}),
+                  ...(sizeStr ? { size: sizeStr } : {}),
+                  ...(colors.length > 0 ? { colors } : {}),
+                  ...(sizes.length > 0 ? { sizes } : {}),
+                };
+              })
+              .filter((t) => t.price > 0),
+          }))
+          .filter((np) => np.tiers.length > 0)
+      : [];
+
+    // Build wholesale_params payload (exact DKD-MARKET structure)
+    const wholesaleParamsPayload: DkdWholesaleParam[] = hasWholesale
+      ? wholesaleParams
+          .map((wp) => {
+            const colors = wp.colorEnabled ? wp.colorEntries.filter((c) => c.value.trim()) : [];
+            const sizes = wp.sizeEnabled ? wp.sizeEntries.filter((s) => s.value.trim()) : [];
+            const colorStr = colors
+              .map((c) => (c.linkedSize ? `${c.value.trim()} (${c.linkedSize.trim()})` : c.value.trim()))
+              .join(', ');
+            const sizeStr = sizes
+              .map((s) => (s.linkedColor ? `${s.value.trim()} (${s.linkedColor.trim()})` : s.value.trim()))
+              .join(', ');
+            const tiers = wp.tiers
+              .map((t) => ({
+                from: Math.max(1, parseInt(t.from || wp.min_order || '1', 10) || 1),
+                to: t.to.trim() ? Math.max(1, parseInt(t.to, 10) || 0) : null,
+                price: Math.max(0, Math.round(Number(t.price || 0))),
+              }))
+              .filter((t) => t.price > 0);
+            return {
+              unit: wp.unit.name,
+              unit_abbr: wp.unit.abbr,
+              min_order: Math.max(1, parseInt(wp.min_order || '1', 10) || tiers[0]?.from || 1),
+              ...(colorStr ? { color: colorStr } : {}),
+              ...(sizeStr ? { size: sizeStr } : {}),
+              ...(colors.length > 0 ? { colors } : {}),
+              ...(sizes.length > 0 ? { sizes } : {}),
+              tiers,
+            };
+          })
+          .filter((wp) => wp.tiers.length > 0)
+      : [];
+
+    const allUnitNames = Array.from(
+      new Set([
+        ...(hasNormal ? normalUnits.map((u) => u.name) : []),
+        ...(hasWholesale ? wholesaleUnits.map((u) => u.name) : []),
+      ])
+    );
+
+    const payloadPrice = isWholesaleOnly
+      ? wholesaleParamsPayload[0]?.tiers?.[0]?.price || 0
+      : diffPrices
+      ? unitPricingPayload[0]?.tiers?.[0]?.price || parsedPrice || 0
+      : parsedPrice;
+
+    const payloadPromo = !isWholesaleOnly && !diffPrices && parsedPromo > 0 && parsedPromo < parsedPrice ? parsedPromo : 0;
 
     setSaving(true);
     try {
-      const res = await SellerCenterAPI.saveProduct({
+      await SellerCenterAPI.saveProduct({
         id: editingProduct?.id,
         title: title.trim(),
         description: description.trim(),
-        price: `${Math.round(Number(priceNum))} ${currency}`,
+        price: payloadPrice,
+        promo_price: payloadPromo,
         currency,
-        category: category.trim(),
+        category,
         subcategory: subcategory.trim(),
         shop_category_id: shopCategoryId,
-        images: images.map((i) => i.url),
-        video_url: clearVideo ? '' : videoUrl.trim(),
-        clear_video: clearVideo,
+        images,
+        video_url: videoUrl,
+        clear_video: clearVideoFlag,
+        stock_qty: Math.max(0, parseInt(stockStr || '10', 10) || 0),
+        low_stock_threshold: Math.max(1, parseInt(lowStockThreshold || '5', 10) || 5),
+        cost_price: Math.max(0, Math.round(Number(costPriceStr || 0))),
+        extra_fees: Math.max(0, Math.round(Number(extraFeesStr || 0))),
+        sale_mode: saleMode,
+        diff_prices: diffPrices,
+        unit: allUnitNames[0] || 'Pièce',
+        units: allUnitNames,
+        unit_pricing: unitPricingPayload,
+        wholesale_params: wholesaleParamsPayload,
+        product_label: productLabel,
+        wholesale_price: wholesaleParamsPayload[0]?.tiers?.[0]?.price || 0,
+        min_order_qty: isWholesaleOnly ? wholesaleParamsPayload[0]?.min_order || 1 : 1,
+        tiered_pricing:
+          wholesaleParamsPayload[0]?.tiers?.map((t) => ({ min_qty: Math.max(2, t.from), unit_price: t.price })) || [],
         sku: sku.trim(),
         brand: brand.trim(),
-        origin_country: originCountry.trim(),
         condition_state: conditionState,
         warranty: warranty.trim(),
-        prep_delay: prepDelay.trim(),
+        prep_delay: prepDelay,
         origin_type: originType,
-        wholesale_price: Number(wholesalePrice) || 0,
-        min_order_qty: Math.max(1, Number(minOrderQty) || 1),
-        cost_price: Number(costPrice) || 0,
-        extra_fees: Number(extraFees) || 0,
-        commission_rate: 0,
-        stock_qty: Math.max(0, Number(stockQty) || 0),
-        low_stock_threshold: Math.max(1, Number(lowStockThreshold) || 5),
+        origin_country: originCountry.trim() || "Côte d'Ivoire",
+        visibility,
+        status,
+        scheduled_publish_at: status === 'scheduled' ? scheduledPublishAt : '',
         tags: tagsText
           .split(',')
           .map((t) => t.trim())
           .filter(Boolean),
         keywords: keywords.trim(),
-        visibility,
-        status: publishMode,
-        scheduled_publish_at: publishMode === 'scheduled' ? scheduledPublishAt : '',
-        dimensions: { ...dimensions, _units: unitOverrides },
+        dimensions,
         custom_specs: customSpecs.filter((s) => s.key.trim() && s.value.trim()),
-        variants,
-        tiered_pricing: tieredPricing.filter((t) => t.min_qty >= 2 && t.unit_price > 0),
       });
-      window.dispatchEvent(new Event('studycloud_products_updated'));
-      if (res.discount_pct && res.discount_pct > 0) {
-        notify(`Fiche mise à jour avec promotion automatique -${res.discount_pct}% !`);
-      } else {
-        notify(
-          editingProduct
-            ? 'Fiche produit mise à jour avec succès !'
-            : publishMode === 'draft'
-            ? 'Brouillon enregistré !'
-            : publishMode === 'scheduled'
-            ? 'Publication programmée enregistrée !'
-            : 'Produit publié sur StudyMarket !'
-        );
-      }
+
+      notify(editingProduct ? 'Article mis à jour avec succès !' : 'Article publié sur StudyMarket !');
       onSaved();
       onClose();
-    } catch (e: any) {
-      notify(e?.message || 'Erreur lors de l’enregistrement du produit.');
+    } catch (err: any) {
+      notify(err?.message || "Erreur lors de l'enregistrement de l'article.");
     } finally {
       setSaving(false);
     }
   };
 
+  if (!open) return null;
+
+  const surfaceBg = isDark ? 'bg-[#0D1117] text-slate-100' : 'bg-[#F8FAFC] text-stone-900';
+  const cardBg = isDark ? 'bg-[#161B26] border-slate-800' : 'bg-white border-stone-200';
+  const subText = isDark ? 'text-slate-400' : 'text-stone-500';
+  const inputBase = `w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition ${
+    isDark
+      ? 'bg-[#0F1520] border-slate-700 text-white placeholder-slate-500 focus:border-[#FF6B00]'
+      : 'bg-white border-stone-300 text-stone-900 placeholder-stone-400 focus:border-[#FF6B00]'
+  }`;
+
+  const promoPct =
+    Number(priceStr) > 0 && Number(promoPriceStr) > 0 && Number(promoPriceStr) < Number(priceStr)
+      ? Math.round(((Number(priceStr) - Number(promoPriceStr)) / Number(priceStr)) * 100)
+      : 0;
+
   return (
     <div
-      className="fixed inset-0 z-[210] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs"
+      className="fixed inset-0 z-[100050] bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-5xl h-[94dvh] flex flex-col rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden ${
-          isDark ? 'bg-[#0e111a] border-[#252d42] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+        className={`w-full sm:max-w-3xl h-[96vh] sm:h-[92vh] rounded-t-3xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceBg} ${
+          isDark ? 'border-slate-800' : 'border-stone-200'
         }`}
       >
-        {/* Header + Score Qualité live */}
+        {/* ══ HEADER FIXE (DKD-MARKET + Guide ? clignotant) ══ */}
         <div
-          className={`px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-3 shrink-0 ${
-            isDark ? 'bg-[#0b0d14] border-[#1f2636]' : 'bg-slate-50 border-slate-200'
-          }`}
-        >
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-sm sm:text-base font-black truncate">
-                {editingProduct ? `Modifier : ${editingProduct.title}` : 'Publier un produit'}
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
-                  qualityAudit.score >= 80
-                    ? 'bg-emerald-500/20 text-emerald-400'
-                    : qualityAudit.score >= 55
-                    ? 'bg-amber-500/20 text-amber-400'
-                    : 'bg-rose-500/20 text-rose-400'
-                }`}
-              >
-                Qualité {qualityAudit.score}/100
-              </span>
-            </div>
-            <p className={`text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Les champs marqués <span className="text-orange-400 font-bold">*</span> sont obligatoires • Vidéo et dimensions sont optionnelles
-            </p>
-          </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-xl hover:bg-white/10 cursor-pointer shrink-0">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Navigation 7 étapes propres */}
-        <div
-          className={`px-3 sm:px-6 py-2 border-b flex items-center gap-1.5 overflow-x-auto shrink-0 ${
-            isDark ? 'bg-[#111520] border-[#1f2636]' : 'bg-white border-slate-200'
-          }`}
-        >
-          {SECTIONS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setStep(s.id)}
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition ${
-                step === s.id
-                  ? 'bg-orange-500 text-white shadow-sm shadow-orange-500/30'
-                  : isDark
-                  ? 'bg-[#181d2c] text-slate-400 hover:text-white'
-                  : 'bg-slate-100 text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Corps scrollable */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          {/* SECTION 1 : INFORMATIONS GÉNÉRALES & DOUBLE CATÉGORISATION */}
-          {step === 1 && (
-            <div className="space-y-4">
-              {/* Double Catégorisation : Catégorie officielle Admin (obligatoire) + Catégorie Boutique (personnelle) */}
-              <div
-                className={`p-3.5 rounded-2xl border space-y-3 ${
-                  isDark ? 'bg-[#121622] border-orange-500/30' : 'bg-orange-50/50 border-orange-200'
-                }`}
-              >
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-black mb-1">
-                      Catégorie officielle StudyMarket <span className="text-orange-400">*</span>
-                    </label>
-                    <select
-                      value={category}
-                      onChange={(e) => {
-                        const nextName = e.target.value;
-                        setCategory(nextName);
-                        const found = officialCats.find((c) => c.name === nextName);
-                        setSubcategory(found?.subcategories?.[0] || '');
-                      }}
-                      className={sellerInputClass(isDark)}
-                    >
-                      {officialCats.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.icon ? `${c.icon} ` : ''}{c.name}
-                        </option>
-                      ))}
-                      {!officialCats.some((c) => c.name === category) && category && (
-                        <option value={category}>{category}</option>
-                      )}
-                    </select>
-                    <p className="text-[10px] opacity-65 mt-1">
-                      Choix obligatoire parmi les catégories officielles pour apparaître dans le bon rayon.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold mb-1">
-                      Sous-catégorie <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
-                    </label>
-                    {matchedOfficialCat?.subcategories && matchedOfficialCat.subcategories.length > 0 ? (
-                      <select
-                        value={subcategory}
-                        onChange={(e) => setSubcategory(e.target.value)}
-                        className={sellerInputClass(isDark)}
-                      >
-                        <option value="">Aucune sous-catégorie précise</option>
-                        {matchedOfficialCat.subcategories.map((sc) => (
-                          <option key={sc} value={sc}>
-                            {sc}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={subcategory}
-                        onChange={(e) => setSubcategory(e.target.value)}
-                        placeholder="Précisez une sous-catégorie (optionnel)"
-                        className={sellerInputClass(isDark)}
-                      />
-                    )}
-                  </div>
-                </div>
-
-                {/* Catégorie personnelle de la boutique */}
-                <div className="pt-2 border-t border-white/10 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-bold">
-                      Catégorie dans MA boutique{' '}
-                      <span className="text-[10px] opacity-65 font-normal">(optionnel — visible dans votre vitrine)</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setCreatingShopCat((v) => !v)}
-                      className="text-[11px] font-extrabold text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <FolderPlus className="w-3.5 h-3.5" />
-                      <span>{creatingShopCat ? 'Fermer' : '+ Créer une catégorie boutique'}</span>
-                    </button>
-                  </div>
-
-                  <select
-                    value={shopCategoryId}
-                    onChange={(e) => setShopCategoryId(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  >
-                    <option value="">Aucune section boutique (affiché dans « Tout »)</option>
-                    {localShopCats.map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.name}
-                      </option>
-                    ))}
-                  </select>
-
-                  {creatingShopCat && (
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={newShopCatName}
-                        onChange={(e) => setNewShopCatName(e.target.value)}
-                        placeholder="Ex: Calculatrices Pro, Packs Rentrée, Meilleures ventes..."
-                        className={`flex-1 ${sellerInputClass(isDark)}`}
-                      />
-                      <button
-                        type="button"
-                        disabled={savingShopCat}
-                        onClick={handleQuickCreateShopCat}
-                        className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
-                      >
-                        {savingShopCat ? 'Création...' : 'Créer & choisir'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Barre IA Fiche Produit (Mode Moyen Workers AI & Mode Puissant OpenRouter — Crédits IA) */}
-              <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-[#131724] border-orange-500/30' : 'bg-orange-50/60 border-orange-200'}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-black">
-                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
-                    <span>Assistant IA Fiche Produit</span>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[9.5px] font-bold">
-                      <Coins className="w-2.5 h-2.5" /> Crédits IA
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-700/80">
-                      <button
-                        type="button"
-                        onClick={() => setAiMode('standard')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer ${
-                          aiMode === 'standard' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        Moyen
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!powerStatus.powerModeEnabled}
-                        onClick={() => setAiMode('powerful')}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold flex items-center gap-0.5 cursor-pointer disabled:opacity-40 ${
-                          aiMode === 'powerful' && powerStatus.powerModeEnabled
-                            ? 'bg-gradient-to-r from-violet-600 to-orange-500 text-white'
-                            : 'text-zinc-400 hover:text-amber-300'
-                        }`}
-                      >
-                        <Zap className="w-2.5 h-2.5 text-amber-300" />
-                        <span>Puissant</span>
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={Boolean(aiBusy)}
-                      onClick={() => handleRunProductAi('optimize')}
-                      className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
-                    >
-                      {aiBusy === 'optimize' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                      <span>Optimiser</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(aiBusy)}
-                      onClick={() => handleRunProductAi('translate_en')}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                        isDark ? 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200' : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                      }`}
-                    >
-                      {aiBusy === 'translate_en' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Languages className="w-3 h-3 text-sky-400" />}
-                      <span>Traduire EN</span>
-                    </button>
-                  </div>
-                </div>
-                {aiError && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[11px] font-semibold">
-                    <span>{aiError}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab: 'ai' } }));
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 text-white text-[10.5px] font-extrabold cursor-pointer shrink-0"
-                    >
-                      Recharger Crédits IA
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Nom du produit <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Ex: Calculatrice scientifique Casio FX-991EX"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Description détaillée <span className="text-orange-400">*</span>
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Décrivez les atouts, matériaux, contenu de la boîte, conseils d'utilisation..."
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    État du produit <span className="text-orange-400">*</span>
-                  </label>
-                  <select
-                    value={conditionState}
-                    onChange={(e) => setConditionState(e.target.value as any)}
-                    className={sellerInputClass(isDark)}
-                  >
-                    <option value="neuf">Neuf</option>
-                    <option value="occasion">Occasion</option>
-                    <option value="reconditionne">Reconditionné</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Délai de préparation <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={prepDelay}
-                    onChange={(e) => setPrepDelay(e.target.value)}
-                    placeholder="Ex: 2h, 24h, 48h"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Origine <span className="text-orange-400">*</span>
-                  </label>
-                  <select
-                    value={originType}
-                    onChange={(e) => setOriginType(e.target.value as any)}
-                    className={sellerInputClass(isDark)}
-                  >
-                    <option value="local">Produit local</option>
-                    <option value="importe">Produit importé</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Pays d’origine / disponibilité <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={originCountry}
-                    onChange={(e) => setOriginCountry(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Marque <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={brand}
-                    onChange={(e) => setBrand(e.target.value)}
-                    placeholder="Ex: Casio, Samsung, Nike, Artisanal"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Garantie <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={warranty}
-                    onChange={(e) => setWarranty(e.target.value)}
-                    placeholder="Ex: 3 mois, 1 an, Aucune"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Référence interne SKU <span className="text-[10px] opacity-60 font-normal">(générée automatiquement)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={sku}
-                    onChange={(e) => setSku(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 2 : PHOTOS (OBLIGATOIRE) & VIDÉO <= 60s (OPTIONNELLE, GÉRABLE & SUPPRIMABLE) */}
-          {step === 2 && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-black">
-                    Photos du produit <span className="text-orange-400">*</span>
-                  </h4>
-                  <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Ajoutez au moins 1 photo nette • Glissez-déposez pour définir la photo principale
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={uploadingMedia}
-                  onClick={() => imgInputRef.current?.click()}
-                  className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                  <span>Ajouter des photos</span>
-                </button>
-                <input
-                  ref={imgInputRef}
-                  type="file"
-                  multiple
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handlePhotoUpload(e.target.files)}
-                />
-              </div>
-
-              {images.length === 0 ? (
-                <div
-                  onClick={() => imgInputRef.current?.click()}
-                  className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition ${
-                    isDark ? 'border-[#29334d] hover:border-orange-500/60 bg-[#121622]' : 'border-slate-300 hover:border-orange-400 bg-slate-50'
-                  }`}
-                >
-                  <Upload className="w-8 h-8 text-orange-400 mx-auto mb-2" />
-                  <div className="text-xs font-bold">Cliquez pour importer une ou plusieurs photos (obligatoire)</div>
-                  <div className="text-[11px] opacity-60 mt-1">La 1ʳᵉ photo sera l’image principale visible par les clients</div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                  {images.map((img, idx) => (
-                    <div
-                      key={idx}
-                      draggable
-                      onDragStart={() => setDragIdx(idx)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        if (dragIdx === null || dragIdx === idx) return;
-                        const next = [...images];
-                        const [moved] = next.splice(dragIdx, 1);
-                        next.splice(idx, 0, moved);
-                        setImages(next);
-                        setDragIdx(null);
-                      }}
-                      className={`rounded-2xl border overflow-hidden relative group ${
-                        idx === 0 ? 'border-orange-500 ring-2 ring-orange-500/30' : isDark ? 'border-[#252e44]' : 'border-slate-200'
-                      }`}
-                    >
-                      <img src={img.url} alt="" className="w-full h-36 object-cover" />
-                      <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                        <span className="p-1 rounded-lg bg-black/65 text-white cursor-grab">
-                          <GripVertical className="w-3 h-3" />
-                        </span>
-                        {idx === 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-orange-500 text-white text-[9.5px] font-black">
-                            Principale
-                          </span>
-                        )}
-                      </div>
-                      <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-                        {idx > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = [...images];
-                              const [chosen] = next.splice(idx, 1);
-                              setImages([chosen, ...next]);
-                            }}
-                            className="p-1.5 rounded-lg bg-black/65 text-amber-400 hover:bg-black cursor-pointer"
-                            title="Définir comme photo principale"
-                          >
-                            <Star className="w-3 h-3" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-1.5 rounded-lg bg-black/65 text-rose-400 hover:bg-black cursor-pointer"
-                          title="Supprimer cette photo"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <div className="p-2 text-[10px] flex items-center justify-between gap-1 bg-black/45 text-white">
-                        <span>Qualité : {img.quality || 'OK'}</span>
-                        {img.warning && (
-                          <span title={img.warning}>
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Bloc Vidéo rattachée à l'article : <= 60s strict, aperçu lecteur & suppression facile */}
-              <div
-                className={`p-4 rounded-2xl border space-y-3 ${
-                  isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-black flex items-center gap-1.5">
-                      <Video className="w-4 h-4 text-orange-400" />
-                      <span>Vidéo de démonstration de l’article</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold">Optionnel • Max 1 min (60s)</span>
-                    </div>
-                    <p className="text-[11px] opacity-70 mt-0.5">
-                      Les acheteurs auront un bouton « Vidéo » sur votre article pour la regarder. Limite stricte : 60 secondes / 35 Mo max.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={uploadingMedia}
-                      onClick={() => vidInputRef.current?.click()}
-                      className="px-3 py-1.5 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-400 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Video className="w-3.5 h-3.5" />}
-                      <span>{videoUrl ? 'Remplacer la vidéo' : 'Importer une vidéo (<= 60s)'}</span>
-                    </button>
-                    {videoUrl && (
-                      <button
-                        type="button"
-                        onClick={handleRemoveVideo}
-                        className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Supprimer la vidéo</span>
-                      </button>
-                    )}
-                    <input
-                      ref={vidInputRef}
-                      type="file"
-                      accept="video/mp4,video/webm,video/quicktime,video/*"
-                      className="hidden"
-                      onChange={(e) => handleVideoUpload(e.target.files?.[0] || null)}
-                    />
-                  </div>
-                </div>
-
-                {videoUrl ? (
-                  <div className="rounded-xl overflow-hidden bg-black border border-white/10 max-w-md">
-                    <video
-                      src={videoUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="w-full max-h-56 object-contain"
-                    />
-                  </div>
-                ) : (
-                  <div className="text-[11px] opacity-65 italic">
-                    Aucune vidéo attachée — côté acheteur, le bouton Vidéo indiquera « Pas de vidéo pour cet article ».
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 3 : DIMENSIONS INTELLIGENTES + CONVERTISSEUR + COLIS (OPTIONNEL) */}
-          {step === 3 && (
-            <div className="space-y-5">
-              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs flex items-center gap-2">
-                <Info className="w-4 h-4 text-sky-400 shrink-0" />
-                <span>
-                  Cette section est <strong>optionnelle</strong> : remplissez uniquement les mesures utiles (cm, poids, volume…) pour rassurer vos clients.
-                </span>
-              </div>
-
-              <div className={`p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#242c40]' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="text-xs font-black text-orange-400">
-                  Dimensions adaptées à « {category} » (Convertisseur d’unités intégré)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {catSpec.fields.map((f) => {
-                    const activeUnit = unitOverrides[f.key] || f.unit || '';
-                    return (
-                      <div key={f.key}>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-[11px] font-bold">
-                            {f.label} {activeUnit ? `(${activeUnit})` : ''}
-                          </label>
-                          {f.unit && f.convertibleTo && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleUnit(f.key, f.unit!, f.convertibleTo!)}
-                              className="text-[10px] font-extrabold text-orange-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                            >
-                              <ArrowLeftRight className="w-3 h-3" />
-                              <span>{activeUnit === f.unit ? `→ ${f.convertibleTo}` : `→ ${f.unit}`}</span>
-                            </button>
-                          )}
-                        </div>
-                        {f.type === 'select' ? (
-                          <select
-                            value={dimensions[f.key] || ''}
-                            onChange={(e) => setDimensions({ ...dimensions, [f.key]: e.target.value })}
-                            className={sellerInputClass(isDark)}
-                          >
-                            <option value="">Choisir...</option>
-                            {(f.options || []).map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            type={f.type}
-                            step="any"
-                            value={dimensions[f.key] ?? ''}
-                            onChange={(e) => setDimensions({ ...dimensions, [f.key]: e.target.value })}
-                            placeholder={f.placeholder || ''}
-                            className={sellerInputClass(isDark)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Caractéristiques personnalisées */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black">Caractéristiques personnalisées (optionnel)</span>
-                  <button
-                    type="button"
-                    onClick={() => setCustomSpecs((p) => [...p, { key: '', value: '', unit: '' }])}
-                    className="px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Ajouter un champ</span>
-                  </button>
-                </div>
-                {customSpecs.map((sp, i) => (
-                  <div key={i} className="grid grid-cols-12 gap-2 items-center">
-                    <input
-                      type="text"
-                      placeholder="Nom (ex: Autonomie)"
-                      value={sp.key}
-                      onChange={(e) => setCustomSpecs((p) => p.map((x, idx) => (idx === i ? { ...x, key: e.target.value } : x)))}
-                      className={`col-span-4 ${sellerInputClass(isDark)}`}
-                    />
-                    <input
-                      type="text"
-                      placeholder="Valeur (ex: 40)"
-                      value={sp.value}
-                      onChange={(e) => setCustomSpecs((p) => p.map((x, idx) => (idx === i ? { ...x, value: e.target.value } : x)))}
-                      className={`col-span-5 ${sellerInputClass(isDark)}`}
-                    />
-                    <input
-                      type="text"
-                      placeholder="Unité (h)"
-                      value={sp.unit || ''}
-                      onChange={(e) => setCustomSpecs((p) => p.map((x, idx) => (idx === i ? { ...x, unit: e.target.value } : x)))}
-                      className={`col-span-2 ${sellerInputClass(isDark)}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setCustomSpecs((p) => p.filter((_, idx) => idx !== i))}
-                      className="col-span-1 p-2 text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 4 : VARIANTES (OPTIONNEL) */}
-          {step === 4 && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-black">Variantes du produit (optionnel)</h4>
-                  <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Déclinez votre produit par Couleur, Taille, Capacité ou Modèle — chaque variante a son prix et son stock.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={addVariant}
-                  className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Ajouter une variante</span>
-                </button>
-              </div>
-
-              {variants.length === 0 ? (
-                <div className={`p-8 rounded-2xl border border-dashed text-center text-xs ${isDark ? 'border-[#252e44] text-slate-400' : 'border-slate-300 text-slate-500'}`}>
-                  Aucune variante configurée (produit simple). Cliquez sur « Ajouter une variante » si cet article existe en plusieurs tailles, couleurs ou capacités.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {variants.map((v, idx) => (
-                    <div key={v.id} className={`p-3.5 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-black text-orange-400">Variante #{idx + 1}</span>
-                        <button
-                          type="button"
-                          onClick={() => setVariants((p) => p.filter((_, i) => i !== idx))}
-                          className="text-rose-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Supprimer
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        <input placeholder="Libellé (ex: Noir / XL)" value={v.label} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))} className={sellerInputClass(isDark)} />
-                        <input placeholder="Couleur" value={v.color || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, color: e.target.value } : x)))} className={sellerInputClass(isDark)} />
-                        <input placeholder="Taille / Pointure" value={v.size || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, size: e.target.value } : x)))} className={sellerInputClass(isDark)} />
-                        <input placeholder="Capacité / Modèle" value={v.capacity || ''} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, capacity: e.target.value } : x)))} className={sellerInputClass(isDark)} />
-                        <input type="number" placeholder="Prix (FCFA)" value={v.price} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, price: Number(e.target.value) } : x)))} className={sellerInputClass(isDark)} />
-                        <input type="number" placeholder="Stock" value={v.stock} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, stock: Number(e.target.value) } : x)))} className={sellerInputClass(isDark)} />
-                        <input placeholder="SKU variante" value={v.sku} onChange={(e) => setVariants((p) => p.map((x, i) => (i === idx ? { ...x, sku: e.target.value } : x)))} className={`col-span-2 ${sellerInputClass(isDark)}`} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* SECTION 5 : PRIX, PROMO AUTO POST-PUBLICATION, STOCK, TARIFS DÉGRESSIFS & MARGE */}
-          {step === 5 && (
-            <div className="space-y-4">
-              {/* Règle Promo Post-Publication transparente */}
-              {!isAlreadyPublished ? (
-                <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/30 text-xs flex items-start gap-2.5">
-                  <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-black text-sky-300">Règle des promotions (prix barré & badge -%)</div>
-                    <p className="opacity-85 mt-0.5">
-                      Lors de la première publication, seul le prix normal s’affiche. Pour activer automatiquement un <strong>prix barré et un pourcentage de réduction (ex. -23%)</strong>, réduisez simplement le prix de ce produit après sa publication.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  className={`p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
-                    financials.priceChangeStatus === 'reduced'
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
-                      : financials.priceChangeStatus === 'increased'
-                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                      : 'bg-white/5 border-white/15'
-                  }`}
-                >
-                  <TrendingDown className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
-                  <div>
-                    {financials.priceChangeStatus === 'reduced' ? (
-                      <>
-                        <div className="font-black text-emerald-300">
-                          Promotion automatique activée : -{financials.discountPct} % !
-                        </div>
-                        <p className="mt-0.5">
-                          Côté acheteur : prix affiché <strong>{formatFcfa(financials.curPrice)}</strong> avec ancien prix barré{' '}
-                          <span className="line-through opacity-75">{formatFcfa(financials.previewCompareAt)}</span> et badge{' '}
-                          <strong>-{financials.discountPct}%</strong>.
-                        </p>
-                      </>
-                    ) : financials.priceChangeStatus === 'increased' ? (
-                      <>
-                        <div className="font-black text-amber-300">Hausse de prix détectée</div>
-                        <p className="mt-0.5">
-                          Le prix augmente par rapport au prix publié ({formatFcfa(prevPublishedPrice)}) : <strong>aucun prix barré ni badge promo</strong> ne sera affiché.
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <div className="font-black">Produit déjà publié — Prix actuel : {formatFcfa(prevPublishedPrice)}</div>
-                        <p className="opacity-80 mt-0.5">
-                          Baissez le prix ci-dessous pour afficher automatiquement l’ancien prix barré et le badge <strong>-%</strong>. Si vous l’augmentez, aucune promo ne s’affichera.
-                        </p>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="col-span-2 sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Prix de vente <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={priceNum}
-                    onChange={(e) => setPriceNum(e.target.value)}
-                    placeholder="Ex: 10000"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Devise</label>
-                  <select value={currency} onChange={(e) => setCurrency(e.target.value)} className={sellerInputClass(isDark)}>
-                    <option value="FCFA">FCFA (XOF)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="USD">USD ($)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Stock disponible <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stockQty}
-                    onChange={(e) => setStockQty(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Seuil alerte stock</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={lowStockThreshold}
-                    onChange={(e) => setLowStockThreshold(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Prix de gros <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={wholesalePrice}
-                    onChange={(e) => setWholesalePrice(e.target.value)}
-                    placeholder="Ex: 8000"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Qté minimale commande</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={minOrderQty}
-                    onChange={(e) => setMinOrderQty(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    Coût d’achat <span className="text-[10px] opacity-60 font-normal">(privé)</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={costPrice}
-                    onChange={(e) => setCostPrice(e.target.value)}
-                    placeholder="Ex: 5500"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-                <div className="col-span-2 sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Frais supplémentaires <span className="text-[10px] opacity-60 font-normal">(privé — emballage, transport)</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={extraFees}
-                    onChange={(e) => setExtraFees(e.target.value)}
-                    placeholder="Ex: 500"
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-              </div>
-
-              {/* Calculateur de marge en direct */}
-              <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-orange-500/10 to-transparent border border-emerald-500/30 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <div className="opacity-65">Prix client final</div>
-                  <div className="text-sm font-black mt-0.5">{formatFcfa(financials.curPrice)}</div>
-                </div>
-                <div>
-                  <div className="opacity-65">Commission StudyCloud (0%)</div>
-                  <div className="text-sm font-black text-emerald-400 mt-0.5">0 FCFA</div>
-                </div>
-                <div>
-                  <div className="opacity-65">Bénéfice net estimé</div>
-                  <div className={`text-sm font-black mt-0.5 ${financials.netMargin >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {formatFcfa(financials.netMargin)}
-                  </div>
-                </div>
-                <div>
-                  <div className="opacity-65">Marge bénéficiaire</div>
-                  <div className={`text-sm font-black mt-0.5 ${financials.marginPct >= 20 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {financials.marginPct}%
-                  </div>
-                </div>
-              </div>
-
-              {/* Tarifs dégressifs selon quantité (appliqués automatiquement au checkout acheteur) */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-black">Tarifs dégressifs par quantité (optionnel)</span>
-                    <div className="text-[10.5px] opacity-65">Appliqués automatiquement côté acheteur dès que la quantité atteinte correspond au palier.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTieredPricing((p) => [
-                        ...p,
-                        { min_qty: (p.length + 1) * 5, unit_price: Math.round((Number(priceNum) || 5000) * 0.9) },
-                      ])
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-400 text-[11px] font-bold cursor-pointer shrink-0"
-                  >
-                    + Ajouter un palier
-                  </button>
-                </div>
-                {tieredPricing.map((tier, idx) => (
-                  <div key={idx} className="grid grid-cols-11 gap-2 items-center">
-                    <input
-                      type="number"
-                      min={2}
-                      placeholder="À partir de X unités"
-                      value={tier.min_qty}
-                      onChange={(e) => setTieredPricing((p) => p.map((x, i) => (i === idx ? { ...x, min_qty: Number(e.target.value) } : x)))}
-                      className={`col-span-5 ${sellerInputClass(isDark)}`}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Prix unitaire (FCFA)"
-                      value={tier.unit_price}
-                      onChange={(e) => setTieredPricing((p) => p.map((x, i) => (i === idx ? { ...x, unit_price: Number(e.target.value) } : x)))}
-                      className={`col-span-5 ${sellerInputClass(isDark)}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setTieredPricing((p) => p.filter((_, i) => i !== idx))}
-                      className="col-span-1 text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 6 : VISIBILITÉ & PUBLICATION */}
-          {step === 6 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-bold mb-1">Visibilité</label>
-                <select value={visibility} onChange={(e) => setVisibility(e.target.value as any)} className={sellerInputClass(isDark)}>
-                  <option value="public">Publique (visible sur StudyMarket)</option>
-                  <option value="private">Privée (masquée du catalogue public)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Mode de publication</label>
-                <select value={publishMode} onChange={(e) => setPublishMode(e.target.value as any)} className={sellerInputClass(isDark)}>
-                  <option value="published">Publication immédiate</option>
-                  <option value="draft">Enregistrer comme brouillon</option>
-                  <option value="scheduled">Publication programmée (date & heure)</option>
-                </select>
-              </div>
-              {publishMode === 'scheduled' && (
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold mb-1">
-                    Date & heure de mise en ligne automatique <span className="text-orange-400">*</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={scheduledPublishAt}
-                    onChange={(e) => setScheduledPublishAt(e.target.value)}
-                    className={sellerInputClass(isDark)}
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-bold mb-1">
-                  Tags produit <span className="text-[10px] opacity-60 font-normal">(optionnel, séparés par virgules)</span>
-                </label>
-                <input
-                  type="text"
-                  value={tagsText}
-                  onChange={(e) => setTagsText(e.target.value)}
-                  placeholder="campus, rentrée, neuf, original"
-                  className={sellerInputClass(isDark)}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">
-                  Mots-clés de recherche <span className="text-[10px] opacity-60 font-normal">(optionnel)</span>
-                </label>
-                <input
-                  type="text"
-                  value={keywords}
-                  onChange={(e) => setKeywords(e.target.value)}
-                  placeholder="calculatrice, scientifique, maths, examen"
-                  className={sellerInputClass(isDark)}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 7 : APERÇU CLIENT STUDYMARKET + SCORE QUALITÉ */}
-          {step === 7 && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className={`lg:col-span-7 p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="text-[10.5px] font-black uppercase tracking-wider text-orange-400 flex items-center gap-1.5">
-                  <Eye className="w-3.5 h-3.5" /> Prévisualisation exacte côté acheteur ({shopName})
-                </div>
-                <div className="rounded-2xl overflow-hidden bg-white text-slate-900 border border-slate-200 shadow-lg">
-                  <div className="aspect-[16/10] bg-slate-100 relative overflow-hidden">
-                    {images[0] ? (
-                      <img src={images[0].url} alt="" className="w-full h-full object-contain p-2" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-slate-400">
-                        <Package className="w-10 h-10" />
-                      </div>
-                    )}
-                    {financials.discountPct > 0 && (
-                      <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-rose-600 text-white text-xs font-black">
-                        -{financials.discountPct}%
-                      </span>
-                    )}
-                    {videoUrl && !clearVideo && (
-                      <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/80 text-white text-[10px] font-black flex items-center gap-1">
-                        <Video className="w-3 h-3 text-orange-400" /> Vidéo
-                      </span>
-                    )}
-                    <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-bold">
-                      {category}{subcategory ? ` • ${subcategory}` : ''}
-                    </span>
-                  </div>
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <h4 className="font-black text-base leading-snug">{title || 'Nom du produit'}</h4>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold shrink-0 ${
-                          Number(stockQty) > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
-                        }`}
-                      >
-                        {Number(stockQty) > 0 ? `En stock (${stockQty})` : 'Rupture'}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-xl font-black text-slate-950">{formatFcfa(financials.curPrice)}</span>
-                      {financials.previewCompareAt > financials.curPrice && (
-                        <span className="text-xs line-through text-slate-400">{formatFcfa(financials.previewCompareAt)}</span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-600 line-clamp-3">{description || 'Description du produit...'}</p>
-                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
-                      {brand && <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">Marque : {brand}</span>}
-                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">État : {conditionState}</span>
-                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 font-bold">Prép : {prepDelay}</span>
-                      {variants.length > 0 && (
-                        <span className="px-2 py-0.5 rounded-lg bg-orange-100 text-orange-700 font-bold">
-                          {variants.length} variante(s)
-                        </span>
-                      )}
-                      {tieredPricing.length > 0 && (
-                        <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 font-bold">
-                          Tarifs dégressifs
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Score Qualité */}
-              <div className={`lg:col-span-5 p-4 rounded-2xl border space-y-3 ${isDark ? 'bg-[#121622] border-[#252e44]' : 'bg-slate-50 border-slate-200'}`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-orange-400" />
-                    <span className="text-sm font-black">Score Qualité Fiche</span>
-                  </div>
-                  <span className="text-2xl font-black text-orange-400">{qualityAudit.score}/100</span>
-                </div>
-                <div className="h-2.5 rounded-full bg-slate-700/40 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400 transition-all"
-                    style={{ width: `${qualityAudit.score}%` }}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  {qualityAudit.checks.map((ck, idx) => (
-                    <div key={idx} className="flex items-center gap-2 text-xs">
-                      {ck.ok ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${ck.optional ? 'text-slate-400' : 'text-amber-400'}`} />
-                      )}
-                      <span className={ck.ok ? 'opacity-90' : ck.optional ? 'opacity-65' : 'text-amber-300 font-semibold'}>
-                        {ck.label}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Pied de modale */}
-        <div
-          className={`px-4 sm:px-6 py-3 border-t flex items-center justify-between gap-2 shrink-0 ${
-            isDark ? 'bg-[#0b0d14] border-[#1f2636]' : 'bg-slate-50 border-slate-200'
+          className={`shrink-0 px-4 sm:px-5 py-3.5 border-b flex items-center gap-3 ${
+            isDark ? 'bg-[#111725] border-slate-800' : 'bg-white border-stone-200'
           }`}
         >
           <button
             type="button"
-            disabled={step === 1}
-            onClick={() => setStep((s) => Math.max(1, s - 1))}
-            className="px-3.5 py-2 rounded-xl border border-slate-500/30 text-xs font-bold disabled:opacity-35 cursor-pointer"
+            onClick={onClose}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-stone-100 text-stone-700'
+            }`}
+            aria-label="Fermer"
           >
-            Précédent
+            <X className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-2">
-            {step < 7 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => Math.min(7, s + 1))}
-                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer"
-              >
-                Suivant →
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={saving || uploadingMedia}
-              onClick={handleSubmit}
-              className="px-4 sm:px-5 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black flex items-center gap-1.5 shadow-md shadow-orange-500/25 cursor-pointer disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Tag className="w-3.5 h-3.5" />}
-              <span>
-                {editingProduct
-                  ? 'Enregistrer'
-                  : publishMode === 'draft'
-                  ? 'Sauver brouillon'
-                  : publishMode === 'scheduled'
-                  ? 'Programmer'
-                  : 'Publier le produit'}
-              </span>
-            </button>
+
+          <div className="flex-1 min-w-0">
+            <h2 className="text-base sm:text-lg font-black truncate">
+              {editingProduct ? "Modifier l'article" : 'Publier un article'}
+            </h2>
+            <p className={`text-[11px] truncate ${subText}`}>
+              {shopName || 'Ma boutique'} · 0 % commission · Vente au détail &amp; en gros
+            </p>
           </div>
+
+          <div
+            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black border ${
+              qualityScore >= 80
+                ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                : qualityScore >= 50
+                ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                : 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5 fill-current" />
+            <span>Qualité {qualityScore}/100</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowHelpModal(true)}
+            className="w-9 h-9 rounded-full border-2 border-[#FF6B00] bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00] hover:text-white flex items-center justify-center cursor-pointer transition animate-pulse"
+            title="Guide complet — Comment publier un article"
+            aria-label="Guide complet"
+          >
+            <HelpCircle className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* ══ CORPS DÉFILANT ══ */}
+        <form
+          onSubmit={handleSubmit}
+          ref={scrollBodyRef as any}
+          className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6"
+        >
+          {/* ── SECTION 0 : TYPE DE PUBLICATION (3 MODES DKD-MARKET) ── */}
+          <div
+            className={`rounded-2xl border p-4 space-y-3 ${cardBg} ${
+              errors.saleMode ? 'border-red-500 ring-2 ring-red-500/20' : ''
+            }`}
+          >
+            <div>
+              <div className="text-sm sm:text-[15px] font-black flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#FF6B00]" />
+                <span>
+                  Type de publication <span className="text-[#FF6B00]">*</span>
+                </span>
+              </div>
+              <p className={`text-xs mt-0.5 ${subText}`}>
+                Choisissez comment cet article sera vendu dans votre boutique StudyMarket
+              </p>
+              {errors.saleMode && (
+                <p className="text-xs font-semibold text-red-500 mt-1">
+                  Sélectionnez d&apos;abord un mode de vente pour afficher les options.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              {DKD_SALE_MODE_OPTIONS.map((opt) => {
+                const active = saleMode === opt.key;
+                const Icon =
+                  opt.key === 'normal_with_wholesale'
+                    ? Layers
+                    : opt.key === 'normal_only'
+                    ? ShoppingCart
+                    : Package;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleSelectSaleMode(opt.key)}
+                    className={`w-full text-left flex items-center gap-3 p-3 rounded-xl border-2 transition cursor-pointer ${
+                      active
+                        ? 'border-[#FF6B00] bg-[#FF6B00]/10 shadow-sm'
+                        : isDark
+                        ? 'border-slate-800 bg-[#0F1520] hover:border-slate-600'
+                        : 'border-stone-200 bg-stone-50/70 hover:border-stone-300'
+                    }`}
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        active
+                          ? 'bg-[#FF6B00] text-white'
+                          : isDark
+                          ? 'bg-slate-800 text-slate-400'
+                          : 'bg-stone-200/80 text-stone-600'
+                      }`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-extrabold text-sm leading-tight">{opt.label}</div>
+                      <div className={`text-[11.5px] mt-0.5 ${subText}`}>{opt.sub}</div>
+                    </div>
+                    <div
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        active ? 'border-[#FF6B00] bg-[#FF6B00]' : isDark ? 'border-slate-600' : 'border-stone-300'
+                      }`}
+                    >
+                      {active && <Check className="w-3 h-3 text-white stroke-[3]" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {saleMode !== '' && (
+            <>
+              {/* ── SECTION 1 : INFORMATIONS PRINCIPALES ── */}
+              <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
+                <div className="flex items-center gap-2 text-sm font-black">
+                  <Tag className="w-4 h-4 text-[#FF6B00]" />
+                  <span>Informations principales</span>
+                </div>
+
+                {/* Nom de l'article */}
+                <div>
+                  <label className="block text-xs font-extrabold mb-1.5">
+                    Nom de l&apos;article <span className="text-[#FF6B00]">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      if (errors.title) setErrors((er) => ({ ...er, title: false }));
+                    }}
+                    placeholder="Ex : Tissu Wax Hollandais 6 yards, Calculatrice Casio fx-991EX..."
+                    className={`${inputBase} ${errors.title ? 'border-red-500 ring-1 ring-red-500/30' : ''}`}
+                  />
+                  {errors.title && (
+                    <p className="text-[11px] text-red-500 mt-1">Le nom doit contenir au moins 3 caractères.</p>
+                  )}
+                </div>
+
+                {/* Description + Barre IA Fiche Produit StudyCloud */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                    <label className="text-xs font-extrabold">
+                      Description détaillée <span className="text-[#FF6B00]">*</span>
+                    </label>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {/* Sélecteur Moyen / Puissant */}
+                      <div
+                        className={`inline-flex items-center rounded-lg p-0.5 border text-[10.5px] font-bold ${
+                          isDark ? 'bg-[#0D1117] border-slate-700' : 'bg-stone-100 border-stone-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setAiMode('standard')}
+                          className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                            aiMode === 'standard' ? 'bg-[#FF6B00] text-white' : subText
+                          }`}
+                        >
+                          Moyen
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!powerStatus.powerModeEnabled}
+                          onClick={() => setAiMode('powerful')}
+                          className={`px-2 py-1 rounded-md inline-flex items-center gap-0.5 cursor-pointer transition disabled:opacity-40 ${
+                            aiMode === 'powerful' ? 'bg-violet-600 text-white' : subText
+                          }`}
+                        >
+                          <Zap className="w-3 h-3" />
+                          <span>Puissant</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(aiBusy)}
+                        onClick={() => handleRunProductAi('optimize')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#FF6B00]/45 bg-[#FF6B00]/10 hover:bg-[#FF6B00]/20 text-[#FF6B00] text-[11px] font-extrabold cursor-pointer transition disabled:opacity-50"
+                      >
+                        {aiBusy === 'optimize' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>Générer / Optimiser IA</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(aiBusy)}
+                        onClick={() => handleRunProductAi('translate_en')}
+                        className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition disabled:opacity-50 ${
+                          isDark
+                            ? 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-slate-500'
+                            : 'border-stone-300 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                        }`}
+                        title="Traduire titre & description en anglais"
+                      >
+                        {aiBusy === 'translate_en' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Languages className="w-3.5 h-3.5" />
+                        )}
+                        <span>EN</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={description}
+                    onChange={(e) => {
+                      setDescription(e.target.value);
+                      if (errors.description) setErrors((er) => ({ ...er, description: false }));
+                    }}
+                    placeholder="Décrivez la qualité, l'usage, les caractéristiques, les conditions de livraison..."
+                    className={`${inputBase} resize-y ${errors.description ? 'border-red-500 ring-1 ring-red-500/30' : ''}`}
+                  />
+                  {errors.description && (
+                    <p className="text-[11px] text-red-500 mt-1">
+                      La description doit contenir au moins 10 caractères.
+                    </p>
+                  )}
+                  {aiError && (
+                    <p className="text-[11px] text-amber-500 mt-1 flex items-center gap-1">
+                      <Coins className="w-3.5 h-3.5 shrink-0" />
+                      <span>{aiError}</span>
+                    </p>
+                  )}
+                </div>
+
+                {/* Prix de vente + Devise */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Prix de vente {!isWholesaleOnly && !diffPrices && <span className="text-[#FF6B00]">*</span>}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={isWholesaleOnly || diffPrices}
+                        value={isWholesaleOnly || diffPrices ? '' : priceStr}
+                        onChange={(e) => {
+                          setPriceStr(e.target.value.replace(/[^0-9]/g, ''));
+                          if (errors.price) setErrors((er) => ({ ...er, price: false }));
+                        }}
+                        placeholder={
+                          isWholesaleOnly
+                            ? 'Verrouillé (gros uniquement)'
+                            : diffPrices
+                            ? 'Verrouillé — définissez le prix par palier'
+                            : 'Ex : 15000'
+                        }
+                        className={`${inputBase} ${
+                          isWholesaleOnly || diffPrices ? 'opacity-60 cursor-not-allowed pr-9' : ''
+                        } ${errors.price ? 'border-red-500 ring-1 ring-red-500/30' : ''}`}
+                      />
+                      {(isWholesaleOnly || diffPrices) && (
+                        <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                    </div>
+                    {errors.price && (
+                      <p className="text-[11px] text-red-500 mt-1">Renseignez un prix de vente valide.</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">Devise</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrencyModal(true)}
+                      className={`${inputBase} flex items-center justify-between cursor-pointer font-bold`}
+                    >
+                      <span>
+                        {currSymbol} ({currency})
+                      </span>
+                      <ChevronDown className="w-4 h-4 opacity-60" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Prix promo (optionnel) + aperçu vert barré */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Prix promo <span className={`font-normal ${subText}`}>(optionnel)</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={0}
+                        disabled={isWholesaleOnly || diffPrices}
+                        value={isWholesaleOnly || diffPrices ? '' : promoPriceStr}
+                        onChange={(e) => {
+                          setPromoPriceStr(e.target.value.replace(/[^0-9]/g, ''));
+                          if (errors.promo) setErrors((er) => ({ ...er, promo: false }));
+                        }}
+                        placeholder={
+                          isWholesaleOnly
+                            ? 'Verrouillé (gros uniquement)'
+                            : diffPrices
+                            ? 'Verrouillé — prix par palier'
+                            : 'Ex : 12000 (inférieur au prix normal)'
+                        }
+                        className={`${inputBase} ${
+                          isWholesaleOnly || diffPrices ? 'opacity-60 cursor-not-allowed pr-9' : ''
+                        } ${errors.promo ? 'border-red-500 ring-1 ring-red-500/30' : ''}`}
+                      />
+                      {(isWholesaleOnly || diffPrices) && (
+                        <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                    </div>
+                    {errors.promo && (
+                      <p className="text-[11px] text-red-500 mt-1">
+                        Le prix promo doit être strictement inférieur au prix de vente.
+                      </p>
+                    )}
+                    {promoPct > 0 && !isWholesaleOnly && !diffPrices && (
+                      <div className="mt-1.5 flex items-center gap-2 text-xs">
+                        <span className="line-through text-stone-400">
+                          {Number(priceStr).toLocaleString('fr-FR')} {currSymbol}
+                        </span>
+                        <span className="font-extrabold text-emerald-500">
+                          {Number(promoPriceStr).toLocaleString('fr-FR')} {currSymbol} (-{promoPct}%) ✓
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">Stock disponible</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={stockStr}
+                      onChange={(e) => setStockStr(e.target.value.replace(/[^0-9]/g, ''))}
+                      placeholder="Ex : 25"
+                      className={inputBase}
+                    />
+                  </div>
+                </div>
+
+                {/* Coût d'achat & Frais (privés) + Marge nette 0 % commission */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Coût d&apos;achat unitaire <span className={`font-normal ${subText}`}>(privé, optionnel)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={costPriceStr}
+                      onChange={(e) => setCostPriceStr(e.target.value.replace(/[^0-9]/g, ''))}
+                      placeholder="Pour calculer votre bénéfice réel"
+                      className={inputBase}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Autres frais / emballage <span className={`font-normal ${subText}`}>(privé, optionnel)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={extraFeesStr}
+                      onChange={(e) => setExtraFeesStr(e.target.value.replace(/[^0-9]/g, ''))}
+                      placeholder="Ex : 500"
+                      className={inputBase}
+                    />
+                  </div>
+                </div>
+                {netMarginPreview && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 border ${
+                      netMarginPreview.net >= 0
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                        : 'bg-red-500/10 border-red-500/30 text-red-500'
+                    }`}
+                  >
+                    <span className="font-bold">Bénéfice net estimé par unité (0 % commission) :</span>
+                    <span className="font-black">
+                      {formatFcfa(netMarginPreview.net)} ({netMarginPreview.pct}%)
+                    </span>
+                  </div>
+                )}
+
+                {/* Catégorie officielle StudyMarket + Rayon Boutique + Étiquette (Label) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Catégorie officielle StudyMarket <span className="text-[#FF6B00]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategorySearch('');
+                        setShowCategoryModal(true);
+                        if (errors.category) setErrors((er) => ({ ...er, category: false }));
+                      }}
+                      className={`${inputBase} flex items-center justify-between cursor-pointer text-left ${
+                        errors.category ? 'border-red-500 ring-1 ring-red-500/30' : ''
+                      }`}
+                    >
+                      <span className={category ? 'font-bold truncate' : subText}>
+                        {selectedOfficialCat
+                          ? `${selectedOfficialCat.icon || '📦'} ${selectedOfficialCat.name}`
+                          : category || 'Choisir une catégorie...'}
+                      </span>
+                      <ChevronDown className="w-4 h-4 opacity-60 shrink-0" />
+                    </button>
+                    {errors.category && (
+                      <p className="text-[11px] text-red-500 mt-1">Veuillez sélectionner une catégorie.</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Étiquette / Badge <span className={`font-normal ${subText}`}>(optionnel)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowLabelModal(true)}
+                      className={`${inputBase} flex items-center justify-between cursor-pointer text-left`}
+                    >
+                      <span className={productLabel ? 'font-bold text-[#FF6B00]' : subText}>
+                        {productLabel || 'Aucune étiquette (Nouveau, Bio, Top Vente...)'}
+                      </span>
+                      <ChevronDown className="w-4 h-4 opacity-60 shrink-0" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sous-catégorie & Rayon personnel de la boutique */}
+                {(selectedOfficialCat?.subcategories?.length || shopCategories.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {selectedOfficialCat && selectedOfficialCat.subcategories.length > 0 && (
+                      <div>
+                        <label className="block text-xs font-extrabold mb-1.5">
+                          Sous-catégorie <span className={`font-normal ${subText}`}>(optionnel)</span>
+                        </label>
+                        <select
+                          value={subcategory}
+                          onChange={(e) => setSubcategory(e.target.value)}
+                          className={inputBase}
+                        >
+                          <option value="">-- Toutes sous-catégories --</option>
+                          {selectedOfficialCat.subcategories.map((sub) => (
+                            <option key={sub} value={sub}>
+                              {sub}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {shopCategories.length > 0 && (
+                      <div>
+                        <label className="text-xs font-extrabold mb-1.5 flex items-center gap-1">
+                          <FolderPlus className="w-3.5 h-3.5 text-[#FF6B00]" />
+                          <span>Rayon dans MA boutique (optionnel)</span>
+                        </label>
+                        <select
+                          value={shopCategoryId}
+                          onChange={(e) => setShopCategoryId(e.target.value)}
+                          className={inputBase}
+                        >
+                          <option value="">-- Aucun rayon spécifique --</option>
+                          {shopCategories.map((sc) => (
+                            <option key={sc.id} value={sc.id}>
+                              {sc.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* ── SECTION 2 : POUR LA VENTE À L'UNITÉ (EXACT DKD-MARKET) ── */}
+              {hasNormal && (
+                <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 border-l-4 border-[#FF6B00] flex items-center gap-2.5 ${
+                      isDark ? 'bg-[#0F1520]' : 'bg-orange-50/70'
+                    }`}
+                  >
+                    <ShoppingCart className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                    <div>
+                      <div className="text-sm font-black">Pour la vente à l&apos;unité</div>
+                      <div className={`text-[11px] ${subText}`}>
+                        Unités de vente, paliers détail et variantes Couleur / Taille
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sélecteur multi-unités détail */}
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Unité(s) de vente à l&apos;unité <span className="text-[#FF6B00]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTempSelectedUnits(normalUnits);
+                        setUnitModalTarget('normal');
+                        setUnitModalView('list');
+                        setUnitSearch('');
+                        setShowUnitModal(true);
+                      }}
+                      className={`w-full rounded-xl border-2 px-3.5 py-2.5 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                        errors.normalUnits
+                          ? 'border-red-500'
+                          : normalUnits.length > 0
+                          ? 'border-[#FF6B00]/60'
+                          : isDark
+                          ? 'border-slate-700'
+                          : 'border-stone-300'
+                      } ${isDark ? 'bg-[#0F1520]' : 'bg-white'}`}
+                    >
+                      {normalUnits.length === 0 ? (
+                        <span className={`text-sm ${subText}`}>Choisir les unités de vente...</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 flex-1">
+                          {normalUnits.map((u, idx) => (
+                            <span
+                              key={u.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FF6B00]/15 text-xs font-bold"
+                            >
+                              <span className="w-4 h-4 rounded-full bg-[#FF6B00] text-white text-[10px] font-black inline-flex items-center justify-center">
+                                {idx + 1}
+                              </span>
+                              <span>{u.name}</span>
+                              <span className={`text-[10px] ${subText}`}>({u.abbr})</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <ChevronDown className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                    </button>
+                  </div>
+
+                  {/* Switch "Appliquer des prix différents" (exact DKD-MARKET) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !diffPrices;
+                      setDiffPrices(next);
+                      if (next) {
+                        setPriceStr('');
+                        setPromoPriceStr('');
+                      }
+                    }}
+                    className={`w-full rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer transition ${
+                      diffPrices
+                        ? 'border-[#FF6B00] bg-[#FF6B00]/10'
+                        : isDark
+                        ? 'border-slate-700 bg-[#0F1520]'
+                        : 'border-stone-200 bg-stone-50'
+                    }`}
+                  >
+                    <div className="text-left">
+                      <div className="text-xs sm:text-sm font-extrabold">
+                        {diffPrices ? 'Prix différents par palier (activé)' : 'Appliquer des prix différents'}
+                      </div>
+                      <div className={`text-[11px] ${subText}`}>
+                        {diffPrices
+                          ? 'Définissez un prix indépendant par quantité ou par unité ci-dessous'
+                          : 'Activez pour proposer plusieurs tarifs selon la quantité ou l’unité'}
+                      </div>
+                    </div>
+                    <div
+                      className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 ${
+                        diffPrices ? 'bg-[#FF6B00]' : isDark ? 'bg-slate-700' : 'bg-stone-300'
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          diffPrices ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {errors.normalTiers && (
+                    <p className="text-xs font-semibold text-red-500">
+                      Définissez au moins un prix valide dans vos paliers à l&apos;unité.
+                    </p>
+                  )}
+
+                  {/* Cartes par unité détail */}
+                  <div className="space-y-3">
+                    {normalParams.map((np, pi) => {
+                      const isSizeLocked = np.unit.name.toLowerCase().includes('taille');
+                      return (
+                        <div
+                          key={`${np.unit.id}-${pi}`}
+                          className={`rounded-2xl border-2 border-[#FF6B00]/35 p-3.5 space-y-3 ${
+                            isDark ? 'bg-[#0F1520]' : 'bg-orange-50/20'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-full bg-[#FF6B00] text-white text-xs font-black flex items-center justify-center shrink-0">
+                              {pi + 1}
+                            </span>
+                            <span className="font-black text-sm text-[#FF6B00]">
+                              Unité — {np.unit.name}
+                            </span>
+                            <span className={`text-xs ${subText}`}>({np.unit.abbr})</span>
+                            {promoPct > 0 && !diffPrices && (
+                              <span className="ml-auto px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-black">
+                                Promo appliquée ✓
+                              </span>
+                            )}
+                          </div>
+
+                          {np.normal_tiers.map((tier, ti) => (
+                            <div
+                              key={ti}
+                              className={`rounded-xl border p-3 space-y-2.5 ${
+                                isDark ? 'bg-[#161B26] border-slate-800' : 'bg-white border-stone-200'
+                              }`}
+                            >
+                              <div className="grid grid-cols-12 gap-2 items-end">
+                                <div className="col-span-4">
+                                  <label className={`block text-[11px] font-bold mb-1 ${subText}`}>
+                                    Quantité ({np.unit.abbr})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={tier.qty}
+                                    onChange={(e) => updateNormalTierField(pi, ti, 'qty', e.target.value)}
+                                    className={`${inputBase} text-center font-extrabold`}
+                                  />
+                                </div>
+                                <div className={np.normal_tiers.length > 1 ? 'col-span-6' : 'col-span-8'}>
+                                  <label className={`block text-[11px] font-bold mb-1 ${subText}`}>
+                                    Prix ({currSymbol})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    disabled={!diffPrices}
+                                    value={tier.price}
+                                    onChange={(e) => updateNormalTierField(pi, ti, 'price', e.target.value)}
+                                    placeholder={!diffPrices ? 'Synchronisé au prix principal' : 'Ex : 5000'}
+                                    className={`${inputBase} font-extrabold ${!diffPrices ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                  />
+                                </div>
+                                {np.normal_tiers.length > 1 && (
+                                  <div className="col-span-2 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => removeNormalTier(pi, ti)}
+                                      className="h-10 w-10 rounded-xl border border-red-500/40 bg-red-500/10 text-red-500 hover:bg-red-500/20 flex items-center justify-center cursor-pointer"
+                                      title="Supprimer ce palier"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Boutons variantes 🎨 Couleur + 📐 Taille */}
+                              <div className="grid grid-cols-2 gap-2 pt-1">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateNormalTierProps(pi, ti, {
+                                        colorEnabled: !tier.colorEnabled,
+                                        colorEntries: !tier.colorEnabled ? [{ value: '', linkedSize: '' }] : [],
+                                      })
+                                    }
+                                    className={`flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition ${
+                                      tier.colorEnabled
+                                        ? 'border-[#FF6B00] bg-[#FF6B00]/15 text-[#FF6B00]'
+                                        : isDark
+                                        ? 'border-slate-700 text-slate-400'
+                                        : 'border-stone-200 text-stone-600'
+                                    }`}
+                                  >
+                                    <Palette className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Couleur</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => addNormalColorEntry(pi, ti)}
+                                    className="w-7 h-7 rounded-lg border border-[#FF6B00]/50 bg-[#FF6B00]/10 text-[#FF6B00] flex items-center justify-center cursor-pointer hover:bg-[#FF6B00]/20"
+                                    title="Ajouter une couleur"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isSizeLocked}
+                                    onClick={() =>
+                                      updateNormalTierProps(pi, ti, {
+                                        sizeEnabled: !tier.sizeEnabled,
+                                        sizeEntries: !tier.sizeEnabled ? [{ value: '', linkedColor: '' }] : [],
+                                      })
+                                    }
+                                    className={`flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                                      tier.sizeEnabled
+                                        ? 'border-blue-500 bg-blue-500/15 text-blue-500'
+                                        : isDark
+                                        ? 'border-slate-700 text-slate-400'
+                                        : 'border-stone-200 text-stone-600'
+                                    }`}
+                                  >
+                                    <Ruler className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Taille{isSizeLocked ? ' (bloqué)' : ''}</span>
+                                  </button>
+                                  {!isSizeLocked && (
+                                    <button
+                                      type="button"
+                                      onClick={() => addNormalSizeEntry(pi, ti)}
+                                      className="w-7 h-7 rounded-lg border border-blue-500/50 bg-blue-500/10 text-blue-500 flex items-center justify-center cursor-pointer hover:bg-blue-500/20"
+                                      title="Ajouter une taille"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Liste des ColorEntries (avec lien taille) */}
+                              {tier.colorEnabled &&
+                                tier.colorEntries.map((entry, ei) => (
+                                  <div
+                                    key={`nc-${ei}`}
+                                    className="flex items-center gap-1.5 rounded-xl border border-[#FF6B00]/40 px-2.5 py-1.5"
+                                  >
+                                    <span
+                                      className="w-5 h-5 rounded-full border border-stone-400/50 shrink-0"
+                                      style={{ backgroundColor: findColorHex(entry.value) }}
+                                    />
+                                    <input
+                                      type="text"
+                                      value={entry.value}
+                                      onChange={(e) => updateNormalColorEntry(pi, ti, ei, { value: e.target.value })}
+                                      placeholder="Couleur (ex : Noir, Rouge)..."
+                                      className="flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none"
+                                    />
+                                    {entry.linkedSize && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openVariantPicker('size', 'color', 'normal', pi, ei, ti)}
+                                        className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/40 text-blue-500 text-[10px] font-black cursor-pointer shrink-0"
+                                        title="Taille liée"
+                                      >
+                                        📐 {entry.linkedSize}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openVariantPicker('color', 'color', 'normal', pi, ei, ti)}
+                                      className="w-7 h-7 rounded-lg bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] flex items-center justify-center cursor-pointer shrink-0"
+                                      title="Choisir dans la palette de 51 couleurs"
+                                    >
+                                      <Palette className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openVariantPicker('size', 'color', 'normal', pi, ei, ti)}
+                                      className="w-7 h-7 rounded-lg bg-blue-500/15 border border-blue-500/40 text-blue-500 flex items-center justify-center cursor-pointer shrink-0"
+                                      title="Lier une taille à cette couleur"
+                                    >
+                                      <Ruler className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeNormalColorEntry(pi, ti, ei)}
+                                      className="p-1 text-red-500 hover:bg-red-500/10 rounded cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+
+                              {/* Liste des SizeEntries (avec lien couleur) */}
+                              {tier.sizeEnabled &&
+                                !isSizeLocked &&
+                                tier.sizeEntries.map((entry, ei) => (
+                                  <div
+                                    key={`ns-${ei}`}
+                                    className="flex items-center gap-1.5 rounded-xl border border-blue-500/40 px-2.5 py-1.5"
+                                  >
+                                    <Ruler className="w-4 h-4 text-blue-500 shrink-0" />
+                                    <input
+                                      type="text"
+                                      value={entry.value}
+                                      onChange={(e) => updateNormalSizeEntry(pi, ti, ei, { value: e.target.value })}
+                                      placeholder="Taille / Pointure (ex : M, XL, 42)..."
+                                      className="flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none"
+                                    />
+                                    {entry.linkedColor && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openVariantPicker('color', 'size', 'normal', pi, ei, ti)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] text-[10px] font-black cursor-pointer shrink-0"
+                                        title="Couleur liée"
+                                      >
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full"
+                                          style={{ backgroundColor: findColorHex(entry.linkedColor) }}
+                                        />
+                                        <span>{entry.linkedColor}</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openVariantPicker('size', 'size', 'normal', pi, ei, ti)}
+                                      className="w-7 h-7 rounded-lg bg-blue-500/15 border border-blue-500/40 text-blue-500 flex items-center justify-center cursor-pointer shrink-0"
+                                      title="Choisir une taille"
+                                    >
+                                      <Ruler className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openVariantPicker('color', 'size', 'normal', pi, ei, ti)}
+                                      className="w-7 h-7 rounded-lg bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] flex items-center justify-center cursor-pointer shrink-0"
+                                      title="Lier une couleur à cette taille"
+                                    >
+                                      <Palette className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeNormalSizeEntry(pi, ti, ei)}
+                                      className="p-1 text-red-500 hover:bg-red-500/10 rounded cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                            </div>
+                          ))}
+
+                          {diffPrices && (
+                            <button
+                              type="button"
+                              onClick={() => addNormalTier(pi)}
+                              className="w-full py-2 rounded-xl border border-dashed border-[#FF6B00]/55 bg-[#FF6B00]/8 hover:bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>Ajouter un palier ({np.unit.name})</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* ── SECTION 3 : PHOTOS & VIDÉO ── */}
+              <div className={`rounded-2xl border p-4 sm:p-5 space-y-3 ${cardBg}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-black">
+                    <Camera className="w-4 h-4 text-[#FF6B00]" />
+                    <span>
+                      Photos &amp; Vidéo <span className="text-[#FF6B00]">*</span>
+                    </span>
+                  </div>
+                  <span
+                    className={`text-xs font-extrabold ${
+                      errors.images
+                        ? 'text-red-500'
+                        : images.length >= 3
+                        ? 'text-emerald-500'
+                        : images.length >= 1
+                        ? 'text-amber-500'
+                        : subText
+                    }`}
+                  >
+                    {images.length}/6 photos {images.length >= 3 ? '✓ Optimal' : '(min. 1 · 3+ conseillées)'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  {/* Grille Photos (3/4) */}
+                  <div className="sm:col-span-3">
+                    <div className="flex flex-wrap gap-2.5">
+                      {images.map((uri, idx) => (
+                        <div
+                          key={`${uri}-${idx}`}
+                          className={`relative w-20 h-20 rounded-xl overflow-hidden border-2 ${
+                            idx === 0 ? 'border-[#FF6B00]' : isDark ? 'border-slate-700' : 'border-stone-200'
+                          }`}
+                        >
+                          <img src={uri} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                          {idx === 0 && (
+                            <span className="absolute bottom-0 inset-x-0 bg-[#FF6B00]/90 text-white text-[9px] font-black text-center py-0.5">
+                              Principale
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setImages((prev) => prev.filter((_, j) => j !== idx))}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer hover:bg-red-600"
+                            title="Retirer cette photo"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {images.length < 6 && (
+                        <button
+                          type="button"
+                          disabled={uploadingMedia}
+                          onClick={() => photoInputRef.current?.click()}
+                          className={`w-20 h-20 rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer transition ${
+                            errors.images
+                              ? 'border-red-500 bg-red-500/10 text-red-500'
+                              : 'border-[#FF6B00]/50 hover:bg-[#FF6B00]/10 text-[#FF6B00]'
+                          }`}
+                        >
+                          {uploadingMedia ? (
+                            <Loader2 className="w-5 h-5 animate-spin" />
+                          ) : (
+                            <>
+                              <Camera className="w-5 h-5" />
+                              <span className="text-[10px] font-extrabold">Photo</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => handleUploadPhotos(e.target.files)}
+                    />
+                  </div>
+
+                  {/* Colonne Vidéo (1/4) */}
+                  <div className="sm:col-span-1">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[11px] font-bold">
+                        Vidéo <span className={`font-normal ${subText}`}>(facultatif)</span>
+                      </span>
+                      <span className={`text-[10px] ${subText}`}>max 60s</span>
+                    </div>
+                    <div
+                      className={`relative h-20 rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1 overflow-hidden ${
+                        videoUrl
+                          ? 'border-[#FF6B00] bg-[#FF6B00]/10'
+                          : isDark
+                          ? 'border-slate-700 bg-[#0F1520]'
+                          : 'border-stone-300 bg-stone-50'
+                      }`}
+                    >
+                      {videoUrl ? (
+                        <>
+                          <Video className="w-6 h-6 text-[#FF6B00]" />
+                          <span className="text-[10px] font-extrabold text-[#FF6B00]">Vidéo ajoutée ✓</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVideoUrl('');
+                              setClearVideoFlag(true);
+                            }}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center cursor-pointer"
+                            title="Supprimer la vidéo"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={uploadingMedia}
+                          onClick={() => videoInputRef.current?.click()}
+                          className="w-full h-full flex flex-col items-center justify-center gap-1 cursor-pointer hover:bg-[#FF6B00]/10 transition"
+                        >
+                          <Video className={`w-6 h-6 ${subText}`} />
+                          <span className={`text-[10px] font-bold ${subText}`}>Ajouter vidéo</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      ref={videoInputRef}
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime"
+                      className="hidden"
+                      onChange={(e) => handleUploadVideo(e.target.files)}
+                    />
+                  </div>
+                </div>
+                {errors.images && (
+                  <p className="text-xs font-semibold text-red-500">Ajoutez au moins une photo de votre article.</p>
+                )}
+              </div>
+
+              {/* ── SECTION 4 : POUR LA VENTE EN GROS (EXACT DKD-MARKET) ── */}
+              {hasWholesale && (
+                <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 border-l-4 border-[#FF6B00] flex items-center gap-2.5 ${
+                      isDark ? 'bg-[#0F1520]' : 'bg-orange-50/70'
+                    }`}
+                  >
+                    <Package className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                    <div>
+                      <div className="text-sm font-black">Pour la vente en gros</div>
+                      <div className={`text-[11px] ${subText}`}>
+                        Commandes en grande quantité · jusqu&apos;à 5 paliers dégressifs par unité
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sélecteur multi-unités gros */}
+                  <div>
+                    <label className="block text-xs font-extrabold mb-1.5">
+                      Unité(s) en gros <span className="text-[#FF6B00]">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTempSelectedUnits(wholesaleUnits);
+                        setUnitModalTarget('wholesale');
+                        setUnitModalView('list');
+                        setUnitSearch('');
+                        setShowUnitModal(true);
+                        if (errors.units) setErrors((er) => ({ ...er, units: false }));
+                      }}
+                      className={`w-full rounded-xl border-2 px-3.5 py-2.5 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                        errors.units
+                          ? 'border-red-500'
+                          : wholesaleUnits.length > 0
+                          ? 'border-[#FF6B00]/60'
+                          : isDark
+                          ? 'border-slate-700'
+                          : 'border-stone-300'
+                      } ${isDark ? 'bg-[#0F1520]' : 'bg-white'}`}
+                    >
+                      {wholesaleUnits.length === 0 ? (
+                        <span className={`text-sm ${errors.units ? 'text-red-500 font-semibold' : subText}`}>
+                          Choisir les unités en gros (Carton, Sac, Douzaine, Lot...)
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 flex-1">
+                          {wholesaleUnits.map((u, idx) => (
+                            <span
+                              key={u.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FF6B00]/15 text-xs font-bold"
+                            >
+                              <span className="w-4 h-4 rounded-full bg-[#FF6B00] text-white text-[10px] font-black inline-flex items-center justify-center">
+                                {idx + 1}
+                              </span>
+                              <span>{u.name}</span>
+                              <span className={`text-[10px] ${subText}`}>({u.abbr})</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <ChevronDown className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                    </button>
+                    {errors.units && (
+                      <p className="text-[11px] text-red-500 mt-1">
+                        Choisissez au moins une unité de vente en gros.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Blocs par unité gros (avec Dupliquer, Commande min., Variantes, Paliers chaînés) */}
+                  <div className="space-y-4">
+                    {wholesaleParams.map((param, pi) => {
+                      const isSizeLocked = param.unit.name.toLowerCase().includes('taille');
+                      const firstIdx = wholesaleParams.findIndex((p) => p.unit.id === param.unit.id);
+                      const isFirstOfUnit = pi === firstIdx;
+                      return (
+                        <div
+                          key={`${param.unit.id}-${pi}`}
+                          className={`rounded-2xl border-2 border-[#FF6B00]/45 p-3.5 sm:p-4 space-y-3.5 ${
+                            isDark ? 'bg-[#0F1520]' : 'bg-orange-50/20'
+                          }`}
+                        >
+                          {/* En-tête du bloc gros */}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="w-6 h-6 rounded-full bg-[#FF6B00] text-white text-xs font-black flex items-center justify-center shrink-0">
+                              {pi + 1}
+                            </span>
+                            <span className="font-black text-sm text-[#FF6B00]">
+                              Gros — {param.unit.name}
+                            </span>
+                            <span className={`text-xs ${subText}`}>({param.unit.abbr})</span>
+                            <div className="ml-auto flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => duplicateWholesaleParam(pi)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FF6B00]/15 border border-[#FF6B00]/45 text-[#FF6B00] hover:bg-[#FF6B00]/25 text-[11px] font-extrabold cursor-pointer transition"
+                                title="Dupliquer cette unité pour définir un autre tarif par couleur/variante"
+                              >
+                                <Copy className="w-3 h-3" />
+                                <span>Dupliquer</span>
+                              </button>
+                              {!isFirstOfUnit && (
+                                <button
+                                  type="button"
+                                  onClick={() => removeWholesaleParam(pi)}
+                                  className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 cursor-pointer"
+                                  title="Supprimer ce doublon"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Commande minimum synchronisée avec Palier 1 */}
+                          <div>
+                            <label className="block text-xs font-extrabold mb-1">
+                              Commande minimum ({param.unit.abbr}) <span className="text-[#FF6B00]">*</span>
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={param.min_order}
+                              onChange={(e) => handleMinOrderChange(pi, e.target.value)}
+                              placeholder={`Ex : 10 ${param.unit.name}`}
+                              className={`${inputBase} ${errors[`min_order_${pi}`] ? 'border-red-500 ring-1 ring-red-500/30' : ''}`}
+                            />
+                          </div>
+
+                          {/* Variantes Couleur & Taille du bloc gros */}
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateWholesaleParam(pi, {
+                                    colorEnabled: !param.colorEnabled,
+                                    colorEntries: !param.colorEnabled ? [{ value: '', linkedSize: '' }] : [],
+                                  })
+                                }
+                                className={`flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition ${
+                                  param.colorEnabled
+                                    ? 'border-[#FF6B00] bg-[#FF6B00]/15 text-[#FF6B00]'
+                                    : isDark
+                                    ? 'border-slate-700 text-slate-400'
+                                    : 'border-stone-200 text-stone-600'
+                                }`}
+                              >
+                                <Palette className="w-3.5 h-3.5 shrink-0" />
+                                <span>Couleur</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addWholesaleColorEntry(pi)}
+                                className="w-7 h-7 rounded-lg border border-[#FF6B00]/50 bg-[#FF6B00]/10 text-[#FF6B00] flex items-center justify-center cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isSizeLocked}
+                                onClick={() =>
+                                  updateWholesaleParam(pi, {
+                                    sizeEnabled: !param.sizeEnabled,
+                                    sizeEntries: !param.sizeEnabled ? [{ value: '', linkedColor: '' }] : [],
+                                  })
+                                }
+                                className={`flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  param.sizeEnabled
+                                    ? 'border-blue-500 bg-blue-500/15 text-blue-500'
+                                    : isDark
+                                    ? 'border-slate-700 text-slate-400'
+                                    : 'border-stone-200 text-stone-600'
+                                }`}
+                              >
+                                <Ruler className="w-3.5 h-3.5 shrink-0" />
+                                <span>Taille{isSizeLocked ? ' (bloqué)' : ''}</span>
+                              </button>
+                              {!isSizeLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => addWholesaleSizeEntry(pi)}
+                                  className="w-7 h-7 rounded-lg border border-blue-500/50 bg-blue-500/10 text-blue-500 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* ColorEntries gros */}
+                          {param.colorEnabled &&
+                            param.colorEntries.map((entry, ei) => (
+                              <div
+                                key={`wc-${ei}`}
+                                className="flex items-center gap-1.5 rounded-xl border border-[#FF6B00]/40 px-2.5 py-1.5"
+                              >
+                                <span
+                                  className="w-5 h-5 rounded-full border border-stone-400/50 shrink-0"
+                                  style={{ backgroundColor: findColorHex(entry.value) }}
+                                />
+                                <input
+                                  type="text"
+                                  value={entry.value}
+                                  onChange={(e) => updateWholesaleColorEntry(pi, ei, { value: e.target.value })}
+                                  placeholder="Couleur *"
+                                  className="flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none"
+                                />
+                                {entry.linkedSize && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openVariantPicker('size', 'color', 'wholesale', pi, ei)}
+                                    className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/40 text-blue-500 text-[10px] font-black cursor-pointer shrink-0"
+                                  >
+                                    📐 {entry.linkedSize}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openVariantPicker('color', 'color', 'wholesale', pi, ei)}
+                                  className="w-7 h-7 rounded-lg bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] flex items-center justify-center cursor-pointer shrink-0"
+                                >
+                                  <Palette className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openVariantPicker('size', 'color', 'wholesale', pi, ei)}
+                                  className="w-7 h-7 rounded-lg bg-blue-500/15 border border-blue-500/40 text-blue-500 flex items-center justify-center cursor-pointer shrink-0"
+                                >
+                                  <Ruler className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeWholesaleColorEntry(pi, ei)}
+                                  className="p-1 text-red-500 hover:bg-red-500/10 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+
+                          {/* SizeEntries gros */}
+                          {param.sizeEnabled &&
+                            !isSizeLocked &&
+                            param.sizeEntries.map((entry, ei) => (
+                              <div
+                                key={`ws-${ei}`}
+                                className="flex items-center gap-1.5 rounded-xl border border-blue-500/40 px-2.5 py-1.5"
+                              >
+                                <Ruler className="w-4 h-4 text-blue-500 shrink-0" />
+                                <input
+                                  type="text"
+                                  value={entry.value}
+                                  onChange={(e) => updateWholesaleSizeEntry(pi, ei, { value: e.target.value })}
+                                  placeholder="Taille *"
+                                  className="flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none"
+                                />
+                                {entry.linkedColor && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openVariantPicker('color', 'size', 'wholesale', pi, ei)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] text-[10px] font-black cursor-pointer shrink-0"
+                                  >
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full"
+                                      style={{ backgroundColor: findColorHex(entry.linkedColor) }}
+                                    />
+                                    <span>{entry.linkedColor}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openVariantPicker('size', 'size', 'wholesale', pi, ei)}
+                                  className="w-7 h-7 rounded-lg bg-blue-500/15 border border-blue-500/40 text-blue-500 flex items-center justify-center cursor-pointer shrink-0"
+                                >
+                                  <Ruler className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openVariantPicker('color', 'size', 'wholesale', pi, ei)}
+                                  className="w-7 h-7 rounded-lg bg-[#FF6B00]/15 border border-[#FF6B00]/40 text-[#FF6B00] flex items-center justify-center cursor-pointer shrink-0"
+                                >
+                                  <Palette className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeWholesaleSizeEntry(pi, ei)}
+                                  className="p-1 text-red-500 hover:bg-red-500/10 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+
+                          {/* En-tête Paliers de prix (max 5) */}
+                          <div className="flex items-center justify-between pt-1">
+                            <span
+                              className={`text-xs font-extrabold ${
+                                errors[`tiers_${pi}`] ? 'text-red-500' : subText
+                              }`}
+                            >
+                              Paliers de prix ({param.tiers.length}/5){errors[`tiers_${pi}`] ? ' *' : ''}
+                            </span>
+                            {param.tiers.length < 5 && (
+                              <button
+                                type="button"
+                                onClick={() => addWholesaleTier(pi)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#FF6B00]/50 bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 text-xs font-extrabold cursor-pointer transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Ajouter un palier</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Cartes Paliers chaînés (Palier 1..5) */}
+                          <div className="space-y-2.5">
+                            {param.tiers.map((tier, ti) => {
+                              const isLast = ti === param.tiers.length - 1;
+                              const fromLocked = ti > 0;
+                              const fromNum = Number(tier.from);
+                              const toNum = Number(tier.to);
+                              const prevPrice = ti > 0 ? Number(param.tiers[ti - 1].price) : null;
+                              const toErr = Boolean(tier.to && tier.from && toNum <= fromNum);
+                              const priceErr = Boolean(
+                                ti > 0 && tier.price && prevPrice && prevPrice > 0 && Number(tier.price) >= prevPrice
+                              );
+
+                              return (
+                                <div
+                                  key={ti}
+                                  className={`rounded-xl border-2 p-3 space-y-2.5 ${
+                                    ti === 0 ? 'border-[#FF6B00]/65' : 'border-[#FF6B00]/30'
+                                  } ${isDark ? 'bg-[#161B26]' : 'bg-white'}`}
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="px-2.5 py-0.5 rounded-full bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-black">
+                                      Palier {ti + 1}
+                                    </span>
+                                    {param.tiers.length > 1 && isLast && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeWholesaleTier(pi, ti)}
+                                        className="p-1 text-red-500 hover:bg-red-500/10 rounded cursor-pointer"
+                                        title="Supprimer le dernier palier"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="grid grid-cols-11 gap-2 items-center">
+                                    <div className="col-span-5">
+                                      <label
+                                        className={`block text-[11px] font-bold mb-1 ${
+                                          fromLocked ? subText : 'text-[#FF6B00]'
+                                        }`}
+                                      >
+                                        À partir de ({param.unit.abbr})
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        disabled={fromLocked}
+                                        value={tier.from}
+                                        onChange={(e) => updateWholesaleTier(pi, ti, 'from', e.target.value)}
+                                        placeholder="Ex : 10"
+                                        className={`${inputBase} text-center font-black ${
+                                          fromLocked ? 'opacity-65 cursor-not-allowed' : ''
+                                        }`}
+                                      />
+                                      <div className={`text-[10px] mt-0.5 ${fromLocked ? subText : 'text-[#FF6B00]'}`}>
+                                        {fromLocked ? `= fin palier ${ti}` : '= commande min.'}
+                                      </div>
+                                    </div>
+
+                                    <div className="col-span-1 flex justify-center pt-3">
+                                      <ArrowRight className={`w-4 h-4 ${subText}`} />
+                                    </div>
+
+                                    <div className="col-span-5">
+                                      <label
+                                        className={`block text-[11px] font-bold mb-1 ${
+                                          toErr ? 'text-red-500' : subText
+                                        }`}
+                                      >
+                                        {isLast ? "Jusqu'à (∞)" : `Jusqu'à (${param.unit.abbr})`}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={tier.to}
+                                        onChange={(e) => updateWholesaleTier(pi, ti, 'to', e.target.value)}
+                                        placeholder={isLast ? '∞ vide = illimité' : 'Ex : 49'}
+                                        className={`${inputBase} text-center font-black ${
+                                          toErr ? 'border-red-500 text-red-500' : ''
+                                        }`}
+                                      />
+                                      {toErr ? (
+                                        <div className="text-[10px] text-red-500 font-bold mt-0.5">
+                                          ⚠ doit être &gt; {tier.from}
+                                        </div>
+                                      ) : (
+                                        !isLast && (
+                                          <div className={`text-[10px] mt-0.5 ${subText}`}>
+                                            fixe le début palier {ti + 2}
+                                          </div>
+                                        )
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className={`pt-2 border-t ${
+                                      isDark ? 'border-slate-800' : 'border-stone-100'
+                                    }`}
+                                  >
+                                    <label
+                                      className={`block text-[11px] font-bold mb-1 ${
+                                        priceErr ? 'text-red-500' : subText
+                                      }`}
+                                    >
+                                      Prix par {param.unit.name} ({currSymbol})
+                                      {priceErr ? ` — doit être < ${param.tiers[ti - 1].price}` : ''}
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={tier.price}
+                                        onChange={(e) => updateWholesaleTier(pi, ti, 'price', e.target.value)}
+                                        placeholder="Ex : 4500"
+                                        className={`${inputBase} text-center font-black ${
+                                          priceErr ? 'border-red-500 text-red-500' : ''
+                                        }`}
+                                      />
+                                      <span className="text-xs font-black text-[#FF6B00] shrink-0">
+                                        {currSymbol} / {param.unit.abbr}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* ── SECTION 5 : OPTIONS AVANCÉES STUDYCLOUD (PLIABLE) ── */}
+              <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-[#FF6B00]" />
+                    <span className="text-xs sm:text-sm font-black">
+                      Options avancées (État, Délai, Dimensions, Brouillon / Programmé)
+                    </span>
+                  </div>
+                  {showAdvanced ? (
+                    <ChevronUp className="w-4 h-4 opacity-70" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 opacity-70" />
+                  )}
+                </button>
+
+                {showAdvanced && (
+                  <div
+                    className={`px-4 sm:px-5 pb-5 pt-2 border-t space-y-4 ${
+                      isDark ? 'border-slate-800' : 'border-stone-100'
+                    }`}
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">État du produit</label>
+                        <select
+                          value={conditionState}
+                          onChange={(e) => setConditionState(e.target.value as any)}
+                          className={inputBase}
+                        >
+                          <option value="neuf">Neuf</option>
+                          <option value="occasion">Occasion</option>
+                          <option value="reconditionne">Reconditionné</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Délai de préparation</label>
+                        <select value={prepDelay} onChange={(e) => setPrepDelay(e.target.value)} className={inputBase}>
+                          <option value="Immédiat (2h)">Immédiat (2h)</option>
+                          <option value="24h">24h</option>
+                          <option value="48h">48h</option>
+                          <option value="3 à 5 jours">3 à 5 jours</option>
+                          <option value="Sur commande (7j)">Sur commande (7j)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Origine</label>
+                        <select
+                          value={originType}
+                          onChange={(e) => setOriginType(e.target.value as any)}
+                          className={inputBase}
+                        >
+                          <option value="local">Local (en stock)</option>
+                          <option value="importe">Importé</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Marque</label>
+                        <input
+                          type="text"
+                          value={brand}
+                          onChange={(e) => setBrand(e.target.value)}
+                          placeholder="Ex : Samsung, Casio, Wax..."
+                          className={inputBase}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Garantie</label>
+                        <input
+                          type="text"
+                          value={warranty}
+                          onChange={(e) => setWarranty(e.target.value)}
+                          placeholder="Ex : 6 mois, 1 an..."
+                          className={inputBase}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Référence / SKU</label>
+                        <input
+                          type="text"
+                          value={sku}
+                          onChange={(e) => setSku(e.target.value)}
+                          placeholder="Auto-généré si vide"
+                          className={inputBase}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Statut de publication</label>
+                        <select
+                          value={status}
+                          onChange={(e) => setStatus(e.target.value as any)}
+                          className={inputBase}
+                        >
+                          <option value="published">Publier immédiatement</option>
+                          <option value="draft">Enregistrer en brouillon</option>
+                          <option value="scheduled">Programmer une date</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Visibilité</label>
+                        <select
+                          value={visibility}
+                          onChange={(e) => setVisibility(e.target.value as any)}
+                          className={inputBase}
+                        >
+                          <option value="public">Publique (StudyMarket)</option>
+                          <option value="private">Privée (masquée)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Seuil alerte stock faible</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={lowStockThreshold}
+                          onChange={(e) => setLowStockThreshold(e.target.value.replace(/[^0-9]/g, ''))}
+                          className={inputBase}
+                        />
+                      </div>
+                    </div>
+
+                    {status === 'scheduled' && (
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Date &amp; heure de mise en ligne</label>
+                        <input
+                          type="datetime-local"
+                          value={scheduledPublishAt}
+                          onChange={(e) => setScheduledPublishAt(e.target.value)}
+                          className={inputBase}
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Tags (séparés par des virgules)</label>
+                        <input
+                          type="text"
+                          value={tagsText}
+                          onChange={(e) => setTagsText(e.target.value)}
+                          placeholder="Ex : wax, gros, campus, promo"
+                          className={inputBase}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Pays d&apos;origine</label>
+                        <input
+                          type="text"
+                          value={originCountry}
+                          onChange={(e) => setOriginCountry(e.target.value)}
+                          className={inputBase}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Dimensions intelligentes rapides */}
+                    {SMART_PRODUCT_CATEGORIES[smartProfileKey]?.fields?.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-extrabold">
+                          Dimensions / Caractéristiques ({SMART_PRODUCT_CATEGORIES[smartProfileKey].label})
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {SMART_PRODUCT_CATEGORIES[smartProfileKey].fields.map((f) => (
+                            <div key={f.key}>
+                              <label className={`block text-[11px] font-semibold mb-1 ${subText}`}>
+                                {f.label} {f.unit ? `(${f.unit})` : ''}
+                              </label>
+                              {f.type === 'select' && f.options ? (
+                                <select
+                                  value={dimensions[f.key] || ''}
+                                  onChange={(e) => setDimensions((d) => ({ ...d, [f.key]: e.target.value }))}
+                                  className={inputBase}
+                                >
+                                  <option value="">--</option>
+                                  {f.options.map((op) => (
+                                    <option key={op} value={op}>
+                                      {op}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type={f.type === 'number' ? 'number' : 'text'}
+                                  value={dimensions[f.key] || ''}
+                                  onChange={(e) => setDimensions((d) => ({ ...d, [f.key]: e.target.value }))}
+                                  placeholder={f.placeholder || ''}
+                                  className={inputBase}
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </form>
+
+        {/* ══ PIED DE PAGE FIXE (BOUTON PUBLIER) ══ */}
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3.5 border-t flex items-center justify-between gap-3 ${
+            isDark ? 'bg-[#111725] border-slate-800' : 'bg-white border-stone-200'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold cursor-pointer transition ${
+              isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-stone-300 hover:bg-stone-100'
+            }`}
+          >
+            Annuler
+          </button>
+
+          <button
+            type="button"
+            disabled={saving || uploadingMedia || !saleMode}
+            onClick={() => handleSubmit()}
+            className="flex-1 sm:flex-initial sm:min-w-[240px] py-3 px-6 rounded-xl bg-[#FF6B00] hover:bg-[#ea6200] disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-lg shadow-orange-500/20"
+          >
+            {saving ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Enregistrement...</span>
+              </>
+            ) : (
+              <>
+                <Upload className="w-4 h-4" />
+                <span>
+                  {editingProduct
+                    ? 'Enregistrer les modifications'
+                    : status === 'draft'
+                    ? 'Enregistrer le brouillon'
+                    : "Publier l'article"}
+                </span>
+              </>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* ══════════════════ MODALE 1 : GUIDE COMPLET (?) ══════════════════ */}
+      {showHelpModal && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowHelpModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-xl max-h-[88vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            <div className="px-5 py-4 border-b border-stone-200/20 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-[#FF6B00]/15 text-[#FF6B00] flex items-center justify-center shrink-0">
+                <HelpCircle className="w-6 h-6" />
+              </div>
+              <div className="flex-1">
+                <h3 className="font-black text-base">Guide complet — Publier un article</h3>
+                <p className={`text-[11px] ${subText}`}>Tout comprendre en 1 minute</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="p-1.5 rounded-lg hover:bg-stone-500/15 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {HELP_GUIDE_SECTIONS.map((sec, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-xl border p-3.5 space-y-1.5 ${cardBg}`}
+                >
+                  <div className="font-extrabold text-sm" style={{ color: sec.color }}>
+                    {sec.title}
+                  </div>
+                  <p className={`text-xs leading-relaxed whitespace-pre-line ${subText}`}>{sec.body}</p>
+                </div>
+              ))}
+            </div>
+            <div className="p-4 border-t border-stone-200/20">
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="w-full py-3 rounded-xl bg-[#FF6B00] text-white font-black text-sm cursor-pointer hover:bg-[#ea6200]"
+              >
+                J&apos;ai compris — Commencer à remplir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════ MODALE 2 : DEVISE ══════════════════ */}
+      {showCurrencyModal && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowCurrencyModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border p-4 space-y-2 ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-2">
+              <h3 className="font-black text-base">Choisir la devise</h3>
+              <button type="button" onClick={() => setShowCurrencyModal(false)} className="p-1 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {DKD_CURRENCIES.map((c) => (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => {
+                  setCurrency(c.code);
+                  setShowCurrencyModal(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl cursor-pointer transition ${
+                  currency === c.code ? 'bg-[#FF6B00]/15 text-[#FF6B00]' : 'hover:bg-stone-500/10'
+                }`}
+              >
+                <span className="font-black text-base w-12 text-left text-[#FF6B00]">{c.symbol}</span>
+                <div className="flex-1 text-left">
+                  <div className="font-bold text-sm">{c.label}</div>
+                  <div className={`text-[11px] ${subText}`}>{c.code}</div>
+                </div>
+                {currency === c.code && <CheckCircle2 className="w-5 h-5 text-[#FF6B00]" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════ MODALE 3 : ÉTIQUETTE / LABEL ══════════════════ */}
+      {showLabelModal && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowLabelModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border p-4 space-y-1.5 ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            <div className="flex items-center justify-between pb-2">
+              <h3 className="font-black text-base">Choisir une étiquette</h3>
+              <button type="button" onClick={() => setShowLabelModal(false)} className="p-1 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setProductLabel('');
+                setShowLabelModal(false);
+              }}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer ${
+                !productLabel ? 'bg-[#FF6B00]/15 text-[#FF6B00] font-bold' : 'hover:bg-stone-500/10'
+              }`}
+            >
+              <span className="text-sm">Aucune étiquette</span>
+              {!productLabel && <CheckCircle2 className="w-5 h-5 text-[#FF6B00]" />}
+            </button>
+            {DKD_LABELS.map((l) => (
+              <button
+                key={l}
+                type="button"
+                onClick={() => {
+                  setProductLabel(l);
+                  setShowLabelModal(false);
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer ${
+                  productLabel === l ? 'bg-[#FF6B00]/15 text-[#FF6B00] font-bold' : 'hover:bg-stone-500/10'
+                }`}
+              >
+                <span className="text-sm font-semibold">{l}</span>
+                {productLabel === l && <CheckCircle2 className="w-5 h-5 text-[#FF6B00]" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════ MODALE 4 : CATÉGORIE OFFICIELLE STUDYMARKET ══════════════════ */}
+      {showCategoryModal && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowCategoryModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-lg max-h-[82vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            <div className="p-3.5 border-b border-stone-200/20 flex items-center gap-2">
+              <Search className="w-4 h-4 opacity-60 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={categorySearch}
+                onChange={(e) => setCategorySearch(e.target.value)}
+                placeholder="Rechercher une catégorie officielle..."
+                className="flex-1 bg-transparent text-sm outline-none"
+              />
+              <button type="button" onClick={() => setShowCategoryModal(false)} className="p-1 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {officialCats
+                .filter(
+                  (c) =>
+                    !categorySearch.trim() ||
+                    c.name.toLowerCase().includes(categorySearch.toLowerCase()) ||
+                    (c.description || '').toLowerCase().includes(categorySearch.toLowerCase())
+                )
+                .map((c) => {
+                  const selected = category.toLowerCase() === c.name.toLowerCase();
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setCategory(c.name);
+                        setSubcategory('');
+                        setShowCategoryModal(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition ${
+                        selected ? 'bg-[#FF6B00]/15 text-[#FF6B00]' : 'hover:bg-stone-500/10'
+                      }`}
+                    >
+                      <span className="text-xl shrink-0">{c.icon || '📦'}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="font-bold text-sm truncate">{c.name}</div>
+                        {c.description && <div className={`text-[11px] truncate ${subText}`}>{c.description}</div>}
+                      </div>
+                      {selected && <CheckCircle2 className="w-5 h-5 text-[#FF6B00] shrink-0" />}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════ MODALE 5 : SÉLECTEUR MULTI-UNITÉS (34 + PERSONNALISÉ) ══════════════════ */}
+      {showUnitModal && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowUnitModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-lg h-[88vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            {unitModalView === 'list' ? (
+              <>
+                <div className="px-4 py-3.5 border-b border-stone-200/20 flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowUnitModal(false)}
+                    className="p-1 rounded-lg hover:bg-stone-500/15 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                  <h3 className="font-black text-base flex-1">Unité(s) de vente</h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomForms([{ name: '', abbr: '', description: '' }]);
+                      setUnitModalView('custom');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#FF6B00]/50 bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-extrabold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Personnalisé</span>
+                  </button>
+                </div>
+
+                <div className="p-3 border-b border-stone-200/15">
+                  <div className="flex items-center gap-2 rounded-xl border border-[#FF6B00]/45 px-3 py-2">
+                    <Search className="w-4 h-4 opacity-60 shrink-0" />
+                    <input
+                      type="text"
+                      value={unitSearch}
+                      onChange={(e) => setUnitSearch(e.target.value)}
+                      placeholder="Rechercher une unité (Pièce, Carton, Kg, Sac...)"
+                      className="flex-1 bg-transparent text-sm outline-none"
+                    />
+                    {unitSearch && (
+                      <button type="button" onClick={() => setUnitSearch('')} className="cursor-pointer">
+                        <X className="w-4 h-4 opacity-60" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {tempSelectedUnits.length > 0 && (
+                  <div className="px-3.5 py-2 bg-[#FF6B00]/10 flex items-center gap-2 overflow-x-auto">
+                    <span className="text-xs font-black text-[#FF6B00] shrink-0">
+                      {tempSelectedUnits.length} sélectionnée(s) :
+                    </span>
+                    {tempSelectedUnits.map((u, idx) => (
+                      <span
+                        key={u.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FF6B00]/20 text-xs font-bold shrink-0"
+                      >
+                        <span className="text-[#FF6B00] font-black">{idx + 1}</span>
+                        <span>{u.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex-1 overflow-y-auto divide-y divide-stone-200/10">
+                  {[...customUnits, ...DKD_UNITS]
+                    .filter(
+                      (u) =>
+                        !unitSearch.trim() ||
+                        u.name.toLowerCase().includes(unitSearch.toLowerCase()) ||
+                        u.abbr.toLowerCase().includes(unitSearch.toLowerCase()) ||
+                        (u.examples || '').toLowerCase().includes(unitSearch.toLowerCase())
+                    )
+                    .map((u) => {
+                      const selIdx = tempSelectedUnits.findIndex((x) => x.id === u.id);
+                      const isSel = selIdx >= 0;
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() =>
+                            setTempSelectedUnits((prev) =>
+                              isSel ? prev.filter((x) => x.id !== u.id) : [...prev, u]
+                            )
+                          }
+                          className={`w-full px-4 py-3 flex items-center gap-3 text-left cursor-pointer transition ${
+                            isSel ? 'bg-[#FF6B00]/10' : 'hover:bg-stone-500/5'
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <div className="font-bold text-sm">
+                              {u.name}{' '}
+                              <span className={`font-normal text-xs ${subText}`}>({u.abbr})</span>
+                              {u.custom && (
+                                <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] font-bold">
+                                  Perso
+                                </span>
+                              )}
+                            </div>
+                            {u.examples && <div className={`text-xs truncate ${subText}`}>{u.examples}</div>}
+                          </div>
+                          <div
+                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center text-xs font-black shrink-0 ${
+                              isSel
+                                ? 'border-[#FF6B00] bg-[#FF6B00] text-white'
+                                : isDark
+                                ? 'border-slate-600'
+                                : 'border-stone-300'
+                            }`}
+                          >
+                            {isSel ? selIdx + 1 : ''}
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
+
+                <div className="p-3.5 border-t border-stone-200/20">
+                  <button
+                    type="button"
+                    disabled={tempSelectedUnits.length === 0}
+                    onClick={applyUnitSelection}
+                    className="w-full py-3 rounded-xl bg-[#FF6B00] hover:bg-[#ea6200] disabled:opacity-45 text-white font-black text-sm cursor-pointer"
+                  >
+                    Valider ({tempSelectedUnits.length} unité{tempSelectedUnits.length > 1 ? 's' : ''})
+                  </button>
+                </div>
+              </>
+            ) : (
+              /* Vue création d'unités personnalisées (exact DKD-MARKET) */
+              <>
+                <div className="px-4 py-3.5 border-b border-stone-200/20 flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setUnitModalView('list')}
+                    className="px-2 py-1 rounded-lg hover:bg-stone-500/15 text-xs font-bold cursor-pointer"
+                  >
+                    ← Retour
+                  </button>
+                  <h3 className="font-black text-base flex-1">Créer des unités personnalisées</h3>
+                </div>
+                <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                  {customForms.map((cf, idx) => (
+                    <div key={idx} className={`rounded-xl border p-3.5 space-y-2.5 ${cardBg}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-xs text-[#FF6B00]">Unité personnalisée #{idx + 1}</span>
+                        {customForms.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomForms((prev) => prev.filter((_, j) => j !== idx))}
+                            className="text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={cf.name}
+                        onChange={(e) =>
+                          setCustomForms((prev) => prev.map((x, j) => (j === idx ? { ...x, name: e.target.value } : x)))
+                        }
+                        placeholder="Nom (ex : Bidon 25L, Bassine, Demi-sac...)"
+                        className={inputBase}
+                      />
+                      <input
+                        type="text"
+                        value={cf.abbr}
+                        onChange={(e) =>
+                          setCustomForms((prev) => prev.map((x, j) => (j === idx ? { ...x, abbr: e.target.value } : x)))
+                        }
+                        placeholder="Abréviation (ex : bid, bsn...)"
+                        className={inputBase}
+                      />
+                      <input
+                        type="text"
+                        value={cf.description}
+                        onChange={(e) =>
+                          setCustomForms((prev) =>
+                            prev.map((x, j) => (j === idx ? { ...x, description: e.target.value } : x))
+                          )
+                        }
+                        placeholder="Exemples / précision (optionnel)"
+                        className={inputBase}
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setCustomForms((prev) => [...prev, { name: '', abbr: '', description: '' }])}
+                    className="w-full py-2.5 rounded-xl border border-dashed border-[#FF6B00]/55 text-[#FF6B00] text-xs font-extrabold cursor-pointer"
+                  >
+                    + Ajouter une autre unité
+                  </button>
+                </div>
+                <div className="p-3.5 border-t border-stone-200/20">
+                  <button
+                    type="button"
+                    onClick={handleSaveCustomUnits}
+                    className="w-full py-3 rounded-xl bg-[#FF6B00] text-white font-black text-sm cursor-pointer"
+                  >
+                    Ajouter et sélectionner
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════ MODALE 6 : PALETTE 51 COULEURS / TAILLES ══════════════════ */}
+      {showVariantPicker && (
+        <div
+          className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            setShowVariantPicker(null);
+            setShowCustomVariant(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-lg max-h-[84vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+              isDark ? 'border-slate-700' : 'border-stone-200'
+            }`}
+          >
+            <div className="px-4 py-3.5 border-b border-stone-200/20 flex items-center justify-between gap-2">
+              <h3 className="font-black text-base">
+                {showVariantPicker === 'color' ? '🎨 Choisir une couleur (51 nuances)' : '📐 Choisir une taille'}
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCustomVariant((v) => !v);
+                    setCustomVariantValue('');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#FF6B00]/50 bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-extrabold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Personnaliser</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVariantPicker(null)}
+                  className="p-1 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3.5 space-y-2.5">
+              {showCustomVariant ? (
+                <div className={`rounded-xl border border-[#FF6B00]/40 p-3 space-y-2.5 ${cardBg}`}>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={customVariantValue}
+                    onChange={(e) => setCustomVariantValue(e.target.value)}
+                    placeholder={
+                      showVariantPicker === 'color'
+                        ? 'Ex : Vert citron, Rose bonbon, Wax doré...'
+                        : 'Ex : 43.5, Sur mesure, Taille 52...'
+                    }
+                    className={inputBase}
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomVariant(false)}
+                      className="flex-1 py-2 rounded-xl border text-xs font-bold cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!customVariantValue.trim()}
+                      onClick={() => applyVariantSelection(customVariantValue.trim())}
+                      className="flex-1 py-2 rounded-xl bg-[#FF6B00] disabled:opacity-40 text-white text-xs font-black cursor-pointer"
+                    >
+                      Confirmer
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 rounded-xl border border-[#FF6B00]/45 px-3 py-2">
+                    <Search className="w-4 h-4 opacity-60 shrink-0" />
+                    <input
+                      type="text"
+                      value={variantSearch}
+                      onChange={(e) => setVariantSearch(e.target.value)}
+                      placeholder={
+                        showVariantPicker === 'color' ? 'Rechercher une couleur...' : 'Rechercher une taille...'
+                      }
+                      className="flex-1 bg-transparent text-sm outline-none"
+                    />
+                  </div>
+                  {variantSearch.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => applyVariantSelection(variantSearch.trim())}
+                      className="w-full py-2 px-3 rounded-xl border border-dashed border-[#FF6B00]/55 bg-[#FF6B00]/10 text-[#FF6B00] text-xs font-extrabold text-left cursor-pointer"
+                    >
+                      + Utiliser « {variantSearch.trim()} »
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-3.5 pb-4">
+              {showVariantPicker === 'color' ? (
+                <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
+                  {DKD_COLORS.filter(
+                    (c) => !variantSearch.trim() || c.name.toLowerCase().includes(variantSearch.toLowerCase())
+                  ).map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      onClick={() => applyVariantSelection(c.name)}
+                      className="flex flex-col items-center gap-1.5 p-2 rounded-xl hover:bg-[#FF6B00]/10 border border-transparent hover:border-[#FF6B00]/40 cursor-pointer transition"
+                    >
+                      <span
+                        className="w-9 h-9 rounded-full border-2 shadow-xs"
+                        style={{
+                          backgroundColor: c.hex,
+                          borderColor: c.hex === '#FFFFFF' ? '#CBD5E1' : c.hex,
+                        }}
+                      />
+                      <span className="text-[10.5px] font-semibold text-center leading-tight line-clamp-1">
+                        {c.name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {[
+                    { title: 'Vêtements', list: DKD_CLOTHING_SIZES },
+                    { title: 'Pointures', list: DKD_SHOE_SIZES },
+                    { title: 'Autres formats', list: DKD_OTHER_SIZES },
+                  ].map((grp) => {
+                    const filtered = grp.list.filter(
+                      (sz) => !variantSearch.trim() || sz.toLowerCase().includes(variantSearch.toLowerCase())
+                    );
+                    if (filtered.length === 0) return null;
+                    return (
+                      <div key={grp.title}>
+                        <div className={`text-xs font-extrabold uppercase tracking-wide mb-2 ${subText}`}>
+                          {grp.title}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {filtered.map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => applyVariantSelection(sz)}
+                              className={`px-3.5 py-2 rounded-xl border text-xs font-extrabold cursor-pointer transition hover:border-[#FF6B00] hover:bg-[#FF6B00]/10 hover:text-[#FF6B00] ${
+                                isDark ? 'border-slate-700 bg-[#161B26]' : 'border-stone-200 bg-white'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

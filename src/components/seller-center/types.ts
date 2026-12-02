@@ -1,3 +1,11 @@
+import type {
+  SaleMode,
+  DkdUnitPricingParam,
+  DkdWholesaleParam,
+} from './dkdMarketCatalog';
+
+export type { SaleMode, DkdUnitPricingParam, DkdWholesaleParam };
+
 /**
  * DKD Seller Center — Types centralisés (16 menus + 25 outils avancés)
  */
@@ -277,6 +285,13 @@ export interface SellerProduct {
   custom_specs: CustomSpecItem[];
   variants: ProductVariant[];
   tiered_pricing: TieredPriceRule[];
+  sale_mode?: SaleMode;
+  unit?: string;
+  units?: string[];
+  unit_pricing?: DkdUnitPricingParam[];
+  wholesale_params?: DkdWholesaleParam[];
+  product_label?: string;
+  diff_prices?: boolean;
   video_url?: string;
   quality_score: number;
   quality_tips?: string[];

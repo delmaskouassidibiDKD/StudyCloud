@@ -310,136 +310,58 @@ export async function ensureMarketplaceCategoriesSeeded(db: any): Promise<any[]>
   }));
 }
 
+async function ensureMissingColumnsForTables(
+  db: any,
+  altersByTable: Record<string, string[]>
+): Promise<void> {
+  const tableNames = Object.keys(altersByTable);
+  const existingColsByTable: Record<string, Set<string>> = {};
+
+  try {
+    const pragmaResults = await db.batch(
+      tableNames.map((t) => db.prepare(`PRAGMA table_info(${t})`))
+    );
+    tableNames.forEach((t, idx) => {
+      const rows = Array.isArray(pragmaResults?.[idx]?.results) ? pragmaResults[idx].results : [];
+      existingColsByTable[t] = new Set(rows.map((r: any) => String(r?.name || '').toLowerCase()));
+    });
+  } catch {
+    for (const t of tableNames) {
+      const rows = await safeAll(db, `PRAGMA table_info(${t})`);
+      existingColsByTable[t] = new Set(rows.map((r: any) => String(r?.name || '').toLowerCase()));
+    }
+  }
+
+  const missingAlters: string[] = [];
+  for (const t of tableNames) {
+    const existing = existingColsByTable[t] || new Set<string>();
+    if (existing.size === 0) continue; // table n'existe pas encore
+    for (const sql of altersByTable[t]) {
+      const m = sql.match(/ADD\s+COLUMN\s+([a-zA-Z0-9_]+)/i);
+      const colName = m ? m[1].toLowerCase() : '';
+      if (!colName || !existing.has(colName)) {
+        missingAlters.push(sql);
+      }
+    }
+  }
+
+  for (const sql of missingAlters) {
+    await safeExec(db, sql);
+  }
+}
+
 export async function ensureSellerCenterTables(db: any): Promise<void> {
   if (!db || _sellerSchemaEnsured) return;
   _sellerSchemaEnsured = true;
 
-  // 1. Colonnes étendues sur shop_profiles
-  const shopAlters = [
-    "ALTER TABLE shop_profiles ADD COLUMN shop_description TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN shop_banner_url TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN address TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN country TEXT DEFAULT 'Côte d''Ivoire'",
-    "ALTER TABLE shop_profiles ADD COLUMN city TEXT DEFAULT 'Abidjan'",
-    "ALTER TABLE shop_profiles ADD COLUMN email TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN hours_json TEXT DEFAULT '{}'",
-    "ALTER TABLE shop_profiles ADD COLUMN terms_of_sale TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN return_policy TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN theme_accent TEXT DEFAULT '#f97316'",
-    "ALTER TABLE shop_profiles ADD COLUMN featured_product_ids_json TEXT DEFAULT '[]'",
-    "ALTER TABLE shop_profiles ADD COLUMN promo_banner_text TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN display_order_mode TEXT DEFAULT 'newest'",
-    "ALTER TABLE shop_profiles ADD COLUMN is_verified INTEGER DEFAULT 0",
-    "ALTER TABLE shop_profiles ADD COLUMN active_store_id TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
-    "ALTER TABLE shop_profiles ADD COLUMN verification_requested_at TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
-    "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'full'",
-    "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
-  ];
-  for (const sql of shopAlters) await safeExec(db, sql);
-
-  // 2. Colonnes étendues sur products (formulaire intelligent 8 sections + stocks + SEO)
-  const productAlters = [
-    "ALTER TABLE products ADD COLUMN sku TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN brand TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN manufacturer TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN origin_country TEXT DEFAULT 'Côte d''Ivoire'",
-    "ALTER TABLE products ADD COLUMN condition_state TEXT DEFAULT 'neuf'",
-    "ALTER TABLE products ADD COLUMN warranty TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN prep_delay TEXT DEFAULT '24h'",
-    "ALTER TABLE products ADD COLUMN origin_type TEXT DEFAULT 'local'",
-    "ALTER TABLE products ADD COLUMN promo_price REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN promo_start TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN promo_end TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN wholesale_price REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN min_order_qty INTEGER DEFAULT 1",
-    "ALTER TABLE products ADD COLUMN cost_price REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN extra_fees REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN commission_rate REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN stock_qty INTEGER DEFAULT 10",
-    "ALTER TABLE products ADD COLUMN stock_reserved INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN stock_in_transit INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN stock_defective INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN stock_returned INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER DEFAULT 5",
-    "ALTER TABLE products ADD COLUMN subcategory TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN tags_json TEXT DEFAULT '[]'",
-    "ALTER TABLE products ADD COLUMN keywords TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN target_audience TEXT DEFAULT 'Tous'",
-    "ALTER TABLE products ADD COLUMN available_countries TEXT DEFAULT 'Côte d''Ivoire'",
-    "ALTER TABLE products ADD COLUMN visibility TEXT DEFAULT 'public'",
-    "ALTER TABLE products ADD COLUMN status TEXT DEFAULT 'published'",
-    "ALTER TABLE products ADD COLUMN scheduled_publish_at TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN seo_title TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN seo_description TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN custom_slug TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN dimensions_json TEXT DEFAULT '{}'",
-    "ALTER TABLE products ADD COLUMN package_dimensions_json TEXT DEFAULT '{}'",
-    "ALTER TABLE products ADD COLUMN custom_specs_json TEXT DEFAULT '[]'",
-    "ALTER TABLE products ADD COLUMN variants_json TEXT DEFAULT '[]'",
-    "ALTER TABLE products ADD COLUMN tiered_pricing_json TEXT DEFAULT '[]'",
-    "ALTER TABLE products ADD COLUMN video_url TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN quality_score INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN favorites_count INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN clicks_count INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN shares_count INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN store_id TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN lifecycle_json TEXT DEFAULT '[]'",
-    "ALTER TABLE products ADD COLUMN compare_at_price REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN original_price REAL DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN was_published INTEGER DEFAULT 0",
-    "ALTER TABLE products ADD COLUMN shop_category_id TEXT DEFAULT ''",
-    "ALTER TABLE products ADD COLUMN shop_category_name TEXT DEFAULT ''",
-    "ALTER TABLE user_product_interactions ADD COLUMN device_type TEXT DEFAULT 'mobile'",
-  ];
-  for (const sql of productAlters) await safeExec(db, sql);
-
-  // 3. Colonnes étendues sur marketplace_orders (11 statuts, suivi, livraisons, retours, litiges)
-  const orderAlters = [
-    "ALTER TABLE marketplace_orders ADD COLUMN buyer_phone TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN shipping_address TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN shipping_city TEXT DEFAULT 'Abidjan'",
-    "ALTER TABLE marketplace_orders ADD COLUMN shipping_country TEXT DEFAULT 'Côte d''Ivoire'",
-    "ALTER TABLE marketplace_orders ADD COLUMN variant_label TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN shipping_fee REAL DEFAULT 0",
-    "ALTER TABLE marketplace_orders ADD COLUMN commission_amount REAL DEFAULT 0",
-    "ALTER TABLE marketplace_orders ADD COLUMN net_seller_amount REAL DEFAULT 0",
-    "ALTER TABLE marketplace_orders ADD COLUMN payment_method TEXT DEFAULT 'Paiement à la livraison'",
-    "ALTER TABLE marketplace_orders ADD COLUMN payment_status TEXT DEFAULT 'cod'",
-    "ALTER TABLE marketplace_orders ADD COLUMN tracking_number TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN carrier TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN courier_phone TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN shipping_label_ref TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN dispute_reason TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN return_reason TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN return_proof_url TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN events_json TEXT DEFAULT '[]'",
-    "ALTER TABLE marketplace_orders ADD COLUMN store_id TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN funds_released INTEGER DEFAULT 0",
-    "ALTER TABLE marketplace_orders ADD COLUMN stock_state TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN promo_code TEXT DEFAULT ''",
-    "ALTER TABLE marketplace_orders ADD COLUMN discount_amount REAL DEFAULT 0",
-  ];
-  for (const sql of orderAlters) await safeExec(db, sql);
-
-  // 4. Colonnes étendues sur product_reviews
-  const reviewAlters = [
-    "ALTER TABLE product_reviews ADD COLUMN seller_reply TEXT DEFAULT ''",
-    "ALTER TABLE product_reviews ADD COLUMN seller_reply_at TEXT DEFAULT ''",
-    "ALTER TABLE product_reviews ADD COLUMN media_urls_json TEXT DEFAULT '[]'",
-    "ALTER TABLE product_reviews ADD COLUMN is_reported INTEGER DEFAULT 0",
-    "ALTER TABLE product_reviews ADD COLUMN report_reason TEXT DEFAULT ''",
-    "ALTER TABLE product_reviews ADD COLUMN verification_requested INTEGER DEFAULT 0",
-    "ALTER TABLE product_reviews ADD COLUMN is_question INTEGER DEFAULT 0",
-  ];
-  for (const sql of reviewAlters) await safeExec(db, sql);
-
-  // 5. Tables dédiées Seller Center (strictement scopées seller_id)
+  // 1. Créer d'abord toutes les tables (en un seul batch D1 ultra-rapide)
   const createTables = [
+    `CREATE TABLE IF NOT EXISTS product_review_helpful (
+      review_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (review_id, user_id)
+    )`,
     `CREATE TABLE IF NOT EXISTS seller_stores (
       id TEXT PRIMARY KEY,
       seller_id TEXT NOT NULL,
@@ -819,31 +741,164 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     )`,
   ];
 
-  for (const sql of createTables) {
-    await safeExec(db, sql);
+  try {
+    await db.batch(createTables.map((sql) => db.prepare(sql)));
+  } catch {
+    for (const sql of createTables) await safeExec(db, sql);
   }
+
+  // 2. N'exécuter ALTER TABLE que pour les colonnes réellement manquantes (1 seul batch PRAGMA)
+  await ensureMissingColumnsForTables(db, {
+    shop_profiles: [
+      "ALTER TABLE shop_profiles ADD COLUMN shop_description TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN shop_banner_url TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN address TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN country TEXT DEFAULT 'Côte d''Ivoire'",
+      "ALTER TABLE shop_profiles ADD COLUMN city TEXT DEFAULT 'Abidjan'",
+      "ALTER TABLE shop_profiles ADD COLUMN email TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN hours_json TEXT DEFAULT '{}'",
+      "ALTER TABLE shop_profiles ADD COLUMN terms_of_sale TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN return_policy TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN theme_accent TEXT DEFAULT '#f97316'",
+      "ALTER TABLE shop_profiles ADD COLUMN featured_product_ids_json TEXT DEFAULT '[]'",
+      "ALTER TABLE shop_profiles ADD COLUMN promo_banner_text TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN display_order_mode TEXT DEFAULT 'newest'",
+      "ALTER TABLE shop_profiles ADD COLUMN is_verified INTEGER DEFAULT 0",
+      "ALTER TABLE shop_profiles ADD COLUMN active_store_id TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN verification_status TEXT DEFAULT 'unverified'",
+      "ALTER TABLE shop_profiles ADD COLUMN verification_requested_at TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN verification_reviewed_at TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN verification_justification TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN verification_request_note TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN banner_fit_mode TEXT DEFAULT 'full'",
+      "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
+    ],
+    products: [
+      "ALTER TABLE products ADD COLUMN sku TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN brand TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN manufacturer TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN origin_country TEXT DEFAULT 'Côte d''Ivoire'",
+      "ALTER TABLE products ADD COLUMN condition_state TEXT DEFAULT 'neuf'",
+      "ALTER TABLE products ADD COLUMN warranty TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN prep_delay TEXT DEFAULT '24h'",
+      "ALTER TABLE products ADD COLUMN origin_type TEXT DEFAULT 'local'",
+      "ALTER TABLE products ADD COLUMN promo_price REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN promo_start TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN promo_end TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN wholesale_price REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN min_order_qty INTEGER DEFAULT 1",
+      "ALTER TABLE products ADD COLUMN cost_price REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN extra_fees REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN commission_rate REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN stock_qty INTEGER DEFAULT 10",
+      "ALTER TABLE products ADD COLUMN stock_reserved INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN stock_in_transit INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN stock_defective INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN stock_returned INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER DEFAULT 5",
+      "ALTER TABLE products ADD COLUMN subcategory TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN tags_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN keywords TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN target_audience TEXT DEFAULT 'Tous'",
+      "ALTER TABLE products ADD COLUMN available_countries TEXT DEFAULT 'Côte d''Ivoire'",
+      "ALTER TABLE products ADD COLUMN visibility TEXT DEFAULT 'public'",
+      "ALTER TABLE products ADD COLUMN status TEXT DEFAULT 'published'",
+      "ALTER TABLE products ADD COLUMN scheduled_publish_at TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN seo_title TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN seo_description TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN custom_slug TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN dimensions_json TEXT DEFAULT '{}'",
+      "ALTER TABLE products ADD COLUMN package_dimensions_json TEXT DEFAULT '{}'",
+      "ALTER TABLE products ADD COLUMN custom_specs_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN variants_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN tiered_pricing_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN video_url TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN quality_score INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN favorites_count INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN clicks_count INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN shares_count INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN store_id TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN lifecycle_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN compare_at_price REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN original_price REAL DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN was_published INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN shop_category_id TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN shop_category_name TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN sale_mode TEXT DEFAULT 'normal_only'",
+      "ALTER TABLE products ADD COLUMN unit TEXT DEFAULT 'Pièce'",
+      "ALTER TABLE products ADD COLUMN units_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN unit_pricing_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN wholesale_params_json TEXT DEFAULT '[]'",
+      "ALTER TABLE products ADD COLUMN product_label TEXT DEFAULT ''",
+      "ALTER TABLE products ADD COLUMN diff_prices INTEGER DEFAULT 0",
+    ],
+    user_product_interactions: [
+      "ALTER TABLE user_product_interactions ADD COLUMN device_type TEXT DEFAULT 'mobile'",
+    ],
+    marketplace_orders: [
+      "ALTER TABLE marketplace_orders ADD COLUMN buyer_phone TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN shipping_address TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN shipping_city TEXT DEFAULT 'Abidjan'",
+      "ALTER TABLE marketplace_orders ADD COLUMN shipping_country TEXT DEFAULT 'Côte d''Ivoire'",
+      "ALTER TABLE marketplace_orders ADD COLUMN variant_label TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN shipping_fee REAL DEFAULT 0",
+      "ALTER TABLE marketplace_orders ADD COLUMN commission_amount REAL DEFAULT 0",
+      "ALTER TABLE marketplace_orders ADD COLUMN net_seller_amount REAL DEFAULT 0",
+      "ALTER TABLE marketplace_orders ADD COLUMN payment_method TEXT DEFAULT 'Paiement à la livraison'",
+      "ALTER TABLE marketplace_orders ADD COLUMN payment_status TEXT DEFAULT 'cod'",
+      "ALTER TABLE marketplace_orders ADD COLUMN tracking_number TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN carrier TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN courier_phone TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN shipping_label_ref TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN dispute_reason TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN return_reason TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN return_proof_url TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN events_json TEXT DEFAULT '[]'",
+      "ALTER TABLE marketplace_orders ADD COLUMN store_id TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN funds_released INTEGER DEFAULT 0",
+      "ALTER TABLE marketplace_orders ADD COLUMN stock_state TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN promo_code TEXT DEFAULT ''",
+      "ALTER TABLE marketplace_orders ADD COLUMN discount_amount REAL DEFAULT 0",
+    ],
+    product_reviews: [
+      "ALTER TABLE product_reviews ADD COLUMN seller_reply TEXT DEFAULT ''",
+      "ALTER TABLE product_reviews ADD COLUMN seller_reply_at TEXT DEFAULT ''",
+      "ALTER TABLE product_reviews ADD COLUMN media_urls_json TEXT DEFAULT '[]'",
+      "ALTER TABLE product_reviews ADD COLUMN is_reported INTEGER DEFAULT 0",
+      "ALTER TABLE product_reviews ADD COLUMN report_reason TEXT DEFAULT ''",
+      "ALTER TABLE product_reviews ADD COLUMN verification_requested INTEGER DEFAULT 0",
+      "ALTER TABLE product_reviews ADD COLUMN is_question INTEGER DEFAULT 0",
+    ],
+    seller_team_members: [
+      "ALTER TABLE seller_team_members ADD COLUMN employee_user_id TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN phone TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN invite_code TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed INTEGER DEFAULT 0",
+      "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_by TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_at TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN joined_at TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN active_session_token TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN last_seen_at TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN last_logout_at TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN blocked_at TEXT DEFAULT ''",
+      "ALTER TABLE seller_team_members ADD COLUMN blocked_reason TEXT DEFAULT ''",
+    ],
+    seller_activity_logs: [
+      "ALTER TABLE seller_activity_logs ADD COLUMN actor_user_id TEXT DEFAULT ''",
+      "ALTER TABLE seller_activity_logs ADD COLUMN menu_id TEXT DEFAULT ''",
+      "ALTER TABLE seller_activity_logs ADD COLUMN event_type TEXT DEFAULT 'action'",
+    ],
+    seller_stock_movements: [
+      "ALTER TABLE seller_stock_movements ADD COLUMN actor_user_id TEXT DEFAULT ''",
+      "ALTER TABLE seller_stock_movements ADD COLUMN actor_name TEXT DEFAULT ''",
+    ],
+  });
 
   await ensureMarketplaceCategoriesSeeded(db);
 
-  // Colonnes ajoutées sur tables existantes (migrations idempotentes)
-  const teamAndLogAlters = [
-    "ALTER TABLE seller_team_members ADD COLUMN employee_user_id TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN phone TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN invite_code TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed INTEGER DEFAULT 0",
-    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_by TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN invite_code_claimed_at TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN joined_at TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN active_session_token TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN last_seen_at TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN last_logout_at TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN blocked_at TEXT DEFAULT ''",
-    "ALTER TABLE seller_team_members ADD COLUMN blocked_reason TEXT DEFAULT ''",
-    "ALTER TABLE seller_activity_logs ADD COLUMN actor_user_id TEXT DEFAULT ''",
-    "ALTER TABLE seller_activity_logs ADD COLUMN menu_id TEXT DEFAULT ''",
-    "ALTER TABLE seller_activity_logs ADD COLUMN event_type TEXT DEFAULT 'action'",
-    "ALTER TABLE seller_stock_movements ADD COLUMN actor_user_id TEXT DEFAULT ''",
-    "ALTER TABLE seller_stock_movements ADD COLUMN actor_name TEXT DEFAULT ''",
+  // 3. Index & rattrapage en un seul batch D1
+  const postSqls = [
     "CREATE INDEX IF NOT EXISTS idx_team_seller_emp ON seller_team_members(seller_id, employee_user_id)",
     "CREATE INDEX IF NOT EXISTS idx_team_code ON seller_team_members(invite_code)",
     "CREATE INDEX IF NOT EXISTS idx_team_sessions_member ON seller_team_sessions(member_id, login_at)",
@@ -853,8 +908,10 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
     "CREATE INDEX IF NOT EXISTS idx_prod_shop_cat ON products(seller_id, shop_category_id)",
     "UPDATE products SET was_published = 1 WHERE COALESCE(status, 'published') = 'published' AND COALESCE(was_published, 0) = 0",
   ];
-  for (const sql of teamAndLogAlters) {
-    await safeExec(db, sql);
+  try {
+    await db.batch(postSqls.map((sql) => db.prepare(sql)));
+  } catch {
+    for (const sql of postSqls) await safeExec(db, sql);
   }
 }
 
@@ -2278,6 +2335,15 @@ export async function handleSellerCenterRoutes(
         custom_specs: parseJsonSafe<any[]>(p.custom_specs_json, []),
         variants: parseJsonSafe<any[]>(p.variants_json, []),
         tiered_pricing: parseJsonSafe<any[]>(p.tiered_pricing_json, []),
+        sale_mode: ['normal_with_wholesale', 'normal_only', 'wholesale_only'].includes(String(p.sale_mode || ''))
+          ? String(p.sale_mode)
+          : 'normal_only',
+        unit: String(p.unit || 'Pièce'),
+        units: parseJsonSafe<string[]>(p.units_json, []),
+        unit_pricing: parseJsonSafe<any[]>(p.unit_pricing_json, []),
+        wholesale_params: parseJsonSafe<any[]>(p.wholesale_params_json, []),
+        product_label: String(p.product_label || ''),
+        diff_prices: Boolean(Number(p.diff_prices || 0)),
         lifecycle: parseJsonSafe<any[]>(p.lifecycle_json, []),
         quality_score: q.score,
         quality_tips: q.tips,
@@ -2754,13 +2820,142 @@ export async function handleSellerCenterRoutes(
       return errorResponse('La description détaillée du produit est obligatoire (minimum 10 caractères).', 400, origin);
     }
 
-    const currency = ['FCFA', 'EUR', 'USD'].includes(String(body.currency || 'FCFA').trim())
-      ? String(body.currency || 'FCFA').trim()
+    const ALLOWED_CURRENCIES = ['FCFA', 'XOF', 'EUR', 'USD', 'GHS', 'NGN', 'MAD'];
+    const currency = ALLOWED_CURRENCIES.includes(String(body.currency || 'FCFA').trim().toUpperCase())
+      ? String(body.currency || 'FCFA').trim().toUpperCase()
       : 'FCFA';
-    const priceNum = Math.round(parsePriceNumber(body.price));
-    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 500_000_000) {
-      return errorResponse('Veuillez renseigner un prix de vente valide (> 0).', 400, origin);
+
+    // Mode de vente DKD-MARKET (détail seul, détail + gros, gros uniquement)
+    const ALLOWED_SALE_MODES = ['normal_with_wholesale', 'normal_only', 'wholesale_only'];
+    const safeSaleMode = ALLOWED_SALE_MODES.includes(String(body.sale_mode || ''))
+      ? String(body.sale_mode)
+      : 'normal_only';
+    const safeDiffPrices = body.diff_prices ? 1 : 0;
+    const safeProductLabel = cleanPlainText(body.product_label || body.label || '', 40);
+
+    // Nettoyage unités & grilles tarifaires détail (unit_pricing) & gros (wholesale_params)
+    const sanitizeColorEntries = (arr: any) =>
+      (Array.isArray(arr) ? arr : [])
+        .slice(0, 30)
+        .map((c: any) => ({
+          value: cleanPlainText(c?.value || '', 40),
+          linkedSize: cleanPlainText(c?.linkedSize || '', 40),
+        }))
+        .filter((c: any) => c.value);
+
+    const sanitizeSizeEntries = (arr: any) =>
+      (Array.isArray(arr) ? arr : [])
+        .slice(0, 30)
+        .map((s: any) => ({
+          value: cleanPlainText(s?.value || '', 40),
+          linkedColor: cleanPlainText(s?.linkedColor || '', 40),
+        }))
+        .filter((s: any) => s.value);
+
+    const cleanUnitPricing = (Array.isArray(body.unit_pricing) ? body.unit_pricing : [])
+      .slice(0, 12)
+      .map((up: any) => {
+        const uName = cleanPlainText(up?.unit || '', 40);
+        const uAbbr = cleanPlainText(up?.unit_abbr || '', 16);
+        const tiers = (Array.isArray(up?.tiers) ? up.tiers : [])
+          .slice(0, 10)
+          .map((t: any) => {
+            const colors = sanitizeColorEntries(t?.colors);
+            const sizes = sanitizeSizeEntries(t?.sizes);
+            return {
+              qty: Math.max(1, parseInt(String(t?.qty || 1), 10) || 1),
+              price: Math.max(0, Math.round(Number(t?.price || 0))),
+              ...(cleanPlainText(t?.color || '', 160) ? { color: cleanPlainText(t?.color, 160) } : {}),
+              ...(cleanPlainText(t?.size || '', 160) ? { size: cleanPlainText(t?.size, 160) } : {}),
+              ...(colors.length > 0 ? { colors } : {}),
+              ...(sizes.length > 0 ? { sizes } : {}),
+            };
+          })
+          .filter((t: any) => t.price > 0);
+        return { unit: uName, ...(uAbbr ? { unit_abbr: uAbbr } : {}), tiers };
+      })
+      .filter((up: any) => up.unit && up.tiers.length > 0);
+
+    const cleanWholesaleParams = (Array.isArray(body.wholesale_params) ? body.wholesale_params : [])
+      .slice(0, 12)
+      .map((wp: any) => {
+        const uName = cleanPlainText(wp?.unit || '', 40);
+        const uAbbr = cleanPlainText(wp?.unit_abbr || '', 16);
+        const minOrd = Math.max(1, parseInt(String(wp?.min_order || 1), 10) || 1);
+        const colors = sanitizeColorEntries(wp?.colors);
+        const sizes = sanitizeSizeEntries(wp?.sizes);
+        const tiers = (Array.isArray(wp?.tiers) ? wp.tiers : [])
+          .slice(0, 8)
+          .map((t: any) => ({
+            from: Math.max(1, parseInt(String(t?.from || minOrd), 10) || minOrd),
+            to: t?.to !== null && t?.to !== undefined && String(t.to).trim() !== '' && Number(t.to) > 0
+              ? Math.max(1, parseInt(String(t.to), 10) || 0)
+              : null,
+            price: Math.max(0, Math.round(Number(t?.price || 0))),
+          }))
+          .filter((t: any) => t.price > 0)
+          .sort((a: any, b: any) => a.from - b.from);
+        return {
+          unit: uName,
+          ...(uAbbr ? { unit_abbr: uAbbr } : {}),
+          min_order: tiers[0]?.from || minOrd,
+          ...(cleanPlainText(wp?.color || '', 160) ? { color: cleanPlainText(wp?.color, 160) } : {}),
+          ...(cleanPlainText(wp?.size || '', 160) ? { size: cleanPlainText(wp?.size, 160) } : {}),
+          ...(colors.length > 0 ? { colors } : {}),
+          ...(sizes.length > 0 ? { sizes } : {}),
+          tiers,
+        };
+      })
+      .filter((wp: any) => wp.unit && wp.tiers.length > 0);
+
+    const rawUnitsList = Array.isArray(body.units)
+      ? body.units.map((u: any) => cleanPlainText(typeof u === 'string' ? u : u?.name || '', 40)).filter(Boolean)
+      : [];
+    const derivedUnits = Array.from(
+      new Set([
+        ...rawUnitsList,
+        ...cleanUnitPricing.map((u: any) => u.unit),
+        ...cleanWholesaleParams.map((w: any) => w.unit),
+      ])
+    ).slice(0, 20);
+    const safeMainUnit =
+      cleanPlainText(body.unit || '', 40) ||
+      derivedUnits[0] ||
+      'Pièce';
+
+    // Calcul du prix principal & gestion vente en gros uniquement / paliers détail
+    let rawCatalogPrice = Math.round(parsePriceNumber(body.price));
+    if (safeSaleMode === 'wholesale_only') {
+      const firstWholesaleTierPrice = cleanWholesaleParams[0]?.tiers?.[0]?.price || 0;
+      if (firstWholesaleTierPrice > 0) {
+        rawCatalogPrice = firstWholesaleTierPrice;
+      }
+    } else if (safeDiffPrices === 1 && rawCatalogPrice <= 0) {
+      const firstNormalTierPrice = cleanUnitPricing[0]?.tiers?.[0]?.price || 0;
+      if (firstNormalTierPrice > 0) {
+        rawCatalogPrice = firstNormalTierPrice;
+      }
     }
+
+    if (!Number.isFinite(rawCatalogPrice) || rawCatalogPrice <= 0 || rawCatalogPrice > 500_000_000) {
+      return errorResponse(
+        safeSaleMode === 'wholesale_only'
+          ? 'Veuillez configurer au moins un palier de prix en gros valide (> 0).'
+          : 'Veuillez renseigner un prix de vente valide (> 0).',
+        400,
+        origin
+      );
+    }
+
+    // Prix promo explicite DKD-MARKET (si strictement inférieur au prix normal)
+    const explicitPromoNum = Math.round(parsePriceNumber(body.promo_price));
+    const hasExplicitPromo =
+      safeSaleMode !== 'wholesale_only' &&
+      safeDiffPrices === 0 &&
+      explicitPromoNum > 0 &&
+      explicitPromoNum < rawCatalogPrice;
+
+    const priceNum = hasExplicitPromo ? explicitPromoNum : rawCatalogPrice;
     const priceText = `${priceNum} ${currency}`;
 
     // Validation stricte des photos (au moins 1 photo obligatoire + URL sécurisée)
@@ -2827,12 +3022,14 @@ export async function handleSellerCenterRoutes(
     // - Si le vendeur AUGMENTE le prix -> promo supprimée (aucun prix barré / -%)
     // =========================================================================
     let nextWasPublished = safeStatus === 'published' ? 1 : 0;
-    let nextOriginalPrice = priceNum;
-    let nextCompareAtPrice = 0;
-    let nextPromoPrice = 0;
-    let priceEventNote = '';
+    let nextOriginalPrice = hasExplicitPromo ? rawCatalogPrice : priceNum;
+    let nextCompareAtPrice = hasExplicitPromo ? rawCatalogPrice : 0;
+    let nextPromoPrice = hasExplicitPromo ? priceNum : 0;
+    let priceEventNote = hasExplicitPromo
+      ? `Prix promo configuré (-${Math.round(((rawCatalogPrice - priceNum) / rawCatalogPrice) * 100)}%) : ${rawCatalogPrice} → ${priceNum} ${currency}`
+      : '';
 
-    if (existing) {
+    if (existing && !hasExplicitPromo) {
       const alreadyPublished =
         Number(existing.was_published || 0) === 1 || String(existing.status || 'published') === 'published';
       const prevPrice = Math.round(parsePriceNumber(existing.price));
@@ -2864,6 +3061,11 @@ export async function handleSellerCenterRoutes(
         nextOriginalPrice = prevOriginal > 0 ? prevOriginal : priceNum;
         nextPromoPrice = nextCompareAtPrice > priceNum ? priceNum : 0;
       }
+    } else if (existing && hasExplicitPromo) {
+      nextWasPublished =
+        Number(existing.was_published || 0) === 1 || String(existing.status || 'published') === 'published' || safeStatus === 'published'
+          ? 1
+          : 0;
     }
 
     // Nettoyage des variantes, tarifs dégressifs et caractéristiques personnalisées
@@ -2883,7 +3085,7 @@ export async function handleSellerCenterRoutes(
       image_url: sanitizeSafeMediaUrl(v?.image_url || ''),
     }));
 
-    const cleanTiered = (Array.isArray(body.tiered_pricing) ? body.tiered_pricing : [])
+    let cleanTiered = (Array.isArray(body.tiered_pricing) ? body.tiered_pricing : [])
       .slice(0, 15)
       .map((t: any) => ({
         min_qty: Math.max(2, parseInt(String(t?.min_qty || 0), 10) || 0),
@@ -2891,6 +3093,19 @@ export async function handleSellerCenterRoutes(
       }))
       .filter((t: any) => t.min_qty >= 2 && t.unit_price > 0)
       .sort((a: any, b: any) => a.min_qty - b.min_qty);
+
+    // Synchroniser tiered_pricing, wholesale_price et min_order_qty à partir de wholesale_params pour compatibilité globale
+    if (cleanTiered.length === 0 && cleanWholesaleParams.length > 0 && cleanWholesaleParams[0].tiers.length > 0) {
+      cleanTiered = cleanWholesaleParams[0].tiers
+        .map((t: any) => ({ min_qty: Math.max(2, Number(t.from || 2)), unit_price: Math.max(1, Number(t.price || 0)) }))
+        .filter((t: any) => t.unit_price > 0);
+    }
+    const derivedWholesalePrice =
+      cleanWholesaleParams[0]?.tiers?.[0]?.price || Math.max(0, Math.round(Number(body.wholesale_price || 0)));
+    const derivedMinOrderQty =
+      safeSaleMode === 'wholesale_only'
+        ? Math.max(1, Number(cleanWholesaleParams[0]?.min_order || body.min_order_qty || 1))
+        : Math.max(1, parseInt(String(body.min_order_qty || 1), 10) || 1);
 
     const cleanCustomSpecs = (Array.isArray(body.custom_specs) ? body.custom_specs : [])
       .slice(0, 25)
@@ -2961,6 +3176,7 @@ export async function handleSellerCenterRoutes(
           stock_qty, low_stock_threshold, tags_json, keywords, target_audience, available_countries,
           visibility, status, scheduled_publish_at, seo_title, seo_description, custom_slug,
           dimensions_json, package_dimensions_json, custom_specs_json, variants_json, tiered_pricing_json,
+          sale_mode, unit, units_json, unit_pricing_json, wholesale_params_json, product_label, diff_prices,
           video_url, quality_score, store_id, lifecycle_json, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?,
@@ -2971,6 +3187,7 @@ export async function handleSellerCenterRoutes(
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, '', '', '',
           ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
           ?, ?, '', ?, CURRENT_TIMESTAMP
         )
         ON CONFLICT(id) DO UPDATE SET
@@ -3013,6 +3230,13 @@ export async function handleSellerCenterRoutes(
           custom_specs_json = excluded.custom_specs_json,
           variants_json = excluded.variants_json,
           tiered_pricing_json = excluded.tiered_pricing_json,
+          sale_mode = excluded.sale_mode,
+          unit = excluded.unit,
+          units_json = excluded.units_json,
+          unit_pricing_json = excluded.unit_pricing_json,
+          wholesale_params_json = excluded.wholesale_params_json,
+          product_label = excluded.product_label,
+          diff_prices = excluded.diff_prices,
           video_url = excluded.video_url,
           quality_score = excluded.quality_score,
           lifecycle_json = excluded.lifecycle_json,
@@ -3046,8 +3270,8 @@ export async function handleSellerCenterRoutes(
         nextCompareAtPrice,
         nextOriginalPrice,
         nextWasPublished,
-        Math.max(0, Math.round(Number(body.wholesale_price || 0))),
-        Math.max(1, parseInt(String(body.min_order_qty || 1), 10) || 1),
+        derivedWholesalePrice,
+        derivedMinOrderQty,
         Math.max(0, Math.round(Number(body.cost_price || 0))),
         Math.max(0, Math.round(Number(body.extra_fees || 0))),
         0,
@@ -3065,6 +3289,13 @@ export async function handleSellerCenterRoutes(
         JSON.stringify(cleanCustomSpecs),
         JSON.stringify(cleanVariants),
         JSON.stringify(cleanTiered),
+        safeSaleMode,
+        safeMainUnit,
+        JSON.stringify(derivedUnits),
+        JSON.stringify(cleanUnitPricing),
+        JSON.stringify(cleanWholesaleParams),
+        safeProductLabel,
+        safeDiffPrices,
         safeVideoUrl,
         qScore,
         JSON.stringify(nextLifecycle)
@@ -3133,8 +3364,9 @@ export async function handleSellerCenterRoutes(
             sku, brand, condition_state, warranty, prep_delay, origin_type, origin_country,
             cost_price, promo_price, compare_at_price, original_price, was_published, stock_qty, low_stock_threshold,
             dimensions_json, package_dimensions_json, custom_specs_json, variants_json, tiered_pricing_json,
+            sale_mode, unit, units_json, unit_pricing_json, wholesale_params_json, product_label, diff_prices,
             video_url, status, visibility, quality_score
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
           [
             dupId,
             sellerId,
@@ -3168,6 +3400,13 @@ export async function handleSellerCenterRoutes(
             row.custom_specs_json || '[]',
             row.variants_json || '[]',
             row.tiered_pricing_json || '[]',
+            row.sale_mode || 'normal_only',
+            row.unit || 'Pièce',
+            row.units_json || '[]',
+            row.unit_pricing_json || '[]',
+            row.wholesale_params_json || '[]',
+            row.product_label || '',
+            Number(row.diff_prices || 0),
             row.video_url || '',
             Number(row.quality_score || 0),
           ]
