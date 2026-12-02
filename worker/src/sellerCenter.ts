@@ -1808,7 +1808,18 @@ export async function handleSellerCenterRoutes(
       safeFirst(db, 'SELECT * FROM shop_profiles WHERE user_id = ?', [sellerId]),
       safeAll(db, 'SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
       safeAll(db, 'SELECT * FROM marketplace_orders WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
-      safeAll(db, 'SELECT user_id, created_at FROM seller_follows WHERE seller_id = ? ORDER BY created_at DESC', [sellerId]),
+      safeAll(
+        db,
+        `SELECT sf.user_id, sf.created_at,
+                COALESCE(NULLIF(u.name, ''), 'Client StudyCloud') AS user_name,
+                COALESCE(u.phone, '') AS user_phone,
+                COALESCE(u.avatar_url, '') AS user_avatar
+         FROM seller_follows sf
+         LEFT JOIN users u ON u.id = sf.user_id
+         WHERE sf.seller_id = ?
+         ORDER BY sf.created_at DESC`,
+        [sellerId]
+      ),
       safeAll(
         db,
         `SELECT i.product_id, i.user_id, i.interaction_type, COALESCE(i.device_type, 'mobile') AS device_type, i.created_at
@@ -3581,82 +3592,119 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 7. AVIS & RÉPUTATION
+  // 7. AVIS & RÉPUTATION (RÉPONSE PUBLIQUE MODIFIABLE + SIGNALEMENT ADMIN)
   // ==========================================================================
   const reviewMatch = path.match(/^\/api\/seller\/reviews\/([^/]+)\/action$/);
   if (reviewMatch && method === 'POST') {
     const reviewId = decodeURIComponent(reviewMatch[1]);
     const rev = await safeFirst(
       db,
-      `SELECT r.id FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE r.id = ? AND p.seller_id = ?`,
+      `SELECT r.id, p.title AS product_title FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE r.id = ? AND p.seller_id = ?`,
       [reviewId, sellerId]
     );
     if (!rev) return errorResponse('Avis introuvable.', 404, origin);
 
-    const action = String(body.action || 'reply');
+    const action = String(body.action || 'reply').trim().toLowerCase();
     if (action === 'reply') {
+      const cleanReply = cleanPlainText(body.reply, 1000);
+      if (!cleanReply) return errorResponse('Veuillez écrire une réponse.', 400, origin);
       await safeExec(
         db,
         `UPDATE product_reviews SET seller_reply = ?, seller_reply_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [String(body.reply || '').trim(), reviewId]
+        [cleanReply, reviewId]
       );
+      await logSellerAction(db, sellerId, actorLabel, 'Réponse publiée sur avis client', rev.product_title || reviewId, actorUserId, 'reviews');
     } else if (action === 'report') {
+      const cleanReason = cleanPlainText(body.reason, 400) || 'Avis abusif ou suspect signalé par le vendeur';
       await safeExec(
         db,
         `UPDATE product_reviews SET is_reported = 1, report_reason = ? WHERE id = ?`,
-        [String(body.reason || 'Avis suspect signalé par le vendeur'), reviewId]
+        [cleanReason, reviewId]
       );
-    } else if (action === 'verify') {
-      await safeExec(db, `UPDATE product_reviews SET verification_requested = 1 WHERE id = ?`, [reviewId]);
+      await logSellerAction(db, sellerId, actorLabel, 'Avis signalé à la modération', `${rev.product_title || ''} • ${cleanReason}`, actorUserId, 'reviews');
     }
     return jsonResponse({ success: true }, 200, origin);
   }
 
   // ==========================================================================
-  // 8. CRM (GROUPES CLIENTS & RÉPONSES RAPIDES) & COMMUNAUTÉ / COLLECTIONS
+  // 8. CRM (GROUPES CLIENTS & RÉPONSES RAPIDES) & COMMUNAUTÉ / ANNONCES
   // ==========================================================================
   if (path === '/api/seller/crm/groups' && method === 'POST') {
-    const id = String(body.id || `grp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
+    const id = cleanPlainText(body.id, 80) || `grp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const name = cleanPlainText(body.name, 80) || 'Nouveau groupe';
+    const desc = cleanPlainText(body.description, 220);
+    const color = sanitizeHexColor(body.color, '#f97316');
+    const cids = Array.isArray(body.customer_ids)
+      ? body.customer_ids.map((x: any) => cleanPlainText(x, 90)).filter(Boolean).slice(0, 500)
+      : [];
     await db
       .prepare(
         `INSERT INTO seller_customer_groups (id, seller_id, name, description, color, customer_ids_json)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, color = excluded.color, customer_ids_json = excluded.customer_ids_json`
       )
-      .bind(id, sellerId, String(body.name || 'Nouveau groupe'), String(body.description || ''), String(body.color || '#f97316'), JSON.stringify(Array.isArray(body.customer_ids) ? body.customer_ids : []))
+      .bind(id, sellerId, name, desc, color, JSON.stringify(cids))
       .run();
+    await logSellerAction(db, sellerId, actorLabel, 'Groupe clients enregistré', `${name} (${cids.length} clients)`, actorUserId, 'messages_crm');
     return jsonResponse({ success: true, id }, 201, origin);
   }
 
+  if (path === '/api/seller/crm/groups/delete' && method === 'POST') {
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Groupe introuvable.', 400, origin);
+    await safeExec(db, 'DELETE FROM seller_customer_groups WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    await logSellerAction(db, sellerId, actorLabel, 'Groupe clients supprimé', id, actorUserId, 'messages_crm');
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
   if (path === '/api/seller/crm/quick-replies' && method === 'POST') {
-    const id = String(body.id || `qr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
+    const id = cleanPlainText(body.id, 80) || `qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const shortcut = cleanPlainText(body.shortcut, 30) || '/msg';
+    const title = cleanPlainText(body.title, 80) || 'Réponse rapide';
+    const qrBody = cleanPlainText(body.body, 800);
+    if (!qrBody) return errorResponse('Contenu de la réponse rapide requis.', 400, origin);
     await db
       .prepare(
         `INSERT INTO seller_quick_replies (id, seller_id, shortcut, title, body)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET shortcut = excluded.shortcut, title = excluded.title, body = excluded.body`
       )
-      .bind(id, sellerId, String(body.shortcut || '/msg'), String(body.title || 'Réponse rapide'), String(body.body || ''))
+      .bind(id, sellerId, shortcut, title, qrBody)
       .run();
     return jsonResponse({ success: true, id }, 201, origin);
   }
 
   if (path === '/api/seller/crm/quick-replies/delete' && method === 'POST') {
-    await safeExec(db, 'DELETE FROM seller_quick_replies WHERE id = ? AND seller_id = ?', [String(body.id || ''), sellerId]);
+    await safeExec(db, 'DELETE FROM seller_quick_replies WHERE id = ? AND seller_id = ?', [cleanPlainText(body.id, 80), sellerId]);
     return jsonResponse({ success: true }, 200, origin);
   }
 
   if (path === '/api/seller/community/announcements' && method === 'POST') {
-    const id = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const title = cleanPlainText(body.title, 120);
+    const annBody = cleanPlainText(body.body, 1000);
+    if (!title || !annBody) return errorResponse('Titre et message requis.', 400, origin);
+    const allowedKinds = ['announcement', 'new_arrival', 'subscriber_offer'];
+    const kind = allowedKinds.includes(String(body.kind || '')) ? String(body.kind) : 'announcement';
+    const productId = cleanPlainText(body.product_id, 90);
+    const id = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const followers = await safeFirst(db, 'SELECT COUNT(*) AS c FROM seller_follows WHERE seller_id = ?', [sellerId]);
     await db
       .prepare(
         `INSERT INTO seller_announcements (id, seller_id, title, body, kind, product_id, reach_count)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(id, sellerId, String(body.title || 'Annonce boutique'), String(body.body || ''), String(body.kind || 'announcement'), String(body.product_id || ''), Number(followers?.c || 0))
+      .bind(id, sellerId, title, annBody, kind, productId, Number(followers?.c || 0))
       .run();
+    await logSellerAction(db, sellerId, actorLabel, 'Annonce boutique publiée', title, actorUserId, 'loyalty');
     return jsonResponse({ success: true, id }, 201, origin);
+  }
+
+  if (path === '/api/seller/community/announcements/delete' && method === 'POST') {
+    const id = cleanPlainText(body.id, 80);
+    if (!id) return errorResponse('Annonce introuvable.', 400, origin);
+    await safeExec(db, 'DELETE FROM seller_announcements WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    await logSellerAction(db, sellerId, actorLabel, 'Annonce boutique supprimée', id, actorUserId, 'loyalty');
+    return jsonResponse({ success: true }, 200, origin);
   }
 
   if (path === '/api/seller/collections' && method === 'POST') {

@@ -46,7 +46,7 @@ export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
   { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo, ventes flash et bundles' },
   { id: 'messages_crm', label: 'Messages & clients', group: 'Relation client', desc: 'Répondre aux clients ClipTok et gérer le CRM' },
   { id: 'reviews', label: 'Avis & évaluations', group: 'Relation client', desc: 'Consulter et répondre aux avis clients' },
-  { id: 'loyalty', label: 'Fidélisation', group: 'Relation client', desc: 'Annonces boutique, abonnés et programme fidélité' },
+  { id: 'loyalty', label: 'Communauté & annonces', group: 'Relation client', desc: 'Publier des annonces boutique, voir les abonnés et favoris' },
   { id: 'videos_lives', label: 'Vidéos & lives', group: 'Contenu', desc: 'Publier des vidéos produits et animer des lives' },
   { id: 'finances', label: 'Finances & portefeuille', group: 'Opérations', desc: 'Comptabilité boutique, chiffre d’affaires, dépenses & bilans' },
   { id: 'shipping_returns', label: 'Livraisons & retours', group: 'Opérations', desc: 'Expéditions, numéros de suivi, retours et litiges' },
@@ -581,7 +581,7 @@ export interface SellerBootstrapData {
   stores: any[];
   products: SellerProduct[];
   orders: SellerOrder[];
-  followers: { user_id: string; created_at: string }[];
+  followers: { user_id: string; user_name?: string; user_phone?: string; user_avatar?: string; created_at: string }[];
   interactions: { product_id: string; user_id: string; interaction_type: string; created_at: string }[];
   abandonedCarts: {
     id: string;

@@ -150,6 +150,9 @@ export const SellerCenterAPI = {
   saveCustomerGroup: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/crm/groups', 'POST', payload),
 
+  deleteCustomerGroup: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/crm/groups/delete', 'POST', { id }),
+
   saveQuickReply: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/crm/quick-replies', 'POST', payload),
 
@@ -158,6 +161,9 @@ export const SellerCenterAPI = {
 
   publishAnnouncement: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/community/announcements', 'POST', payload),
+
+  deleteAnnouncement: (id: string) =>
+    sellerFetch<{ success: boolean }>('/api/seller/community/announcements/delete', 'POST', { id }),
 
   saveCollection: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/collections', 'POST', payload),

@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-01-v72';
+const DASHBOARD_BUILD_VERSION = '2026-12-02-v73';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -26653,48 +26653,98 @@ function formatBytes(bytes, decimals = 2) {
         '</div>' +
       '</div>';
 
-      // 7. CONTENU COMPLET DE LA BOUTIQUE (TOUS SES PRODUITS)
+      // 7. CONTENU COMPLET DE LA BOUTIQUE (TOUS SES PRODUITS + AVIS ASSOCIÉS PAR PRODUIT)
+      const reviewsByProduct = {};
+      reviews.forEach(function(rv) {
+        const pid = String(rv.product_id || '');
+        if (!reviewsByProduct[pid]) reviewsByProduct[pid] = [];
+        reviewsByProduct[pid].push(rv);
+      });
+      const reportedReviews = reviews.filter(function(rv) { return Number(rv.is_reported || 0) === 1; });
+
+      const renderGbReviewItem = function(rv, showProductTitle) {
+        const isRep = Number(rv.is_reported || 0) === 1;
+        const stars = '★'.repeat(Math.max(1, Math.min(5, Number(rv.rating || 5))));
+        return '<div class="p-2.5 rounded-xl ' + (isRep ? 'bg-rose-950/40 border border-rose-500/45' : 'bg-slate-950 border border-slate-800') + ' space-y-1">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<div class="flex items-center gap-1.5 flex-wrap">' +
+              '<span class="font-bold text-amber-400">' + stars + '</span>' +
+              '<span class="font-bold text-white text-[11px]">' + escapeHtml(rv.user_name || 'Client') + '</span>' +
+              (isRep ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9.5px] font-black">🚩 SIGNALÉ</span>' : '') +
+            '</div>' +
+            '<div class="flex items-center gap-2 shrink-0">' +
+              '<span class="text-[10px] text-slate-500">' + escapeHtml(String(rv.created_at || '').slice(0, 10)) + '</span>' +
+              '<button type="button" onclick="deleteGbReview(&quot;' + escapeHtml(rv.id) + '&quot;)" class="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-bold cursor-pointer" title="Supprimer cet avis">🗑️ Supprimer</button>' +
+            '</div>' +
+          '</div>' +
+          (showProductTitle && rv.product_title ? '<div class="text-[10px] text-orange-300 font-bold">📦 ' + escapeHtml(rv.product_title) + '</div>' : '') +
+          '<div class="text-[11px] text-slate-200 leading-relaxed">' + escapeHtml(rv.comment || '(Sans commentaire)') + '</div>' +
+          (isRep && rv.report_reason ? '<div class="text-[10px] text-rose-300 font-semibold">Motif signalement vendeur : ' + escapeHtml(rv.report_reason) + '</div>' : '') +
+          (rv.seller_reply ? '<div class="p-2 rounded-lg bg-orange-500/10 border border-orange-500/25 text-[10.5px] text-orange-200 mt-1"><span class="font-black text-orange-400">Réponse boutique :</span> ' + escapeHtml(rv.seller_reply) + '</div>' : '') +
+        '</div>';
+      };
+
       html += '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-3 text-xs">' +
-        '<div class="flex items-center justify-between"><h4 class="text-sm font-black text-white">📦 Tout le contenu de la boutique (' + products.length + ' produit' + (products.length > 1 ? 's' : '') + ')</h4></div>';
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<h4 class="text-sm font-black text-white">📦 Produits de la boutique &amp; avis associés (' + products.length + ' produit' + (products.length > 1 ? 's' : '') + ')</h4>' +
+          (reportedReviews.length > 0 ? '<span class="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10.5px] font-black">🚩 ' + reportedReviews.length + ' avis signalé(s)</span>' : '') +
+        '</div>';
       if (products.length === 0) {
         html += '<div class="py-6 text-center text-slate-400">Cette boutique n’a encore publié aucun produit.</div>';
       } else {
-        html += '<div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">' +
+        html += '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[460px] overflow-y-auto pr-1">' +
           products.map(function(p) {
-            return '<div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center gap-2.5">' +
-              '<div class="w-12 h-12 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-500">' +
-                (safeGbImg(p.image) ? '<img src="' + safeGbImg(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
+            const pRevs = reviewsByProduct[String(p.id)] || [];
+            const pAvg = pRevs.length > 0 ? (pRevs.reduce(function(acc, r) { return acc + Number(r.rating || 0); }, 0) / pRevs.length).toFixed(1) : null;
+            const pReported = pRevs.filter(function(r) { return Number(r.is_reported || 0) === 1; }).length;
+            return '<div class="p-3 rounded-xl bg-slate-950/90 border ' + (pReported > 0 ? 'border-rose-500/45' : 'border-slate-800') + ' space-y-2">' +
+              '<div class="flex items-center gap-2.5">' +
+                '<div class="w-12 h-12 rounded-lg bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-500">' +
+                  (safeGbImg(p.image) ? '<img src="' + safeGbImg(p.image) + '" class="w-full h-full object-cover" />' : '📦') +
+                '</div>' +
+                '<div class="min-w-0 flex-1">' +
+                  '<div class="font-bold text-white truncate">' + escapeHtml(p.title) + '</div>' +
+                  '<div class="flex items-center gap-2 flex-wrap">' +
+                    '<span class="text-[11px] font-black text-orange-400">' + escapeHtml(p.price || '0 FCFA') + '</span>' +
+                    (pAvg ? '<span class="text-[10.5px] font-black text-amber-400">★ ' + pAvg + ' (' + pRevs.length + ' avis)</span>' : '<span class="text-[10px] text-slate-500">Aucun avis</span>') +
+                    (pReported > 0 ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9.5px] font-black">🚩 ' + pReported + '</span>' : '') +
+                  '</div>' +
+                  '<div class="text-[10px] text-slate-400 truncate">Stock: ' + Number(p.stock_qty || 0) + ' • 👁 ' + Number(p.views || 0) + ' • Ventes: ' + Number(p.sales || 0) + '</div>' +
+                '</div>' +
               '</div>' +
-              '<div class="min-w-0 flex-1">' +
-                '<div class="font-bold text-white truncate">' + escapeHtml(p.title) + '</div>' +
-                '<div class="text-[11px] font-black text-orange-400">' + escapeHtml(p.price || '0 FCFA') + '</div>' +
-                '<div class="text-[10px] text-slate-400 truncate">Stock: ' + Number(p.stock_qty || 0) + ' • 👁 ' + Number(p.views || 0) + ' • Ventes: ' + Number(p.sales || 0) + '</div>' +
-              '</div>' +
+              (pRevs.length > 0
+                ? '<details class="pt-1 border-t border-slate-800/80"' + (pReported > 0 ? ' open' : '') + '>' +
+                    '<summary class="cursor-pointer text-[11px] font-bold text-sky-300 hover:text-sky-200 select-none">💬 Voir les ' + pRevs.length + ' avis sur ce produit</summary>' +
+                    '<div class="space-y-1.5 mt-2">' + pRevs.map(function(rv) { return renderGbReviewItem(rv, false); }).join('') + '</div>' +
+                  '</details>'
+                : '') +
             '</div>';
           }).join('') +
         '</div>';
       }
       html += '</div>';
 
-      // 8. AVIS CLIENTS + COLLABORATEURS + HISTORIQUE MESSAGES
+      // 8. AVIS CLIENTS (TOUS / SIGNALÉS + MODÉRATION) + HISTORIQUE MESSAGES
+      const onlyReported = Boolean(gbState.reviewsOnlyReported);
+      const visibleReviews = onlyReported ? reportedReviews : reviews;
       html += '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">' +
-        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">' +
-          '<h4 class="text-sm font-black text-white">⭐ Derniers avis clients (' + reviews.length + ')</h4>' +
-          '<div class="space-y-2 max-h-52 overflow-y-auto">' +
-            (reviews.length === 0
-              ? '<div class="text-slate-400 py-4 text-center">Aucun avis client.</div>'
-              : reviews.slice(0, 15).map(function(rv) {
-                  return '<div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800">' +
-                    '<div class="flex justify-between"><span class="font-bold text-amber-400">' + '★'.repeat(Math.max(1, Math.min(5, Number(rv.rating || 5)))) + '</span><span class="text-[10px] text-slate-500">' + escapeHtml(String(rv.created_at || '').slice(0, 10)) + '</span></div>' +
-                    '<div class="text-[11px] text-slate-200 mt-1">' + escapeHtml(rv.comment || '(Sans commentaire)') + '</div>' +
-                    '<div class="text-[10px] text-slate-400 mt-0.5">' + escapeHtml(rv.user_name || 'Client') + ' • ' + escapeHtml(rv.product_title || '') + '</div>' +
-                  '</div>';
-                }).join('')) +
+        '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<h4 class="text-sm font-black text-white">⭐ Avis clients de la boutique (' + reviews.length + ')</h4>' +
+            '<div class="flex items-center gap-1">' +
+              '<button type="button" onclick="setGbReviewFilter(false)" class="px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ' + (!onlyReported ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300') + '">Tous (' + reviews.length + ')</button>' +
+              '<button type="button" onclick="setGbReviewFilter(true)" class="px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer ' + (onlyReported ? 'bg-rose-600 text-white' : 'bg-slate-800 text-rose-300') + '">🚩 Signalés (' + reportedReviews.length + ')</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="space-y-2 max-h-72 overflow-y-auto pr-1">' +
+            (visibleReviews.length === 0
+              ? '<div class="text-slate-400 py-4 text-center">' + (onlyReported ? 'Aucun avis signalé sur cette boutique.' : 'Aucun avis client.') + '</div>'
+              : visibleReviews.slice(0, 40).map(function(rv) { return renderGbReviewItem(rv, true); }).join('')) +
           '</div>' +
         '</div>' +
         '<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2">' +
           '<h4 class="text-sm font-black text-white">📜 Historique décisions &amp; messages envoyés (' + msgs.length + ')</h4>' +
-          '<div class="space-y-2 max-h-52 overflow-y-auto">' +
+          '<div class="space-y-2 max-h-72 overflow-y-auto">' +
             (msgs.length === 0
               ? '<div class="text-slate-400 py-4 text-center">Aucun message envoyé pour l’instant.</div>'
               : msgs.map(function(m) {
@@ -26710,6 +26760,33 @@ function formatBytes(bytes, decimals = 2) {
 
       pane.innerHTML = html;
     }
+
+    function setGbReviewFilter(onlyRep) {
+      gbState.reviewsOnlyReported = Boolean(onlyRep);
+      if (gbState.detail) renderGbShopDetail(gbState.detail);
+    }
+    window.setGbReviewFilter = setGbReviewFilter;
+
+    async function deleteGbReview(reviewId) {
+      if (!reviewId) return;
+      if (!confirm('Supprimer définitivement cet avis client ?')) return;
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/delete-review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reviewId: reviewId }),
+        });
+        const data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur suppression');
+        showToast('🗑️ Avis supprimé avec succès.');
+        if (gbState.selectedSellerId) {
+          await openGbShopDetail(gbState.selectedSellerId, gbState.selectedRequestId);
+        }
+      } catch (err) {
+        showToast('⚠️ ' + (err.message || String(err)));
+      }
+    }
+    window.deleteGbReview = deleteGbReview;
 
     function setGbQuickJustif(txt) {
       const el = document.getElementById('gb-decision-justif');
@@ -32583,7 +32660,7 @@ self.addEventListener('fetch', (event) => {
             db.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(sellerId).first().catch(() => null),
             db.prepare('SELECT id, name, email, phone, school, filiere, country, avatar_url, created_at FROM users WHERE id = ?').bind(sellerId).first().catch(() => null),
             db.prepare('SELECT * FROM products WHERE seller_id = ? ORDER BY created_at DESC LIMIT 200').bind(sellerId).all().catch(() => ({ results: [] })),
-            db.prepare('SELECT r.*, p.title AS product_title FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ? ORDER BY r.created_at DESC LIMIT 80').bind(sellerId).all().catch(() => ({ results: [] })),
+            db.prepare('SELECT r.*, p.title AS product_title FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ? ORDER BY r.created_at DESC LIMIT 250').bind(sellerId).all().catch(() => ({ results: [] })),
             db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS rev FROM marketplace_orders WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0, rev: 0 })),
             db.prepare('SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?').bind(sellerId).first().catch(() => ({ cnt: 0 })),
             db.prepare("SELECT COUNT(*) AS cnt FROM user_product_interactions i INNER JOIN products p ON p.id = i.product_id WHERE p.seller_id = ? AND i.interaction_type IN ('like', 'favorite', 'heart', 'wishlist')").bind(sellerId).first().catch(() => ({ cnt: 0 })),
@@ -32820,6 +32897,22 @@ self.addEventListener('fetch', (event) => {
             .bind(nextBlocked, nextBlocked ? reason : '', sellerId)
             .run();
           return new Response(JSON.stringify({ success: true, blocked: nextBlocked === 1 }), {
+            status: 200,
+            headers: gbSecHeaders
+          });
+        }
+
+        if (request.method === 'POST' && path === '/api/admin/gestion-boutiques/delete-review') {
+          const b = await request.json().catch(() => ({}));
+          const reviewId = cleanAdminStr(b.reviewId, 120);
+          if (!reviewId) {
+            return new Response(JSON.stringify({ success: false, error: 'reviewId requis' }), {
+              status: 400,
+              headers: gbSecHeaders
+            });
+          }
+          await db.prepare('DELETE FROM product_reviews WHERE id = ?').bind(reviewId).run();
+          return new Response(JSON.stringify({ success: true, deleted: true }), {
             status: 200,
             headers: gbSecHeaders
           });

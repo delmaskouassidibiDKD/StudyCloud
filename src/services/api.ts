@@ -2412,11 +2412,28 @@ export const StudyCloudAPI = {
         user_avatar?: string;
         rating: number;
         comment: string;
+        seller_reply?: string;
+        seller_reply_at?: string;
         created_at: string;
       }>;
       averageRating: number;
       totalReviews: number;
     }>(`/api/products/${encodeURIComponent(productId)}/reviews`);
+  },
+
+  async getShopAnnouncements(sellerId: string) {
+    return request<{
+      success: boolean;
+      announcements: Array<{
+        id: string;
+        seller_id: string;
+        title: string;
+        body: string;
+        kind: string;
+        product_id?: string;
+        created_at: string;
+      }>;
+    }>(`/api/shops/${encodeURIComponent(sellerId)}/announcements`);
   },
 
   async postProductReview(productId: string, payload: { rating: number; comment: string; userName?: string }) {

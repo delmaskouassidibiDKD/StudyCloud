@@ -16790,8 +16790,9 @@ a:hover{transform:translateY(-2px)}
         ).run().catch(() => {});
 
         if (method === 'GET' && !reviewIdParam) {
+          await ensureSellerCenterTables(env.DB);
           const { results } = await env.DB.prepare(
-            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
           ).bind(productId).all<any>().catch(() => ({ results: [] }));
           const list = results || [];
           const totalReviews = list.length;
@@ -16802,6 +16803,7 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST' && !reviewIdParam) {
+          await ensureSellerCenterTables(env.DB);
           const reqUserId = await extractRequestUserId();
           if (!reqUserId || reqUserId === 'default-user') {
             return errorResponse('Connexion requise pour publier un avis', 401, origin);
@@ -16828,7 +16830,7 @@ a:hover{transform:translateY(-2px)}
           `).bind(reviewId, productId, reqUserId, userName, userAvatar, rating, safeComment).run();
 
           const { results } = await env.DB.prepare(
-            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
+            'SELECT id, product_id, user_id, user_name, user_avatar, rating, comment, seller_reply, seller_reply_at, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC LIMIT 100'
           ).bind(productId).all<any>().catch(() => ({ results: [] }));
           const list = results || [];
           const totalReviews = list.length;
@@ -16868,6 +16870,23 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare('DELETE FROM product_reviews WHERE id = ? AND user_id = ?').bind(reviewIdParam, reqUserId).run();
           return jsonResponse({ success: true, deleted: true }, 200, origin);
         }
+      }
+
+      // ----------------------------------------------------------------------
+      // Annonces publiques d'une boutique (visibles sur la vitrine acheteur)
+      // ----------------------------------------------------------------------
+      const shopAnnMatch = path.match(/^\/api\/shops\/([^/]+)\/announcements$/);
+      if (shopAnnMatch && method === 'GET') {
+        await ensureSellerCenterTables(env.DB);
+        const shopSellerId = decodeURIComponent(shopAnnMatch[1]);
+        const { results } = await env.DB.prepare(
+          `SELECT id, seller_id, title, body, kind, product_id, created_at
+           FROM seller_announcements
+           WHERE seller_id = ?
+           ORDER BY datetime(created_at) DESC
+           LIMIT 15`
+        ).bind(shopSellerId).all<any>().catch(() => ({ results: [] }));
+        return jsonResponse({ success: true, announcements: results || [] }, 200, origin);
       }
 
       // ----------------------------------------------------------------------

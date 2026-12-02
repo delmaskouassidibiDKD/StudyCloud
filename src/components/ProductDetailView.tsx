@@ -47,6 +47,8 @@ interface ProductReviewItem {
   user_avatar?: string;
   rating: number;
   comment: string;
+  seller_reply?: string;
+  seller_reply_at?: string;
   created_at: string;
 }
 
@@ -993,6 +995,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <p className="text-xs text-stone-700 dark:text-slate-300 leading-relaxed pl-9">
                 {rev.comment}
               </p>
+              {rev.seller_reply && (
+                <div className="ml-9 mt-1.5 p-2.5 rounded-xl bg-orange-50/90 dark:bg-orange-500/10 border border-orange-200/80 dark:border-orange-500/25 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="font-black text-orange-600 dark:text-orange-400 inline-flex items-center gap-1">
+                      <Store className="w-3 h-3" /> Réponse de {product.shop_name || product.sellerName || 'la boutique'}
+                    </span>
+                    {rev.seller_reply_at && (
+                      <span className="text-[10px] text-stone-400">{formatReviewDate(rev.seller_reply_at)}</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-stone-800 dark:text-slate-200 leading-relaxed">{rev.seller_reply}</p>
+                </div>
+              )}
             </div>
           ))}
         </div>

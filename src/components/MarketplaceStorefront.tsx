@@ -863,9 +863,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, []);
 
-  // Réinitialiser le rayon boutique sélectionné quand on change de boutique
+  // Réinitialiser le rayon boutique sélectionné & charger les actualités en direct quand on ouvre une boutique
+  const [shopAnnouncements, setShopAnnouncements] = useState<
+    { id: string; seller_id: string; title: string; body: string; kind: string; product_id?: string; created_at: string }[]
+  >([]);
+
   useEffect(() => {
     setSelectedShopCategoryId('all');
+    if (!selectedShop?.id) {
+      setShopAnnouncements([]);
+      return;
+    }
+    let alive = true;
+    StudyCloudAPI.getShopAnnouncements(selectedShop.id)
+      .then((res) => {
+        if (alive && res?.success && Array.isArray(res.announcements)) {
+          setShopAnnouncements(res.announcements);
+        }
+      })
+      .catch(() => {
+        if (alive) setShopAnnouncements([]);
+      });
+    return () => {
+      alive = false;
+    };
   }, [selectedShop?.id]);
 
   // Fusionner les catégories StudyMarket avec toutes les catégories officielles créées par l'Admin
@@ -4065,6 +4086,68 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Actualités & Annonces publiées par cette boutique */}
+                {shopAnnouncements.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-stone-900 dark:text-white">
+                      <Sparkles className="w-3.5 h-3.5" style={{ color: lightAccent ? '#ea580c' : accentColor }} />
+                      <span>Actualités de la boutique ({shopAnnouncements.length})</span>
+                    </div>
+                    <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                      {shopAnnouncements.slice(0, 6).map((ann) => {
+                        const kindLabel =
+                          ann.kind === 'new_arrival'
+                            ? 'Nouveauté'
+                            : ann.kind === 'subscriber_offer'
+                            ? 'Offre abonnés'
+                            : 'Annonce';
+                        const linkedProd = ann.product_id
+                          ? allShopProducts.find((p) => p.id === ann.product_id)
+                          : null;
+                        return (
+                          <div
+                            key={ann.id}
+                            className="min-w-[250px] max-w-[320px] shrink-0 p-3 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 space-y-1.5 shadow-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className="px-2 py-0.5 rounded-full text-[9.5px] font-black"
+                                style={
+                                  lightAccent
+                                    ? { backgroundColor: '#f1f5f9', color: '#0f172a' }
+                                    : { backgroundColor: `${accentColor}1f`, color: accentColor }
+                                }
+                              >
+                                {kindLabel}
+                              </span>
+                              <span className="text-[10px] text-stone-400">
+                                {new Date(ann.created_at).toLocaleDateString('fr-FR')}
+                              </span>
+                            </div>
+                            <div className="text-xs font-extrabold text-stone-950 dark:text-white line-clamp-1">
+                              {ann.title}
+                            </div>
+                            <p className="text-[11px] text-stone-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                              {ann.body}
+                            </p>
+                            {linkedProd && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectProduct(linkedProd)}
+                                className="text-[10.5px] font-black hover:underline cursor-pointer inline-flex items-center gap-1 pt-0.5"
+                                style={{ color: lightAccent ? '#ea580c' : accentColor }}
+                              >
+                                <Package className="w-3 h-3" />
+                                <span className="truncate max-w-[200px]">Voir : {linkedProd.title}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Sections / Catégories personnalisées de cette boutique (« Tout » + rayons créés par le vendeur) */}
                 {shopOwnCategories.length > 0 && (

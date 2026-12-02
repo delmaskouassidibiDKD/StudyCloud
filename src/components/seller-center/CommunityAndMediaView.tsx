@@ -38,11 +38,12 @@ interface Props {
 }
 
 export const CommunityAndMediaView: React.FC<Props> = ({ mode, data, isDark, onRefresh, notify }) => {
-  // Fidélisation / Communauté
+  // Communauté & Annonces boutique (100 % visibles sur la vitrine acheteur)
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [annKind, setAnnKind] = useState<'announcement' | 'new_arrival' | 'subscriber_offer'>('announcement');
-  const [loyaltyCfg, setLoyaltyCfg] = useState(data.metaSettings.loyalty);
+  const [annProductId, setAnnProductId] = useState('');
+  const [publishingAnn, setPublishingAnn] = useState(false);
 
   // Vidéos & Lives
   const [mediaTab, setMediaTab] = useState<'videos' | 'lives'>('videos');
@@ -65,25 +66,33 @@ export const CommunityAndMediaView: React.FC<Props> = ({ mode, data, isDark, onR
   const handlePublishAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!annTitle.trim() || !annBody.trim()) return;
+    setPublishingAnn(true);
     try {
-      await SellerCenterAPI.publishAnnouncement({ title: annTitle, body: annBody, kind: annKind });
+      await SellerCenterAPI.publishAnnouncement({
+        title: annTitle.trim(),
+        body: annBody.trim(),
+        kind: annKind,
+        product_id: annProductId || '',
+      });
       setAnnTitle('');
       setAnnBody('');
-      notify('Annonce publiée auprès des abonnés de votre boutique !');
+      setAnnProductId('');
+      notify('Annonce publiée ! Elle est maintenant visible en direct sur votre vitrine boutique.');
       onRefresh();
     } catch (err: any) {
-      notify(err.message);
+      notify(err?.message || 'Erreur lors de la publication.');
+    } finally {
+      setPublishingAnn(false);
     }
   };
 
-  const handleSaveLoyalty = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDeleteAnnouncement = async (id: string) => {
     try {
-      await SellerCenterAPI.saveMetaSettings({ loyalty: loyaltyCfg });
-      notify('Programme de fidélité & récompenses sauvegardé !');
+      await SellerCenterAPI.deleteAnnouncement(id);
+      notify('Annonce retirée de votre vitrine boutique.');
       onRefresh();
     } catch (err: any) {
-      notify(err.message);
+      notify(err?.message || 'Impossible de supprimer cette annonce.');
     }
   };
 
@@ -156,19 +165,29 @@ export const CommunityAndMediaView: React.FC<Props> = ({ mode, data, isDark, onR
   };
 
   // ============================================================================
-  // MODE FIDÉLISATION & COMMUNAUTÉ (Page 33)
+  // MODE COMMUNAUTÉ & ANNONCES BOUTIQUE (100 % RÉEL & VISIBLE SUR LA VITRINE)
   // ============================================================================
   if (mode === 'loyalty') {
-    const topFavorited = [...data.products].sort((a, b) => b.favorites_count - a.favorites_count).slice(0, 5);
+    const topFavorited = [...data.products].sort((a, b) => b.favorites_count - a.favorites_count).slice(0, 6);
     const totalShares = data.products.reduce((s, p) => s + Number(p.shares_count || 0), 0);
+    const kindLabels: Record<string, { label: string; cls: string }> = {
+      announcement: { label: 'Annonce', cls: 'bg-sky-500/15 text-sky-400' },
+      new_arrival: { label: 'Nouveauté / Arrivage', cls: 'bg-emerald-500/15 text-emerald-400' },
+      subscriber_offer: { label: 'Offre abonnés', cls: 'bg-orange-500/15 text-orange-400' },
+    };
 
     return (
       <div className="space-y-4 animate-fadeIn">
-        <div>
-          <h2 className="text-base sm:text-lg font-black">Fidélisation & Communauté Boutique</h2>
-          <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Développez vos abonnés, publiez des annonces ciblées, gérez vos récompenses et votre programme de parrainage
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-black">Communauté & Annonces Boutique</h2>
+            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              Publiez vos nouveautés, arrivages et offres : elles s’affichent en direct sur la vitrine de votre boutique pour tous vos visiteurs
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold">
+            ● Synchronisé avec votre vitrine acheteur
+          </span>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -185,91 +204,165 @@ export const CommunityAndMediaView: React.FC<Props> = ({ mode, data, isDark, onR
             <div className="text-2xl font-black mt-1">{totalShares}</div>
           </SellerCard>
           <SellerCard isDark={isDark} className="p-4">
-            <div className="text-[11px] opacity-65 flex items-center gap-1"><Megaphone className="w-3.5 h-3.5 text-emerald-400" /> Annonces publiées</div>
+            <div className="text-[11px] opacity-65 flex items-center gap-1"><Megaphone className="w-3.5 h-3.5 text-emerald-400" /> Annonces actives</div>
             <div className="text-2xl font-black mt-1">{data.announcements.length}</div>
           </SellerCard>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Publier une annonce aux abonnés */}
+          {/* Publier & gérer les annonces visibles sur la vitrine */}
           <SellerCard isDark={isDark} className="lg:col-span-7 p-4 space-y-3">
-            <h3 className="text-sm font-black">Publier une annonce, nouveauté ou offre abonnés</h3>
+            <h3 className="text-sm font-black flex items-center gap-1.5">
+              <Megaphone className="w-4 h-4 text-orange-400" />
+              <span>Publier une actualité sur votre boutique</span>
+            </h3>
             <form onSubmit={handlePublishAnnouncement} className="space-y-2.5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input required value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} placeholder="Titre de votre publication *" className={sellerInputClass(isDark)} />
+                <input
+                  required
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="Titre de votre annonce *"
+                  className={sellerInputClass(isDark)}
+                />
                 <select value={annKind} onChange={(e) => setAnnKind(e.target.value as any)} className={sellerInputClass(isDark)}>
                   <option value="announcement">Annonce boutique</option>
                   <option value="new_arrival">Nouveauté / Arrivage</option>
                   <option value="subscriber_offer">Offre réservée aux abonnés</option>
                 </select>
               </div>
-              <textarea required rows={3} value={annBody} onChange={(e) => setAnnBody(e.target.value)} placeholder="Votre message destiné aux abonnés (respect des règles de notification DKD : max 2 notifications/semaine)..." className={sellerInputClass(isDark)} />
+              {data.products.length > 0 && (
+                <select
+                  value={annProductId}
+                  onChange={(e) => setAnnProductId(e.target.value)}
+                  className={sellerInputClass(isDark)}
+                >
+                  <option value="">Associer un produit (optionnel)</option>
+                  {data.products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title} ({formatFcfa(p.price_num)})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <textarea
+                required
+                rows={3}
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="Ex : Nouvel arrivage disponible dès aujourd'hui ! Livraison rapide sur Abidjan..."
+                className={sellerInputClass(isDark)}
+              />
               <div className="flex justify-end">
-                <button type="submit" className="px-4 py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">
-                  Diffuser aux {data.followers.length} abonné(s)
+                <button
+                  type="submit"
+                  disabled={publishingAnn}
+                  className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {publishingAnn ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Megaphone className="w-3.5 h-3.5" />}
+                  <span>Publier sur ma vitrine</span>
                 </button>
               </div>
             </form>
 
             {data.announcements.length > 0 && (
               <div className="pt-3 border-t border-white/10 space-y-2">
-                {data.announcements.slice(0, 5).map((a) => (
-                  <div key={a.id} className="p-2.5 rounded-xl bg-white/5 text-xs">
-                    <div className="flex justify-between">
-                      <span className="font-black">{a.title}</span>
-                      <span className="text-[10px] opacity-60">{new Date(a.created_at).toLocaleDateString('fr-FR')}</span>
+                <div className="text-[11px] font-black opacity-70 uppercase tracking-wider">Annonces actuellement visibles</div>
+                {data.announcements.map((a) => {
+                  const meta = kindLabels[a.kind] || kindLabels.announcement;
+                  const linkedProd = a.product_id ? data.products.find((p) => p.id === a.product_id) : null;
+                  return (
+                    <div
+                      key={a.id}
+                      className={`p-3 rounded-xl border text-xs space-y-1 ${
+                        isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black ${meta.cls}`}>{meta.label}</span>
+                          <span className="font-black">{a.title}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[10px] opacity-60">{new Date(a.created_at).toLocaleDateString('fr-FR')}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAnnouncement(a.id)}
+                            className="p-1 rounded-lg hover:bg-rose-500/15 text-rose-400 cursor-pointer"
+                            title="Supprimer cette annonce"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="opacity-80 leading-relaxed">{a.body}</p>
+                      {linkedProd && (
+                        <div className="text-[10.5px] text-orange-400 font-bold">
+                          📦 Produit mis en avant : {linkedProd.title}
+                        </div>
+                      )}
                     </div>
-                    <p className="opacity-75 mt-0.5">{a.body}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </SellerCard>
 
-          {/* Programme de fidélité & Parrainage + Top favoris */}
+          {/* Colonne Droite : Liste réelle des abonnés + Top produits en favoris */}
           <div className="lg:col-span-5 space-y-4">
-            <SellerCard isDark={isDark} className="p-4 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-black">
-                <Gift className="w-4 h-4 text-orange-400" />
-                <span>Programme de fidélité, Récompenses & Parrainage</span>
+            <SellerCard isDark={isDark} className="p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Vos abonnés boutique ({data.followers.length})</span>
+                </h4>
               </div>
-              <form onSubmit={handleSaveLoyalty} className="space-y-2.5 text-xs">
-                <label className="flex items-center gap-2 font-bold cursor-pointer">
-                  <input type="checkbox" checked={loyaltyCfg.enabled} onChange={(e) => setLoyaltyCfg({ ...loyaltyCfg, enabled: e.target.checked })} className="accent-orange-500" />
-                  <span>Activer le programme de fidélité boutique</span>
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10.5px] opacity-70 mb-1">Points / 1 000 FCFA</label>
-                    <input type="number" value={loyaltyCfg.pointsPer1000Fcfa} onChange={(e) => setLoyaltyCfg({ ...loyaltyCfg, pointsPer1000Fcfa: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] opacity-70 mb-1">Seuil récompense (pts)</label>
-                    <input type="number" value={loyaltyCfg.rewardThreshold} onChange={(e) => setLoyaltyCfg({ ...loyaltyCfg, rewardThreshold: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] opacity-70 mb-1">Bon récompense (FCFA)</label>
-                    <input type="number" value={loyaltyCfg.rewardValueFcfa} onChange={(e) => setLoyaltyCfg({ ...loyaltyCfg, rewardValueFcfa: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] opacity-70 mb-1">Bonus parrainage (FCFA)</label>
-                    <input type="number" value={loyaltyCfg.referralBonusFcfa} onChange={(e) => setLoyaltyCfg({ ...loyaltyCfg, referralBonusFcfa: Number(e.target.value) })} className={sellerInputClass(isDark)} />
-                  </div>
+              {data.followers.length === 0 ? (
+                <div className="text-xs opacity-60 py-4 text-center">
+                  Aucun abonné encore. Partagez votre QR Code boutique pour fidéliser vos clients !
                 </div>
-                <button type="submit" className="w-full py-2 rounded-xl bg-orange-500 text-white font-extrabold cursor-pointer">
-                  Enregistrer le programme
-                </button>
-              </form>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                  {data.followers.slice(0, 30).map((f) => (
+                    <div
+                      key={f.user_id}
+                      className={`flex items-center justify-between gap-2 text-xs p-2 rounded-xl ${
+                        isDark ? 'bg-white/5' : 'bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{f.user_name || 'Client StudyCloud'}</div>
+                        {f.user_phone && <div className="text-[10px] opacity-65">{f.user_phone}</div>}
+                      </div>
+                      <span className="text-[10px] opacity-60 shrink-0">
+                        {new Date(f.created_at).toLocaleDateString('fr-FR')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </SellerCard>
 
             <SellerCard isDark={isDark} className="p-4 space-y-2">
-              <h4 className="text-xs font-black">Produits les plus ajoutés aux favoris</h4>
-              {topFavorited.map((p) => (
-                <div key={p.id} className="flex items-center justify-between text-xs p-2 rounded-lg bg-white/5">
-                  <span className="truncate pr-2 font-semibold">{p.title}</span>
-                  <span className="text-pink-400 font-black shrink-0">♥ {p.favorites_count}</span>
-                </div>
-              ))}
+              <h4 className="text-xs font-black flex items-center gap-1.5">
+                <Heart className="w-3.5 h-3.5 text-pink-400" />
+                <span>Produits les plus ajoutés aux favoris</span>
+              </h4>
+              {topFavorited.length === 0 ? (
+                <div className="text-xs opacity-60 py-3 text-center">Aucun produit publié.</div>
+              ) : (
+                topFavorited.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between text-xs p-2 rounded-lg ${
+                      isDark ? 'bg-white/5' : 'bg-slate-50'
+                    }`}
+                  >
+                    <span className="truncate pr-2 font-semibold">{p.title}</span>
+                    <span className="text-pink-400 font-black shrink-0">♥ {p.favorites_count}</span>
+                  </div>
+                ))
+              )}
             </SellerCard>
           </div>
         </div>
