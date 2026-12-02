@@ -53,11 +53,13 @@ import {
   ExternalLink,
   Play,
   Eye,
+  Layers,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
 import { StudyCloudAPI } from '../services/api';
+import { getProductCardDkdSummary, getCurrencySymbol } from './seller-center/dkdMarketCatalog';
 
 export interface MarketplaceProductItem {
   id: string;
@@ -227,7 +229,8 @@ type ShopSpecialtyId =
   | 'services'
   | 'sport';
 type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
-type OfferTab = 'all' | 'boosted' | 'budget' | 'recent';
+type OfferTab = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
+type SaleModeFilter = 'all' | 'wholesale' | 'retail';
 
 interface ShopSpecialtyConfig {
   id: Exclude<ShopSpecialtyId, 'all'>;
@@ -1067,6 +1070,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [shopSearch, setShopSearch] = useState('');
   const [offerTab, setOfferTab] = useState<OfferTab>('all');
   const [sortMode, setSortMode] = useState<SortMode>('recommended');
+  const [saleModeFilter, setSaleModeFilter] = useState<SaleModeFilter>('all');
   const [showSortFilterSheet, setShowSortFilterSheet] = useState(false);
 
   // États du menu "Mes Commandes" (D1 cloud en direct) & commande globale du panier
@@ -1733,15 +1737,38 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return counts;
   }, [productsList, effectiveMarketCategories]);
 
-  // Recherche globale appliquée à tous les produits
+  // Recherche globale + filtre mode de vente (Détail / En gros) appliqués à tous les produits
   const searchedProducts = useMemo(() => {
-    if (!searchQuery.trim()) return productsList;
+    let base = productsList;
+    if (saleModeFilter === 'wholesale') {
+      base = base.filter(
+        (item) =>
+          item.sale_mode === 'wholesale_only' ||
+          item.sale_mode === 'normal_with_wholesale' ||
+          (Array.isArray(item.wholesale_params) && item.wholesale_params.length > 0) ||
+          Number(item.wholesale_price || 0) > 0
+      );
+    } else if (saleModeFilter === 'retail') {
+      base = base.filter((item) => item.sale_mode !== 'wholesale_only');
+    }
+    if (!searchQuery.trim()) return base;
     const q = searchQuery.toLowerCase();
-    return productsList.filter((item) => {
-      const hay = `${item.title} ${item.description} ${item.category} ${item.subcategory || ''} ${item.brand || ''} ${item.sku || ''} ${item.shop_category_name || ''} ${item.sellerName || ''} ${item.price}`.toLowerCase();
+    return base.filter((item) => {
+      const unitsStr = [item.unit || '', ...(Array.isArray(item.units) ? item.units : [])].join(' ');
+      const modeWords =
+        item.sale_mode === 'wholesale_only'
+          ? 'en gros grossiste wholesale'
+          : item.sale_mode === 'normal_with_wholesale'
+          ? 'en gros grossiste detail wholesale'
+          : 'detail unite';
+      const colorSizeStr = [
+        ...(Array.isArray(item.unit_pricing) ? item.unit_pricing.flatMap((u: any) => (u?.tiers || []).map((t: any) => `${t?.color || ''} ${t?.size || ''}`)) : []),
+        ...(Array.isArray(item.wholesale_params) ? item.wholesale_params.map((w: any) => `${w?.color || ''} ${w?.size || ''}`) : []),
+      ].join(' ');
+      const hay = `${item.title} ${item.description} ${item.category} ${item.subcategory || ''} ${item.brand || ''} ${item.sku || ''} ${item.shop_category_name || ''} ${item.sellerName || ''} ${item.price} ${item.product_label || ''} ${unitsStr} ${modeWords} ${colorSizeStr}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [productsList, searchQuery]);
+  }, [productsList, searchQuery, saleModeFilter]);
 
   const homeProducts = useMemo(() => sortProducts(searchedProducts), [searchedProducts, sortMode]);
 
@@ -1752,7 +1779,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   const offerProducts = useMemo(() => {
     let base = [...searchedProducts];
-    if (offerTab === 'boosted') {
+    if (offerTab === 'wholesale') {
+      base = base.filter(
+        (p) =>
+          p.sale_mode === 'wholesale_only' ||
+          p.sale_mode === 'normal_with_wholesale' ||
+          (Array.isArray(p.wholesale_params) && p.wholesale_params.length > 0) ||
+          Number(p.wholesale_price || 0) > 0
+      );
+    } else if (offerTab === 'boosted') {
       const boosted = base.filter((p) => p.isBoosted || p.is_boosted);
       base = boosted.length > 0 ? boosted : base;
     } else if (offerTab === 'budget') {
@@ -1834,6 +1869,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const realAvgRating = Number(item.avg_rating || 0);
     const sellerName = item.sellerName || item.seller_name || 'Boutique StudyCloud';
     const sellerId = String(item.sellerId || item.seller_id || sellerName);
+    const dkdInfo = getProductCardDkdSummary(item);
+    const currSym = getCurrencySymbol(item.currency);
+    const showUnitSuffix = dkdInfo.saleMode === 'wholesale_only' || (dkdInfo.unitName && dkdInfo.unitName !== 'Pièce');
 
     return (
       <div
@@ -1847,41 +1885,43 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
       >
         <div>
-          {/* Zone image studio neutre avec badge promo RÉEL uniquement si prix baissé après publication */}
+          {/* Zone image studio neutre avec badge promo RÉEL + étiquette + mode de vente DKD-MARKET */}
           <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 flex items-center justify-center overflow-hidden">
-            {realPromo && (
-              <div className="absolute top-1 left-1 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
-                <span className="text-[8.5px] sm:text-[9.5px] font-black leading-none">
-                  -{realPromo.discountPct} %
-                </span>
-              </div>
-            )}
-
-            {hasVideo && (
-              <div
-                className={`absolute ${realPromo ? 'top-6' : 'top-1.5'} left-1.5 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8.5px] font-extrabold backdrop-blur-xs`}
-                title="Vidéo de démonstration disponible"
-              >
-                <Video className="w-2.5 h-2.5 text-orange-400" />
-                <span>Vidéo</span>
-              </div>
-            )}
+            <div className="absolute top-1 left-1 z-10 flex flex-col items-start gap-1 max-w-[74%]">
+              {realPromo && (
+                <div className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
+                  <span className="text-[8.5px] sm:text-[9.5px] font-black leading-none">
+                    -{realPromo.discountPct} %
+                  </span>
+                </div>
+              )}
+              {item.product_label && (
+                <div className="inline-flex items-center px-1.5 py-[2px] rounded bg-[#FF6B00] text-white text-[8px] font-black leading-none shadow-2xs truncate max-w-full">
+                  {item.product_label}
+                </div>
+              )}
+              {hasVideo && (
+                <div
+                  className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8px] font-extrabold backdrop-blur-xs"
+                  title="Vidéo de démonstration disponible"
+                >
+                  <Video className="w-2.5 h-2.5 text-orange-400" />
+                  <span>Vidéo</span>
+                </div>
+              )}
+            </div>
 
             {isOutOfStock ? (
               <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-rose-600/90 text-white text-[8.5px] font-black uppercase">
                 Rupture
               </div>
-            ) : item.sale_mode === 'wholesale_only' ? (
+            ) : dkdInfo.saleMode === 'wholesale_only' ? (
               <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-red-600 text-white text-[8px] font-black uppercase tracking-wide shadow-2xs">
-                EN GROS{Number(item.min_order_qty || 0) > 1 ? ` · Min ${item.min_order_qty}` : ''}
+                EN GROS{dkdInfo.wholesaleMinOrder > 1 ? ` · Min ${dkdInfo.wholesaleMinOrder}` : ''}
               </div>
-            ) : item.sale_mode === 'normal_with_wholesale' ? (
-              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-blue-600/90 text-white text-[8px] font-black shadow-2xs">
+            ) : dkdInfo.saleMode === 'normal_with_wholesale' ? (
+              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-blue-600/95 text-white text-[8px] font-black shadow-2xs">
                 Détail &amp; Gros
-              </div>
-            ) : item.product_label ? (
-              <div className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#FF6B00] text-white text-[8px] font-black shadow-2xs">
-                {item.product_label}
               </div>
             ) : null}
 
@@ -1976,16 +2016,60 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           </div>
         </div>
 
-        {/* Prix en NOIR franc + Prix barré RÉEL uniquement si promo active */}
-        <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
-          <div className="flex items-baseline gap-1.5 flex-wrap">
-            <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
-              {item.price}
-            </span>
-            {oldPrice && (
-              <span className="text-[10px] sm:text-[11px] text-stone-400 line-through font-medium">
-                {oldPrice}
+        {/* Prix en NOIR franc + Unité + Indicateur Gros + Couleurs configurées */}
+        <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-1.5">
+          <div>
+            <div className="flex items-baseline gap-1 flex-wrap">
+              <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
+                {item.price}
               </span>
+              {showUnitSuffix && (
+                <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400">
+                  /{dkdInfo.unitAbbr}
+                </span>
+              )}
+              {oldPrice && dkdInfo.saleMode !== 'wholesale_only' && (
+                <span className="text-[10px] sm:text-[11px] text-stone-400 line-through font-medium">
+                  {oldPrice}
+                </span>
+              )}
+            </div>
+
+            {dkdInfo.saleMode === 'normal_with_wholesale' && dkdInfo.wholesaleMinPrice > 0 && (
+              <div className="text-[10px] font-extrabold text-blue-600 dark:text-blue-400 truncate mt-0.5">
+                Gros dès {dkdInfo.wholesaleMinPrice.toLocaleString('fr-FR')} {currSym}/{dkdInfo.wholesaleUnitAbbr}
+                {dkdInfo.wholesaleMinOrder > 1 ? ` (min. ${dkdInfo.wholesaleMinOrder})` : ''}
+              </div>
+            )}
+
+            {dkdInfo.saleMode === 'wholesale_only' && (
+              <div className="text-[10px] font-extrabold text-red-600 dark:text-red-400 truncate mt-0.5">
+                Min. {dkdInfo.wholesaleMinOrder} {dkdInfo.wholesaleUnitAbbr}
+                {dkdInfo.hasTiers ? ' · Paliers dégressifs' : ''}
+              </div>
+            )}
+
+            {(dkdInfo.colors.length > 0 || dkdInfo.sizesCount > 0) && (
+              <div className="flex items-center gap-1 mt-1 flex-wrap">
+                {dkdInfo.colors.slice(0, 5).map((c) => (
+                  <span
+                    key={c.name}
+                    title={c.name}
+                    className="w-3 h-3 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+                    style={{ backgroundColor: c.hex }}
+                  />
+                ))}
+                {dkdInfo.colors.length > 5 && (
+                  <span className="text-[9px] font-bold text-stone-500 dark:text-slate-400">
+                    +{dkdInfo.colors.length - 5}
+                  </span>
+                )}
+                {dkdInfo.sizesCount > 0 && (
+                  <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-slate-300">
+                    {dkdInfo.sizesCount} taille{dkdInfo.sizesCount > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
@@ -2629,7 +2713,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         <span>Sélection StudyMarket</span>
       </div>
 
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setSaleModeFilter((prev) => (prev === 'wholesale' ? 'all' : 'wholesale'))}
+          className={`px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center gap-1 transition cursor-pointer border ${
+            saleModeFilter === 'wholesale'
+              ? 'bg-red-600 border-red-600 text-white shadow-xs'
+              : 'bg-stone-50 dark:bg-[#1a2233] border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-200 hover:border-[#FF6B00]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>En gros</span>
+        </button>
         <button
           type="button"
           onClick={() => setShowSortFilterSheet(true)}
@@ -3595,6 +3691,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               {(
                 [
                   { id: 'all', label: 'Toutes les offres', Icon: Zap },
+                  { id: 'wholesale', label: 'Vente en gros', Icon: Layers },
                   { id: 'boosted', label: 'Produits Vedettes', Icon: Sparkles },
                   { id: 'budget', label: 'Petits prix', Icon: Tag },
                   { id: 'recent', label: 'Nouveautés', Icon: TrendingUp },
@@ -6126,6 +6223,35 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">Type de vente</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Tous' },
+                    { id: 'retail', label: "À l'unité" },
+                    { id: 'wholesale', label: 'En gros' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setSaleModeFilter(m.id);
+                      setShowSortFilterSheet(false);
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-extrabold transition cursor-pointer ${
+                      saleModeFilter === m.id
+                        ? 'bg-[#FF6B00] border-[#FF6B00] text-white'
+                        : 'bg-[#FAF8F6] dark:bg-[#1a2233] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-[#FF6B00]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="space-y-2">

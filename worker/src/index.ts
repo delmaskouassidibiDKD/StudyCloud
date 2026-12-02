@@ -17186,7 +17186,7 @@ a:hover{transform:translateY(-2px)}
         qty: number,
         matchedVariant: any,
         parsePriceFn: (s?: string) => number,
-        opts?: { orderMode?: string; selectedUnit?: string; unitIndex?: number }
+        opts?: { orderMode?: string; selectedUnit?: string; unitIndex?: number; variantLabel?: string }
       ): { unitNum: number; minRequired: number; appliedTier: { min_qty: number; unit_price: number; unit?: string } | null } => {
         const saleMode = String(prod?.sale_mode || 'normal_only');
         const requestedMode =
@@ -17250,13 +17250,43 @@ a:hover{transform:translateY(-2px)}
                 .map((t: any) => ({
                   qty: Math.max(1, Math.round(Number(t?.qty || 1))),
                   price: Math.max(0, Math.round(Number(t?.price || 0))),
+                  color: String(t?.color || '').toLowerCase(),
+                  size: String(t?.size || '').toLowerCase(),
+                  colors: Array.isArray(t?.colors) ? t.colors : [],
+                  sizes: Array.isArray(t?.sizes) ? t.sizes : [],
                 }))
                 .filter((t: any) => t.price > 0)
                 .sort((a: any, b: any) => a.qty - b.qty);
               if (tiers.length > 0) {
+                const hasDupQty = tiers.some((t: any, i: number) => i > 0 && t.qty === tiers[i - 1].qty);
+                const vLabelLow = String(opts?.variantLabel || '').toLowerCase();
                 let matched = tiers[0];
-                for (const t of tiers) {
-                  if (qty >= t.qty) matched = t;
+                if (hasDupQty && vLabelLow) {
+                  const byVar = tiers.find((t: any) => {
+                    if (qty < t.qty) return false;
+                    const cVals: string[] = [
+                      ...(t.colors || []).map((c: any) => String(c?.value || '').trim().toLowerCase()).filter(Boolean),
+                      ...(t.color ? t.color.split(',').map((s: string) => s.replace(/\(.*?\)/g, '').trim()).filter(Boolean) : []),
+                    ];
+                    const sVals: string[] = [
+                      ...(t.sizes || []).map((s: any) => String(s?.value || '').trim().toLowerCase()).filter(Boolean),
+                      ...(t.size ? t.size.split(',').map((s: string) => s.replace(/\(.*?\)/g, '').trim()).filter(Boolean) : []),
+                    ];
+                    const cHit = cVals.length === 0 || cVals.some((cv) => vLabelLow.includes(cv));
+                    const sHit = sVals.length === 0 || sVals.some((sv) => vLabelLow.includes(sv));
+                    return (cVals.length > 0 || sVals.length > 0) && cHit && sHit;
+                  });
+                  if (byVar) {
+                    matched = byVar;
+                  } else {
+                    for (const t of tiers) {
+                      if (qty >= t.qty) matched = t;
+                    }
+                  }
+                } else {
+                  for (const t of tiers) {
+                    if (qty >= t.qty) matched = t;
+                  }
                 }
                 return {
                   unitNum: matched.price,
@@ -17345,6 +17375,7 @@ a:hover{transform:translateY(-2px)}
               orderMode: entry?.orderMode,
               selectedUnit: entry?.selectedUnit,
               unitIndex: typeof entry?.unitIndex === 'number' ? entry.unitIndex : undefined,
+              variantLabel: String(entry?.variantLabel || ''),
             });
             const lineTotal = Math.round(unitNum * qty);
             const sid = String(prod.seller_id || 'default-seller');
@@ -17601,6 +17632,7 @@ a:hover{transform:translateY(-2px)}
               orderMode: (entry as any).orderMode,
               selectedUnit: (entry as any).selectedUnit,
               unitIndex: typeof (entry as any).unitIndex === 'number' ? (entry as any).unitIndex : undefined,
+              variantLabel,
             });
             if (qty < minRequired) {
               const minMsg = `Quantité minimale requise pour « ${prod.title || 'cet article'} » : ${minRequired} ${(entry as any).selectedUnit || prod.unit || 'unité(s)'}.`;

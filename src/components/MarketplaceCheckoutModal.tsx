@@ -208,10 +208,23 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     return [];
   }, [singleProduct, orderMode, currency]);
 
+  const primaryAllocatedHint = useMemo(() => {
+    for (const [cName, szMap] of Object.entries(allocations)) {
+      const firstSz = Object.entries(szMap).find(([, q]) => q > 0)?.[0];
+      if (firstSz) {
+        return {
+          color: cName !== 'Standard' ? cName : undefined,
+          size: firstSz !== 'Unique' ? firstSz : undefined,
+        };
+      }
+    }
+    return expandedColor && expandedColor !== 'Standard' ? { color: expandedColor } : undefined;
+  }, [allocations, expandedColor]);
+
   const resolvedPricing = useMemo(() => {
     if (!singleProduct) return null;
-    return resolveModePricing(singleProduct, orderMode, unitIndex, quantity);
-  }, [singleProduct, orderMode, unitIndex, quantity]);
+    return resolveModePricing(singleProduct, orderMode, unitIndex, quantity, primaryAllocatedHint);
+  }, [singleProduct, orderMode, unitIndex, quantity, primaryAllocatedHint]);
 
   const hasDkdMatrix = Boolean(
     isSingle && resolvedPricing && (resolvedPricing.colors.length > 0 || resolvedPricing.sizes.length > 0)

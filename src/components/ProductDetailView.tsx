@@ -48,6 +48,7 @@ import {
   resolveModePricing,
   getCurrencySymbol,
   findUnitByName,
+  getProductCardDkdSummary,
 } from './seller-center/dkdMarketCatalog';
 
 interface ProductReviewItem {
@@ -223,8 +224,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   }, [product, selectedOrderMode]);
 
   const resolvedDkdPricing = useMemo(
-    () => resolveModePricing(product, selectedOrderMode, selectedUnitIdx, previewQty),
-    [product, selectedOrderMode, selectedUnitIdx, previewQty]
+    () =>
+      resolveModePricing(product, selectedOrderMode, selectedUnitIdx, previewQty, {
+        color: selectedColorName || undefined,
+        size: selectedSizeName || undefined,
+      }),
+    [product, selectedOrderMode, selectedUnitIdx, previewQty, selectedColorName, selectedSizeName]
   );
 
   const handleDetailSwitchMode = (nextMode: 'retail' | 'wholesale') => {
@@ -859,6 +864,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     const isTileFav = wishlistIds.includes(item.id);
     const tilePromo = getRealProductPromo(item);
     const tileHasVideo = Boolean(item.video_url && item.video_url.trim());
+    const tileDkd = getProductCardDkdSummary(item);
+    const tileCurrSym = getCurrencySymbol(item.currency);
+    const tileShowUnit = tileDkd.saleMode === 'wholesale_only' || (tileDkd.unitName && tileDkd.unitName !== 'Pièce');
 
     return (
       <article
@@ -873,26 +881,33 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       >
         <div>
           <div className="relative w-full h-36 sm:h-44 bg-[#F3F2F0] dark:bg-[#192131] flex items-center justify-center pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 overflow-hidden">
-            {tilePromo && (
-              <div className="absolute top-1 left-1 z-10 inline-flex items-center px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
-                <span className="text-[8.5px] sm:text-[9px] font-black leading-none">
-                  -{tilePromo.discountPct} %
+            <div className="absolute top-1 left-1 z-10 flex flex-col items-start gap-1 max-w-[74%]">
+              {tilePromo && (
+                <div className="inline-flex items-center px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
+                  <span className="text-[8.5px] sm:text-[9px] font-black leading-none">
+                    -{tilePromo.discountPct} %
+                  </span>
+                </div>
+              )}
+              {item.product_label && (
+                <span className="inline-flex items-center px-1.5 py-[2px] rounded bg-[#FF6B00] text-white text-[8px] font-black leading-none shadow-xs truncate max-w-full">
+                  {item.product_label}
                 </span>
-              </div>
-            )}
-            {tileHasVideo && (
-              <div className={`absolute ${tilePromo ? 'top-6' : 'top-1.5'} left-1.5 z-10 inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8px] font-extrabold`}>
-                <Video className="w-2.5 h-2.5 text-orange-400" />
-                <span>Vidéo</span>
-              </div>
-            )}
-            {item.sale_mode === 'wholesale_only' ? (
+              )}
+              {tileHasVideo && (
+                <div className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-black/75 text-white text-[8px] font-extrabold">
+                  <Video className="w-2.5 h-2.5 text-orange-400" />
+                  <span>Vidéo</span>
+                </div>
+              )}
+            </div>
+            {!isSelected && tileDkd.saleMode === 'wholesale_only' ? (
               <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-red-600 text-white text-[8px] font-black uppercase tracking-wide shadow-xs">
-                EN GROS
+                EN GROS{tileDkd.wholesaleMinOrder > 1 ? ` · Min ${tileDkd.wholesaleMinOrder}` : ''}
               </span>
-            ) : item.product_label ? (
-              <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#FF6B00] text-white text-[8px] font-black shadow-xs">
-                {item.product_label}
+            ) : !isSelected && tileDkd.saleMode === 'normal_with_wholesale' ? (
+              <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-blue-600/95 text-white text-[8px] font-black shadow-xs">
+                Détail &amp; Gros
               </span>
             ) : null}
 
@@ -962,15 +977,47 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
         </div>
 
-        <div className="px-2 sm:px-2.5 pb-2.5 pt-1 space-y-2">
-          <div className="flex items-baseline gap-1.5 flex-wrap">
-            <span className="font-black text-sm sm:text-[15px] text-stone-950 dark:text-white truncate">
-              {item.price}
-            </span>
-            {tilePromo && (
-              <span className="text-[10px] text-stone-400 line-through font-medium">
-                {tilePromo.oldPriceText}
+        <div className="px-2 sm:px-2.5 pb-2.5 pt-1 space-y-1.5">
+          <div>
+            <div className="flex items-baseline gap-1 flex-wrap">
+              <span className="font-black text-sm sm:text-[15px] text-stone-950 dark:text-white truncate">
+                {item.price}
               </span>
+              {tileShowUnit && (
+                <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400">
+                  /{tileDkd.unitAbbr}
+                </span>
+              )}
+              {tilePromo && tileDkd.saleMode !== 'wholesale_only' && (
+                <span className="text-[10px] text-stone-400 line-through font-medium">
+                  {tilePromo.oldPriceText}
+                </span>
+              )}
+            </div>
+            {tileDkd.saleMode === 'normal_with_wholesale' && tileDkd.wholesaleMinPrice > 0 && (
+              <div className="text-[9.5px] font-extrabold text-blue-600 dark:text-blue-400 truncate mt-0.5">
+                Gros dès {tileDkd.wholesaleMinPrice.toLocaleString('fr-FR')} {tileCurrSym}/{tileDkd.wholesaleUnitAbbr}
+              </div>
+            )}
+            {tileDkd.saleMode === 'wholesale_only' && (
+              <div className="text-[9.5px] font-extrabold text-red-600 dark:text-red-400 truncate mt-0.5">
+                Min. {tileDkd.wholesaleMinOrder} {tileDkd.wholesaleUnitAbbr}
+              </div>
+            )}
+            {tileDkd.colors.length > 0 && (
+              <div className="flex items-center gap-1 mt-1">
+                {tileDkd.colors.slice(0, 5).map((c) => (
+                  <span
+                    key={c.name}
+                    title={c.name}
+                    className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+                    style={{ backgroundColor: c.hex }}
+                  />
+                ))}
+                {tileDkd.colors.length > 5 && (
+                  <span className="text-[9px] font-bold text-stone-400">+{tileDkd.colors.length - 5}</span>
+                )}
+              </div>
             )}
           </div>
           <div className="flex items-center gap-1.5">
@@ -1569,8 +1616,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
       )}
 
-      {/* ── SÉLECTEUR D'UNITÉ(S) (Pièce, Carton, Sac...) ── */}
-      {activeModeUnits.length > 1 && (
+      {/* ── SÉLECTEUR D'UNITÉ(S) (Pièce, Carton, Sac...) OU RÉCAP UNITÉ UNIQUE ── */}
+      {activeModeUnits.length > 1 ? (
         <div className="mt-3 space-y-1.5">
           <div className="text-[11px] font-black uppercase tracking-wider text-stone-600 dark:text-slate-400">
             Unité de vente
@@ -1596,7 +1643,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             })}
           </div>
         </div>
-      )}
+      ) : (resolvedDkdPricing.unitName !== 'Pièce' || resolvedDkdPricing.minOrder > 1 || selectedOrderMode === 'wholesale') ? (
+        <div className="mt-3 inline-flex items-center flex-wrap gap-2 px-3 py-1.5 rounded-xl border border-stone-200 dark:border-slate-800 bg-white dark:bg-[#131926] text-[11.5px] font-bold text-stone-700 dark:text-slate-300">
+          <span>
+            Unité : <strong className="text-stone-950 dark:text-white">{resolvedDkdPricing.unitName}</strong> ({resolvedDkdPricing.unitAbbr})
+          </span>
+          {resolvedDkdPricing.minOrder > 1 && (
+            <span className="text-[#FF6B00] font-black">
+              · Commande min. : {resolvedDkdPricing.minOrder} {resolvedDkdPricing.unitAbbr}
+            </span>
+          )}
+        </div>
+      ) : null}
 
       {/* ── COULEURS VISUELLES (PASTILLES HEX DKD-MARKET) ── */}
       {resolvedDkdPricing.colors.length > 0 && (
@@ -1639,16 +1697,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       {/* ── TAILLES (EXACT STYLE PILULES ORANGE DKD-MARKET) ── */}
       {(() => {
         const activeColorObj = resolvedDkdPricing.colors.find((c) => c.name === selectedColorName);
-        const visibleSizes =
-          activeColorObj && activeColorObj.linkedSizes.length > 0
-            ? activeColorObj.linkedSizes
-            : resolvedDkdPricing.sizes;
+        const hasLinkedForColor = Boolean(activeColorObj && activeColorObj.linkedSizes.length > 0);
+        const visibleSizes = hasLinkedForColor ? activeColorObj!.linkedSizes : resolvedDkdPricing.sizes;
         if (visibleSizes.length === 0) return null;
         return (
           <div className="mt-3 space-y-1.5">
-            <div className="text-xs font-black text-stone-900 dark:text-white">
-              Taille{' '}
-              {selectedSizeName && <span className="font-semibold text-[#FF6B00]">— {selectedSizeName}</span>}
+            <div className="text-xs font-black text-stone-900 dark:text-white flex items-center flex-wrap gap-1.5">
+              <span>
+                Taille{' '}
+                {selectedSizeName && <span className="font-semibold text-[#FF6B00]">— {selectedSizeName}</span>}
+              </span>
+              {hasLinkedForColor && selectedColorName && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                  Associée à {selectedColorName}
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {visibleSizes.map((sz) => {
@@ -1761,7 +1824,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         </div>
       )}
 
-      {/* ── SIMULATEUR QUANTITÉ & TOTAL EN DIRECT (STYLE DKD-MARKET product/[id].tsx) ── */}
+      {/* ── SIMULATEUR QUANTITÉ & TOTAL EN DIRECT (SAISIE DIRECTE + STEPPER DKD-MARKET) ── */}
       <div className="mt-3.5 rounded-2xl border border-stone-200/90 dark:border-slate-800 bg-white dark:bg-[#131926] p-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <button
@@ -1772,9 +1835,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <span className="min-w-[32px] text-center text-sm font-black text-stone-950 dark:text-white">
-            {previewQty}
-          </span>
+          <input
+            type="number"
+            min={resolvedDkdPricing.minOrder}
+            max={Math.max(resolvedDkdPricing.minOrder, effectiveStock)}
+            value={previewQty}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value.replace(/[^0-9]/g, ''), 10);
+              if (Number.isFinite(parsed) && parsed > 0) {
+                setPreviewQty(Math.min(Math.max(resolvedDkdPricing.minOrder, effectiveStock), parsed));
+              }
+            }}
+            onBlur={() => setPreviewQty((q) => Math.max(resolvedDkdPricing.minOrder, q))}
+            aria-label="Quantité souhaitée"
+            className="w-14 h-8 rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-900 text-center text-sm font-black text-stone-950 dark:text-white outline-none focus:border-[#FF6B00]"
+          />
           <button
             type="button"
             disabled={previewQty >= Math.max(resolvedDkdPricing.minOrder, effectiveStock)}

@@ -38,6 +38,7 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { ActionOverflowMenu, EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
+import { getProductCardDkdSummary, getCurrencySymbol } from './dkdMarketCatalog';
 import {
   SellerCenterAPI,
   exportRowsToCsv,
@@ -719,6 +720,8 @@ export const ProductsCatalogView: React.FC<Props> = ({
                     const isPubAlready = Number(p.was_published || 0) === 1 || p.status === 'published';
                     const revCnt = Number(p.reviews_count || p.analytics?.reviews_count || 0);
                     const avgStar = Number(p.avg_rating || p.analytics?.avg_rating || 0);
+                    const dkdSum = getProductCardDkdSummary(p);
+                    const pCurrSym = getCurrencySymbol(p.currency);
                     return (
                       <tr key={p.id} className={isDark ? 'hover:bg-white/[0.02]' : 'hover:bg-slate-50'}>
                         <td className="p-3">
@@ -750,11 +753,39 @@ export const ProductsCatalogView: React.FC<Props> = ({
                               >
                                 {p.title}
                               </button>
-                              <div className="text-[10px] font-mono opacity-65 flex items-center gap-1.5 flex-wrap">
+                              <div className="text-[10px] font-mono opacity-75 flex items-center gap-1.5 flex-wrap mt-0.5">
                                 <span>{p.sku}</span>
-                                {p.variants.length > 0 && <span>• {p.variants.length} var.</span>}
+                                {dkdSum.saleMode === 'wholesale_only' ? (
+                                  <span className="px-1.5 py-[1px] rounded bg-red-500/20 text-red-400 font-sans font-black text-[9px]">
+                                    EN GROS · Min {dkdSum.wholesaleMinOrder} {dkdSum.wholesaleUnitAbbr}
+                                  </span>
+                                ) : dkdSum.saleMode === 'normal_with_wholesale' ? (
+                                  <span className="px-1.5 py-[1px] rounded bg-blue-500/20 text-blue-400 font-sans font-black text-[9px]">
+                                    Détail &amp; Gros
+                                  </span>
+                                ) : null}
+                                {p.product_label && (
+                                  <span className="px-1.5 py-[1px] rounded bg-orange-500/20 text-orange-400 font-sans font-black text-[9px]">
+                                    {p.product_label}
+                                  </span>
+                                )}
+                                {dkdSum.colors.length > 0 && (
+                                  <span className="inline-flex items-center gap-0.5">
+                                    {dkdSum.colors.slice(0, 4).map((c) => (
+                                      <span
+                                        key={c.name}
+                                        title={c.name}
+                                        className="w-2.5 h-2.5 rounded-full border border-white/30"
+                                        style={{ backgroundColor: c.hex }}
+                                      />
+                                    ))}
+                                  </span>
+                                )}
+                                {dkdSum.sizesCount > 0 && (
+                                  <span className="font-sans">• {dkdSum.sizesCount} taille(s)</span>
+                                )}
                                 {p.video_url && (
-                                  <span className="inline-flex items-center gap-0.5 text-sky-400 font-bold">
+                                  <span className="inline-flex items-center gap-0.5 text-sky-400 font-bold font-sans">
                                     <Video className="w-2.5 h-2.5" /> Vidéo
                                   </span>
                                 )}
@@ -771,8 +802,16 @@ export const ProductsCatalogView: React.FC<Props> = ({
                           )}
                         </td>
                         <td className="p-3 font-mono">
-                          <div className="font-black text-orange-400">{formatFcfa(p.price_num)}</div>
-                          {hasRealPromo && (
+                          <div className="font-black text-orange-400">
+                            {p.price_num.toLocaleString('fr-FR')} {pCurrSym}
+                            <span className="text-[10px] opacity-70 font-sans ml-0.5">/{dkdSum.unitAbbr}</span>
+                          </div>
+                          {dkdSum.saleMode === 'normal_with_wholesale' && dkdSum.wholesaleMinPrice > 0 && (
+                            <div className="text-[10px] font-sans font-bold text-blue-400">
+                              Gros dès {dkdSum.wholesaleMinPrice.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
+                            </div>
+                          )}
+                          {hasRealPromo && dkdSum.saleMode !== 'wholesale_only' && (
                             <div className="text-[10px] flex items-center gap-1">
                               <span className="line-through opacity-55">{formatFcfa(Number(p.compare_at_price))}</span>
                               <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-black">-{discPct}%</span>
@@ -864,6 +903,8 @@ export const ProductsCatalogView: React.FC<Props> = ({
                 ? Math.round(((Number(p.compare_at_price) - p.price_num) / Number(p.compare_at_price)) * 100)
                 : 0;
               const isPubAlready = Number(p.was_published || 0) === 1 || p.status === 'published';
+              const dkdSum = getProductCardDkdSummary(p);
+              const pCurrSym = getCurrencySymbol(p.currency);
               return (
                 <SellerCard key={p.id} isDark={isDark} className="p-3 space-y-2.5">
                   <div className="flex items-start justify-between gap-2.5">
@@ -896,10 +937,24 @@ export const ProductsCatalogView: React.FC<Props> = ({
                         <div className="text-[10px] opacity-70 truncate">
                           {p.category}{p.shop_category_name ? ` • ${p.shop_category_name}` : ''}
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[9.5px]">
+                        <div className="flex items-center flex-wrap gap-1 mt-0.5 text-[9.5px]">
                           <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-bold">
                             {STATUS_LABELS[p.status] || p.status}
                           </span>
+                          {dkdSum.saleMode === 'wholesale_only' ? (
+                            <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 font-black">
+                              EN GROS · Min {dkdSum.wholesaleMinOrder}
+                            </span>
+                          ) : dkdSum.saleMode === 'normal_with_wholesale' ? (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-black">
+                              Détail &amp; Gros
+                            </span>
+                          ) : null}
+                          {p.product_label && (
+                            <span className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400 font-black">
+                              {p.product_label}
+                            </span>
+                          )}
                           {p.video_url && (
                             <span className="text-sky-400 font-bold inline-flex items-center gap-0.5">
                               <Video className="w-2.5 h-2.5" /> Vidéo
@@ -933,13 +988,22 @@ export const ProductsCatalogView: React.FC<Props> = ({
                     />
                   </div>
                   <div className="flex items-center justify-between text-xs pt-1 border-t border-white/10 gap-2">
-                    <div className="flex items-baseline gap-1.5 flex-wrap">
-                      <span className="font-black text-orange-400">{formatFcfa(p.price_num)}</span>
-                      {hasRealPromo && (
-                        <>
-                          <span className="text-[10px] line-through opacity-55">{formatFcfa(Number(p.compare_at_price))}</span>
-                          <span className="text-[10px] text-emerald-400 font-black">-{discPct}%</span>
-                        </>
+                    <div className="flex flex-col">
+                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                        <span className="font-black text-orange-400">
+                          {p.price_num.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.unitAbbr}
+                        </span>
+                        {hasRealPromo && dkdSum.saleMode !== 'wholesale_only' && (
+                          <>
+                            <span className="text-[10px] line-through opacity-55">{formatFcfa(Number(p.compare_at_price))}</span>
+                            <span className="text-[10px] text-emerald-400 font-black">-{discPct}%</span>
+                          </>
+                        )}
+                      </div>
+                      {dkdSum.saleMode === 'normal_with_wholesale' && dkdSum.wholesaleMinPrice > 0 && (
+                        <span className="text-[10px] font-bold text-blue-400">
+                          Gros dès {dkdSum.wholesaleMinPrice.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
+                        </span>
                       )}
                     </div>
                     <div className="flex items-center gap-2 text-[10.5px] shrink-0">

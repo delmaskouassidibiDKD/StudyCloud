@@ -252,6 +252,117 @@ export interface ResolvedDisplayTier {
   price: number;
   label: string;
   discountPct: number;
+  variantHint?: string;
+}
+
+export interface ProductCardDkdSummary {
+  saleMode: SaleMode;
+  unitName: string;
+  unitAbbr: string;
+  displayPriceNum: number;
+  wholesaleMinPrice: number;
+  wholesaleMinOrder: number;
+  wholesaleUnitAbbr: string;
+  colors: Array<{ name: string; hex: string }>;
+  sizesCount: number;
+  unitsCount: number;
+  hasTiers: boolean;
+}
+
+/**
+ * Résumé complet pour les cartes produits (StudyMarket, Boutique, Similaires, Mes Produits)
+ * garantissant qu'aucun champ DKD-MARKET (mode, unité, gros, couleurs, tailles, paliers) n'est ignoré.
+ */
+export function getProductCardDkdSummary(product: PricingCapableProduct): ProductCardDkdSummary {
+  const saleModeRaw = String(product.sale_mode || 'normal_only');
+  const saleMode: SaleMode =
+    saleModeRaw === 'wholesale_only' || saleModeRaw === 'normal_with_wholesale'
+      ? saleModeRaw
+      : 'normal_only';
+
+  const catalogPrice = Math.round(parseNumericPriceValue(product.price));
+  const wParams = Array.isArray(product.wholesale_params) ? product.wholesale_params : [];
+  const uParams = Array.isArray(product.unit_pricing) ? product.unit_pricing : [];
+
+  const primaryBlock = saleMode === 'wholesale_only' ? wParams[0] : uParams[0] || wParams[0];
+  const uInfo = findUnitByName(primaryBlock?.unit || product.unit || 'Pièce');
+  const unitName = primaryBlock?.unit || uInfo.name;
+  const unitAbbr = primaryBlock?.unit_abbr || uInfo.abbr;
+
+  // Prix wholesale minimum & quantité min
+  let wholesaleMinPrice = 0;
+  let wholesaleMinOrder = Math.max(1, Math.round(Number(product.min_order_qty || 1)));
+  let wholesaleUnitAbbr = unitAbbr;
+  if (wParams.length > 0) {
+    const firstW = wParams[0];
+    const wuInfo = findUnitByName(firstW.unit || product.unit || 'Pièce');
+    wholesaleUnitAbbr = firstW.unit_abbr || wuInfo.abbr;
+    wholesaleMinOrder = Math.max(1, Math.round(Number(firstW.min_order || firstW.tiers?.[0]?.from || product.min_order_qty || 1)));
+    const allWTierPrices = wParams
+      .flatMap((w) => (Array.isArray(w.tiers) ? w.tiers : []))
+      .map((t) => Math.round(Number(t?.price || 0)))
+      .filter((n) => n > 0);
+    if (allWTierPrices.length > 0) wholesaleMinPrice = Math.min(...allWTierPrices);
+  } else if (Number(product.wholesale_price || 0) > 0) {
+    wholesaleMinPrice = Math.round(Number(product.wholesale_price));
+  }
+
+  // Prix principal affiché sur la carte
+  let displayPriceNum = catalogPrice;
+  if (saleMode === 'wholesale_only' && wParams[0]?.tiers?.[0]?.price) {
+    displayPriceNum = Math.round(Number(wParams[0].tiers[0].price));
+  } else if (displayPriceNum <= 0 && uParams[0]?.tiers?.[0]?.price) {
+    displayPriceNum = Math.round(Number(uParams[0].tiers[0].price));
+  }
+
+  // Collecter TOUTES les couleurs & tailles de tous les blocs (détail + gros + legacy)
+  const colorSet = new Map<string, string>();
+  const sizeSet = new Set<string>();
+  const pushFromBlock = (colors?: DkdColorEntry[], sizes?: DkdSizeEntry[], cStr?: string, sStr?: string) => {
+    const res = collectColorsAndSizes(colors, sizes, cStr, sStr);
+    res.colors.forEach((c) => {
+      if (!colorSet.has(c.name)) colorSet.set(c.name, c.hex);
+    });
+    res.sizes.forEach((s) => sizeSet.add(s));
+  };
+  uParams.forEach((up) => {
+    (up.tiers || []).forEach((t) => pushFromBlock(t.colors, t.sizes, t.color, t.size));
+  });
+  wParams.forEach((wp) => {
+    pushFromBlock(wp.colors, wp.sizes, wp.color, wp.size);
+  });
+  if (colorSet.size === 0 && sizeSet.size === 0 && Array.isArray(product.variants)) {
+    const res = collectColorsAndSizes(undefined, undefined, undefined, undefined, product.variants);
+    res.colors.forEach((c) => {
+      if (!colorSet.has(c.name)) colorSet.set(c.name, c.hex);
+    });
+    res.sizes.forEach((s) => sizeSet.add(s));
+  }
+
+  const unitsCount = Math.max(
+    Array.isArray(product.units) ? product.units.length : 0,
+    uParams.length,
+    wParams.length,
+    1
+  );
+  const hasTiers =
+    wParams.some((w) => (w.tiers?.length || 0) > 0) ||
+    uParams.some((u) => (u.tiers?.length || 0) > 1) ||
+    (Array.isArray(product.tiered_pricing) && product.tiered_pricing.length > 0);
+
+  return {
+    saleMode,
+    unitName,
+    unitAbbr,
+    displayPriceNum,
+    wholesaleMinPrice,
+    wholesaleMinOrder,
+    wholesaleUnitAbbr,
+    colors: Array.from(colorSet.entries()).map(([name, hex]) => ({ name, hex })),
+    sizesCount: sizeSet.size,
+    unitsCount,
+    hasTiers,
+  };
 }
 
 export interface ResolvedModePricing {
@@ -395,7 +506,8 @@ export function resolveModePricing(
   product: PricingCapableProduct,
   orderMode: 'retail' | 'wholesale',
   unitIndex: number,
-  qty: number
+  qty: number,
+  selectedTierHint?: { color?: string; size?: string }
 ): ResolvedModePricing {
   const catalogPrice = Math.round(parseNumericPriceValue(product.price));
   const safeQty = Math.max(1, Math.round(Number(qty || 1)));
@@ -526,50 +638,74 @@ export function resolveModePricing(
       .sort((a, b) => a.qty - b.qty);
 
     const refBase = rawTiers[0]?.price || catalogPrice;
+    const hasDuplicateQty = rawTiers.some((t, i) => i > 0 && t.qty === rawTiers[i - 1].qty);
     const displayTiers: ResolvedDisplayTier[] = rawTiers.map((t, i) => {
       const next = rawTiers[i + 1];
-      const to = next ? Math.max(t.qty, next.qty - 1) : null;
+      const nextDistinct = rawTiers.slice(i + 1).find((nt) => nt.qty > t.qty);
+      const to = !hasDuplicateQty && next ? Math.max(t.qty, next.qty - 1) : !hasDuplicateQty && nextDistinct ? Math.max(t.qty, nextDistinct.qty - 1) : null;
       const discountPct = refBase > t.price ? Math.round(((refBase - t.price) / refBase) * 100) : 0;
-      const label =
-        rawTiers.length === 1
+      const vHint = [
+        t.color || (Array.isArray(t.colors) ? t.colors.map((c) => c.value).filter(Boolean).join(', ') : ''),
+        t.size || (Array.isArray(t.sizes) ? t.sizes.map((s) => s.value).filter(Boolean).join(', ') : ''),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const baseLabel =
+        rawTiers.length === 1 || hasDuplicateQty
           ? `Par ${t.qty} ${unitAbbr}`
           : to
           ? `${t.qty} – ${to} ${unitAbbr}`
           : `${t.qty} ${unitAbbr} et +`;
-      return { from: t.qty, to, price: t.price, label, discountPct };
+      const label = vHint && (hasDuplicateQty || rawTiers.length > 1) ? `${baseLabel} · ${vHint}` : baseLabel;
+      return { from: t.qty, to, price: t.price, label, discountPct, ...(vHint ? { variantHint: vHint } : {}) };
     });
 
     let activeIdx = 0;
-    for (let i = 0; i < displayTiers.length; i++) {
-      if (safeQty >= displayTiers[i].from) activeIdx = i;
+    const hintColor = String(selectedTierHint?.color || '').trim().toLowerCase();
+    const hintSize = String(selectedTierHint?.size || '').trim().toLowerCase();
+    if (hasDuplicateQty && (hintColor || hintSize)) {
+      const matchedByVariant = rawTiers.findIndex((rt) => {
+        if (safeQty < rt.qty) return false;
+        const cMatch =
+          !hintColor ||
+          String(rt.color || '').toLowerCase().includes(hintColor) ||
+          (Array.isArray(rt.colors) && rt.colors.some((c) => String(c.value || '').toLowerCase() === hintColor));
+        const sMatch =
+          !hintSize ||
+          String(rt.size || '').toLowerCase().includes(hintSize) ||
+          (Array.isArray(rt.sizes) && rt.sizes.some((s) => String(s.value || '').toLowerCase() === hintSize));
+        return cMatch && sMatch;
+      });
+      if (matchedByVariant >= 0) {
+        activeIdx = matchedByVariant;
+      } else {
+        for (let i = 0; i < displayTiers.length; i++) {
+          if (safeQty >= displayTiers[i].from) activeIdx = i;
+        }
+      }
+    } else {
+      for (let i = 0; i < displayTiers.length; i++) {
+        if (safeQty >= displayTiers[i].from) activeIdx = i;
+      }
     }
 
-    const activeRaw = rawTiers[activeIdx] || rawTiers[0];
-    // Combine colors/sizes across active tier (or all tiers of this unit if active tier has none)
+    // Collecter TOUTES les couleurs & tailles de TOUS les paliers de cette unité pour qu'aucune variante ne soit jamais masquée
     const allColorEntries: DkdColorEntry[] = [];
     const allSizeEntries: DkdSizeEntry[] = [];
-    let fallbackColor = activeRaw?.color || '';
-    let fallbackSize = activeRaw?.size || '';
-    if (activeRaw?.colors?.length) allColorEntries.push(...activeRaw.colors);
-    if (activeRaw?.sizes?.length) allSizeEntries.push(...activeRaw.sizes);
-    if (allColorEntries.length === 0 && !fallbackColor) {
-      for (const rt of rawTiers) {
-        if (rt.colors?.length) allColorEntries.push(...rt.colors);
-        else if (rt.color) fallbackColor = [fallbackColor, rt.color].filter(Boolean).join(', ');
-      }
-    }
-    if (allSizeEntries.length === 0 && !fallbackSize) {
-      for (const rt of rawTiers) {
-        if (rt.sizes?.length) allSizeEntries.push(...rt.sizes);
-        else if (rt.size) fallbackSize = [fallbackSize, rt.size].filter(Boolean).join(', ');
-      }
+    const fallbackColors: string[] = [];
+    const fallbackSizes: string[] = [];
+    for (const rt of rawTiers) {
+      if (rt.colors?.length) allColorEntries.push(...rt.colors);
+      else if (rt.color) fallbackColors.push(rt.color);
+      if (rt.sizes?.length) allSizeEntries.push(...rt.sizes);
+      else if (rt.size) fallbackSizes.push(rt.size);
     }
 
     const { colors, sizes } = collectColorsAndSizes(
       allColorEntries.length > 0 ? allColorEntries : undefined,
       allSizeEntries.length > 0 ? allSizeEntries : undefined,
-      fallbackColor || undefined,
-      fallbackSize || undefined,
+      fallbackColors.join(', ') || undefined,
+      fallbackSizes.join(', ') || undefined,
       product.variants
     );
 
@@ -581,7 +717,7 @@ export function resolveModePricing(
       unitPrice: displayTiers[activeIdx]?.price || catalogPrice,
       referenceBasePrice: refBase,
       activeTierIndex: activeIdx,
-      tiers: displayTiers.length > 1 ? displayTiers : [],
+      tiers: displayTiers.length > 1 || (rawTiers[0]?.qty || 1) > 1 ? displayTiers : [],
       colors,
       sizes,
     };

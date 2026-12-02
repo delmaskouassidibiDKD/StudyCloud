@@ -413,12 +413,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
       setDiffPrices(Boolean(p.diff_prices));
 
       // Hydrate retail unit_pricing
+      const restoredCustomUnits: DkdUnitItem[] = [];
       const existingUp = Array.isArray(p.unit_pricing) ? p.unit_pricing : [];
       if (existingUp.length > 0) {
         const hydratedNormalUnits: DkdUnitItem[] = [];
         const hydratedNormalParams: NormalUnitParamForm[] = existingUp.map((up) => {
-          const uItem = findUnitByName(up.unit);
-          if (up.unit_abbr) uItem.abbr = up.unit_abbr;
+          const baseU = findUnitByName(up.unit);
+          const uItem: DkdUnitItem = { ...baseU, ...(up.unit_abbr ? { abbr: up.unit_abbr } : {}) };
+          if (uItem.custom && !restoredCustomUnits.some((x) => x.id === uItem.id)) restoredCustomUnits.push(uItem);
           if (!hydratedNormalUnits.some((x) => x.id === uItem.id)) hydratedNormalUnits.push(uItem);
           const tiers: NormalTierForm[] = (Array.isArray(up.tiers) && up.tiers.length > 0 ? up.tiers : [{ qty: 1, price: p.price_num || 0 }]).map(
             (t) => {
@@ -487,8 +489,9 @@ export const ProductPublisherModal: React.FC<Props> = ({
       if (existingWp.length > 0) {
         const hydratedWUnits: DkdUnitItem[] = [];
         const hydratedWParams: WholesaleParamForm[] = existingWp.map((wp) => {
-          const uItem = findUnitByName(wp.unit);
-          if (wp.unit_abbr) uItem.abbr = wp.unit_abbr;
+          const baseU = findUnitByName(wp.unit);
+          const uItem: DkdUnitItem = { ...baseU, ...(wp.unit_abbr ? { abbr: wp.unit_abbr } : {}) };
+          if (uItem.custom && !restoredCustomUnits.some((x) => x.id === uItem.id)) restoredCustomUnits.push(uItem);
           if (!hydratedWUnits.some((x) => x.id === uItem.id)) hydratedWUnits.push(uItem);
           const cEntries: DkdColorEntry[] = Array.isArray(wp.colors)
             ? wp.colors.map((c) => ({ value: String(c.value || ''), linkedSize: String(c.linkedSize || '') })).filter((c) => c.value)
@@ -574,6 +577,15 @@ export const ProductPublisherModal: React.FC<Props> = ({
       setKeywords(p.keywords || '');
       setDimensions(p.dimensions || {});
       setCustomSpecs(Array.isArray(p.custom_specs) ? p.custom_specs : []);
+      if (restoredCustomUnits.length > 0) {
+        setCustomUnits((prev) => {
+          const next = [...prev];
+          restoredCustomUnits.forEach((cu) => {
+            if (!next.some((x) => x.id === cu.id)) next.push(cu);
+          });
+          return next;
+        });
+      }
     } else {
       // Fresh creation form (matches DKD-MARKET add-product.tsx)
       setSaleMode('');
@@ -1300,6 +1312,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
 
     const payloadPromo = !isWholesaleOnly && !diffPrices && parsedPromo > 0 && parsedPromo < parsedPrice ? parsedPromo : 0;
 
+    // Éviter qu'un produit en gros publié avec le stock par défaut (10) soit bloqué par un min_order > 10
+    const rawStockNum = Math.max(0, parseInt(stockStr || '10', 10) || 0);
+    const maxWholesaleMinReq = hasWholesale
+      ? wholesaleParamsPayload.reduce((mx, wp) => Math.max(mx, Number(wp.min_order || wp.tiers?.[0]?.from || 1)), 1)
+      : 1;
+    const effectiveStockToSave =
+      hasWholesale && rawStockNum > 0 && rawStockNum < maxWholesaleMinReq ? maxWholesaleMinReq : rawStockNum;
+
     setSaving(true);
     try {
       await SellerCenterAPI.saveProduct({
@@ -1315,7 +1335,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
         images,
         video_url: videoUrl,
         clear_video: clearVideoFlag,
-        stock_qty: Math.max(0, parseInt(stockStr || '10', 10) || 0),
+        stock_qty: effectiveStockToSave,
         low_stock_threshold: Math.max(1, parseInt(lowStockThreshold || '5', 10) || 5),
         cost_price: Math.max(0, Math.round(Number(costPriceStr || 0))),
         extra_fees: Math.max(0, Math.round(Number(extraFeesStr || 0))),
@@ -1349,7 +1369,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
         custom_specs: customSpecs.filter((s) => s.key.trim() && s.value.trim()),
       });
 
-      notify(editingProduct ? 'Article mis à jour avec succès !' : 'Article publié sur StudyMarket !');
+      window.dispatchEvent(new Event('studycloud_products_updated'));
+      notify(
+        editingProduct
+          ? 'Article mis à jour avec succès sur StudyMarket !'
+          : effectiveStockToSave > rawStockNum
+          ? `Article publié ! Stock ajusté automatiquement à ${effectiveStockToSave} pour couvrir la commande minimum en gros.`
+          : 'Article publié en direct sur StudyMarket !'
+      );
       onSaved();
       onClose();
     } catch (err: any) {
@@ -1742,9 +1769,31 @@ export const ProductPublisherModal: React.FC<Props> = ({
                       min={0}
                       value={stockStr}
                       onChange={(e) => setStockStr(e.target.value.replace(/[^0-9]/g, ''))}
-                      placeholder="Ex : 25"
+                      placeholder="Ex : 100"
                       className={inputBase}
                     />
+                    {hasWholesale && (() => {
+                      const reqMin = wholesaleParams.reduce(
+                        (mx, wp) => Math.max(mx, Number(wp.min_order || wp.tiers?.[0]?.from || 1)),
+                        1
+                      );
+                      const curStock = Number(stockStr || 0);
+                      if (curStock > 0 && reqMin > curStock) {
+                        return (
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-500 font-semibold">
+                            <span>Stock ({curStock}) &lt; Min. gros ({reqMin})</span>
+                            <button
+                              type="button"
+                              onClick={() => setStockStr(String(reqMin * 5))}
+                              className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 font-black cursor-pointer shrink-0"
+                            >
+                              Mettre {reqMin * 5}
+                            </button>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 </div>
 

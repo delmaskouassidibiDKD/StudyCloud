@@ -3362,11 +3362,12 @@ export async function handleSellerCenterRoutes(
             id, seller_id, seller_name, seller_phone, seller_whatsapp, seller_avatar_url, seller_country,
             title, description, price, currency, category, subcategory, shop_category_id, shop_category_name, image_urls_json,
             sku, brand, condition_state, warranty, prep_delay, origin_type, origin_country,
-            cost_price, promo_price, compare_at_price, original_price, was_published, stock_qty, low_stock_threshold,
+            cost_price, promo_price, compare_at_price, original_price, was_published, wholesale_price, min_order_qty,
+            stock_qty, low_stock_threshold,
             dimensions_json, package_dimensions_json, custom_specs_json, variants_json, tiered_pricing_json,
             sale_mode, unit, units_json, unit_pricing_json, wholesale_params_json, product_label, diff_prices,
             video_url, status, visibility, quality_score
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', 'public', ?)`,
           [
             dupId,
             sellerId,
@@ -3393,6 +3394,8 @@ export async function handleSellerCenterRoutes(
             row.origin_country || "Côte d'Ivoire",
             Number(row.cost_price || 0),
             curNum,
+            Number(row.wholesale_price || 0),
+            Math.max(1, Number(row.min_order_qty || 1)),
             Number(row.stock_qty ?? 10),
             Number(row.low_stock_threshold ?? 5),
             row.dimensions_json || '{}',
@@ -3443,6 +3446,47 @@ export async function handleSellerCenterRoutes(
           nextOrig = nextNum;
         }
 
+        // Synchroniser unit_pricing_json & wholesale_params_json avec le nouveau prix pour éviter tout décalage fiche/checkout
+        const ratio = curPrice > 0 ? nextNum / curPrice : 1;
+        const rowDiffPrices = Number(row.diff_prices || 0) === 1;
+        const rowSaleMode = String(row.sale_mode || 'normal_only');
+        let nextUnitPricingJson = String(row.unit_pricing_json || '[]');
+        let nextWholesaleParamsJson = String(row.wholesale_params_json || '[]');
+        let nextWholesalePrice = Number(row.wholesale_price || 0);
+        try {
+          const parsedUp = parseJsonSafe<any[]>(row.unit_pricing_json, []);
+          if (parsedUp.length > 0) {
+            const updatedUp = parsedUp.map((up) => ({
+              ...up,
+              tiers: (Array.isArray(up?.tiers) ? up.tiers : []).map((t: any, idx: number) => {
+                const oldP = Math.round(Number(t?.price || 0));
+                if (!rowDiffPrices && idx === 0) return { ...t, price: nextNum };
+                if (oldP > 0 && ratio > 0) return { ...t, price: Math.max(1, Math.round(oldP * ratio)) };
+                return t;
+              }),
+            }));
+            nextUnitPricingJson = JSON.stringify(updatedUp);
+          }
+        } catch {}
+        try {
+          const parsedWp = parseJsonSafe<any[]>(row.wholesale_params_json, []);
+          if (parsedWp.length > 0 && rowSaleMode === 'wholesale_only') {
+            const updatedWp = parsedWp.map((wp) => ({
+              ...wp,
+              tiers: (Array.isArray(wp?.tiers) ? wp.tiers : []).map((t: any, idx: number) => {
+                const oldP = Math.round(Number(t?.price || 0));
+                if (mode === 'fixed' && idx === 0) return { ...t, price: nextNum };
+                if (oldP > 0 && ratio > 0) return { ...t, price: Math.max(1, Math.round(oldP * ratio)) };
+                return t;
+              }),
+            }));
+            nextWholesaleParamsJson = JSON.stringify(updatedWp);
+            if (updatedWp[0]?.tiers?.[0]?.price) {
+              nextWholesalePrice = Math.round(Number(updatedWp[0].tiers[0].price));
+            }
+          }
+        } catch {}
+
         const prevLc = parseJsonSafe<any[]>(row.lifecycle_json, []);
         const lcEvent =
           alreadyPub && nextNum < curPrice
@@ -3456,9 +3500,22 @@ export async function handleSellerCenterRoutes(
         await safeExec(
           db,
           `UPDATE products
-           SET price = ?, compare_at_price = ?, promo_price = ?, original_price = ?, lifecycle_json = ?, updated_at = CURRENT_TIMESTAMP
+           SET price = ?, compare_at_price = ?, promo_price = ?, original_price = ?,
+               unit_pricing_json = ?, wholesale_params_json = ?, wholesale_price = ?,
+               lifecycle_json = ?, updated_at = CURRENT_TIMESTAMP
            WHERE id = ? AND seller_id = ?`,
-          [nextPriceStr, nextCompareAt, nextPromo, nextOrig, JSON.stringify(nextLc), pid, sellerId]
+          [
+            nextPriceStr,
+            nextCompareAt,
+            nextPromo,
+            nextOrig,
+            nextUnitPricingJson,
+            nextWholesaleParamsJson,
+            nextWholesalePrice,
+            JSON.stringify(nextLc),
+            pid,
+            sellerId,
+          ]
         );
         affected++;
       } else if (action === 'mass_stock') {
