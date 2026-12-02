@@ -166,7 +166,7 @@ export const UploadQueueWidget: React.FC = () => {
   return (
     <aside
       aria-label="Progression de l'enregistrement des fichiers"
-      className="fixed top-3 sm:top-4 left-1/2 -translate-x-1/2 z-[100000] w-[92%] sm:w-[420px] max-w-md rounded-2xl bg-[#090D16]/95 dark:bg-[#070A10]/95 backdrop-blur-2xl border border-white/20 shadow-[0_12px_40px_rgba(0,0,0,0.65)] overflow-hidden transition-all duration-300 font-sans select-none"
+      className="fixed top-3 sm:top-4 left-1/2 -translate-x-1/2 z-[9999995] w-[92%] sm:w-[420px] max-w-md rounded-2xl bg-[#090D16]/95 dark:bg-[#070A10]/95 backdrop-blur-2xl border border-white/20 shadow-[0_12px_40px_rgba(0,0,0,0.65)] overflow-hidden transition-all duration-300 font-sans select-none"
     >
       {/* ── En-tête (cliquable pour déplier/replier les détails) ──────────── */}
       <div

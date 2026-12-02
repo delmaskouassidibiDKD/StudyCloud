@@ -803,12 +803,12 @@ export const ProductsCatalogView: React.FC<Props> = ({
                         </td>
                         <td className="p-3 font-mono">
                           <div className="font-black text-orange-400">
-                            {p.price_num.toLocaleString('fr-FR')} {pCurrSym}
+                            {Number(p.price_num || 0).toLocaleString('fr-FR')} {pCurrSym}
                             <span className="text-[10px] opacity-70 font-sans ml-0.5">/{dkdSum.unitAbbr}</span>
                           </div>
                           {dkdSum.saleMode === 'normal_with_wholesale' && dkdSum.wholesaleMinPrice > 0 && (
                             <div className="text-[10px] font-sans font-bold text-blue-400">
-                              Gros dès {dkdSum.wholesaleMinPrice.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
+                              Gros dès {Number(dkdSum.wholesaleMinPrice || 0).toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
                             </div>
                           )}
                           {hasRealPromo && dkdSum.saleMode !== 'wholesale_only' && (
@@ -991,7 +991,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                     <div className="flex flex-col">
                       <div className="flex items-baseline gap-1.5 flex-wrap">
                         <span className="font-black text-orange-400">
-                          {p.price_num.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.unitAbbr}
+                          {Number(p.price_num || 0).toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.unitAbbr}
                         </span>
                         {hasRealPromo && dkdSum.saleMode !== 'wholesale_only' && (
                           <>
@@ -1002,7 +1002,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                       </div>
                       {dkdSum.saleMode === 'normal_with_wholesale' && dkdSum.wholesaleMinPrice > 0 && (
                         <span className="text-[10px] font-bold text-blue-400">
-                          Gros dès {dkdSum.wholesaleMinPrice.toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
+                          Gros dès {Number(dkdSum.wholesaleMinPrice || 0).toLocaleString('fr-FR')} {pCurrSym}/{dkdSum.wholesaleUnitAbbr}
                         </span>
                       )}
                     </div>

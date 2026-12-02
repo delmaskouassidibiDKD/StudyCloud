@@ -2,7 +2,7 @@
  * DKD Seller Center — Shell Principal, Sidebar Rétractable (16 Menus), Top Bar & Navigation Mobile Parfaite
  * (Pages 1–4, 44–45 du Cahier des Charges)
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   LayoutGrid,
   ShoppingBag,
@@ -144,15 +144,46 @@ export const SellerCenterShell: React.FC<Props> = ({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [collabMenuOpen, setCollabMenuOpen] = useState(false);
+  const collabMenuRef = useRef<HTMLDivElement>(null);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
 
-  const pendingOrdersCount = data.orders.filter((o) =>
+  useEffect(() => {
+    if (!collabMenuOpen && !notifOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (collabMenuOpen && collabMenuRef.current && !collabMenuRef.current.contains(target)) {
+        setCollabMenuOpen(false);
+      }
+      if (notifOpen && notifMenuRef.current && !notifMenuRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCollabMenuOpen(false);
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [collabMenuOpen, notifOpen]);
+
+  const safeOrders = Array.isArray(data.orders) ? data.orders : [];
+  const safeProducts = Array.isArray(data.products) ? data.products : [];
+  const safeReviews = Array.isArray(data.reviews) ? data.reviews : [];
+
+  const pendingOrdersCount = safeOrders.filter((o) =>
     ['new', 'pending', 'to_confirm'].includes(o.status)
   ).length;
-  const lowStockCount = data.products.filter((p) => p.stock_qty <= p.low_stock_threshold).length;
-  const unansweredReviewsCount = data.reviews.filter((r) => !r.seller_reply).length;
+  const lowStockCount = safeProducts.filter((p) => p.stock_qty <= p.low_stock_threshold).length;
+  const unansweredReviewsCount = safeReviews.filter((r) => !r.seller_reply).length;
   const unreadAdminMsgs = (data.adminMessages || []).filter((m) => !m.is_read).length;
   const totalNotifications =
-    pendingOrdersCount + lowStockCount + data.unreadMessages + unansweredReviewsCount + unreadAdminMsgs;
+    pendingOrdersCount + lowStockCount + (data.unreadMessages || 0) + unansweredReviewsCount + unreadAdminMsgs;
 
   const currentMenuMeta = SELLER_MENUS.find((m) => m.id === activeMenu) || SELLER_MENUS[0];
   const activeShopName = data.shopProfile?.shop_name || ownShop?.shop_name || 'Ma Boutique';
@@ -164,19 +195,19 @@ export const SellerCenterShell: React.FC<Props> = ({
     if (!q) return { menus: [], products: [], orders: [] };
     return {
       menus: SELLER_MENUS.filter((m) => m.label.toLowerCase().includes(q)).slice(0, 4),
-      products: data.products
-        .filter((p) => p.title.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q))
+      products: safeProducts
+        .filter((p) => (p.title || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q))
         .slice(0, 4),
-      orders: data.orders
+      orders: safeOrders
         .filter(
           (o) =>
             (o.order_ref || '').toLowerCase().includes(q) ||
             (o.buyer_name || '').toLowerCase().includes(q) ||
-            o.product_title.toLowerCase().includes(q)
+            (o.product_title || '').toLowerCase().includes(q)
         )
         .slice(0, 3),
     };
-  }, [searchQuery, data.products, data.orders]);
+  }, [searchQuery, safeProducts, safeOrders]);
 
   const getBadge = (id: SellerMenuId) => {
     if (id === 'orders' && pendingOrdersCount > 0) return pendingOrdersCount;
@@ -337,7 +368,7 @@ export const SellerCenterShell: React.FC<Props> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[120] flex h-[100dvh] w-screen overflow-hidden transition-colors duration-200 ${
+      className={`fixed inset-0 z-[100000] flex h-[100dvh] w-screen overflow-hidden transition-colors duration-200 ${
         isDark ? 'bg-[#0b0d13] text-slate-100' : 'bg-[#f4f6fb] text-slate-900'
       }`}
     >
@@ -353,7 +384,7 @@ export const SellerCenterShell: React.FC<Props> = ({
       {/* Mobile Slide-Over Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-[160] lg:hidden bg-black/65 backdrop-blur-xs flex"
+          className="fixed inset-0 z-[100025] lg:hidden bg-black/65 backdrop-blur-xs flex"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
@@ -476,7 +507,7 @@ export const SellerCenterShell: React.FC<Props> = ({
           {/* Droite : Collaboration (Sélecteur d'espace) + Contrôles Desktop + Overflow Mobile propre */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Bouton Collaboration & Sélecteur Boutique (Ma boutique <-> Boutiques en collaboration) */}
-            <div className="relative">
+            <div className="relative" ref={collabMenuRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -515,13 +546,11 @@ export const SellerCenterShell: React.FC<Props> = ({
               </button>
 
               {collabMenuOpen && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setCollabMenuOpen(false)} />
-                  <div
-                    className={`absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border shadow-2xl p-2.5 z-50 space-y-2.5 animate-fadeIn ${
-                      isDark ? 'bg-[#121622] border-[#262f45] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
-                    }`}
-                  >
+                <div
+                  className={`absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border shadow-2xl p-2.5 z-50 space-y-2.5 animate-fadeIn ${
+                    isDark ? 'bg-[#121622] border-[#262f45] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                >
                     {/* En haut du menu : Rejoindre une boutique comme collaborateur */}
                     <button
                       type="button"
@@ -660,7 +689,6 @@ export const SellerCenterShell: React.FC<Props> = ({
                       )}
                     </div>
                   </div>
-                </>
               )}
             </div>
 
@@ -695,10 +723,13 @@ export const SellerCenterShell: React.FC<Props> = ({
             </button>
 
             {/* Cloche Notifications */}
-            <div className="relative">
+            <div className="relative" ref={notifMenuRef}>
               <button
                 type="button"
-                onClick={() => setNotifOpen((v) => !v)}
+                onClick={() => {
+                  setNotifOpen((v) => !v);
+                  setCollabMenuOpen(false);
+                }}
                 className={`p-2 rounded-xl border relative cursor-pointer ${
                   isDark ? 'bg-[#171c2b] border-[#252e44] text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-700'
                 }`}

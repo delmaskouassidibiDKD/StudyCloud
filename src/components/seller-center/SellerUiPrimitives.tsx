@@ -2,6 +2,7 @@
  * Composants UI réutilisables du DKD Seller Center (Design System Graphite + Orange DKD)
  */
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { MoreVertical, X } from 'lucide-react';
 
 export interface OverflowAction {
@@ -112,10 +113,10 @@ export const SellerModal: React.FC<{
   maxWidthClass?: string;
   children: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, isDark, maxWidthClass = 'max-w-2xl', children }) => {
-  if (!open) return null;
-  return (
+  if (!open || typeof document === 'undefined') return null;
+  return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center p-2.5 sm:p-4 bg-black/70 backdrop-blur-xs"
+      className="fixed inset-0 z-[100040] flex items-center justify-center p-2.5 sm:p-4 bg-black/70 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -151,7 +152,8 @@ export const SellerModal: React.FC<{
         </div>
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

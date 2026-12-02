@@ -1350,7 +1350,7 @@ export const PublishFileView: React.FC<PublishFileViewProps> = ({ onBack, onPubl
 
       {/* Top Floating Notification (cites files, without stars) */}
       {topNotification && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[99999] w-[94%] max-w-xl animate-in slide-in-from-top-4 duration-300 pointer-events-auto">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9999999] w-[94%] max-w-xl animate-in slide-in-from-top-4 duration-300 pointer-events-auto">
           <div className={`p-4 rounded-2xl border-2 border-stone-900 shadow-[4px_4px_0px_0px_#1c1917] ${
             topNotification.type === 'success' ? 'bg-[#2D4A3E] text-white' : 'bg-[#78350F] text-amber-50'
           }`}>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowLeft, Menu, X, Package, List, Megaphone, BarChart2, Plus, Trash2, Check, DollarSign, Eye, Upload, Loader2, Share2, Search, ChevronDown, Store, Phone, MessageCircle, User, Camera, Edit3, Zap, Tag, Users, Handshake, UserPlus, CheckCircle2, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { StudyCloudAPI } from '../services/api';
@@ -143,6 +144,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
   }, [shopName, shopPhone, shopWhatsapp, shopAvatarUrl, shopCategory]);
 
   // Contrôle serveur temps réel : si la boutique est bloquée, expulsion immédiate vers l'accueil + modale professionnelle
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   useEffect(() => {
     let active = true;
     const checkShopBlocked = async () => {
@@ -152,7 +155,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
         const res = await StudyCloudAPI.getMyModerationStatus(uid);
         if (active && res?.shopBlocked) {
           try { localStorage.removeItem('studycloud_settings_subview'); } catch {}
-          onBack();
+          onBackRef.current();
           window.dispatchEvent(
             new CustomEvent('studycloud_shop_blocked', {
               detail: { reason: res.shopBlockReason || '' },
@@ -172,7 +175,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [onBack]);
+  }, []);
 
   const handleOpenFieldEdit = (field: 'name' | 'phone' | 'whatsapp' | 'avatar' | 'category') => {
     setEditingField(field);
@@ -516,6 +519,11 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       })
       .catch(() => {});
 
+    // Si la boutique est déjà active, DkdSellerCenter gère tout via /api/seller/bootstrap
+    if (localStorage.getItem('unifolder_shop_created') === 'true') {
+      return;
+    }
+
     // 2. Vérifier si l'utilisateur est abonné à son propre compte
     StudyCloudAPI.getSellerFollows(userId)
       .then((res) => {
@@ -851,9 +859,11 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
             setShowDeleteShopModal(true);
           }}
         />
-        {showDeleteShopModal && (
+        {showDeleteShopModal &&
+          typeof document !== 'undefined' &&
+          createPortal(
           <div
-            className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
+            className="fixed inset-0 z-[100080] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
             onClick={() => !isDeletingShop && setShowDeleteShopModal(false)}
           >
             <div
@@ -905,7 +915,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </>
     );
@@ -916,13 +927,18 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       className="absolute inset-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)] h-full bg-[#DDDDDD] dark:bg-[#0b0f19] text-stone-900 dark:text-slate-100 overflow-y-auto overscroll-contain animate-fadeIn transition-colors duration-300"
       style={{ WebkitOverflowScrolling: 'touch' }}
     >
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-stone-900 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 animate-fadeIn">
-          <Check className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
+      {/* Toast Notification (toujours au premier plan au-dessus de toutes les modales) */}
+      {toastMessage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[9999999] pointer-events-none max-w-[92vw]">
+            <div className="pointer-events-auto bg-stone-900/95 text-white text-xs font-bold px-4 py-2.5 rounded-2xl border border-white/15 shadow-2xl flex items-center gap-2 animate-fadeIn">
+              <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{toastMessage}</span>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Sticky Success Notification Banner across all menus */}
       {successMessage && (

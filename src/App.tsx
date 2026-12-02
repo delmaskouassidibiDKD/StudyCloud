@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Sidebar } from './components/Sidebar';
 import { useViewerExpandLevel } from './utils/viewerExpandManager';
 import { FolderCard } from './components/FolderCard';
@@ -2422,17 +2423,20 @@ export default function App() {
         />
       )}
 
-      {toastMessage && (
-        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[10000] bg-emerald-900 border-2 border-emerald-500 text-white px-5 py-3 rounded-xl shadow-xl flex items-center justify-between gap-4 animate-fadeIn w-[90%] max-w-sm">
-          <p className="text-xs font-bold leading-relaxed">{toastMessage}</p>
-          <button
-            onClick={() => setToastMessage(null)}
-            className="p-1 hover:bg-emerald-800 rounded-lg text-emerald-200 hover:text-white transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      {toastMessage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[9999999] bg-emerald-900/95 border-2 border-emerald-500 text-white px-5 py-3 rounded-xl shadow-2xl flex items-center justify-between gap-4 animate-fadeIn w-[90%] max-w-sm backdrop-blur-md">
+            <p className="text-xs font-bold leading-relaxed">{toastMessage}</p>
+            <button
+              onClick={() => setToastMessage(null)}
+              className="p-1 hover:bg-emerald-800 rounded-lg text-emerald-200 hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>,
+          document.body
+        )}
 
       {activeFolderDetail && !activeFolderDetail.id?.startsWith('menu-') && (
         <FolderDetailModal
@@ -2821,11 +2825,14 @@ export default function App() {
           </div>
 
           {/* Share Toast Notification */}
-          {shareToast && (
-            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[100000] bg-stone-900 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-[4px_4px_0px_0px_#e58325] border-2 border-stone-700 animate-fadeIn">
-              🔗 Lien de partage copié dans le presse-papier !
-            </div>
-          )}
+          {shareToast &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9999999] bg-stone-900 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-[4px_4px_0px_0px_#e58325] border-2 border-stone-700 animate-fadeIn">
+                🔗 Lien de partage copié dans le presse-papier !
+              </div>,
+              document.body
+            )}
         </div>
       )}
 

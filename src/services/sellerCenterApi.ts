@@ -58,11 +58,26 @@ function getAuthHeaders(): Record<string, string> {
 
 async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: any): Promise<T> {
   const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-  const res = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: getAuthHeaders(),
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 22000);
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: getAuthHeaders(),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+    });
+  } catch (e: any) {
+    if (e?.name === 'AbortError') {
+      const err: any = new Error('Délai de réponse dépassé. Vérifiez votre connexion et réessayez.');
+      err.status = 408;
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timeoutId);
+  }
   const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data?.success === false) {
     const err: any = new Error(data?.error || `Erreur serveur (${res.status})`);

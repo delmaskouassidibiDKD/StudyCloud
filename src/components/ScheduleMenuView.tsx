@@ -945,7 +945,7 @@ export const ScheduleMenuView: React.FC<ScheduleMenuViewProps> = ({ onBack }) =>
 
       {/* Success Toast Notification */}
       {successMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] bg-emerald-600 text-white px-4 py-2.5 rounded-2xl shadow-lg border border-emerald-500 flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300 pointer-events-none">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[9999999] bg-emerald-600 text-white px-4 py-2.5 rounded-2xl shadow-lg border border-emerald-500 flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300 pointer-events-none">
           <Check className="w-4 h-4 text-white shrink-0" />
           <span className="text-xs sm:text-sm font-semibold">{successMessage}</span>
         </div>
@@ -953,7 +953,7 @@ export const ScheduleMenuView: React.FC<ScheduleMenuViewProps> = ({ onBack }) =>
 
       {/* Error Toast Notification */}
       {errorMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] bg-rose-600 text-white px-4 py-2.5 rounded-2xl shadow-lg border border-rose-500 flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[9999999] bg-rose-600 text-white px-4 py-2.5 rounded-2xl shadow-lg border border-rose-500 flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
           <X className="w-4 h-4 text-white shrink-0" />
           <span className="text-xs sm:text-sm font-semibold">{errorMessage}</span>
         </div>

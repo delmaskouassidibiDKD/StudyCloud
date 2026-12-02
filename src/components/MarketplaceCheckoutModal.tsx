@@ -6,7 +6,8 @@
  * - Accordéon Couleur & Taille avec répartition multi-variantes & récapitulatif visuel (exact DKD-MARKET)
  * - Coordonnées livraison, comptes Mobile Money réels du vendeur, codes promo boutique, et création commande D1.
  */
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   ShoppingBag,
@@ -171,7 +172,23 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [topToast, setTopToast] = useState<{ text: string; kind: 'error' | 'success' } | null>(null);
+  const topToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [createdOrders, setCreatedOrders] = useState<any[] | null>(null);
+
+  const showTopToast = (text: string, kind: 'error' | 'success' = 'error') => {
+    setTopToast({ text, kind });
+    if (topToastTimerRef.current) clearTimeout(topToastTimerRef.current);
+    topToastTimerRef.current = setTimeout(() => {
+      setTopToast((cur) => (cur?.text === text ? null : cur));
+    }, 4500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (topToastTimerRef.current) clearTimeout(topToastTimerRef.current);
+    };
+  }, []);
   const [openingWhatsApp, setOpeningWhatsApp] = useState(false);
   const [shopPaymentAccounts, setShopPaymentAccounts] = useState<
     Array<{ id: string; provider: string; account_label: string; account_number: string; is_default: number; shopName?: string }>
@@ -559,7 +576,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     };
   }, [quantity, orderMode, unitIndex, selectedLegacyVariantIdx]);
 
-  if (!open || items.length === 0) return null;
+  if (!open || items.length === 0 || typeof document === 'undefined') return null;
 
   const isPickup = paymentMethod === 'Retrait en boutique';
 
@@ -567,6 +584,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
     try {
       navigator.clipboard?.writeText(acc.account_number);
       setCopiedAccountId(acc.id);
+      showTopToast(`Numéro ${acc.provider} copié : ${acc.account_number}`, 'success');
       setTimeout(() => setCopiedAccountId((cur) => (cur === acc.id ? null : cur)), 2000);
     } catch {}
   };
@@ -609,16 +627,26 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
         });
         setPromoInput(res.promo.code);
         setPromoError('');
+        showTopToast(`Code promo ${res.promo.code} appliqué !`, 'success');
       } else {
+        const msg = res?.error || 'Code promo invalide ou expiré.';
         setAppliedPromo(null);
-        setPromoError(res?.error || 'Code promo invalide ou expiré.');
+        setPromoError(msg);
+        showTopToast(msg, 'error');
       }
     } catch (err: any) {
+      const msg = err?.message || 'Code promo invalide pour cette boutique.';
       setAppliedPromo(null);
-      setPromoError(err?.message || 'Code promo invalide pour cette boutique.');
+      setPromoError(msg);
+      showTopToast(msg, 'error');
     } finally {
       setCheckingPromo(false);
     }
+  };
+
+  const failOrder = (msg: string) => {
+    setErrorMsg(msg);
+    showTopToast(msg, 'error');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -627,28 +655,32 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
 
     const uId = typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '';
     if (!uId || uId === 'default-user') {
-      setErrorMsg('Veuillez vous connecter à votre compte StudyCloud pour valider la commande.');
+      failOrder('Veuillez vous connecter à votre compte StudyCloud pour valider la commande.');
       return;
     }
     if (belowMin) {
-      setErrorMsg(
+      failOrder(
         `La commande minimum est de ${minRequired} ${resolvedPricing?.unitAbbr || 'unité(s)'}.`
       );
       return;
     }
     if (hasDkdMatrix && !matrixReady) {
-      setErrorMsg(
+      failOrder(
         `Veuillez répartir les ${remainingToAllocate} article(s) restant(s) par couleur / taille avant de commander.`
       );
       return;
     }
     const cleanPhone = buyerPhone.trim();
     if (cleanPhone.length < 6) {
-      setErrorMsg('Veuillez indiquer un numéro de téléphone joignable pour la livraison.');
+      failOrder('Veuillez indiquer un numéro de téléphone joignable pour la livraison.');
+      return;
+    }
+    if (!shippingCity.trim()) {
+      failOrder('Veuillez indiquer votre ville de livraison.');
       return;
     }
     if (!isPickup && !shippingAddress.trim()) {
-      setErrorMsg(
+      failOrder(
         'Veuillez préciser votre quartier ou adresse de livraison (ou choisissez « Retrait en boutique »).'
       );
       return;
@@ -703,10 +735,10 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
           res.orders.map((o: any) => String(o.product_id))
         );
       } else {
-        setErrorMsg("Impossible d'enregistrer la commande. Veuillez réessayer.");
+        failOrder("Impossible d'enregistrer la commande. Veuillez réessayer.");
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erreur lors de la validation de la commande.');
+      failOrder(err?.message || 'Erreur lors de la validation de la commande.');
     } finally {
       setSubmitting(false);
     }
@@ -734,11 +766,42 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
       ? [{ name: 'Standard', hex: '#FF6B00', linkedSizes: resolvedPricing.sizes }]
       : [];
 
-  return (
-    <div
-      className="fixed inset-0 z-[100020] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
-      onClick={onClose}
-    >
+  return createPortal(
+    <>
+      {/* Message flottant toujours AU-DESSUS de la fenêtre de commande (z-[9999999]) */}
+      {topToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9999999] pointer-events-none w-[94vw] max-w-md flex justify-center">
+          <div
+            role="alert"
+            aria-live="assertive"
+            className={`pointer-events-auto px-4 py-3 rounded-2xl text-white text-xs sm:text-[13px] font-extrabold shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex items-start gap-2.5 animate-fadeIn border backdrop-blur-md ${
+              topToast.kind === 'error'
+                ? 'bg-[#251018]/96 border-rose-500/75'
+                : 'bg-[#0f1f18]/96 border-emerald-500/60'
+            }`}
+          >
+            {topToast.kind === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            ) : (
+              <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-snug break-words flex-1">{topToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setTopToast(null)}
+              className="p-0.5 rounded-lg hover:bg-white/10 text-white/70 hover:text-white cursor-pointer shrink-0"
+              aria-label="Fermer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className="fixed inset-0 z-[100020] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+        onClick={onClose}
+      >
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-xl max-h-[94vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
@@ -909,7 +972,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
+          <form noValidate onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {isSingle && singleProduct && resolvedPricing ? (
                 <>
@@ -1526,14 +1589,25 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
                   className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium outline-none focus:border-[#FF6B00]"
                 />
               </div>
-
-              {errorMsg && (
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-bold flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{errorMsg}</span>
-                </div>
-              )}
             </div>
+
+            {/* ══ BANDEAU D'ERREUR ÉPINGLÉ AU-DESSUS DU BOUTON VALIDER (TOUJOURS VISIBLE) ══ */}
+            {errorMsg && (
+              <div className="shrink-0 px-4 py-2.5 bg-rose-600 text-white text-xs font-extrabold flex items-center justify-between gap-2 border-t border-rose-500">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                  <span className="leading-snug break-words">{errorMsg}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg('')}
+                  className="p-0.5 rounded hover:bg-white/15 shrink-0 cursor-pointer"
+                  aria-label="Fermer l'alerte"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* ══ BARRE BASSE FIXE : TOTAL + VALIDER ══ */}
             <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-stone-200 dark:border-slate-800 bg-[#FFFFFF]/95 dark:bg-[#111725]/95 flex items-center justify-between gap-3">
@@ -1558,8 +1632,12 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
               </div>
               <button
                 type="submit"
-                disabled={!canConfirmOrder}
-                className="px-5 py-3 rounded-xl bg-[#FF6B00] hover:bg-[#ea6200] disabled:bg-stone-300 dark:disabled:bg-slate-700 disabled:text-stone-500 text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg shadow-orange-500/20 cursor-pointer disabled:cursor-not-allowed transition"
+                disabled={submitting}
+                className={`px-5 py-3 rounded-xl text-white text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg cursor-pointer disabled:cursor-not-allowed transition ${
+                  canConfirmOrder
+                    ? 'bg-[#FF6B00] hover:bg-[#ea6200] shadow-orange-500/20'
+                    : 'bg-[#FF6B00]/80 hover:bg-[#FF6B00] shadow-orange-500/15'
+                } disabled:opacity-50`}
               >
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 <span>{submitting ? 'Validation...' : 'Confirmer la commande'}</span>
@@ -1569,5 +1647,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
         )}
       </div>
     </div>
+    </>,
+    document.body
   );
 };

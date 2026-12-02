@@ -3,7 +3,8 @@
  * Connecté en temps réel aux tables Cloudflare D1 & R2 de StudyCloud / DKD-Market.
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Check, Loader2, Lock, ShieldAlert, Handshake, UserPlus, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Check, Loader2, Lock, ShieldAlert, Handshake, UserPlus, CheckCircle2, ArrowLeft, X } from 'lucide-react';
 import { SellerCenterShell, SELLER_MENUS } from './SellerCenterShell';
 import { OverviewDashboardView } from './OverviewDashboardView';
 import { ProductsCatalogView } from './ProductsCatalogView';
@@ -147,6 +148,9 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiInitialQuestion, setAiInitialQuestion] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeMenuRef = useRef<SellerMenuId>(activeMenu);
+  activeMenuRef.current = activeMenu;
   const wasCollabRef = useRef(false);
 
   const isCollaboratorMode = Boolean(activeShopId && actorUserId && activeShopId !== actorUserId);
@@ -158,7 +162,16 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3400);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const loadWorkspaces = useCallback(async () => {
@@ -191,19 +204,31 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
         setActiveSellerShopContext(activeShopId);
         const res = await SellerCenterAPI.getBootstrap(period, customStart, customEnd);
         if (res && res.success) {
-          setData(res);
+          setData((prev) => ({
+            ...prev,
+            ...res,
+            products: Array.isArray(res.products) ? res.products : prev.products || [],
+            orders: Array.isArray(res.orders) ? res.orders : prev.orders || [],
+            followers: Array.isArray(res.followers) ? res.followers : prev.followers || [],
+            interactions: Array.isArray(res.interactions) ? res.interactions : prev.interactions || [],
+            abandonedCarts: Array.isArray(res.abandonedCarts) ? res.abandonedCarts : prev.abandonedCarts || [],
+            reviews: Array.isArray(res.reviews) ? res.reviews : prev.reviews || [],
+            wallet: res.wallet ? { ...prev.wallet, ...res.wallet } : prev.wallet,
+            metaSettings: res.metaSettings ? { ...prev.metaSettings, ...res.metaSettings } : prev.metaSettings,
+          }));
           // En mode collaborateur, vérifier si le menu actif est autorisé
           if (res.accessContext?.isCollaborator) {
             const perms = res.accessContext.permissions || [];
-            if (!perms.includes(activeMenu)) {
-              const firstAllowed = (SELLER_MENUS.find((m) => perms.includes(m.id))?.id || activeMenu) as SellerMenuId;
+            const curMenu = activeMenuRef.current;
+            if (!perms.includes(curMenu)) {
+              const firstAllowed = (SELLER_MENUS.find((m) => perms.includes(m.id))?.id || curMenu) as SellerMenuId;
               if (perms.includes(firstAllowed)) {
                 setActiveMenu(firstAllowed);
                 setDeniedMenuInfo(null);
               } else {
                 setDeniedMenuInfo({
-                  menu: activeMenu,
-                  label: SELLER_MENUS.find((m) => m.id === activeMenu)?.label || activeMenu,
+                  menu: curMenu,
+                  label: SELLER_MENUS.find((m) => m.id === curMenu)?.label || curMenu,
                   message: "Vous n'êtes pas autorisé à accéder à ce menu. Demandez l'accès à l'administrateur de la boutique.",
                 });
               }
@@ -389,15 +414,46 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
   };
 
   const scopedData: SellerBootstrapData = data;
+  const isErrorToast = Boolean(
+    toast &&
+      /erreur|veuillez|impossible|obligatoire|maximum|refus|insuffisant|invalide|échec|épuisé|crédit|délai|manquant/i.test(
+        toast
+      )
+  );
 
   return (
     <>
-      {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[260] px-4 py-2.5 rounded-2xl bg-[#10141f] border border-orange-500/40 text-white text-xs font-extrabold shadow-2xl flex items-center gap-2 animate-fadeIn max-w-[92vw]">
-          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">{toast}</span>
-        </div>
-      )}
+      {toast &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9999999] pointer-events-none w-[94vw] max-w-md flex justify-center">
+            <div
+              role="alert"
+              aria-live="assertive"
+              className={`pointer-events-auto px-4 py-3 rounded-2xl text-white text-xs sm:text-[13px] font-extrabold shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex items-start gap-2.5 animate-fadeIn border backdrop-blur-md ${
+                isErrorToast
+                  ? 'bg-[#251018]/96 border-rose-500/70'
+                  : 'bg-[#10141f]/96 border-orange-500/50'
+              }`}
+            >
+              {isErrorToast ? (
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              ) : (
+                <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              )}
+              <span className="leading-snug break-words flex-1">{toast}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="p-0.5 rounded-lg hover:bg-white/10 text-white/70 hover:text-white cursor-pointer shrink-0"
+                aria-label="Fermer le message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
 
       <SellerCenterShell
         activeMenu={activeMenu}

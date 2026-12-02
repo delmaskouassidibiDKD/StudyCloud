@@ -80,7 +80,7 @@ export const BillingAlertBanner: React.FC<BillingAlertBannerProps> = ({
   if (hasBlocked) {
     const primaryItem = banner.blockedSubscriptions[0];
     return (
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9500] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-rose-950/92 border-rose-500/60 text-white">
+      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999990] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-rose-950/92 border-rose-500/60 text-white">
         <div className="flex items-start gap-2.5 min-w-0">
           <Lock className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug min-w-0">
@@ -122,7 +122,7 @@ export const BillingAlertBanner: React.FC<BillingAlertBannerProps> = ({
   if (hasPurgeWarning && banner.dataPurgeWarnings) {
     const warn = banner.dataPurgeWarnings[0];
     return (
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9500] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-orange-950/94 border-orange-500/60 text-orange-50">
+      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999990] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-orange-950/94 border-orange-500/60 text-orange-50">
         <div className="flex items-start gap-2.5 min-w-0">
           <HardDrive className="w-4 h-4 text-orange-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug min-w-0">
@@ -160,7 +160,7 @@ export const BillingAlertBanner: React.FC<BillingAlertBannerProps> = ({
     const cr = banner.pendingCancellationRefunds[0];
     const isRev = cr.cancelScope === 'revert_upgrade';
     return (
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9500] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-sky-950/94 border-sky-400/60 text-sky-50">
+      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999990] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-sky-950/94 border-sky-400/60 text-sky-50">
         <div className="flex items-start gap-2.5 min-w-0">
           <CreditCard className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug min-w-0">
@@ -199,7 +199,7 @@ export const BillingAlertBanner: React.FC<BillingAlertBannerProps> = ({
   if (hasPendingDowngrade && banner.pendingDowngrades) {
     const dg = banner.pendingDowngrades[0];
     return (
-      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9500] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-emerald-950/94 border-emerald-400/60 text-emerald-50">
+      <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999990] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-emerald-950/94 border-emerald-400/60 text-emerald-50">
         <div className="flex items-start gap-2.5 min-w-0">
           <ArrowDownCircle className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
           <div className="text-xs leading-snug min-w-0">
@@ -236,7 +236,7 @@ export const BillingAlertBanner: React.FC<BillingAlertBannerProps> = ({
   // Priorité 4 : Période de grâce
   const primaryGrace = banner.graceSubscriptions[0];
   return (
-    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9500] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-amber-950/92 border-amber-500/60 text-amber-50">
+    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999990] w-[calc(100%-1.5rem)] max-w-2xl rounded-2xl border shadow-2xl px-4 py-3 flex items-center justify-between gap-3 backdrop-blur-md animate-fadeIn bg-amber-950/92 border-amber-500/60 text-amber-50">
       <div className="flex items-start gap-2.5 min-w-0">
         <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
         <div className="text-xs leading-snug min-w-0">

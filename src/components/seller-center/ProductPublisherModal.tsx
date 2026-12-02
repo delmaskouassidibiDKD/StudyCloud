@@ -11,6 +11,7 @@
  *    upload photos/vidéo, et options avancées repliables (état, délai, dimensions, brouillon/programmé).
  */
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Plus,
@@ -76,7 +77,12 @@ import {
   optimizeSellerProductWithAi,
   uploadSellerFileToR2,
 } from '../../services/sellerCenterApi';
-import { getOpenRouterPublicStatus, type OpenRouterPublicStatus } from '../../services/api';
+import {
+  getOpenRouterPublicStatus,
+  getUserAiCreditsLive,
+  type OpenRouterPublicStatus,
+} from '../../services/api';
+import { PowerModePaidCreditsModal } from './PowerModePaidCreditsModal';
 
 interface Props {
   open: boolean;
@@ -313,13 +319,18 @@ export const ProductPublisherModal: React.FC<Props> = ({
 
   // Validation & Busy states
   const [errors, setErrors] = useState<Record<string, boolean>>({});
+  const [validationErrorsList, setValidationErrorsList] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
-  // StudyCloud AI Fiche Produit (Moyen / Puissant + Crédits IA)
+  // StudyCloud AI Fiche Produit (Moyen / Puissant + Crédits IA stricts)
   const [aiBusy, setAiBusy] = useState<'optimize' | 'translate_en' | null>(null);
   const [aiMode, setAiMode] = useState<'standard' | 'powerful'>('standard');
   const [aiError, setAiError] = useState('');
+  const [purchasedCredits, setPurchasedCredits] = useState<number | null>(null);
+  const [giftCredits, setGiftCredits] = useState<number | null>(null);
+  const purchasedCreditsRef = useRef<number | null>(null);
+  const [showPaidCreditsModal, setShowPaidCreditsModal] = useState(false);
   const [powerStatus, setPowerStatus] = useState<OpenRouterPublicStatus>({
     powerModeEnabled: true,
     isBudgetAvailable: true,
@@ -358,7 +369,43 @@ export const ProductPublisherModal: React.FC<Props> = ({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  // Load OpenRouter AI status on open
+  const resolveActiveUserId = (): string | undefined => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || '';
+      return uid && uid !== 'default-user' ? uid : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const refreshLiveAiCredits = async (): Promise<number> => {
+    const uid = resolveActiveUserId();
+    if (!uid) {
+      setPurchasedCredits(0);
+      purchasedCreditsRef.current = 0;
+      setGiftCredits(0);
+      return 0;
+    }
+    try {
+      const res = await getUserAiCreditsLive(uid);
+      if (res?.credits) {
+        const bal = Number(res.credits.balance ?? (res.credits as any).credits_balance ?? 0);
+        const paid = Math.max(0, Number(res.credits.purchased_remaining ?? 0));
+        const gift =
+          typeof res.credits.gift_remaining === 'number'
+            ? Math.max(0, res.credits.gift_remaining)
+            : Math.max(0, +(bal - paid).toFixed(2));
+        setPurchasedCredits(paid);
+        purchasedCreditsRef.current = paid;
+        setGiftCredits(gift);
+        return paid;
+      }
+    } catch {}
+    return purchasedCreditsRef.current ?? 0;
+  };
+
+  // Load OpenRouter AI status + live AI credits on open
   useEffect(() => {
     if (!open) return;
     getOpenRouterPublicStatus()
@@ -367,13 +414,18 @@ export const ProductPublisherModal: React.FC<Props> = ({
         if (!st.powerModeEnabled) setAiMode('standard');
       })
       .catch(() => {});
+    refreshLiveAiCredits().then((paid) => {
+      if (paid <= 0) setAiMode('standard');
+    });
   }, [open]);
 
   // Hydrate form when opening for creation or edition
   useEffect(() => {
     if (!open) return;
     setErrors({});
+    setValidationErrorsList([]);
     setAiError('');
+    setShowPaidCreditsModal(false);
     setShowAdvanced(false);
 
     if (editingProduct) {
@@ -696,6 +748,33 @@ export const ProductPublisherModal: React.FC<Props> = ({
     return { sell, net, pct };
   }, [isWholesaleOnly, wholesaleParams, effectiveRetailPriceNum, normalParams, costPriceStr, extraFeesStr]);
 
+  const handleOpenAiCreditsPurchase = () => {
+    setShowPaidCreditsModal(false);
+    onClose();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab: 'ai' } }));
+    }
+  };
+
+  // Garde stricte Mode Puissant au clic sur le bouton « Puissant » : crédit IA ACHETÉ uniquement (jamais le crédit gratuit)
+  const handleSelectAiMode = async (nextMode: 'standard' | 'powerful') => {
+    if (nextMode === 'powerful') {
+      if (!powerStatus.powerModeEnabled) {
+        notify("Le Mode Puissant est temporairement désactivé par l'administrateur.");
+        return;
+      }
+      const paidBal = await refreshLiveAiCredits();
+      const minRequired = Math.max(0.01, Number(powerStatus.minUserCreditsRequired || 0.01));
+      if (paidBal <= 0 || paidBal < minRequired) {
+        setAiMode('standard');
+        setShowPaidCreditsModal(true);
+        return;
+      }
+    }
+    setAiMode(nextMode);
+    setAiError('');
+  };
+
   // ── StudyCloud Real AI Fiche Produit ──
   const handleRunProductAi = async (action: 'optimize' | 'translate_en') => {
     if (!title.trim() || title.trim().length < 3) {
@@ -703,9 +782,20 @@ export const ProductPublisherModal: React.FC<Props> = ({
       return;
     }
     setAiError('');
+    const effectiveMode = aiMode === 'powerful' && powerStatus.powerModeEnabled ? 'powerful' : 'standard';
+
+    // Garde stricte Mode Puissant avant appel serveur : exige du crédit IA ACHETÉ (jamais le crédit gratuit)
+    if (effectiveMode === 'powerful') {
+      const paidBal = await refreshLiveAiCredits();
+      const minRequired = Math.max(0.01, Number(powerStatus.minUserCreditsRequired || 0.01));
+      if (paidBal <= 0 || paidBal < minRequired) {
+        setShowPaidCreditsModal(true);
+        return;
+      }
+    }
+
     setAiBusy(action);
     try {
-      const effectiveMode = aiMode === 'powerful' && powerStatus.powerModeEnabled ? 'powerful' : 'standard';
       const out = await optimizeSellerProductWithAi({
         mode: effectiveMode,
         action,
@@ -719,6 +809,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
       if (out.description) setDescription(out.description);
       if (out.tags && out.tags.length > 0) setTagsText(out.tags.join(', '));
       if (out.keywords) setKeywords(out.keywords);
+      refreshLiveAiCredits().catch(() => {});
       const credNote =
         out.creditsDeducted && out.creditsDeducted > 0
           ? ` (${out.creditsDeducted.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} crédit IA)`
@@ -729,6 +820,15 @@ export const ProductPublisherModal: React.FC<Props> = ({
           : `Description et titre optimisés par l'IA${credNote} !`
       );
     } catch (err: any) {
+      if (err?.isPurchasedCreditsRequired || err?.code === 'PURCHASED_CREDITS_REQUIRED') {
+        if (typeof err.purchased_remaining === 'number') {
+          setPurchasedCredits(err.purchased_remaining);
+          purchasedCreditsRef.current = err.purchased_remaining;
+        }
+        if (typeof err.gift_remaining === 'number') setGiftCredits(err.gift_remaining);
+        setShowPaidCreditsModal(true);
+        return;
+      }
       const msg = err?.message || "Impossible d'exécuter l'IA pour le moment.";
       setAiError(msg);
       notify(msg);
@@ -1227,11 +1327,30 @@ export const ProductPublisherModal: React.FC<Props> = ({
     }
 
     if (Object.keys(errs).length > 0) {
+      const missing: string[] = [];
+      if (errs.saleMode) missing.push('Type de publication');
+      if (errs.title) missing.push("Nom de l'article (3 car. min.)");
+      if (errs.description) missing.push('Description détaillée (10 car. min.)');
+      if (errs.price) missing.push('Prix de vente');
+      if (errs.promo) missing.push('Prix promo (doit être inférieur au prix de vente)');
+      if (errs.category) missing.push('Catégorie officielle');
+      if (errs.images) missing.push('Au moins 1 photo du produit');
+      if (errs.normalUnits) missing.push('Unité(s) de vente au détail');
+      if (errs.normalTiers) missing.push('Prix des paliers au détail');
+      if (errs.units) missing.push('Unité(s) de vente en gros');
+      if (Object.keys(errs).some((k) => k.startsWith('min_order_'))) missing.push('Commande minimum en gros');
+      if (Object.keys(errs).some((k) => k.startsWith('tiers_'))) missing.push('Paliers de prix en gros valides & dégressifs');
       setErrors(errs);
+      setValidationErrorsList(missing);
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      notify('Veuillez compléter les champs obligatoires marqués en rouge.');
+      notify(
+        missing.length > 0
+          ? `Champs obligatoires à compléter : ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` (+${missing.length - 3})` : ''}.`
+          : 'Veuillez compléter les champs obligatoires marqués en rouge.'
+      );
       return;
     }
+    setValidationErrorsList([]);
 
     // Build unit_pricing payload (exact DKD-MARKET structure)
     const unitPricingPayload: DkdUnitPricingParam[] = hasNormal
@@ -1386,7 +1505,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
     }
   };
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const surfaceBg = isDark ? 'bg-[#0D1117] text-slate-100' : 'bg-[#F8FAFC] text-stone-900';
   const cardBg = isDark ? 'bg-[#161B26] border-slate-800' : 'bg-white border-stone-200';
@@ -1402,7 +1521,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
       ? Math.round(((Number(priceStr) - Number(promoPriceStr)) / Number(priceStr)) * 100)
       : 0;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[100050] bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
       onClick={onClose}
@@ -1462,6 +1581,27 @@ export const ProductPublisherModal: React.FC<Props> = ({
             <HelpCircle className="w-5 h-5" />
           </button>
         </div>
+
+        {/* ══ BANDEAU D'ALERTE FIXE : CHAMPS OBLIGATOIRES MANQUANTS (TOUJOURS VISIBLE AU-DESSUS DU FORMULAIRE) ══ */}
+        {validationErrorsList.length > 0 && (
+          <div className="shrink-0 px-4 sm:px-5 py-2.5 bg-rose-600 text-white border-b border-rose-500 flex items-start justify-between gap-2.5 text-xs shadow-md">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-200" />
+              <div className="min-w-0 leading-snug">
+                <span className="font-black">Champs obligatoires à compléter : </span>
+                <span className="font-semibold text-rose-50">{validationErrorsList.join(' • ')}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setValidationErrorsList([])}
+              className="p-0.5 rounded-lg hover:bg-white/15 text-white cursor-pointer shrink-0"
+              aria-label="Fermer l'alerte"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* ══ CORPS DÉFILANT ══ */}
         <form
@@ -1586,7 +1726,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
                       >
                         <button
                           type="button"
-                          onClick={() => setAiMode('standard')}
+                          onClick={() => handleSelectAiMode('standard')}
                           className={`px-2 py-1 rounded-md cursor-pointer transition ${
                             aiMode === 'standard' ? 'bg-[#FF6B00] text-white' : subText
                           }`}
@@ -1596,7 +1736,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
                         <button
                           type="button"
                           disabled={!powerStatus.powerModeEnabled}
-                          onClick={() => setAiMode('powerful')}
+                          onClick={() => handleSelectAiMode('powerful')}
                           className={`px-2 py-1 rounded-md inline-flex items-center gap-0.5 cursor-pointer transition disabled:opacity-40 ${
                             aiMode === 'powerful' ? 'bg-violet-600 text-white' : subText
                           }`}
@@ -3760,6 +3900,20 @@ export const ProductPublisherModal: React.FC<Props> = ({
           </div>
         </div>
       )}
-    </div>
+
+      {/* MODALE CARRÉE CENTRÉE : CRÉDIT ACHETÉ REQUIS POUR LE MODE PUISSANT (IDENTIQUE AU MENU MOYENNE) */}
+      <PowerModePaidCreditsModal
+        open={showPaidCreditsModal}
+        purchasedRemaining={purchasedCredits}
+        giftRemaining={giftCredits}
+        onClose={() => setShowPaidCreditsModal(false)}
+        onBuyCredits={handleOpenAiCreditsPurchase}
+        onSwitchToStandard={() => {
+          setShowPaidCreditsModal(false);
+          setAiMode('standard');
+        }}
+      />
+    </div>,
+    document.body
   );
 };

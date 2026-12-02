@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { DelmasRobot } from '../DelmasRobot';
 import { MathText } from '../MathText';
+import { PowerModePaidCreditsModal } from './PowerModePaidCreditsModal';
 import {
   sendChatMessageToAi,
   getActiveTokensPerCredit,
@@ -366,6 +367,9 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
         purchasedCreditsRef.current = paid;
         setGiftCredits(gift);
         setIsCreditInsufficient(bal <= 0);
+        if (paid <= 0) {
+          setDelmasMode((prev) => (prev === 'powerful' ? 'standard' : prev));
+        }
       }
     } catch {}
   }, [resolveActiveUserId]);
@@ -387,6 +391,24 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     refreshCreditsAndStatus();
     refreshConversations();
   }, [open, refreshCreditsAndStatus, refreshConversations]);
+
+  // Écouter l'événement global de blocage Mode Puissant (crédit acheté requis) comme dans le menu Moyenne
+  useEffect(() => {
+    if (!open) return;
+    const onPaidRequired = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (typeof detail?.purchased_remaining === 'number') {
+        setPurchasedCredits(detail.purchased_remaining);
+        purchasedCreditsRef.current = detail.purchased_remaining;
+      }
+      if (typeof detail?.gift_remaining === 'number') {
+        setGiftCredits(detail.gift_remaining);
+      }
+      setShowPaidCreditsModal(true);
+    };
+    window.addEventListener('studycloud_purchased_credits_required', onPaidRequired);
+    return () => window.removeEventListener('studycloud_purchased_credits_required', onPaidRequired);
+  }, [open]);
 
   // Fermer le menu langue au clic extérieur
   useEffect(() => {
@@ -435,10 +457,41 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     }
   }, [onClose]);
 
-  const handleSelectMode = (mode: 'standard' | 'powerful') => {
-    if (mode === 'powerful' && !powerModeStatus.powerModeEnabled) {
-      setPowerModeNotice("Le Mode Puissant est temporairement désactivé par l'administrateur.");
-      return;
+  const handleSelectMode = async (mode: 'standard' | 'powerful') => {
+    if (mode === 'powerful') {
+      if (!powerModeStatus.powerModeEnabled) {
+        setPowerModeNotice("Le Mode Puissant est temporairement désactivé par l'administrateur.");
+        return;
+      }
+      const uid = resolveActiveUserId();
+      let paidBal = purchasedCreditsRef.current;
+      if (uid) {
+        try {
+          const live = await getUserAiCreditsLive(uid);
+          if (live?.credits) {
+            const bal = Number(live.credits.balance ?? (live.credits as any).credits_balance ?? 0);
+            paidBal = Math.max(0, Number(live.credits.purchased_remaining ?? 0));
+            const gift =
+              typeof live.credits.gift_remaining === 'number'
+                ? Math.max(0, live.credits.gift_remaining)
+                : Math.max(0, +(bal - paidBal).toFixed(2));
+            setTotalCredits(bal);
+            setPurchasedCredits(paidBal);
+            purchasedCreditsRef.current = paidBal;
+            setGiftCredits(gift);
+            setIsCreditInsufficient(bal <= 0);
+          }
+        } catch {}
+      } else {
+        paidBal = 0;
+        setPurchasedCredits(0);
+        purchasedCreditsRef.current = 0;
+      }
+      const minRequired = Math.max(0.01, Number(powerModeStatus.minUserCreditsRequired || 0.01));
+      if (paidBal === null || paidBal <= 0 || paidBal < minRequired) {
+        setShowPaidCreditsModal(true);
+        return;
+      }
     }
     setDelmasMode(mode);
     setPowerModeNotice(null);
@@ -1085,44 +1138,43 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
     { icon: <Receipt className="w-3.5 h-3.5 text-emerald-400" />, text: 'Comment préparer une offre promotionnelle rentable sans réduire ma marge ?' },
   ];
 
+  if ((!open && !showPaidCreditsModal) || typeof document === 'undefined') return null;
+
   const drawerNode = (
     <>
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus"
-        onChange={handleFileInputChange}
-        className="hidden"
-      />
+      {open && (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.md,.ppt,.pptx,.odt,.ods,.rtf,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus"
+            onChange={handleFileInputChange}
+            className="hidden"
+          />
 
-      {/* Fond sombre discret pour fermer au clic extérieur */}
-      <div
-        onClick={onClose}
-        className={`fixed inset-0 z-[100010] bg-black/45 backdrop-blur-[1px] transition-opacity duration-300 ${
-          open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-        }`}
-      />
+          {/* Fond sombre discret pour fermer au clic extérieur */}
+          <div
+            onClick={onClose}
+            className="fixed inset-0 z-[100065] bg-black/45 backdrop-blur-[1px] transition-opacity duration-300 opacity-100 pointer-events-auto"
+          />
 
-      {/* PANNEAU LATÉRAL DROIT IDENTIQUE À ASSISTANT DELMAS (MENU MOYENNE) */}
-      <aside
-        onClick={(e) => e.stopPropagation()}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-          if (dropped.length > 0) processImportedFiles(dropped);
-        }}
-        style={{ width: !isMobileViewport ? `${drawerWidth}px` : undefined }}
-        className={`fixed inset-0 h-[100dvh] sm:left-auto sm:top-0 sm:right-0 sm:bottom-0 sm:h-full z-[100015] w-full sm:max-w-[92vw] flex flex-col bg-[#1e2024] text-white font-nunito overflow-hidden border-l border-zinc-700/80 shadow-[-14px_0_38px_rgba(0,0,0,0.55)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          open ? 'translate-x-0 pointer-events-auto' : 'translate-x-full pointer-events-none'
-        }`}
-        aria-hidden={!open}
-      >
+          {/* PANNEAU LATÉRAL DROIT IDENTIQUE À ASSISTANT DELMAS (MENU MOYENNE) */}
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+              if (dropped.length > 0) processImportedFiles(dropped);
+            }}
+            style={{ width: !isMobileViewport ? `${drawerWidth}px` : undefined }}
+            className="fixed inset-0 h-[100dvh] sm:left-auto sm:top-0 sm:right-0 sm:bottom-0 sm:h-full z-[100070] w-full sm:max-w-[92vw] flex flex-col bg-[#1e2024] text-white font-nunito overflow-hidden border-l border-zinc-700/80 shadow-[-14px_0_38px_rgba(0,0,0,0.55)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] translate-x-0 pointer-events-auto"
+          >
         {/* Poignée latérale gauche de redimensionnement sur ordinateur */}
         <div
           onMouseDown={handleStartResize}
@@ -1755,61 +1807,23 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
           </form>
         </div>
       </aside>
-
-      {/* MODALE CARRÉE CENTRÉE : CRÉDIT ACHETÉ REQUIS POUR LE MODE PUISSANT (OPENROUTER) */}
-      {showPaidCreditsModal && (
-        <div
-          className="fixed inset-0 z-[100025] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setShowPaidCreditsModal(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[330px] rounded-2xl bg-[#191c23] border border-zinc-700/90 shadow-2xl p-5 text-center space-y-4 text-white"
-          >
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-violet-600/30 to-orange-500/30 border border-amber-400/40 text-[10.5px] font-black text-amber-300 tracking-wider">
-              <Zap className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
-              <span>MODE PUISSANT</span>
-            </div>
-            <div className="space-y-1.5">
-              <h4 className="text-sm font-black">Crédit IA acheté requis</h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                Vous n&apos;avez pas de crédit acheté. Le <strong className="text-white">Mode Puissant</strong> ne fonctionne pas avec le crédit gratuit.
-              </p>
-              <div className="text-[11px] text-zinc-400 pt-1">
-                Crédit acheté : <strong className="text-amber-300">{(purchasedCredits ?? 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 })}</strong>
-                {giftCredits !== null && (
-                  <span> • Gratuit : <strong className="text-zinc-200">{giftCredits.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}</strong></span>
-                )}
-              </div>
-            </div>
-            <div className="space-y-2 pt-1">
-              <button
-                type="button"
-                onClick={handleOpenAiCreditsPurchase}
-                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:brightness-110 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <span>Recharger des crédits IA</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPaidCreditsModal(false);
-                  handleSelectMode('standard');
-                }}
-                className="w-full py-2 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer"
-              >
-                Utiliser le Mode Moyen (Workers AI)
-              </button>
-            </div>
-          </div>
-        </div>
+        </>
       )}
+
+      {/* MODALE CARRÉE CENTRÉE : CRÉDIT ACHETÉ REQUIS POUR LE MODE PUISSANT (IDENTIQUE AU MENU MOYENNE) */}
+      <PowerModePaidCreditsModal
+        open={showPaidCreditsModal}
+        purchasedRemaining={purchasedCredits}
+        giftRemaining={giftCredits}
+        onClose={() => setShowPaidCreditsModal(false)}
+        onBuyCredits={handleOpenAiCreditsPurchase}
+        onSwitchToStandard={() => {
+          setShowPaidCreditsModal(false);
+          handleSelectMode('standard');
+        }}
+      />
     </>
   );
 
-  if (typeof document === 'undefined') return null;
   return createPortal(drawerNode, document.body);
 };

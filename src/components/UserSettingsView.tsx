@@ -304,7 +304,7 @@ export const UserSettingsView: React.FC<UserSettingsViewProps> = ({ onBack }) =>
     <div className="absolute inset-x-0 bottom-0 top-0 md:left-64 z-30 w-full md:w-[calc(100%-16rem)] bg-[#FDFBF7] dark:bg-[#0b0f19] text-stone-900 dark:text-white overflow-y-auto animate-fadeIn">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-stone-900 dark:bg-[#1e293b] text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg border border-stone-700 dark:border-[#334155] flex items-center gap-2 animate-fadeIn">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[9999999] bg-stone-900 dark:bg-[#1e293b] text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg border border-stone-700 dark:border-[#334155] flex items-center gap-2 animate-fadeIn">
           <Check className="w-4 h-4 text-emerald-400" />
           <span>{toastMessage}</span>
         </div>
