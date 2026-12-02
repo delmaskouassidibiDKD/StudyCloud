@@ -51,6 +51,7 @@ import {
   extractDocumentDetails,
   resolveImageBase64,
   blobToBase64,
+  isPlaceholderExtractedText,
 } from '../../services/documentTextExtractor';
 import {
   TeacherGradebookAPI,
@@ -256,7 +257,7 @@ function createVisionReadyImageDataUrl(file: File): Promise<string | undefined> 
 function isPlaceholderMediaText(text?: string): boolean {
   if (!text) return true;
   const t = text.trim();
-  return !t || /^\[(?:Image jointe|Enregistrement audio joint)\s*:/i.test(t);
+  return !t || isPlaceholderExtractedText(t) || /^\[(?:Image jointe|Enregistrement audio joint)\s*:/i.test(t);
 }
 
 /**
@@ -1480,13 +1481,14 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           }
           extractedText = '';
         } else {
-          // Extraction complète via documentTextExtractor (PDF, Word, Excel, CSV, PowerPoint, Texte...)
+          // Extraction complète via documentTextExtractor (PDF avec rendu visuel auto des pages scannées/illustrées, Word, Excel, CSV, PowerPoint, Texte...)
           const details = await extractDocumentDetails({
             id: `local-${Date.now()}-${file.name}`,
             name: file.name,
             type: mime,
             file,
             blob: file,
+            _needsCanvas: mime.includes('pdf') || file.name.toLowerCase().endsWith('.pdf'),
           });
           fileType = details.fileType || 'document';
           extractedText = details.textContent || '';
@@ -2100,11 +2102,11 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
         } catch {}
       }
 
-      // Support multi-images dans le même envoi (ex: page 1 + page 2... jusqu'au plafond configuré en Mode Puissant)
+      // Support multi-images & multi-pages PDF dans le même envoi (6 pages en Mode Moyen, 8 en Mode Puissant)
       const maxImagesAllowed =
         activeSendMode === 'powerful'
-          ? Math.max(6, powerModeStatus.maxImagesPerCall || 6)
-          : 3;
+          ? Math.max(8, powerModeStatus.maxImagesPerCall || 8)
+          : 6;
 
       const extraPendingImages = shouldRunVisionPass
         ? currentAttachments
@@ -2142,21 +2144,57 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
             (intentResult.intent !== 'chat' && isPlaceholderMediaText(targetAudioRecord.extractedText)))
       );
 
+      const isPdfFileRec = (f: TeacherDelmasFileRecord) =>
+        f.fileType === 'pdf' ||
+        String(f.mimeType || '').toLowerCase().includes('pdf') ||
+        String(f.fileName || '').toLowerCase().endsWith('.pdf');
+
       const firstDoc =
         currentAttachments.find(
-          (f) => f.documentBase64 || (f.documentImages && f.documentImages.length > 0)
+          (f) => f.documentBase64 || (f.documentImages && f.documentImages.length > 0) || isPdfFileRec(f)
         ) ||
         [...allConvFiles]
           .reverse()
           .find(
             (f) =>
-              (f.documentBase64 || (f.documentImages && f.documentImages.length > 0)) &&
-              isPlaceholderMediaText(f.extractedText)
+              (f.documentBase64 || (f.documentImages && f.documentImages.length > 0) || isPdfFileRec(f)) &&
+              (isPlaceholderMediaText(f.extractedText) || isExplicitReanalysisRequested)
           );
 
+      // Si un PDF d'une conversation rechargée n'a plus ses images de pages en RAM, on les régénère automatiquement depuis R2
+      let resolvedDocBase64 = firstDoc?.documentBase64;
+      let resolvedDocImages = firstDoc?.documentImages || [];
+      if (
+        firstDoc &&
+        isPdfFileRec(firstDoc) &&
+        resolvedDocImages.length === 0 &&
+        firstDoc.url &&
+        (hasNewAttachments || isPlaceholderMediaText(firstDoc.extractedText) || isExplicitReanalysisRequested)
+      ) {
+        try {
+          const reloadedPdf = await extractDocumentDetails({
+            id: firstDoc.id,
+            name: firstDoc.fileName,
+            type: firstDoc.mimeType || 'application/pdf',
+            url: firstDoc.url,
+            _needsCanvas: true,
+          });
+          if (reloadedPdf.documentImages && reloadedPdf.documentImages.length > 0) {
+            resolvedDocImages = reloadedPdf.documentImages;
+          }
+          if (!resolvedDocBase64 && reloadedPdf.documentBase64) {
+            resolvedDocBase64 = reloadedPdf.documentBase64;
+          }
+        } catch {}
+      }
+
+      // Fusionner toutes les pages visuelles des PDF joints dans cet envoi
+      const allPendingDocImages = currentAttachments.flatMap((f) =>
+        f.id === firstDoc?.id ? resolvedDocImages : f.documentImages || []
+      );
       const mergedDocumentImages = [
         ...extraPendingImages,
-        ...(firstDoc?.documentImages || []),
+        ...(allPendingDocImages.length > 0 ? allPendingDocImages : resolvedDocImages),
       ].slice(0, maxImagesAllowed);
 
       // Économie stricte de tokens : quand liveContext est actif, le texte des fichiers pertinents est déjà dans systemPrompt — ne jamais le dupliquer !
@@ -2245,8 +2283,8 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
           : firstDoc?.mimeType,
         audioBase64: shouldRunAudioPass ? targetAudioRecord?.audioBase64 : undefined,
         audioMimeType: shouldRunAudioPass ? targetAudioRecord?.mimeType : undefined,
-        documentBase64: firstDoc?.documentBase64,
-        documentMimeType: firstDoc?.mimeType,
+        documentBase64: resolvedDocBase64,
+        documentMimeType: firstDoc?.mimeType || (resolvedDocBase64 ? 'application/pdf' : undefined),
         documentImages: mergedDocumentImages.length > 0 ? mergedDocumentImages : undefined,
         signal: controller.signal,
         abortSignal: controller.signal,
@@ -4046,9 +4084,9 @@ export const TeacherDelmasAssistantDrawer: React.FC<TeacherDelmasAssistantDrawer
                           ? 'bg-zinc-700 text-white shadow-xs'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
-                      title="Mode Standard — Rapide & économique"
+                      title="Mode Moyen (Workers AI) — Rapide & économique"
                     >
-                      Standard
+                      Moyen
                     </button>
                     <button
                       type="button"

@@ -70,10 +70,25 @@ export async function orchestrateMultiAgentTeam(
     expertTasks.push(callWhisperExpert(audioBase64, cfToken, accountId));
   }
 
-  // B. Expert Vision (Llama 3.2 11B Vision) pour images et schémas
+  // B. Expert Vision (Llama 3.2 11B Vision) pour images, schémas ET pages visuelles de PDF scannés
   if (imageBase64 && imageBase64.length > 50) {
     expertsMobilized.push('👁️ Llama Vision');
     expertTasks.push(callVisionExpert(imageBase64, cfToken, accountId, userPrompt));
+  }
+  if (Array.isArray(documentImages) && documentImages.length > 0 && !perceptionReport) {
+    const pagesToInspect = documentImages.slice(0, 4);
+    for (let idx = 0; idx < pagesToInspect.length; idx++) {
+      const pImg = pagesToInspect[idx];
+      if (pImg?.base64 && pImg.base64.length > 50) {
+        if (!expertsMobilized.includes('👁️ Llama Vision')) {
+          expertsMobilized.push('👁️ Llama Vision');
+        }
+        const pageLabel = pImg.name || `${docName || 'Document PDF'} (Page ${idx + 1})`;
+        expertTasks.push(
+          callVisionExpert(pImg.base64, cfToken, accountId, `${userPrompt}\n[Page analysée : ${pageLabel}]`)
+        );
+      }
+    }
   }
 
   // Analyse contextuelle élargie (Prompt + Nom de doc + Contenu)

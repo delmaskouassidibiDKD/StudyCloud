@@ -7,7 +7,7 @@ import { MathText, stripAiReasoningScratchpad } from './MathText';
 import { sendChatMessageToAi, saveAiReaction, removeAiAttachment, StudyCloudAPI, getGeminiApiKey, safeJsonParse, getWorkerApiUrl, getActiveTokensPerCredit, convertTokensToCredits, formatConsumedCreditsDisplay, getAiBillingConfig, getUserAiCreditsLive } from '../services/api';
 import { aiBackgroundManager } from '../services/aiBackgroundManager';
 import { getFileBlob } from '../services/localFileStorage';
-import { extractDocumentDetails } from '../services/documentTextExtractor';
+import { extractDocumentDetails, isPlaceholderExtractedText } from '../services/documentTextExtractor';
 import { useStudyLanguage, tStudy } from '../utils/studyTranslations';
 
 // Helpers robustes et infaillibles de stockage local pour l'AssistantChat (garantis sans ReferenceError)
@@ -4745,15 +4745,26 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     const agentMediaSig = computeActiveMediaSignature(params.resolvedActiveItem, params.attachedResources || []);
     const agentPerception = (agentMediaSig ? cachedPerceptionReportsRef.current[agentMediaSig] : '') || '';
 
-    // Collecte textuelle exhaustive de tous les documents disponibles (principal, ressources jointes, allDocs)
+    // Collecte textuelle ET visuelle exhaustive de tous les documents disponibles (principal, ressources jointes, allDocs)
     const collectedDocsList: Array<{ name: string; text: string }> = [];
+    const collectedCreationImages: Array<{ base64: string; mimeType: string; name?: string }> = [];
+    const pushDocImages = (imgs?: Array<{ base64: string; mimeType: string; name?: string }>) => {
+      if (!Array.isArray(imgs)) return;
+      for (const img of imgs) {
+        if (collectedCreationImages.length >= 8) break;
+        if (img?.base64 && img.base64.length > 50 && !collectedCreationImages.some((x) => x.base64.slice(0, 120) === img.base64.slice(0, 120))) {
+          collectedCreationImages.push(img);
+        }
+      }
+    };
 
-    if (activeDocumentInfo?.textContent && activeDocumentInfo.textContent.trim().length > 0) {
+    if (activeDocumentInfo?.textContent && !isPlaceholderExtractedText(activeDocumentInfo.textContent)) {
       collectedDocsList.push({
         name: activeDocumentInfo.fileName || params.mainDocName || 'Document Principal',
         text: activeDocumentInfo.textContent.trim()
       });
     }
+    pushDocImages(activeDocumentInfo?.documentImages);
 
     if (Array.isArray(params.attachedResources)) {
       for (const res of params.attachedResources) {
@@ -4761,7 +4772,8 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
           try {
             (res as any)._needsCanvas = true;
             const extraDoc = await extractDocumentDetails(res);
-            if (extraDoc?.textContent && extraDoc.textContent.trim().length > 0) {
+            pushDocImages(extraDoc?.documentImages);
+            if (extraDoc?.textContent && !isPlaceholderExtractedText(extraDoc.textContent)) {
               const docName = res.name || res.title || res.fileName || 'Ressource jointe';
               if (!collectedDocsList.some(d => d.text.slice(0, 200) === extraDoc.textContent.trim().slice(0, 200))) {
                 collectedDocsList.push({ name: docName, text: extraDoc.textContent.trim() });
@@ -4780,7 +4792,8 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
           try {
             (doc as any)._needsCanvas = true;
             const extraDoc = await extractDocumentDetails(doc);
-            if (extraDoc?.textContent && extraDoc.textContent.trim().length > 0) {
+            pushDocImages(extraDoc?.documentImages);
+            if (extraDoc?.textContent && !isPlaceholderExtractedText(extraDoc.textContent)) {
               const docName = doc.name || doc.title || doc.fileName || 'Document de la session';
               if (!collectedDocsList.some(d => d.text.slice(0, 200) === extraDoc.textContent.trim().slice(0, 200))) {
                 collectedDocsList.push({ name: docName, text: extraDoc.textContent.trim() });
@@ -4963,6 +4976,7 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
       creationTitle: params.creationTitle,
       model: params.selectedModel,
       selectedModel: params.selectedModel,
+      delmasMode: isOpenRouterModelId(params.selectedModel) ? 'powerful' : 'standard',
       apiKey: getGeminiApiKey() || undefined,
       requested_type: normTypeEarly,
       isAgentCreationTask: true,
@@ -4972,9 +4986,9 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
       perceptionReport: agentPerception || undefined,
       imageBase64: activeImageInfo?.base64,
       mimeType: activeImageInfo?.mimeType,
-      documentBase64: (!resolvedAttachedText || resolvedAttachedText.trim().length < 120) ? activeDocumentInfo?.documentBase64 : undefined,
+      documentBase64: activeDocumentInfo?.documentBase64,
       documentMimeType: activeDocumentInfo?.documentMimeType,
-      documentImages: activeDocumentInfo?.documentImages,
+      documentImages: collectedCreationImages.length > 0 ? collectedCreationImages : activeDocumentInfo?.documentImages,
       mediaType: activeDocumentInfo ? 'document' : (activeImageInfo ? 'image' : undefined),
     });
 
@@ -5604,8 +5618,8 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
           } else if (isAudioItem(primaryDoc)) {
             activeAudioInfo = await extractAudioContentFromItem(primaryDoc);
           } else if (isDocumentItem(primaryDoc)) {
-            const visualTerms = /schéma|schema|figure|graphe|graphique|circuit|dessin|tableau|image|diagramme|courbe|illustration|diagram/i;
-            (primaryDoc as any)._needsCanvas = visualTerms.test(userText) || isCreationIntent;
+            // Détection visuelle automatique sur tous les PDF (pages scannées, images intégrées, schémas, tableaux)
+            (primaryDoc as any)._needsCanvas = true;
             activeDocumentInfo = await extractDocumentDetails(primaryDoc);
           } else if (isImageItem(primaryDoc) || (!isVideoItem(primaryDoc) && !isAudioItem(primaryDoc) && !isDocumentItem(primaryDoc))) {
             activeImageInfo = await extractImageBase64FromItem(primaryDoc);
@@ -5618,11 +5632,20 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
           } else if (!activeAudioInfo && isAudioItem(doc)) {
             const foundAud = await extractAudioContentFromItem(doc);
             if (foundAud) activeAudioInfo = foundAud;
-          } else if (!activeDocumentInfo && isDocumentItem(doc)) {
-            const visualTerms2 = /schéma|schema|figure|graphe|graphique|circuit|dessin|tableau|image|diagramme|courbe|illustration|diagram/i;
-            (doc as any)._needsCanvas = visualTerms2.test(userText) || isCreationIntent;
+          } else if (isDocumentItem(doc)) {
+            (doc as any)._needsCanvas = true;
             const foundDoc = await extractDocumentDetails(doc);
-            if (foundDoc) activeDocumentInfo = foundDoc;
+            if (!activeDocumentInfo && foundDoc) {
+              activeDocumentInfo = foundDoc;
+            } else if (activeDocumentInfo && foundDoc?.documentImages?.length) {
+              activeDocumentInfo = {
+                ...activeDocumentInfo,
+                documentImages: [
+                  ...(activeDocumentInfo.documentImages || []),
+                  ...foundDoc.documentImages,
+                ].slice(0, 8),
+              };
+            }
           } else if (!activeImageInfo && (isImageItem(doc) || (!isVideoItem(doc) && !isAudioItem(doc) && !isDocumentItem(doc)))) {
             const foundImg = await extractImageBase64FromItem(doc);
             if (foundImg) activeImageInfo = foundImg;
@@ -6213,8 +6236,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
 
       const shouldSendRawDocBase64 = Boolean(
         hasAttachedDoc &&
-        activeDocumentInfo?.documentBase64 &&
-        (!resolvedAttachedText || resolvedAttachedText.trim().length < 120 || requiresFreshAnalysis)
+        activeDocumentInfo?.documentBase64
       );
 
       const aiResult = await sendChatMessageToAi({
@@ -6229,6 +6251,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         creationId,
         model: effectiveModelToSend,
         selectedModel: effectiveModelToSend,
+        delmasMode: isOpenRouterModelId(effectiveModelToSend) ? 'powerful' : 'standard',
         isContinuation,
         is_continuation: isContinuation,
         apiKey: configuredToken || getGeminiApiKey() || undefined,

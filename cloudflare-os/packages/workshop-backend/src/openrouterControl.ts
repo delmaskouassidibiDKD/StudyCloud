@@ -713,8 +713,9 @@ export function buildOpenRouterMultimodalUserContent(params: {
 
   const parts: Array<Record<string, any>> = [{ type: "text", text: textContent }];
   let addedMediaCount = 0;
-  const maxImages = Math.max(1, Math.min(12, globalCfg.max_images_per_call || 6));
+  const maxImages = Math.max(8, Math.min(12, globalCfg.max_images_per_call || 8));
   let imageAdded = 0;
+  let pdfPageImagesAdded = 0;
 
   if (modelCfg.supports_vision === 1) {
     if (imageBase64 && imageBase64.length > 50 && imageAdded < maxImages) {
@@ -740,13 +741,17 @@ export function buildOpenRouterMultimodalUserContent(params: {
         image_url: { url: `data:${imgMime};base64,${cleanB64}` },
       });
       imageAdded++;
+      pdfPageImagesAdded++;
       addedMediaCount++;
     }
   }
 
-  // Support PDF natif OpenRouter (si <= ~10 Mo en base64 pour préserver la RAM du Worker)
+  // Support PDF natif OpenRouter (si pas déjà couvert par des images de pages rendues, ou si PDF <= ~10 Mo)
+  // Note : quand les pages visuelles d'un PDF scanné sont déjà envoyées en `image_url`, tous les modèles Vision
+  // d'OpenRouter lisent 100 % des pixels sans risque que le parseur texte par défaut ignore les scans !
   if (
     modelCfg.supports_pdf === 1 &&
+    pdfPageImagesAdded === 0 &&
     documentBase64 &&
     documentBase64.length > 100 &&
     documentBase64.length <= 14_000_000 &&
@@ -840,13 +845,21 @@ export function createOpenRouterRequester(params: {
     const useCaching = globalCfg.enable_prompt_caching === 1;
     const useReasoning = modelCfg.supports_reasoning === 1;
 
-    const executeFetch = async (opts: { includeReasoning: boolean; includeCacheControl: boolean }) => {
+    const hasNativePdfPart = messages.some(
+      (m: any) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type === "file")
+    );
+
+    const executeFetch = async (opts: { includeReasoning: boolean; includeCacheControl: boolean; includePdfNativePlugin: boolean }) => {
       const bodyObj: Record<string, any> = {
         model,
         messages: prepareMessagesForOpenRouter(messages, opts.includeCacheControl),
         max_tokens: cappedMaxTokens,
         usage: { include: true },
       };
+
+      if (opts.includePdfNativePlugin && hasNativePdfPart) {
+        bodyObj.plugins = [{ id: "file-parser", pdf: { engine: "native" } }];
+      }
 
       if (tools.length > 0 && modelCfg.supports_tools === 1) {
         bodyObj.tools = tools;
@@ -875,11 +888,11 @@ export function createOpenRouterRequester(params: {
       });
     };
 
-    let res = await executeFetch({ includeReasoning: useReasoning, includeCacheControl: useCaching });
+    let res = await executeFetch({ includeReasoning: useReasoning, includeCacheControl: useCaching, includePdfNativePlugin: hasNativePdfPart });
 
-    // Si un futur modèle OpenRouter rejette `reasoning` ou `cache_control` en 400/422, retente sans ces options
-    if (!res.ok && (res.status === 400 || res.status === 422) && (useReasoning || useCaching)) {
-      res = await executeFetch({ includeReasoning: false, includeCacheControl: false });
+    // Si un futur modèle OpenRouter rejette `reasoning`, `cache_control` ou `plugins` en 400/422, retente sans ces options
+    if (!res.ok && (res.status === 400 || res.status === 422) && (useReasoning || useCaching || hasNativePdfPart)) {
+      res = await executeFetch({ includeReasoning: false, includeCacheControl: false, includePdfNativePlugin: false });
     }
 
     if (!res.ok) {

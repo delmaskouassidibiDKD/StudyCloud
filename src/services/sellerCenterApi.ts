@@ -264,14 +264,86 @@ export const SellerCenterAPI = {
 
   saveMetaSettings: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean }>('/api/seller/settings/meta', 'POST', payload),
+
+  // Assistant IA Vendeur (Conversations, Messages & Dossier Fichiers persistés en base)
+  listAiConversations: () =>
+    sellerFetch<{
+      success: boolean;
+      conversations: Array<{
+        id: string;
+        title: string;
+        language: string;
+        isPinned: boolean;
+        lastMessagePreview: string;
+        messageCount: number;
+        createdAt: number;
+        updatedAt: number;
+      }>;
+    }>('/api/seller/ai/conversations', 'GET'),
+
+  saveAiConversation: (payload: { id?: string; title?: string; language?: string; isPinned?: boolean }) =>
+    sellerFetch<{ success: boolean; conversation: any }>('/api/seller/ai/conversations', 'POST', payload),
+
+  getAiConversation: (conversationId: string) =>
+    sellerFetch<{
+      success: boolean;
+      conversation: any;
+      messages: any[];
+      files: any[];
+    }>(`/api/seller/ai/conversations/${encodeURIComponent(conversationId)}`, 'GET'),
+
+  deleteAiConversation: (conversationId: string) =>
+    sellerFetch<{ success: boolean }>(`/api/seller/ai/conversations/${encodeURIComponent(conversationId)}`, 'DELETE'),
+
+  saveAiMessages: (
+    conversationId: string,
+    payload: { conversationTitle?: string; language?: string; messages: any[] }
+  ) =>
+    sellerFetch<{ success: boolean; messageCount: number }>(
+      `/api/seller/ai/conversations/${encodeURIComponent(conversationId)}/messages`,
+      'POST',
+      payload
+    ),
+
+  reactAiMessage: (messageId: string, reaction: 'like' | 'dislike' | null) =>
+    sellerFetch<{ success: boolean }>(
+      `/api/seller/ai/messages/${encodeURIComponent(messageId)}/reaction`,
+      'POST',
+      { reaction: reaction || '' }
+    ),
+
+  saveAiFile: (
+    conversationId: string,
+    payload: {
+      id?: string;
+      fileName: string;
+      fileType: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      r2Key?: string;
+      url?: string;
+      previewDataUrl?: string;
+      extractedText?: string;
+      conversationTitle?: string;
+      language?: string;
+    }
+  ) =>
+    sellerFetch<{ success: boolean; file: any }>(
+      `/api/seller/ai/conversations/${encodeURIComponent(conversationId)}/files`,
+      'POST',
+      payload
+    ),
+
+  deleteAiFile: (fileId: string) =>
+    sellerFetch<{ success: boolean }>(`/api/seller/ai/files/${encodeURIComponent(fileId)}`, 'DELETE'),
 };
 
 // ============================================================================
-// UPLOAD R2 (IMAGES PRODUITS, VARIANTES, LOGOS, BANNIÈRES, VIDÉOS <= 60s)
+// UPLOAD FICHIERS BOUTIQUE (IMAGES PRODUITS, VARIANTES, LOGOS, BANNIÈRES, VIDÉOS <= 60s, PIÈCES IA)
 // ============================================================================
 export async function uploadSellerFileToR2(
   file: File,
-  folder: 'products' | 'videos' | 'branding' | 'proofs'
+  folder: 'products' | 'videos' | 'branding' | 'proofs' | 'ai_files'
 ): Promise<{ url: string; key: string }> {
   const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'seller';
   const cleanUser = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'seller';
@@ -654,24 +726,77 @@ export async function generateRealQrPngDataUrl(text: string, width = 1000): Prom
 }
 
 // ============================================================================
-// DKD AI BUSINESS ASSISTANT & DKD AI PRODUCT STUDIO (RELIÉ À WORKSHOP-BACKEND)
+// ASSISTANT IA VENDEUR (MODE MOYEN WORKERS AI + MODE PUISSANT OPENROUTER — CRÉDITS IA STRICTS)
 // ============================================================================
-export async function askDkdSellerAi(prompt: string, contextSummary: string): Promise<string> {
+export async function optimizeSellerProductWithAi(params: {
+  mode: 'standard' | 'powerful';
+  action: 'optimize' | 'translate_en';
+  title: string;
+  description: string;
+  category: string;
+  price?: string;
+  activePowerModelId?: string;
+}): Promise<{
+  title?: string;
+  description?: string;
+  tags?: string[];
+  keywords?: string;
+  creditsDeducted?: number;
+  modelUsed?: string;
+}> {
   const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'default-user';
-  const systemPrompt = `Tu es DKD AI Business Assistant, le conseiller e-commerce expert intégré au DKD Seller Center.
-Réponds en français professionnel, structuré, concret et immédiatement actionnable (puces courtes, chiffres exacts).
-Voici les données réelles de la boutique du vendeur :
-${contextSummary}`;
+  const isEn = params.action === 'translate_en';
+  const systemPrompt = isEn
+    ? `You are a professional e-commerce copywriter for StudyMarket. Translate the product listing into clear, natural, persuasive English.
+Respond EXCLUSIVELY with a strict JSON object inside \`\`\`json ... \`\`\` with keys: "title" (max 90 chars), "description" (detailed, structured with clear benefits, 150-450 chars), "tags" (array of 4-6 short lowercase tags), "keywords" (comma-separated string).`
+    : `Tu es un expert en rédaction de fiches produits e-commerce sur StudyMarket. Optimise le titre, la description, les tags et mots-clés de ce produit en français clair, vendeur, honnête et structuré (sans inventer de fausses caractéristiques).
+Réponds EXCLUSIVEMENT avec un objet JSON strict entouré de \`\`\`json ... \`\`\` contenant : "title" (max 90 car., clair et descriptif), "description" (150 à 500 car., structurée avec puces courtes), "tags" (tableau de 4 à 6 mots-clés courts), "keywords" (chaîne séparée par des virgules).`;
+
+  const userPrompt = `Catégorie : ${params.category || 'Général'}
+Prix : ${params.price || 'Non précisé'}
+Titre actuel : ${params.title}
+Description actuelle : ${params.description || '(vide)'}`;
 
   const res = await sendChatMessageToAi({
     userId,
-    prompt,
-    message: prompt,
-    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    prompt: userPrompt,
+    message: userPrompt,
+    delmasMode: params.mode,
+    assistantContext: 'seller_center',
+    model:
+      params.mode === 'powerful'
+        ? params.activePowerModelId || 'google/gemini-4-neon'
+        : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    selectedModel:
+      params.mode === 'powerful'
+        ? params.activePowerModelId || 'google/gemini-4-neon'
+        : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    skipChatHistory: true,
+    useAgentToolLoop: false,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: prompt },
+      { role: 'user', content: userPrompt },
     ],
   });
-  return res?.response || (res as any)?.chat_response || 'Analyse indisponible pour le moment.';
+
+  const raw = String(res?.response || (res as any)?.chat_response || '').trim();
+  const blockMatch = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = blockMatch ? blockMatch[1] : (raw.match(/\{[\s\S]*\}/)?.[0] || '');
+  let parsed: any = null;
+  try {
+    if (candidate) parsed = JSON.parse(candidate);
+  } catch {}
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error("L'IA n'a pas pu structurer la fiche. Réessayez dans un instant.");
+  }
+
+  return {
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 120) : undefined,
+    description: typeof parsed.description === 'string' && parsed.description.trim() ? parsed.description.trim() : undefined,
+    tags: Array.isArray(parsed.tags) ? parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 10) : undefined,
+    keywords: typeof parsed.keywords === 'string' ? parsed.keywords.trim() : undefined,
+    creditsDeducted: Number(res?.credits_deducted || res?.credits || 0),
+    modelUsed: res?.model || undefined,
+  };
 }

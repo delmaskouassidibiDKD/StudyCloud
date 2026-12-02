@@ -778,6 +778,45 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(seller_id, name)
     )`,
+    `CREATE TABLE IF NOT EXISTS seller_ai_conversations (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      actor_user_id TEXT DEFAULT '',
+      title TEXT NOT NULL DEFAULT 'Nouvelle discussion',
+      language TEXT DEFAULT 'fr',
+      is_pinned INTEGER DEFAULT 0,
+      last_message_preview TEXT DEFAULT '',
+      message_count INTEGER DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_ai_messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      content TEXT NOT NULL,
+      attachments_json TEXT DEFAULT '[]',
+      tokens INTEGER DEFAULT 0,
+      credits_deducted REAL DEFAULT 0,
+      model_used TEXT DEFAULT '',
+      reaction TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_ai_files (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      file_type TEXT DEFAULT 'document',
+      mime_type TEXT DEFAULT '',
+      size_bytes INTEGER DEFAULT 0,
+      r2_key TEXT DEFAULT '',
+      file_url TEXT DEFAULT '',
+      preview_data_url TEXT DEFAULT '',
+      extracted_text TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`,
   ];
 
   for (const sql of createTables) {
@@ -4865,6 +4904,308 @@ export async function handleSellerCenterRoutes(
       .bind(sellerId, loyalty, security, widgets, goals, abTests, calendar)
       .run();
 
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // ==========================================================================
+  // 14. ASSISTANT IA VENDEUR (CONVERSATIONS, MESSAGES & DOSSIER FICHIERS D1)
+  // ==========================================================================
+  if (path === '/api/seller/ai/conversations' && method === 'GET') {
+    const rows = await safeAll(
+      db,
+      `SELECT id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at
+       FROM seller_ai_conversations
+       WHERE seller_id = ?
+       ORDER BY is_pinned DESC, updated_at DESC
+       LIMIT 100`,
+      [sellerId]
+    );
+    return jsonResponse(
+      {
+        success: true,
+        conversations: rows.map((r: any) => ({
+          id: String(r.id),
+          title: String(r.title || 'Nouvelle discussion'),
+          language: String(r.language || 'fr'),
+          isPinned: Number(r.is_pinned || 0) === 1,
+          lastMessagePreview: String(r.last_message_preview || ''),
+          messageCount: Number(r.message_count || 0),
+          createdAt: Number(r.created_at || Date.now()),
+          updatedAt: Number(r.updated_at || Date.now()),
+        })),
+      },
+      200,
+      origin
+    );
+  }
+
+  if (path === '/api/seller/ai/conversations' && method === 'POST') {
+    const convId = cleanPlainText(body.id, 90) || `sai_conv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const title = cleanPlainText(body.title, 160) || 'Nouvelle discussion';
+    const lang = cleanPlainText(body.language, 16) || 'fr';
+    const isPinned = body.isPinned === true || body.is_pinned === 1 ? 1 : 0;
+    const now = Date.now();
+    const existing = await safeFirst(
+      db,
+      'SELECT id, title, language, is_pinned, last_message_preview, message_count FROM seller_ai_conversations WHERE id = ? AND seller_id = ?',
+      [convId, sellerId]
+    );
+    if (existing) {
+      const nextTitle = body.title !== undefined ? title : String(existing.title || 'Nouvelle discussion');
+      const nextLang = body.language !== undefined ? lang : String(existing.language || 'fr');
+      const nextPinned = body.isPinned !== undefined || body.is_pinned !== undefined ? isPinned : Number(existing.is_pinned || 0);
+      await db
+        .prepare(
+          `UPDATE seller_ai_conversations
+           SET title = ?, language = ?, is_pinned = ?, updated_at = ?
+           WHERE id = ? AND seller_id = ?`
+        )
+        .bind(nextTitle, nextLang, nextPinned, now, convId, sellerId)
+        .run();
+      return jsonResponse(
+        {
+          success: true,
+          conversation: {
+            id: convId,
+            title: nextTitle,
+            language: nextLang,
+            isPinned: nextPinned === 1,
+            lastMessagePreview: String(existing.last_message_preview || ''),
+            messageCount: Number(existing.message_count || 0),
+            updatedAt: now,
+          },
+        },
+        200,
+        origin
+      );
+    }
+    await db
+      .prepare(
+        `INSERT INTO seller_ai_conversations (id, seller_id, actor_user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, '', 0, ?, ?)`
+      )
+      .bind(convId, sellerId, actorUserId, title, lang, isPinned, now, now)
+      .run();
+    return jsonResponse(
+      {
+        success: true,
+        conversation: {
+          id: convId,
+          title,
+          language: lang,
+          isPinned: isPinned === 1,
+          lastMessagePreview: '',
+          messageCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      201,
+      origin
+    );
+  }
+
+  const aiConvMatch = path.match(/^\/api\/seller\/ai\/conversations\/([^/]+)$/);
+  if (aiConvMatch) {
+    const convId = decodeURIComponent(aiConvMatch[1]);
+    if (method === 'GET') {
+      const conv = await safeFirst(
+        db,
+        'SELECT * FROM seller_ai_conversations WHERE id = ? AND seller_id = ?',
+        [convId, sellerId]
+      );
+      if (!conv) return errorResponse('Discussion introuvable.', 404, origin);
+      const msgs = await safeAll(
+        db,
+        'SELECT * FROM seller_ai_messages WHERE conversation_id = ? AND seller_id = ? ORDER BY created_at ASC LIMIT 300',
+        [convId, sellerId]
+      );
+      const files = await safeAll(
+        db,
+        'SELECT * FROM seller_ai_files WHERE conversation_id = ? AND seller_id = ? ORDER BY created_at ASC LIMIT 40',
+        [convId, sellerId]
+      );
+      return jsonResponse(
+        {
+          success: true,
+          conversation: {
+            id: String(conv.id),
+            title: String(conv.title || 'Nouvelle discussion'),
+            language: String(conv.language || 'fr'),
+            isPinned: Number(conv.is_pinned || 0) === 1,
+            lastMessagePreview: String(conv.last_message_preview || ''),
+            messageCount: Number(conv.message_count || 0),
+            createdAt: Number(conv.created_at || Date.now()),
+            updatedAt: Number(conv.updated_at || Date.now()),
+          },
+          messages: msgs.map((m: any) => ({
+            id: String(m.id),
+            sender: m.sender === 'user' ? 'user' : 'ai',
+            content: String(m.content || ''),
+            attachments: parseJsonSafe<any[]>(m.attachments_json, []),
+            tokens: Number(m.tokens || 0),
+            credits_deducted: Number(m.credits_deducted || 0),
+            modelUsed: String(m.model_used || ''),
+            reaction: m.reaction === 'like' || m.reaction === 'dislike' ? m.reaction : null,
+            createdAt: Number(m.created_at || Date.now()),
+          })),
+          files: files.map((f: any) => ({
+            id: String(f.id),
+            conversationId: String(f.conversation_id),
+            fileName: String(f.file_name || 'Fichier'),
+            fileType: String(f.file_type || 'document'),
+            mimeType: String(f.mime_type || ''),
+            sizeBytes: Number(f.size_bytes || 0),
+            r2Key: String(f.r2_key || ''),
+            url: String(f.file_url || ''),
+            previewDataUrl: String(f.preview_data_url || ''),
+            extractedText: String(f.extracted_text || ''),
+            createdAt: Number(f.created_at || Date.now()),
+          })),
+        },
+        200,
+        origin
+      );
+    }
+    if (method === 'DELETE') {
+      await safeExec(db, 'DELETE FROM seller_ai_messages WHERE conversation_id = ? AND seller_id = ?', [convId, sellerId]);
+      await safeExec(db, 'DELETE FROM seller_ai_files WHERE conversation_id = ? AND seller_id = ?', [convId, sellerId]);
+      await safeExec(db, 'DELETE FROM seller_ai_conversations WHERE id = ? AND seller_id = ?', [convId, sellerId]);
+      return jsonResponse({ success: true }, 200, origin);
+    }
+  }
+
+  const aiMsgSaveMatch = path.match(/^\/api\/seller\/ai\/conversations\/([^/]+)\/messages$/);
+  if (aiMsgSaveMatch && method === 'POST') {
+    const convId = decodeURIComponent(aiMsgSaveMatch[1]);
+    const now = Date.now();
+    const convTitle = cleanPlainText(body.conversationTitle, 160) || 'Nouvelle discussion';
+    const lang = cleanPlainText(body.language, 16) || 'fr';
+    await safeExec(
+      db,
+      `INSERT OR IGNORE INTO seller_ai_conversations (id, seller_id, actor_user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, '', 0, ?, ?)`,
+      [convId, sellerId, actorUserId, convTitle, lang, now, now]
+    );
+    const incomingMsgs = Array.isArray(body.messages) ? body.messages : [];
+    let lastPreview = '';
+    for (const m of incomingMsgs.slice(0, 10)) {
+      const mId = cleanPlainText(m.id, 90) || `saim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const sender = m.sender === 'user' ? 'user' : 'ai';
+      const content = String(m.content || '').slice(0, 60000);
+      if (!content && (!Array.isArray(m.attachments) || m.attachments.length === 0)) continue;
+      const attJson = JSON.stringify(Array.isArray(m.attachments) ? m.attachments.slice(0, 6) : []);
+      const tokens = Math.max(0, Math.round(Number(m.tokens || 0)));
+      const creditsDed = Math.max(0, Number(m.credits_deducted || 0));
+      const modelUsed = cleanPlainText(m.modelUsed || m.model_used || '', 120);
+      const createdAt = Number(m.createdAt || now);
+      await db
+        .prepare(
+          `INSERT INTO seller_ai_messages (id, conversation_id, seller_id, sender, content, attachments_json, tokens, credits_deducted, model_used, reaction, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+           ON CONFLICT(id) DO UPDATE SET
+             content = excluded.content,
+             tokens = excluded.tokens,
+             credits_deducted = excluded.credits_deducted,
+             model_used = excluded.model_used`
+        )
+        .bind(mId, convId, sellerId, sender, content, attJson, tokens, creditsDed, modelUsed, createdAt)
+        .run();
+      lastPreview = content.replace(/\s+/g, ' ').trim().slice(0, 140);
+    }
+    const cntRow = await safeFirst(
+      db,
+      'SELECT COUNT(*) AS cnt FROM seller_ai_messages WHERE conversation_id = ? AND seller_id = ?',
+      [convId, sellerId]
+    );
+    const totalMsgs = Number(cntRow?.cnt || 0);
+    await db
+      .prepare(
+        `UPDATE seller_ai_conversations
+         SET title = CASE WHEN title = 'Nouvelle discussion' AND ? != '' THEN ? ELSE title END,
+             language = ?,
+             last_message_preview = CASE WHEN ? != '' THEN ? ELSE last_message_preview END,
+             message_count = ?,
+             updated_at = ?
+         WHERE id = ? AND seller_id = ?`
+      )
+      .bind(convTitle, convTitle, lang, lastPreview, lastPreview, totalMsgs, now, convId, sellerId)
+      .run();
+    return jsonResponse({ success: true, messageCount: totalMsgs }, 200, origin);
+  }
+
+  const aiReactMatch = path.match(/^\/api\/seller\/ai\/messages\/([^/]+)\/reaction$/);
+  if (aiReactMatch && method === 'POST') {
+    const msgId = decodeURIComponent(aiReactMatch[1]);
+    const reaction = body.reaction === 'like' || body.reaction === 'dislike' ? body.reaction : '';
+    await safeExec(
+      db,
+      'UPDATE seller_ai_messages SET reaction = ? WHERE id = ? AND seller_id = ?',
+      [reaction, msgId, sellerId]
+    );
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  const aiFileSaveMatch = path.match(/^\/api\/seller\/ai\/conversations\/([^/]+)\/files$/);
+  if (aiFileSaveMatch && method === 'POST') {
+    const convId = decodeURIComponent(aiFileSaveMatch[1]);
+    const now = Date.now();
+    const convTitle = cleanPlainText(body.conversationTitle, 160) || 'Nouvelle discussion';
+    const lang = cleanPlainText(body.language, 16) || 'fr';
+    await safeExec(
+      db,
+      `INSERT OR IGNORE INTO seller_ai_conversations (id, seller_id, actor_user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, '', 0, ?, ?)`,
+      [convId, sellerId, actorUserId, convTitle, lang, now, now]
+    );
+    const fId = cleanPlainText(body.id, 90) || `saif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const fileName = cleanPlainText(body.fileName, 180) || 'Fichier';
+    const fileType = cleanPlainText(body.fileType, 32) || 'document';
+    const mimeType = cleanPlainText(body.mimeType, 100);
+    const sizeBytes = Math.max(0, Math.round(Number(body.sizeBytes || 0)));
+    const r2Key = cleanPlainText(body.r2Key, 300);
+    const fileUrl = sanitizeSafeMediaUrl(body.url);
+    const previewDataUrl =
+      typeof body.previewDataUrl === 'string' && body.previewDataUrl.startsWith('data:image/')
+        ? body.previewDataUrl.slice(0, 60000)
+        : '';
+    const extractedText = String(body.extractedText || '').slice(0, 80000);
+    await db
+      .prepare(
+        `INSERT INTO seller_ai_files (id, conversation_id, seller_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, preview_data_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           extracted_text = CASE WHEN excluded.extracted_text != '' THEN excluded.extracted_text ELSE seller_ai_files.extracted_text END,
+           file_url = CASE WHEN excluded.file_url != '' THEN excluded.file_url ELSE seller_ai_files.file_url END`
+      )
+      .bind(fId, convId, sellerId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, previewDataUrl, extractedText, now)
+      .run();
+    return jsonResponse(
+      {
+        success: true,
+        file: {
+          id: fId,
+          conversationId: convId,
+          fileName,
+          fileType,
+          mimeType,
+          sizeBytes,
+          r2Key,
+          url: fileUrl,
+          previewDataUrl,
+          extractedText,
+          createdAt: now,
+        },
+      },
+      201,
+      origin
+    );
+  }
+
+  const aiFileDelMatch = path.match(/^\/api\/seller\/ai\/files\/([^/]+)$/);
+  if (aiFileDelMatch && method === 'DELETE') {
+    const fId = decodeURIComponent(aiFileDelMatch[1]);
+    await safeExec(db, 'DELETE FROM seller_ai_files WHERE id = ? AND seller_id = ?', [fId, sellerId]);
     return jsonResponse({ success: true }, 200, origin);
   }
 

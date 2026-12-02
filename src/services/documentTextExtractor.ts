@@ -29,6 +29,22 @@ export interface ExtractedDocumentDetails {
   documentImages?: Array<{ base64: string; mimeType: string; name?: string }>;
   fileName: string;
   fileType: 'pdf' | 'docx' | 'text' | 'image' | 'video' | 'audio' | 'excel' | 'pptx' | 'document';
+  isVisualPdf?: boolean;
+  visualPagesCount?: number;
+  totalPages?: number;
+}
+
+/**
+ * Détecte si un texte "extrait" est vide ou un simple texte de remplacement (placeholder)
+ * sans véritable contenu documentaire — indispensable pour ne jamais bloquer la Vision IA sur les PDF scannés.
+ */
+export function isPlaceholderExtractedText(text?: string): boolean {
+  if (!text) return true;
+  const t = text.trim();
+  if (!t) return true;
+  return /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel)\b[^\]]*\]$/i.test(
+    t
+  );
 }
 
 const textCache = new Map<string, string>();
@@ -37,6 +53,8 @@ const audioBase64Cache = new Map<string, string>();
 const videoBase64Cache = new Map<string, string>();
 const documentBase64Cache = new Map<string, string>();
 const documentImagesCache = new Map<string, Array<{ base64: string; mimeType: string; name?: string }>>();
+const pdfVisualCheckedCache = new Set<string>();
+const pdfMetaCache = new Map<string, { isVisualPdf: boolean; visualPagesCount: number; totalPages: number }>();
 
 /**
  * Résout de manière exhaustive et infaillible l'image Base64 pour l'IA multimodale Gemini :
@@ -266,6 +284,10 @@ export async function extractDocumentText(item: any): Promise<string> {
 
   const cacheKey = item.id || item.name || item.url || item.file_url || item.r2_key || item.r2Key || '';
   const fileName = (item.name || item.title || '').toLowerCase();
+  const isPdfFile =
+    fileName.endsWith('.pdf') ||
+    Boolean(item.type?.includes('pdf')) ||
+    item.extension?.toLowerCase() === 'pdf';
   const isImageFile = fileName.endsWith('.png') ||
     fileName.endsWith('.jpg') ||
     fileName.endsWith('.jpeg') ||
@@ -300,8 +322,14 @@ export async function extractDocumentText(item: any): Promise<string> {
     }
   }
 
-  if (cacheKey && textCache.has(cacheKey)) {
-    // RESTAURATION CRUCIALE : Réinjecter les b64 sur le document pour les tours suivants (message 2, 3...)
+  const pdfNeedsFreshVisualPass =
+    isPdfFile &&
+    (!pdfVisualCheckedCache.has(cacheKey) ||
+      ((item as any)._needsCanvas === true &&
+        (!documentImagesCache.has(cacheKey) || (documentImagesCache.get(cacheKey)?.length || 0) === 0)));
+
+  if (cacheKey && textCache.has(cacheKey) && !pdfNeedsFreshVisualPass) {
+    // RESTAURATION CRUCIALE : Réinjecter les b64 & images de pages PDF sur le document pour les tours suivants
     if (typeof item === 'object') {
       if (!item.imageBase64 && imageBase64Cache.has(cacheKey)) {
         item.imageBase64 = imageBase64Cache.get(cacheKey);
@@ -323,14 +351,21 @@ export async function extractDocumentText(item: any): Promise<string> {
     }
     if (!isImageFile || item.imageBase64) {
       const cached = textCache.get(cacheKey);
-      if (cached && cached.trim().length > 30) {
+      if (cached !== undefined && (cached.trim().length > 30 || (isPdfFile && pdfVisualCheckedCache.has(cacheKey)))) {
         return cached;
       }
     }
   }
 
-  // Si l'élément possède déjà un texte extrait de qualité (pour documents non-images)
-  if (!isImageFile && item.textContent && typeof item.textContent === 'string' && item.textContent.trim().length > 30) {
+  // Si l'élément possède déjà un texte extrait de qualité (pour documents non-images, hors PDF non encore analysé visuellement)
+  if (
+    !isImageFile &&
+    !isPdfFile &&
+    item.textContent &&
+    typeof item.textContent === 'string' &&
+    !isPlaceholderExtractedText(item.textContent) &&
+    item.textContent.trim().length > 30
+  ) {
     textCache.set(cacheKey, item.textContent.trim());
     return item.textContent.trim();
   }
@@ -413,8 +448,8 @@ export async function extractDocumentText(item: any): Promise<string> {
   }
 
   try {
-    // Cas 1 : Fichiers PDF (extraction intégrale jusqu'à 100 pages + Vision haute résolution Gemini)
-    if (fileName.endsWith('.pdf') || item.type?.includes('pdf') || item.extension?.toLowerCase() === 'pdf') {
+    // Cas 1 : Fichiers PDF — Extraction texte + Détection automatique des pages scannées / images / schémas intégrés
+    if (isPdfFile) {
       const typedarray = new Uint8Array(arrayBuffer);
       const loadingTask = (pdfjsLib as any).getDocument({
         data: typedarray,
@@ -423,8 +458,19 @@ export async function extractDocumentText(item: any): Promise<string> {
       });
       const pdf = await loadingTask.promise;
       let fullText = '';
-      
-      // Extraction parallèle jusqu'à 20 pages (Promise.all = 5-10x plus rapide)
+
+      const opsEnum = (pdfjsLib as any).OPS || {};
+      const IMAGE_OPS = new Set<number>(
+        [
+          opsEnum.paintImageXObject,
+          opsEnum.paintInlineImageXObject,
+          opsEnum.paintImageMaskXObject,
+          opsEnum.paintJpegXObject,
+          opsEnum.paintImageXObjectRepeat,
+        ].filter((v) => typeof v === 'number')
+      );
+
+      // Extraction parallèle jusqu'à 20 pages + inspection réelle des images intégrées sur les 12 premières pages
       const pagesToExtract = Math.min(pdf.numPages, 20);
       const pageResults = await Promise.all(
         Array.from({ length: pagesToExtract }, async (_, idx) => {
@@ -438,37 +484,90 @@ export async function extractDocumentText(item: any): Promise<string> {
               .join(' ')
               .replace(/\s+/g, ' ')
               .trim();
-            return pageText ? `\n[--- Page ${i} / ${pdf.numPages} ---]\n${pageText}\n` : '';
+
+            let hasEmbeddedImage = false;
+            if (i <= 12 && IMAGE_OPS.size > 0 && typeof page.getOperatorList === 'function') {
+              try {
+                const opList = await page.getOperatorList();
+                const fnArr = opList?.fnArray || [];
+                for (let k = 0; k < fnArr.length; k++) {
+                  if (IMAGE_OPS.has(fnArr[k])) {
+                    hasEmbeddedImage = true;
+                    break;
+                  }
+                }
+              } catch {}
+            }
+
+            const isLowTextOrScanned = pageText.length < 150;
+            return {
+              pageNum: i,
+              text: pageText ? `\n[--- Page ${i} / ${pdf.numPages} ---]\n${pageText}\n` : '',
+              rawLen: pageText.length,
+              hasEmbeddedImage,
+              isLowTextOrScanned,
+            };
           } catch (pageErr) {
             console.warn(`[Extractor] Erreur extraction page ${i}:`, pageErr);
-            return '';
+            return {
+              pageNum: i,
+              text: '',
+              rawLen: 0,
+              hasEmbeddedImage: false,
+              isLowTextOrScanned: true,
+            };
           }
         })
       );
-      fullText = pageResults.join('');
+      fullText = pageResults.map((r) => r.text).join('');
 
-      // 1. Rendu visuel Canvas haute résolution (uniquement si hint visuel détecté dans le prompt)
-      // Activé uniquement si le prompt contient des termes visuels (schéma, figure, image, dessin, tableau, graphe, circuit)
-      const visualHint = (item as any)._needsCanvas === true;
+      // 1. Rendu visuel Canvas haute netteté AUTOMATIQUE :
+      //    - Toutes les pages scannées / sans texte / peu de texte (< 150 car.)
+      //    - Toutes les pages contenant une image, photo, tableau scanné ou schéma intégré
+      //    - Ou les premières pages si _needsCanvas est explicitement demandé
+      const explicitCanvasRequested = (item as any)._needsCanvas === true;
+      const priorityVisualPages: number[] = [];
+      for (const r of pageResults) {
+        if (r.isLowTextOrScanned || r.hasEmbeddedImage) {
+          priorityVisualPages.push(r.pageNum);
+        }
+      }
+      if (explicitCanvasRequested && priorityVisualPages.length < 3) {
+        for (let pNum = 1; pNum <= Math.min(pdf.numPages, 3); pNum++) {
+          if (!priorityVisualPages.includes(pNum)) {
+            priorityVisualPages.push(pNum);
+          }
+        }
+      }
+
+      const maxVisualPages = Math.min(8, priorityVisualPages.length);
+      const selectedVisualPages = priorityVisualPages.slice(0, maxVisualPages).sort((a, b) => a - b);
       const docImages: Array<{ base64: string; mimeType: string; name: string }> = [];
-      if (visualHint && typeof document !== 'undefined') {
-        const pagesToRender = Math.min(pdf.numPages, 3);
-        for (let pNum = 1; pNum <= pagesToRender; pNum++) {
+
+      if (selectedVisualPages.length > 0 && typeof document !== 'undefined') {
+        for (const pNum of selectedVisualPages) {
           try {
             const p = await pdf.getPage(pNum);
-            const viewport = p.getViewport({ scale: 1.5 });
+            const baseViewport = p.getViewport({ scale: 1 });
+            const maxNaturalSide = Math.max(baseViewport.width || 1, baseViewport.height || 1);
+            // Rendu net (~1400px max sur le grand côté) pour une lecture OCR / Vision parfaite sans saturer la RAM
+            const renderScale = Math.min(1.8, Math.max(1.0, 1400 / maxNaturalSide));
+            const viewport = p.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
-            canvas.width = Math.round(viewport.width);
-            canvas.height = Math.round(viewport.height);
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
             const ctx = canvas.getContext('2d');
             if (ctx) {
+              // Fond blanc indispensable pour éviter un fond noir sur les PDF transparents convertis en JPEG
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
               await p.render({ canvasContext: ctx, viewport }).promise;
-              const pageDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+              const pageDataUrl = canvas.toDataURL('image/jpeg', 0.84);
               if (pageDataUrl && pageDataUrl.length > 100) {
                 docImages.push({
                   base64: pageDataUrl,
                   mimeType: 'image/jpeg',
-                  name: `Page ${pNum} - ${item.name || 'Document'}`
+                  name: `Page ${pNum}/${pdf.numPages} - ${item.name || 'Document'}`,
                 });
               }
             }
@@ -478,6 +577,7 @@ export async function extractDocumentText(item: any): Promise<string> {
         }
       }
 
+      const isVisualPdf = docImages.length > 0;
       if (docImages.length > 0) {
         if (typeof item === 'object') {
           item.documentImages = docImages;
@@ -486,8 +586,16 @@ export async function extractDocumentText(item: any): Promise<string> {
           documentImagesCache.set(cacheKey, docImages);
         }
       }
+      if (cacheKey) {
+        pdfVisualCheckedCache.add(cacheKey);
+        pdfMetaCache.set(cacheKey, {
+          isVisualPdf,
+          visualPagesCount: docImages.length,
+          totalPages: pdf.numPages,
+        });
+      }
 
-      // 2. Si le PDF fait moins de 28 Mo, encodage Base64 direct pour vision native Gemini Flash
+      // 2. Si le PDF fait moins de 28 Mo, encodage Base64 direct (utilisé par OpenRouter natif quand applicable)
       if (arrayBuffer.byteLength <= 28 * 1024 * 1024) {
         try {
           const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
@@ -507,7 +615,9 @@ export async function extractDocumentText(item: any): Promise<string> {
         }
       }
 
-      const cleanResult = fullText.trim() || `[Document PDF ${item.name || 'Cours'} : scanné ou manuscrit haute résolution transmis pour vision complète]`;
+      // IMPORTANT : Ne JAMAIS injecter un faux texte placeholder de 95 caractères sur un PDF scanné !
+      // Laisser vide permet à la Vision IA de toujours lire directement les images de pages (docImages).
+      const cleanResult = fullText.trim();
       if (cacheKey) textCache.set(cacheKey, cleanResult);
       if (typeof item === 'object') item.textContent = cleanResult;
       return cleanResult;
@@ -834,6 +944,7 @@ export async function extractDocumentDetails(item: any): Promise<ExtractedDocume
   else if (/\.(mp3|wav|ogg|m4a)$/i.test(fileName)) fileType = 'audio';
   else if (/\.(txt|md|py|js|ts|json|sql)$/i.test(fileName)) fileType = 'text';
 
+  const pdfMeta = cacheKey ? pdfMetaCache.get(cacheKey) : undefined;
   return {
     textContent,
     documentBase64: docBase64,
@@ -841,6 +952,9 @@ export async function extractDocumentDetails(item: any): Promise<ExtractedDocume
     documentImages: docImages,
     fileName: item?.name || item?.title || item?.fileName || 'Document',
     fileType,
+    isVisualPdf: pdfMeta?.isVisualPdf ?? Boolean(fileType === 'pdf' && docImages && docImages.length > 0),
+    visualPagesCount: pdfMeta?.visualPagesCount ?? (docImages ? docImages.length : 0),
+    totalPages: pdfMeta?.totalPages,
   };
 }
 

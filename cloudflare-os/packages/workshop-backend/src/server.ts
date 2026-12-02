@@ -961,6 +961,7 @@ async function runCloudflareVisionAnalysis(params: {
   if (!targetImage || targetImage.length < 50 || !cfToken || !accountId) return "";
   try {
     const isTeacherGradebook = assistantContext === "teacher_gradebook";
+    const isSellerCenter = assistantContext === "seller_center";
     const cfVisionPrompt = isTeacherGradebook
       ? `Tu es un moteur de lecture optique (OCR) haute précision spécialisé dans les relevés de notes, listes d'élèves et documents scolaires pour le tableur de moyennes StudyCloud (« ${docName || "Image jointe"} »).
 EXAMINE MINUTIEUSEMENT CETTE IMAGE ET RÉPONDS EN SUIVANT STRICTEMENT CE FORMAT :
@@ -982,6 +983,12 @@ EXAMINE MINUTIEUSEMENT CETTE IMAGE ET RÉPONDS EN SUIVANT STRICTEMENT CE FORMAT 
 
 3. SI TYPE_CONTENU EST DOCUMENT_HORS_NOTES :
    - Décris factuellement en 2 à 3 phrases courtes ce qui apparaît réellement sur l'image (sans inventer aucun élève ni aucune note).`
+      : isSellerCenter
+      ? `Tu es le moteur d'analyse visuelle haute précision de l'Assistant Business Vendeur StudyCloud (« ${docName || "Document joint"} »).
+Examine minutieusement cette image ou page PDF et retranscris fidèlement tout ce qui y figure :
+1. TEXTE & CHIFFRES EXACTS : Lis chaque ligne, tableau, désignation produit, référence/SKU, quantité, prix unitaire, total, devise, date, nom de fournisseur ou de client.
+2. PRODUITS & VISUELS : S'il s'agit d'une photo produit, d'un catalogue ou d'un reçu/capture de paiement, décris les caractéristiques visibles (couleur, état, modèle, détails clés, montant transféré).
+3. ZÉRO INVENTION : N'invente aucun prix, aucune référence et aucune ligne qui n'apparaît pas réellement sur le visuel.`
       : `Tu es le moteur de perception visuelle officiel de StudyCloud.
 Analyse minutieusement cette image/document (« ${docName || "Image d'étude"} »).
 1. TEXTE ET ÉNONCÉ : Retranscris fidèlement l'intégralité du texte, chaque question, consigne et donnée numérique avec son unité.
@@ -1527,7 +1534,9 @@ export default {
         const userPrompt = String(body.message || body.prompt || "").trim();
         let targetModel = String(body.model || body.requested_model || "@cf/meta/llama-3.3-70b-instruct-fp8-fast").trim();
         const history = Array.isArray(body.history) ? body.history : (Array.isArray(body.messages) ? body.messages : []);
-        const docContent = String(body.attachedFileContent || body.file_content || body.documentContent || body.docContent || "").trim();
+        const rawDocContent = String(body.attachedFileContent || body.file_content || body.documentContent || body.docContent || "").trim();
+        const isPlaceholderDocContent = /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel)\b[^\]]*\]$/i.test(rawDocContent);
+        const docContent = isPlaceholderDocContent ? "" : rawDocContent;
         const docName = String(body.attachedFileName || body.file_name || body.fileName || body.docName || "").trim();
         let imageBase64 = String(body.imageBase64 || "").trim();
         const mimeType = String(body.mimeType || "").trim();
@@ -1553,13 +1562,14 @@ export default {
 
         const assistantContextTop = String(body.assistantContext || "").trim();
         const isTeacherGradebookTop = assistantContextTop === "teacher_gradebook";
+        const isSellerCenterTop = assistantContextTop === "seller_center";
         const delmasModeRequested = String(body.delmasMode || body.assistantMode || "").trim().toLowerCase();
         const isExplicitOpenRouterModel =
           targetModel.includes("/") &&
           !targetModel.startsWith("@cf/") &&
           !targetModel.startsWith("@hf/");
         const isOpenRouterRequested =
-          (isTeacherGradebookTop && delmasModeRequested === "powerful") || isExplicitOpenRouterModel;
+          delmasModeRequested === "powerful" || isExplicitOpenRouterModel;
 
         if (!isOpenRouterRequested) {
           if (targetModel.includes("llama-3.3") && !targetModel.includes("fp8-fast")) {
@@ -1650,9 +1660,9 @@ export default {
         let resolvedOpenRouterKey = "";
         let resolvedOpenRouterSecretName = DEFAULT_OPENROUTER_SECRET_NAME;
 
-        if (isTeacherGradebookTop || isOpenRouterRequested) {
+        if (isTeacherGradebookTop || isSellerCenterTop || delmasModeRequested === "standard" || isOpenRouterRequested) {
           orGlobalCfg = await getOpenRouterGlobalConfig(db);
-          if (isTeacherGradebookTop && !isOpenRouterRequested && orGlobalCfg.standard_model_id) {
+          if ((isTeacherGradebookTop || isSellerCenterTop) && !isOpenRouterRequested && orGlobalCfg.standard_model_id) {
             targetModel = orGlobalCfg.standard_model_id;
           }
         }
@@ -1863,15 +1873,21 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
 
           const assistantContext = String(body.assistantContext || "").trim();
           const isTeacherGradebook = assistantContext === "teacher_gradebook";
+          const isSellerCenter = assistantContext === "seller_center";
           const mediaDesc = getFileDescriptorBackend(docName, mimeType, Boolean(imageBase64), Boolean(videoBase64 || videoFrames.length > 0), Boolean(audioBase64));
           const hasActiveFile = Boolean(hasMedia || (docContent && docContent.trim().length > 0) || (docName && docName.trim().length > 0));
 
-          // Extraction visuelle proactive uniquement en Mode Standard (en Mode Puissant natif, OpenRouter voit directement les images/PDF !)
-          // Optimisation Mode Standard : traitement PARALLÈLE (Promise.all) des pages PDF au lieu de séquentiel !
+          // Extraction visuelle proactive en Mode Moyen/Standard pour TOUS les menus (Moyenne, Création, Chat, Vendeur) :
+          // Lit les images ET les pages visuelles rendues des PDF scannés/illustrés en parallèle via Cloudflare Vision !
+          // (En Mode Puissant natif, OpenRouter reçoit directement les images/pages haute résolution.)
           let extractedVisionReport = "";
-          if (!skipPreExtractionForOpenRouter && isTeacherGradebook && cfToken && accountId) {
+          const runParallelPayloadVision = async (includeSingleImageForAllContexts = false) => {
+            if (extractedVisionReport || !cfToken || !accountId) return;
             const visionTasks: Array<Promise<string>> = [];
-            if (imageBase64 && imageBase64.length > 50) {
+            const shouldExtractSingleImage =
+              Boolean(imageBase64 && imageBase64.length > 50) &&
+              (isTeacherGradebook || isSellerCenter || includeSingleImageForAllContexts);
+            if (shouldExtractSingleImage) {
               visionTasks.push(
                 runCloudflareVisionAnalysis({
                   targetImage: imageBase64,
@@ -1883,12 +1899,13 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
                 })
               );
             }
-            if (documentImages.length > 0 && (visionTasks.length > 0 || !docContent || docContent.trim().length < 80)) {
-              const maxStdPages = Math.min(3, documentImages.length);
+            // Toujours lire visuellement les pages PDF transmises dans documentImages (PDF scannés, photos dans PDF, schémas, tableaux)
+            if (documentImages.length > 0) {
+              const maxStdPages = Math.min(6, documentImages.length);
               for (let pIdx = 0; pIdx < maxStdPages; pIdx++) {
                 const pageImg = documentImages[pIdx];
                 if (pageImg?.base64 && pageImg.base64.length > 50) {
-                  const pageLabel = pageImg.name || `${docName || "Document"} (Page ${pIdx + 1})`;
+                  const pageLabel = pageImg.name || `${docName || "Document PDF"} (Page ${pIdx + 1})`;
                   visionTasks.push(
                     runCloudflareVisionAnalysis({
                       targetImage: pageImg.base64,
@@ -1906,12 +1923,35 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
               const settled = await Promise.all(visionTasks);
               extractedVisionReport = settled.filter(Boolean).join("\n\n");
             }
+          };
+
+          if (!skipPreExtractionForOpenRouter) {
+            await runParallelPayloadVision(isAgentCreationTask);
           }
 
-          if (hasActiveFile && !isTeacherGradebook) {
+          if (hasActiveFile && isSellerCenter) {
+            const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
+            const docExcerptAlreadyInSys =
+              docContent.length >= 60 && systemPrompt.includes(docContent.slice(0, 80));
+            const combinedSellerFileContent = [
+              extractedVisionReport ? `[CONTENU VISUEL EXTRAIT DE « ${docName || "Document"} »] :\n${extractedVisionReport.slice(0, 45000)}` : "",
+              docContent && !docExcerptAlreadyInSys
+                ? `[CONTENU TEXTUEL DU FICHIER « ${docName || "Fichier"} »] :\n${docContent.slice(0, maxCtxChars)}`
+                : "",
+              audioTranscript ? `[TRANSCRIPTION AUDIO DE « ${docName || "Audio"} »] :\n${audioTranscript}` : "",
+            ].filter(Boolean).join("\n\n");
+
+            if (combinedSellerFileContent) {
+              systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
+[CONTENU RÉEL OBSERVÉ DANS LE FICHIER JOINT « ${docName || "Fichier joint"} »] :
+${combinedSellerFileContent}
+══════════════════════════════════════════════════════════════════════════════`;
+            }
+          } else if (hasActiveFile && !isTeacherGradebook) {
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
 [FICHIER D'ÉTUDE ACTIF : ${mediaDesc.label.toUpperCase()} « ${docName || "Fichier joint"} »]
 Type exact de ce fichier : ${mediaDesc.label} (${mediaDesc.article}).
+${extractedVisionReport ? `Contenu visuel détaillé observé (images / pages scannées / schémas du fichier) :\n${extractedVisionReport.slice(0, 45000)}\n` : ''}
 ${docContent ? `Extrait de contenu textuel :\n${docContent.slice(0, 65000)}\n` : ''}
 ${audioTranscript ? `Transcription de l'enregistrement audio :\n${audioTranscript}\n` : ''}
 
@@ -1948,7 +1988,7 @@ CONSIGNES STRICTES POUR LE TUTEUR :
 ${combinedTeacherFileContent}
 ══════════════════════════════════════════════════════════════════════════════`;
             }
-          } else if (!isTeacherGradebook) {
+          } else if (!isTeacherGradebook && !isSellerCenter) {
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
 [AUCUN FICHIER NI IMAGE JOINT DANS CETTE DEMANDE] :
 - L'étudiant N'A JOINT AUCUN FICHIER (aucune image, aucune photo, aucun document PDF, aucune vidéo, aucun audio).
@@ -2165,9 +2205,10 @@ CONSIGNES STRICTES DE CONTINUATION :
                   if (rawAns) {
                     usedOpenRouterPower = true;
                     answerText = stripAiReasoningScratchpad(rawAns);
-                    effectiveModelUsed = isTeacherGradebook
-                      ? `${orModelCfg.display_name} (Mode Puissant)`
-                      : orModelCfg.display_name;
+                    effectiveModelUsed =
+                      isTeacherGradebook || isSellerCenter
+                        ? `${orModelCfg.display_name} (Mode Puissant)`
+                        : orModelCfg.display_name;
                   }
                 } else {
                   throw new Error(directRes.errorText || `OpenRouter HTTP ${directRes.status}`);
@@ -2206,9 +2247,10 @@ CONSIGNES STRICTES DE CONTINUATION :
 
               if (orGlobalCfg.auto_fallback_to_standard === 1) {
                 powerModeFallbackReason = isCreditsExhausted
-                  ? "Solde OpenRouter insuffisant — réponse traitée automatiquement en Mode Standard."
-                  : "Mode Puissant temporairement indisponible — réponse traitée automatiquement en Mode Standard.";
+                  ? "Solde OpenRouter insuffisant — réponse traitée automatiquement en Mode Moyen."
+                  : "Mode Puissant temporairement indisponible — réponse traitée automatiquement en Mode Moyen.";
                 targetModel = orGlobalCfg.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID;
+                await runParallelPayloadVision(true);
               } else {
                 throw new Error(
                   isCreditsExhausted
@@ -2239,7 +2281,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                 accountId,
                 geminiKey: undefined,
                 requestedType: body.requested_type,
-                perceptionReport: audioTranscript,
+                perceptionReport: [extractedVisionReport, audioTranscript].filter(Boolean).join("\n\n"),
                 documentBase64,
                 documentImages,
               });
@@ -2268,7 +2310,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                   const isLastUser = (i === simpleMessages.length - 1 && m.role === "user");
 
                   if (isLastUser) {
-                    if (isTeacherGradebook) {
+                    if (isTeacherGradebook || isSellerCenter) {
                       // Anti-duplication : ne jamais réinjecter docContent/vision/audio si déjà dans systemPrompt !
                       const visionAlreadyInSys =
                         extractedVisionReport.length >= 40 &&
@@ -2278,9 +2320,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                       const audioAlreadyInSys =
                         audioTranscript.length >= 40 &&
                         systemPrompt.includes(audioTranscript.slice(0, 60));
-                      const teacherAttachedContext = [
+                      const attachedContext = [
                         extractedVisionReport && !visionAlreadyInSys
-                          ? `[CONTENU LU SUR L'IMAGE « ${docName || "Image jointe"} »] :\n${extractedVisionReport}`
+                          ? `[CONTENU VISUEL LU DANS « ${docName || "Document joint"} »] :\n${extractedVisionReport}`
                           : "",
                         docContent && !docAlreadyInSys
                           ? `[CONTENU DU FICHIER « ${docName || "Fichier joint"} »] :\n${docContent.slice(0, 65000)}`
@@ -2292,8 +2334,8 @@ CONSIGNES STRICTES DE CONTINUATION :
 
                       cfMessages.push({
                         role: "user",
-                        content: teacherAttachedContext
-                          ? `${teacherAttachedContext}\n\n[DEMANDE DE L'UTILISATEUR] :\n${m.content}`
+                        content: attachedContext
+                          ? `${attachedContext}\n\n[DEMANDE DE L'UTILISATEUR] :\n${m.content}`
                           : m.content,
                       });
                     } else if (imageBase64 && imageBase64.length > 50) {
@@ -2301,9 +2343,12 @@ CONSIGNES STRICTES DE CONTINUATION :
                       // Envoi direct de l'image_url à l'IA (Kimi K2.7 Code, GLM 5.3 Flash, etc.)
                       const cleanB64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
                       const imgMime = mimeType || "image/jpeg";
+                      const extraVisionInfo = extractedVisionReport
+                        ? `\n\n[CONTENU VISUEL DÉTECTÉ] :\n${extractedVisionReport.slice(0, 30000)}`
+                        : "";
                       const textHeader = isAgentCreationTask
-                        ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} »]\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                        : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} » (${mediaDesc.article})]\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant te pose une question sur cette image (« ${docName || "Image jointe"} »).\n1. Décris brièvement en 1 à 2 phrases ce que tu observes réellement dans l'image.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur l'image.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`;
+                        ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} »]${extraVisionInfo}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
+                        : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} » (${mediaDesc.article})]${extraVisionInfo}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant te pose une question sur cette image (« ${docName || "Image jointe"} »).\n1. Décris brièvement en 1 à 2 phrases ce que tu observes réellement dans l'image.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur l'image.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`;
 
                       cfMessages.push({
                         role: "user",
@@ -2317,8 +2362,14 @@ CONSIGNES STRICTES DE CONTINUATION :
                           },
                         ],
                       });
-                    } else if (docContent || docName || audioTranscript) {
-                      const activeInfo = docContent || audioTranscript;
+                    } else if (extractedVisionReport || docContent || docName || audioTranscript) {
+                      const activeInfo = [
+                        extractedVisionReport ? `[CONTENU VISUEL OBSERVÉ DANS LE DOCUMENT / PAGES SCANNÉES] :\n${extractedVisionReport}` : "",
+                        docContent,
+                        audioTranscript,
+                      ]
+                        .filter(Boolean)
+                        .join("\n\n");
                       cfMessages.push({
                         role: "user",
                         content: isAgentCreationTask
@@ -2417,6 +2468,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                 } else if (
                   useNativeToolLoop &&
                   !isTeacherGradebook &&
+                  !isSellerCenter &&
                   (isAgentCreationTask || !hasMedia)
                 ) {
                   try {
@@ -2596,15 +2648,8 @@ CONSIGNES STRICTES DE CONTINUATION :
             // 2.e Secours universel automatique sur Cloudflare Workers AI Llama 3.3 (AVEC rapport vision conservé !)
             if (!answerText) {
               try {
-                if (!extractedVisionReport && imageBase64 && imageBase64.length > 50) {
-                  extractedVisionReport = await runCloudflareVisionAnalysis({
-                    targetImage: imageBase64,
-                    docName: docName || "",
-                    mimeType,
-                    assistantContext,
-                    cfToken,
-                    accountId,
-                  });
+                if (!extractedVisionReport && ((imageBase64 && imageBase64.length > 50) || documentImages.length > 0)) {
+                  await runParallelPayloadVision(true);
                 }
                 const cfMessages: any[] = [];
                 if (systemPrompt) cfMessages.push({ role: "system", content: systemPrompt });
@@ -2614,9 +2659,10 @@ CONSIGNES STRICTES DE CONTINUATION :
                   if (i === simpleMessages.length - 1 && m.role === "user" && (activeDocInfo || docName)) {
                     cfMessages.push({
                       role: "user",
-                      content: isTeacherGradebook
-                        ? `[CONTENU DU FICHIER / IMAGE « ${docName || "Fichier joint"} »] :\n${activeDocInfo ? activeDocInfo.slice(0, 65000) : "Aucun texte lisible."}\n\n[DEMANDE DE L'UTILISATEUR] :\n${m.content}`
-                        : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeDocInfo ? activeDocInfo.slice(0, 65000) : "Fichier joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant travaille sur ${mediaDesc.article} (« ${docName || "Fichier joint"} ») et pose la question : « ${m.content} ».\n1. Commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou contenu réel que tu observes dans ${mediaDesc.article}.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur ${mediaDesc.article}.\n3. N'invente aucun filtre analogique, formule ou schéma non présent. Ne fais aucune référence aux anciens fichiers de la discussion et ne demande jamais de renvoyer le fichier.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
+                      content:
+                        isTeacherGradebook || isSellerCenter
+                          ? `[CONTENU DU FICHIER / IMAGE « ${docName || "Fichier joint"} »] :\n${activeDocInfo ? activeDocInfo.slice(0, 65000) : "Aucun texte lisible."}\n\n[DEMANDE DE L'UTILISATEUR] :\n${m.content}`
+                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeDocInfo ? activeDocInfo.slice(0, 65000) : "Fichier joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant travaille sur ${mediaDesc.article} (« ${docName || "Fichier joint"} ») et pose la question : « ${m.content} ».\n1. Commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou contenu réel que tu observes dans ${mediaDesc.article}.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur ${mediaDesc.article}.\n3. N'invente aucun filtre analogique, formule ou schéma non présent. Ne fais aucune référence aux anciens fichiers de la discussion et ne demande jamais de renvoyer le fichier.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
                     });
                   } else {
                     cfMessages.push({ role: m.role, content: m.content });

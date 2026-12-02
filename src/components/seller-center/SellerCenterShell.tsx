@@ -43,6 +43,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { ActionOverflowMenu } from './SellerUiPrimitives';
+import { DelmasRobot } from '../DelmasRobot';
 import { SELLER_CENTER_TITLE } from './types';
 import type { CollabWorkspaceItem, SellerBootstrapData, SellerMenuId, SellerPeriodId } from './types';
 
@@ -786,14 +787,15 @@ export const SellerCenterShell: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Desktop : Ask AI + Thème + Refresh */}
+            {/* Bouton Assistant IA (style Assistant Delmas — visible PC & Mobile) */}
             <button
               type="button"
               onClick={onOpenAi}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-orange-500/20 to-amber-500/20 border border-orange-500/40 text-orange-400 hover:bg-orange-500/30 text-xs font-extrabold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600/20 via-orange-500/15 to-amber-500/20 border border-blue-500/40 text-blue-300 hover:border-orange-400/60 hover:text-white text-xs font-extrabold cursor-pointer transition active:scale-95"
+              title="Ouvrir l'Assistant IA Boutique (Mode Moyen & Mode Puissant)"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Ask IA</span>
+              <DelmasRobot size={18} variant="blue" />
+              <span className="hidden xs:inline sm:inline">Assistant IA</span>
             </button>
 
             <button
@@ -824,7 +826,7 @@ export const SellerCenterShell: React.FC<Props> = ({
                 isDark={isDark}
                 actions={[
                   { label: 'Publier un produit', icon: <Plus className="w-4 h-4 text-orange-400" />, onClick: onOpenPublisher },
-                  { label: 'DKD AI Business Assistant', icon: <Sparkles className="w-4 h-4 text-orange-400" />, onClick: onOpenAi },
+                  { label: 'Assistant IA Boutique', icon: <DelmasRobot size={16} variant="blue" />, onClick: onOpenAi },
                   {
                     label: isDark ? 'Mode clair' : 'Mode sombre',
                     icon: isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />,

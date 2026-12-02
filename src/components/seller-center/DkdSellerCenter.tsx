@@ -769,13 +769,17 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
         </form>
       </SellerModal>
 
-      {/* DKD AI Business Assistant Drawer */}
+      {/* Assistant IA Boutique (interface Assistant Delmas + Mode Moyen Workers AI & Mode Puissant OpenRouter) */}
       <DkdAiAssistantDrawer
         open={aiOpen}
-        onClose={() => setAiOpen(false)}
+        onClose={() => {
+          setAiOpen(false);
+          setAiInitialQuestion(undefined);
+        }}
         data={scopedData}
         isDark={isDark}
         initialQuestion={aiInitialQuestion}
+        activeMenuLabel={SELLER_MENUS.find((m) => m.id === activeMenu)?.label}
       />
     </>
   );

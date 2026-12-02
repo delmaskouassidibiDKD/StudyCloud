@@ -8,7 +8,7 @@
  * - 6. Visibilité & Publication (Publique/Privée, Immédiate/Brouillon/Programmée, Tags & Mots-clés)
  * - 7. Aperçu client StudyMarket & Score de qualité
  */
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   X,
   Upload,
@@ -28,6 +28,10 @@ import {
   FolderPlus,
   TrendingDown,
   Info,
+  Sparkles,
+  Languages,
+  Zap,
+  Coins,
 } from 'lucide-react';
 import {
   SMART_PRODUCT_CATEGORIES,
@@ -44,8 +48,10 @@ import {
   convertMeasurementUnit,
   formatFcfa,
   getVideoDurationSeconds,
+  optimizeSellerProductWithAi,
   uploadSellerFileToR2,
 } from '../../services/sellerCenterApi';
+import { getOpenRouterPublicStatus, type OpenRouterPublicStatus } from '../../services/api';
 import { sellerInputClass } from './SellerUiPrimitives';
 
 interface Props {
@@ -122,6 +128,70 @@ export const ProductPublisherModal: React.FC<Props> = ({
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [aiBusy, setAiBusy] = useState<'optimize' | 'translate_en' | null>(null);
+  const [aiMode, setAiMode] = useState<'standard' | 'powerful'>('standard');
+  const [aiError, setAiError] = useState<string>('');
+  const [powerStatus, setPowerStatus] = useState<OpenRouterPublicStatus>({
+    powerModeEnabled: true,
+    isBudgetAvailable: true,
+    activeModelId: 'google/gemini-4-neon',
+    activeModelName: 'Mode Puissant',
+    maxImagesPerCall: 8,
+    minUserCreditsRequired: 0.5,
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    getOpenRouterPublicStatus()
+      .then((st) => {
+        setPowerStatus(st);
+        if (!st.powerModeEnabled) setAiMode('standard');
+      })
+      .catch(() => {});
+  }, [open]);
+
+  const handleRunProductAi = async (action: 'optimize' | 'translate_en') => {
+    if (!title.trim() || title.trim().length < 3) {
+      notify('Saisissez d’abord au moins un nom de produit (3 caractères minimum).');
+      return;
+    }
+    setAiError('');
+    setAiBusy(action);
+    try {
+      const effectiveMode = aiMode === 'powerful' && powerStatus.powerModeEnabled ? 'powerful' : 'standard';
+      const out = await optimizeSellerProductWithAi({
+        mode: effectiveMode,
+        action,
+        title: title.trim(),
+        description: description.trim(),
+        category,
+        price: priceNum ? `${priceNum} ${currency}` : undefined,
+        activePowerModelId: powerStatus.activeModelId,
+      });
+      if (out.title) setTitle(out.title);
+      if (out.description) setDescription(out.description);
+      if (out.tags && out.tags.length > 0) setTagsText(out.tags.join(', '));
+      if (out.keywords) setKeywords(out.keywords);
+      const credNote = out.creditsDeducted && out.creditsDeducted > 0
+        ? ` (${out.creditsDeducted.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} crédit IA)`
+        : '';
+      notify(
+        action === 'translate_en'
+          ? `Fiche traduite en anglais avec succès${credNote} !`
+          : `Titre, description et mots-clés optimisés par l’IA${credNote} !`
+      );
+    } catch (err: any) {
+      if (err?.isPurchasedCreditsRequired || err?.code === 'PURCHASED_CREDITS_REQUIRED') {
+        setAiError("Le Mode Puissant nécessite des crédits IA achetés. Passez en Mode Moyen ou rechargez vos crédits.");
+      } else if (err?.isInsufficientCredits || err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402) {
+        setAiError("Votre solde de crédits IA est épuisé (0 crédit). Rechargez vos crédits IA pour utiliser cette option.");
+      } else {
+        setAiError(err?.message || "Erreur lors de l'optimisation par IA.");
+      }
+    } finally {
+      setAiBusy(null);
+    }
+  };
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const vidInputRef = useRef<HTMLInputElement>(null);
@@ -716,6 +786,80 @@ export const ProductPublisherModal: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Barre IA Fiche Produit (Mode Moyen Workers AI & Mode Puissant OpenRouter — Crédits IA) */}
+              <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-[#131724] border-orange-500/30' : 'bg-orange-50/60 border-orange-200'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-black">
+                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
+                    <span>Assistant IA Fiche Produit</span>
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[9.5px] font-bold">
+                      <Coins className="w-2.5 h-2.5" /> Crédits IA
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-700/80">
+                      <button
+                        type="button"
+                        onClick={() => setAiMode('standard')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold cursor-pointer ${
+                          aiMode === 'standard' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Moyen
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!powerStatus.powerModeEnabled}
+                        onClick={() => setAiMode('powerful')}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold flex items-center gap-0.5 cursor-pointer disabled:opacity-40 ${
+                          aiMode === 'powerful' && powerStatus.powerModeEnabled
+                            ? 'bg-gradient-to-r from-violet-600 to-orange-500 text-white'
+                            : 'text-zinc-400 hover:text-amber-300'
+                        }`}
+                      >
+                        <Zap className="w-2.5 h-2.5 text-amber-300" />
+                        <span>Puissant</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(aiBusy)}
+                      onClick={() => handleRunProductAi('optimize')}
+                      className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                    >
+                      {aiBusy === 'optimize' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                      <span>Optimiser</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(aiBusy)}
+                      onClick={() => handleRunProductAi('translate_en')}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                        isDark ? 'bg-white/5 hover:bg-white/10 border-white/15 text-slate-200' : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      {aiBusy === 'translate_en' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Languages className="w-3 h-3 text-sky-400" />}
+                      <span>Traduire EN</span>
+                    </button>
+                  </div>
+                </div>
+                {aiError && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[11px] font-semibold">
+                    <span>{aiError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab: 'ai' } }));
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 text-white text-[10.5px] font-extrabold cursor-pointer shrink-0"
+                    >
+                      Recharger Crédits IA
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
