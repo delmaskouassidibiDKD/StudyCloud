@@ -87,10 +87,8 @@ function fetchWithTimeout(request, timeoutMs) {
 // 1. INSTALLATION DU SERVICE WORKER (Pré-cache complet du shell + bundles JS/CSS)
 // ─────────────────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
-  // Activation immédiate si premier contrôleur ou mise à jour fluide
-  if (!self.registration.active) {
-    self.skipWaiting();
-  }
+  // Activation immédiate du nouveau Service Worker pour servir les derniers bundles sans blocage de cache
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
       // Pré-cacher chaque ressource en parallèle avec validation MIME stricte

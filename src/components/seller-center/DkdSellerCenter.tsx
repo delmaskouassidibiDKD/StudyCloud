@@ -97,8 +97,67 @@ function buildFallbackBootstrap(props: Props): SellerBootstrapData {
   };
 }
 
+function resolveActorUserId(): string {
+  if (typeof localStorage === 'undefined') return '';
+  const direct = (localStorage.getItem('unifolder_user_id') || '').trim();
+  if (direct && direct !== 'default-user' && direct !== 'user_anonymous') return direct;
+  try {
+    const rawUser = localStorage.getItem('sc_auth_user');
+    if (rawUser) {
+      const parsed = JSON.parse(rawUser);
+      if (parsed?.id && parsed.id !== 'default-user' && parsed.id !== 'user_anonymous') {
+        return String(parsed.id).trim();
+      }
+    }
+  } catch {}
+  return direct;
+}
+
+class SellerViewErrorBoundary extends React.Component<
+  { menuKey: string; isDark: boolean; onResetToOverview: () => void; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Erreur inattendue dans cette section.' };
+  }
+
+  componentDidUpdate(prevProps: { menuKey: string }) {
+    if (prevProps.menuKey !== this.props.menuKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          className={`max-w-lg mx-auto my-12 p-6 rounded-2xl border text-center space-y-4 ${
+            this.props.isDark ? 'bg-[#121621] border-[#262f45] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+          }`}
+        >
+          <div className="text-sm font-bold">Impossible d&apos;afficher momentanément cette section</div>
+          <p className="text-xs opacity-75 leading-relaxed">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: '' });
+              this.props.onResetToOverview();
+            }}
+            className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-bold cursor-pointer"
+          >
+            Revenir à la vue d&apos;ensemble
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const DkdSellerCenter: React.FC<Props> = (props) => {
-  const actorUserId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
+  const actorUserId = resolveActorUserId();
 
   const [activeMenu, setActiveMenu] = useState<SellerMenuId>('overview');
   const [subFilter, setSubFilter] = useState<string | undefined>(undefined);
@@ -324,20 +383,28 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
     );
   };
 
-  // Vérification stricte en base de données AVANT d'entrer dans n'importe quel menu
+  // Navigation instantanée entre les menus (sans blocage d'écran) + contrôle de permission collaborateur
   const handleNavigate = async (menu: SellerMenuId, filter?: string) => {
     const label = SELLER_MENUS.find((m) => m.id === menu)?.label || menu;
     setSubFilter(filter);
     setInspectedProductId(null);
 
     if (isCollaboratorMode) {
+      if (allowedMenus.length > 0 && !allowedMenus.includes(menu)) {
+        setActiveMenu(menu);
+        setDeniedMenuInfo({
+          menu,
+          label,
+          message: "Vous n'êtes pas autorisé à accéder à ce menu. Demandez l'accès à l'administrateur de la boutique.",
+        });
+        return;
+      }
+      setDeniedMenuInfo(null);
+      setActiveMenu(menu);
       setCheckingMenuAccess(true);
       try {
         await SellerCenterAPI.checkCollabMenu(menu, label);
-        setDeniedMenuInfo(null);
-        setActiveMenu(menu);
       } catch (err: any) {
-        setActiveMenu(menu);
         if (err?.code === 'COLLAB_BLOCKED' || err?.code === 'COLLAB_REMOVED') {
           setWorkspaceBlockedError(err.message);
         } else {
@@ -518,16 +585,24 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
           </div>
         )}
 
-        {initialLoading || checkingMenuAccess ? (
-          <div className="h-[60vh] flex flex-col items-center justify-center gap-3">
-            <Loader2 className="w-8 h-8 animate-spin text-orange-500" />
-            <div className="text-xs font-bold opacity-75">
+        {(initialLoading || checkingMenuAccess) && (
+          <div
+            className={`mb-3 px-3.5 py-2 rounded-xl border flex items-center gap-2.5 text-xs font-semibold ${
+              isDark
+                ? 'bg-[#121622] border-[#242d42] text-slate-300'
+                : 'bg-white border-slate-200 text-slate-600'
+            }`}
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-500 shrink-0" />
+            <span>
               {checkingMenuAccess
-                ? 'Vérification des autorisations en base de données...'
-                : 'Chargement de votre DKD Seller Center...'}
-            </div>
+                ? 'Vérification des autorisations collaborateur...'
+                : 'Synchronisation des données de la boutique en cours...'}
+            </span>
           </div>
-        ) : workspaceBlockedError ? (
+        )}
+
+        {workspaceBlockedError ? (
           <div className="max-w-lg mx-auto my-12 p-6 rounded-3xl border border-rose-500/40 bg-rose-500/10 text-center space-y-4">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center">
               <ShieldAlert className="w-7 h-7" />
@@ -587,7 +662,11 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
             </div>
           </div>
         ) : (
-          <>
+          <SellerViewErrorBoundary
+            menuKey={activeMenu}
+            isDark={isDark}
+            onResetToOverview={() => setActiveMenu('overview')}
+          >
             {activeMenu === 'overview' && (
               <OverviewDashboardView
                 data={scopedData}
@@ -711,7 +790,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
                 notify={notify}
               />
             )}
-          </>
+          </SellerViewErrorBoundary>
         )}
       </SellerCenterShell>
 
@@ -738,70 +817,75 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
       <SellerModal
         open={joinModalOpen}
         onClose={() => !joinLoading && setJoinModalOpen(false)}
-        title="Rejoindre une boutique (Collaborateur)"
+        title="Accès collaborateur — Rejoindre une boutique"
         isDark={isDark}
         maxWidthClass="max-w-md"
       >
-        <form onSubmit={handleJoinCollabSubmit} className="space-y-3 text-xs">
-          <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-sky-400 text-[11px] leading-relaxed">
-            Saisissez les <strong>informations du propriétaire de la boutique</strong> que vous souhaitez rejoindre ainsi que le <strong>code secret unique</strong> qu’il vous a remis. Votre compte StudyCloud actuellement connecté sera également vérifié automatiquement.
+        <form onSubmit={handleJoinCollabSubmit} className="space-y-3.5 text-xs">
+          <div
+            className={`p-3 rounded-lg border text-[11px] leading-relaxed ${
+              isDark
+                ? 'bg-[#0D1320] border-[#1F2A40] text-slate-300'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+            }`}
+          >
+            Saisissez les informations du titulaire de la boutique à rejoindre ainsi que la clé d&apos;accès individuelle qui vous a été attribuée.
           </div>
 
           {joinError && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 font-bold text-[11px]">
+            <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-400 font-semibold text-[11px]">
               {joinError}
             </div>
           )}
 
           {joinSuccessMsg && (
-            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 font-black text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{joinSuccessMsg}</span>
+            <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 font-semibold text-xs">
+              {joinSuccessMsg}
             </div>
           )}
 
           <div>
-            <label className="block font-bold mb-1">Nom exact de la boutique à rejoindre *</label>
+            <label className="block font-semibold mb-1">Nom exact de la boutique *</label>
             <input
               required
               autoComplete="off"
               value={joinForm.shop_name}
               onChange={(e) => setJoinForm({ ...joinForm, shop_name: e.target.value })}
-              placeholder="Ex: DKD"
+              placeholder="Nom officiel de la boutique"
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Email du propriétaire de la boutique *</label>
+            <label className="block font-semibold mb-1">Adresse e-mail du titulaire *</label>
             <input
               required
               type="email"
               autoComplete="off"
               value={joinForm.owner_email}
               onChange={(e) => setJoinForm({ ...joinForm, owner_email: e.target.value })}
-              placeholder="Email StudyCloud du vendeur qui vous invite"
+              placeholder="exemple@domaine.com"
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Nom d’utilisateur du propriétaire de la boutique *</label>
+            <label className="block font-semibold mb-1">Nom d&apos;utilisateur du titulaire *</label>
             <input
               required
               autoComplete="off"
               value={joinForm.owner_name}
               onChange={(e) => setJoinForm({ ...joinForm, owner_name: e.target.value })}
-              placeholder="Nom d’utilisateur StudyCloud du vendeur"
+              placeholder="Nom du compte titulaire"
               className={sellerInputClass(isDark)}
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Code secret unique donné par le propriétaire *</label>
+            <label className="block font-semibold mb-1">Clé d&apos;accès collaborateur *</label>
             <input
               required
               autoComplete="off"
               value={joinForm.secret_code}
               onChange={(e) => setJoinForm({ ...joinForm, secret_code: e.target.value.toUpperCase() })}
-              placeholder="Ex: DKD-A7B9-K4M2-P8Q3"
+              placeholder="XXXX-XXXX-XXXX-XXXX"
               className={`${sellerInputClass(isDark)} font-mono tracking-wider uppercase`}
             />
           </div>
@@ -809,17 +893,18 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={() => setJoinModalOpen(false)}
-              className="px-3.5 py-2 rounded-xl border border-white/15 font-bold cursor-pointer"
+              className={`px-3.5 py-2 rounded-lg border font-semibold cursor-pointer ${
+                isDark ? 'border-white/15 text-slate-200 hover:bg-white/5' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
             >
               Annuler
             </button>
             <button
               type="submit"
               disabled={joinLoading}
-              className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-white font-black flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[#0F172A] dark:bg-blue-600 hover:opacity-95 disabled:opacity-50 text-white font-semibold cursor-pointer"
             >
-              {joinLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
-              <span>{joinLoading ? 'Vérification...' : 'Rejoindre la boutique'}</span>
+              {joinLoading ? 'Vérification en cours...' : 'Vérifier et rejoindre'}
             </button>
           </div>
         </form>

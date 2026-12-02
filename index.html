@@ -439,7 +439,7 @@
         document.addEventListener(eventType, function(e) {
           const tag = e.target.tagName;
           const isContentEditable = e.target.isContentEditable || e.target.getAttribute('contenteditable') === 'true';
-          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !isContentEditable) {
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !isContentEditable && !(e.target.closest && e.target.closest('button, a, [role="button"], select, label, summary'))) {
             e.preventDefault();
           }
         });
@@ -483,7 +483,7 @@
         if (now - lastTouchEnd <= 300) {
           var tag = e.target.tagName;
           var isContentEditable = e.target.isContentEditable || (e.target.getAttribute && e.target.getAttribute('contenteditable') === 'true');
-          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !isContentEditable) {
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !isContentEditable && !(e.target.closest && e.target.closest('button, a, [role="button"], select, label, summary'))) {
             e.preventDefault();
           }
         }

@@ -6,6 +6,7 @@ import { StudyCloudAPI } from '../services/api';
 import { buildProductImageKey } from '../services/storageUtils';
 import studentLogo from '../assets/student-logo.jpg';
 import { DkdSellerCenter } from './seller-center/DkdSellerCenter';
+import { ShopOnboardingPortal } from './seller-center/ShopOnboardingPortal';
 import { SHOP_SPECIALTIES_CATALOG } from './seller-center/types';
 import { SellerCenterAPI, setActiveSellerShopContext, uploadSellerFileToR2 } from '../services/sellerCenterApi';
 
@@ -326,9 +327,9 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     try {
       const up = await uploadSellerFileToR2(file, 'branding');
       setSetupShopAvatarUrl(up.url);
-      triggerToast('Logo importé avec succès !');
+      triggerToast('Image de profil enregistrée.');
     } catch (err: any) {
-      triggerToast(err?.message || 'Échec de l’importation du logo');
+      triggerToast(err?.message || "Échec de l'importation de l'image");
     } finally {
       setSetupAvatarUploading(false);
     }
@@ -367,11 +368,11 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
     }
   };
 
-  const handleCreateShopSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateShopSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const finalCategory = setupShopCategory === 'Autre' ? setupCustomCategory.trim() : setupShopCategory;
     if (!setupShopName.trim() || !setupShopPhone.trim() || !finalCategory) {
-      triggerToast("Veuillez renseigner les champs obligatoires (*)");
+      triggerToast("Veuillez renseigner tous les champs obligatoires.");
       return;
     }
 
@@ -918,6 +919,57 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
           </div>,
           document.body
         )}
+      </>
+    );
+  }
+
+  if (!hasCreatedShop || forceCreateShopMode) {
+    return (
+      <>
+        {toastMessage &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999999] pointer-events-none max-w-[92vw]">
+              <div className="pointer-events-auto bg-[#0F172A] text-[#F8FAFC] text-xs font-semibold px-4 py-2.5 rounded-lg border border-[#334155] shadow-xl">
+                {toastMessage}
+              </div>
+            </div>,
+            document.body
+          )}
+        <ShopOnboardingPortal
+          mode={onboardingMode}
+          onChangeMode={setOnboardingMode}
+          forceCreateShopMode={forceCreateShopMode}
+          hasCollabAccess={hasCollabAccess}
+          onExit={onBack}
+          onCancelForceCreate={() => setForceCreateShopMode(false)}
+          setupShopName={setupShopName}
+          onChangeShopName={setSetupShopName}
+          setupShopPhone={setupShopPhone}
+          onChangeShopPhone={setSetupShopPhone}
+          setupShopWhatsapp={setupShopWhatsapp}
+          onChangeShopWhatsapp={setSetupShopWhatsapp}
+          setupShopAvatarUrl={setupShopAvatarUrl}
+          onClearAvatar={() => setSetupShopAvatarUrl('')}
+          setupAvatarUploading={setupAvatarUploading}
+          onSelectAvatarFile={processSetupAvatar}
+          setupShopCategory={setupShopCategory}
+          onChangeShopCategory={setSetupShopCategory}
+          setupCustomCategory={setupCustomCategory}
+          onChangeCustomCategory={setSetupCustomCategory}
+          isSubmittingSetup={isSubmittingSetup}
+          onSubmitCreateShop={handleCreateShopSubmit}
+          joinCollabForm={joinCollabForm}
+          onChangeJoinCollabForm={setJoinCollabForm}
+          joiningCollab={joiningCollab}
+          joinCollabError={joinCollabError}
+          joinCollabSuccess={joinCollabSuccess}
+          onClearJoinFeedback={() => {
+            if (joinCollabError) setJoinCollabError('');
+            if (joinCollabSuccess) setJoinCollabSuccess('');
+          }}
+          onSubmitJoinCollab={handleJoinCollabOnboardingSubmit}
+        />
       </>
     );
   }

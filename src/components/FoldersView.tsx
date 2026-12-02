@@ -191,10 +191,28 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
   const [previousViewMode, setPreviousViewMode] = useState<string>('home');
   // Restauration persistante du viewMode pour conserver exactement le menu où se trouvait l'utilisateur lors d'une mise à jour ou actualisation
+  const VALID_DASHBOARD_VIEW_MODES = new Set([
+    'home',
+    'abondamment',
+    'files-menu',
+    'storage-menu',
+    'schedule-menu',
+    'notes-menu',
+    'grades-menu',
+    'calendar-menu',
+    'favorites-menu',
+    'clock-menu',
+    'level-menu',
+    'calculator-menu',
+    'teacher-classes-menu',
+    'page1-files-menu',
+    'red-robot-menu',
+    'dkd-store',
+  ]);
   const [viewMode, setViewMode] = useState<'home' | 'abondamment' | 'files-menu' | 'storage-menu' | 'schedule-menu' | 'notes-menu' | 'grades-menu' | 'calendar-menu' | 'favorites-menu' | 'clock-menu' | 'level-menu' | 'calculator-menu' | 'red-robot-menu' | 'dkd-store' | string>(() => {
     try {
-      const saved = localStorage.getItem('unifolder_view_mode');
-      if (saved && saved.trim().length > 0) {
+      const saved = (localStorage.getItem('unifolder_view_mode') || '').trim();
+      if (saved && (VALID_DASHBOARD_VIEW_MODES.has(saved) || saved.startsWith('matiere-'))) {
         return saved;
       }
     } catch { }
@@ -535,6 +553,33 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     };
   }, [viewMode]);
 
+  // Sécurité globale : réinitialiser immédiatement l'état de glissement si le pointeur sort de la fenêtre ou relâche ailleurs
+  useEffect(() => {
+    const resetDragState = () => {
+      if (dragStartRef.current || isHorizontalDragRef.current || hasMovedRef.current) {
+        dragStartRef.current = null;
+        isHorizontalDragRef.current = false;
+        setIsDragging(false);
+        setDragOffset(0);
+        setTimeout(() => {
+          hasMovedRef.current = false;
+        }, 0);
+      }
+    };
+    window.addEventListener('mouseup', resetDragState);
+    window.addEventListener('touchend', resetDragState);
+    window.addEventListener('touchcancel', resetDragState);
+    window.addEventListener('pointercancel', resetDragState);
+    window.addEventListener('blur', resetDragState);
+    return () => {
+      window.removeEventListener('mouseup', resetDragState);
+      window.removeEventListener('touchend', resetDragState);
+      window.removeEventListener('touchcancel', resetDragState);
+      window.removeEventListener('pointercancel', resetDragState);
+      window.removeEventListener('blur', resetDragState);
+    };
+  }, []);
+
   // Gestion tactile fluide pour téléphone et tablette
   const handleTouchStart = (e: React.TouchEvent) => {
     const touch = e.touches[0];
@@ -548,13 +593,13 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!dragStartRef.current) return;
+    if (!dragStartRef.current || maxPageIndex <= 0) return;
     const touch = e.touches[0];
     const deltaX = touch.clientX - dragStartRef.current.x;
     const deltaY = touch.clientY - dragStartRef.current.y;
 
     if (!isHorizontalDragRef.current) {
-      if (Math.abs(deltaX) > 6 || (Math.abs(deltaX) >= Math.abs(deltaY) && Math.abs(deltaX) > 4)) {
+      if (Math.abs(deltaX) > 14 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2) {
         isHorizontalDragRef.current = true;
         setIsDragging(true);
         hasMovedRef.current = true;
@@ -576,6 +621,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     if (!dragStartRef.current) {
       setIsDragging(false);
       setDragOffset(0);
+      hasMovedRef.current = false;
       return;
     }
     const deltaX = dragOffset;
@@ -585,20 +631,25 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     setIsDragging(false);
     setDragOffset(0);
     dragStartRef.current = null;
+    const didSwipe = isHorizontalDragRef.current;
     isHorizontalDragRef.current = false;
 
     const threshold = 35;
     const fastFlick = velocity > 0.3 && Math.abs(deltaX) > 15;
 
-    if (deltaX > threshold || (deltaX > 15 && fastFlick)) {
+    if (didSwipe && (deltaX > threshold || (deltaX > 15 && fastFlick))) {
       setActivePageIndex(prev => Math.max(0, prev - 1));
-    } else if (deltaX < -threshold || (deltaX < -15 && fastFlick)) {
+    } else if (didSwipe && (deltaX < -threshold || (deltaX < -15 && fastFlick))) {
       setActivePageIndex(prev => Math.min(maxPageIndex, prev + 1));
     }
 
-    setTimeout(() => {
+    if (didSwipe) {
+      setTimeout(() => {
+        hasMovedRef.current = false;
+      }, 30);
+    } else {
       hasMovedRef.current = false;
-    }, 60);
+    }
   };
 
   // Gestion souris pour desktop
@@ -615,8 +666,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!dragStartRef.current) return;
+    if ((e.buttons & 1) === 0) {
+      dragStartRef.current = null;
+      isHorizontalDragRef.current = false;
+      hasMovedRef.current = false;
+      setIsDragging(false);
+      setDragOffset(0);
+      return;
+    }
+    if (maxPageIndex <= 0) return;
     const deltaX = e.clientX - dragStartRef.current.x;
-    if (!isHorizontalDragRef.current && Math.abs(deltaX) > 8) {
+    const deltaY = e.clientY - dragStartRef.current.y;
+    if (!isHorizontalDragRef.current && Math.abs(deltaX) > 18 && Math.abs(deltaX) > Math.abs(deltaY) * 1.25) {
       isHorizontalDragRef.current = true;
       setIsDragging(true);
       hasMovedRef.current = true;
@@ -633,7 +694,10 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   };
 
   const handleMouseUp = () => {
-    if (!dragStartRef.current) return;
+    if (!dragStartRef.current) {
+      hasMovedRef.current = false;
+      return;
+    }
     const deltaX = dragOffset;
     const elapsed = Date.now() - dragStartRef.current.time;
     const velocity = Math.abs(deltaX) / (elapsed || 1);
@@ -641,20 +705,25 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     setIsDragging(false);
     setDragOffset(0);
     dragStartRef.current = null;
+    const didDrag = isHorizontalDragRef.current;
     isHorizontalDragRef.current = false;
 
     const threshold = 35;
     const fastFlick = velocity > 0.3 && Math.abs(deltaX) > 15;
 
-    if (deltaX > threshold || (deltaX > 15 && fastFlick)) {
+    if (didDrag && (deltaX > threshold || (deltaX > 15 && fastFlick))) {
       setActivePageIndex(prev => Math.max(0, prev - 1));
-    } else if (deltaX < -threshold || (deltaX < -15 && fastFlick)) {
+    } else if (didDrag && (deltaX < -threshold || (deltaX < -15 && fastFlick))) {
       setActivePageIndex(prev => Math.min(maxPageIndex, prev + 1));
     }
 
-    setTimeout(() => {
+    if (didDrag) {
+      setTimeout(() => {
+        hasMovedRef.current = false;
+      }, 30);
+    } else {
       hasMovedRef.current = false;
-    }, 60);
+    }
   };
 
   // Rendu 3D identique aux applications par défaut pour les sites installés depuis DKD Store

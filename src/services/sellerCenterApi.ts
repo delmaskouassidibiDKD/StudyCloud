@@ -43,9 +43,25 @@ export function getActiveSellerShopContext(): { shopId: string; sessionToken: st
   return { shopId: _activeSellerShopId, sessionToken: _activeCollabSessionToken };
 }
 
+function resolveStoredUserId(): string {
+  if (typeof localStorage === 'undefined') return '';
+  const direct = (localStorage.getItem('unifolder_user_id') || '').trim();
+  if (direct && direct !== 'default-user' && direct !== 'user_anonymous') return direct;
+  try {
+    const raw = localStorage.getItem('sc_auth_user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.id && parsed.id !== 'default-user' && parsed.id !== 'user_anonymous') {
+        return String(parsed.id).trim();
+      }
+    }
+  } catch {}
+  return direct;
+}
+
 function getAuthHeaders(): Record<string, string> {
   const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
-  const userId = typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '') : '';
+  const userId = resolveStoredUserId();
   const ctx = getActiveSellerShopContext();
   return {
     'Content-Type': 'application/json',

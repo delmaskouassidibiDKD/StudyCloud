@@ -3,6 +3,7 @@
  * (Pages 1–4, 44–45 du Cahier des Charges)
  */
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   LayoutGrid,
   ShoppingBag,
@@ -146,6 +147,15 @@ export const SellerCenterShell: React.FC<Props> = ({
   const [collabMenuOpen, setCollabMenuOpen] = useState(false);
   const collabMenuRef = useRef<HTMLDivElement>(null);
   const notifMenuRef = useRef<HTMLDivElement>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    try {
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
+    }
+  }, [activeMenu]);
 
   useEffect(() => {
     if (!collabMenuOpen && !notifOpen) return;
@@ -366,25 +376,27 @@ export const SellerCenterShell: React.FC<Props> = ({
     );
   };
 
-  return (
+  const shellNode = (
     <div
-      className={`fixed inset-0 z-[100000] flex h-[100dvh] w-screen overflow-hidden transition-colors duration-200 ${
+      className={`fixed inset-0 z-[100010] pointer-events-auto flex h-[100dvh] w-screen overflow-hidden transition-colors duration-200 ${
         isDark ? 'bg-[#0b0d13] text-slate-100' : 'bg-[#f4f6fb] text-slate-900'
       }`}
     >
-      {/* Desktop Collapsible Sidebar */}
-      <aside
-        className={`hidden lg:flex flex-col shrink-0 border-r transition-all duration-200 ${
+      {/* Desktop Collapsible Sidebar (visible dès md >= 768px pour tous les écrans d'ordinateur portable) */}
+      <div
+        role="navigation"
+        aria-label="Menus du tableau de bord vendeur"
+        className={`hidden md:flex flex-col shrink-0 border-r transition-all duration-200 relative z-20 ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
         } ${isDark ? 'bg-[#0f121b] border-[#1d2333]' : 'bg-white border-slate-200'}`}
       >
         {renderSidebarNav(false)}
-      </aside>
+      </div>
 
       {/* Mobile Slide-Over Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-[100025] lg:hidden bg-black/65 backdrop-blur-xs flex"
+          className="fixed inset-0 z-[100025] md:hidden bg-black/65 backdrop-blur-xs flex pointer-events-auto"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
@@ -401,8 +413,9 @@ export const SellerCenterShell: React.FC<Props> = ({
       {/* Zone Centrale (Top Bar + Contenu) */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Top Bar */}
-        <header
-          className={`px-3 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 z-30 ${
+        <div
+          role="banner"
+          className={`px-3 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 relative z-30 ${
             isDark ? 'bg-[#0f121b]/95 border-[#1d2333]' : 'bg-white/95 border-slate-200'
           }`}
         >
@@ -411,7 +424,7 @@ export const SellerCenterShell: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className={`lg:hidden p-2 rounded-xl border cursor-pointer shrink-0 ${
+              className={`md:hidden p-2 rounded-xl border cursor-pointer shrink-0 ${
                 isDark ? 'bg-[#171c2b] border-[#252e44] text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-800'
               }`}
               aria-label="Ouvrir le menu"
@@ -424,7 +437,7 @@ export const SellerCenterShell: React.FC<Props> = ({
                 <span className="text-orange-400 hidden sm:inline">{currentMenuMeta.icon}</span>
                 <h1 className="text-xs sm:text-sm font-black truncate">{currentMenuMeta.label}</h1>
               </div>
-              <div className={`text-[10px] truncate lg:hidden ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              <div className={`text-[10px] truncate md:hidden ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                 {data.shopProfile?.shop_name || SELLER_CENTER_TITLE}
               </div>
             </div>
@@ -480,7 +493,7 @@ export const SellerCenterShell: React.FC<Props> = ({
                         }}
                         className="w-full px-2.5 py-1.5 rounded-lg hover:bg-orange-500/15 text-left text-xs flex items-center justify-between gap-2 cursor-pointer"
                       >
-                        <span className="font-semibold truncate">📦 {p.title}</span>
+                        <span className="font-semibold truncate">{p.title}</span>
                         <span className="text-[10px] font-mono text-orange-400 shrink-0">{p.sku}</span>
                       </button>
                     ))}
@@ -494,7 +507,7 @@ export const SellerCenterShell: React.FC<Props> = ({
                         }}
                         className="w-full px-2.5 py-1.5 rounded-lg hover:bg-orange-500/15 text-left text-xs flex items-center justify-between gap-2 cursor-pointer"
                       >
-                        <span className="font-semibold truncate">🧾 #{o.order_ref} • {o.buyer_name || 'Client'}</span>
+                        <span className="font-semibold truncate">Commande #{o.order_ref} • {o.buyer_name || 'Client'}</span>
                         <span className="text-[10px] text-emerald-400 shrink-0">{o.status}</span>
                       </button>
                     ))}
@@ -870,7 +883,7 @@ export const SellerCenterShell: React.FC<Props> = ({
               />
             </div>
           </div>
-        </header>
+        </div>
 
         {/* Barre de recherche / Période personnalisée mobile & desktop */}
         {(mobileSearchOpen || period === 'custom') && (
@@ -932,6 +945,7 @@ export const SellerCenterShell: React.FC<Props> = ({
 
         {/* Contenu Principal Défilable */}
         <main
+          ref={mainScrollRef}
           className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 lg:p-6 pb-24"
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
@@ -940,4 +954,9 @@ export const SellerCenterShell: React.FC<Props> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(shellNode, document.body);
+  }
+  return shellNode;
 };
