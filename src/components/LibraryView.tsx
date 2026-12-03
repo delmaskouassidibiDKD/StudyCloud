@@ -1954,7 +1954,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {/* Main Content Scrollable Area */}
-      <div className="w-full">
+      <div className="w-full min-w-0 max-w-full overflow-x-clip">
         {/* ONGLET MARKETPLACE (Vitrine e-commerce complète StudyMarket) */}
         {activeSubTab === 'librairie' && (
           <MarketplaceStorefront

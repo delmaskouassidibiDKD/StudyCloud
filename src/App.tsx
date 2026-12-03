@@ -8,6 +8,7 @@ import { FolderDetailModal } from './components/FolderDetailModal';
 import { QRCodeModal } from './components/QRCodeModal';
 import { SharePortalView } from './components/SharePortalView';
 import { LibraryView } from './components/LibraryView';
+import { SmartScrollToTopButton } from './components/SmartScrollToTopButton';
 import { FoldersView } from './components/FoldersView';
 import { UploadView } from './components/UploadView';
 import { SharedLinksView } from './components/SharedLinksView';
@@ -2045,8 +2046,8 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <div className={`flex-1 flex flex-col ${currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] transition-all duration-300`}>
-        <main className={`flex-1 ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full h-full min-h-full flex flex-col overflow-y-auto' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
+      <div className={`flex-1 min-w-0 max-w-full flex flex-col ${currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] transition-all duration-300`}>
+        <main className={`flex-1 min-w-0 max-w-full ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full h-full min-h-full flex flex-col overflow-y-auto' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
           {currentTab === 'folders' ? (
             <FoldersView
               onOpenUpload={() => setShowUploadModal(true)}
@@ -3037,6 +3038,9 @@ export default function App() {
           }}
         />
       )}
+      {/* Bouton flèche flottant intelligent (apparaît uniquement au défilement vers le haut, disparaît après 3s d'inactivité) */}
+      <SmartScrollToTopButton />
+
       {/* Verrouillage / Blocage strict de l'orientation paysage sur téléphone */}
       <div className="hidden [@media(orientation:landscape)_and_(max-height:560px)_and_(pointer:coarse)]:flex fixed inset-0 z-[9999999] bg-[#070a13] text-white flex-col items-center justify-center p-6 text-center select-none backdrop-blur-xl">
         <div className="w-16 h-16 rounded-2xl bg-orange-500/20 border-2 border-orange-500 flex items-center justify-center mb-4 animate-bounce shadow-[0_0_20px_rgba(249,115,22,0.4)]">
