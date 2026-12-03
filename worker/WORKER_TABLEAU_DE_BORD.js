@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-02-v73';
+const DASHBOARD_BUILD_VERSION = '2026-12-03-v74';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -26135,8 +26135,9 @@ function formatBytes(bytes, decimals = 2) {
 
     function safeGbImg(u) {
       const s = String(u || '').trim();
-      if (!s || /[<>"'\s]/.test(s)) return '';
-      if (/^https?:\/\//i.test(s) || /^\/api\//i.test(s)) return escapeHtml(s);
+      if (!s || /[<>"'\\s]/.test(s)) return '';
+      const lower = s.toLowerCase();
+      if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('/api/')) return escapeHtml(s);
       return '';
     }
 
@@ -26259,8 +26260,8 @@ function formatBytes(bytes, decimals = 2) {
           + (subs.length ? '<div class="flex flex-wrap gap-1 pt-0.5">' + subs.map(function(s) { return '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(s) + '</span>'; }).join('') + '</div>' : '')
           + '</div>'
           + '<div class="flex items-center gap-1.5 shrink-0">'
-          + '<button type="button" onclick="editGbCategory(\'' + escapeHtml(c.id) + '\')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-bold cursor-pointer">✏️ Modifier</button>'
-          + '<button type="button" onclick="deleteGbCategory(\'' + escapeHtml(c.id) + '\', \'' + escapeHtml(String(c.name || '').replace(/\'/g, '')) + '\')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-bold cursor-pointer">🗑️</button>'
+          + '<button type="button" onclick="editGbCategory(&quot;' + escapeHtml(c.id) + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-bold cursor-pointer">✏️ Modifier</button>'
+          + '<button type="button" onclick="deleteGbCategory(&quot;' + escapeHtml(c.id) + '&quot;, &quot;' + escapeHtml(String(c.name || '').replace(/["']/g, '')) + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] font-bold cursor-pointer">🗑️</button>'
           + '</div>'
           + '</div>';
       }).join('');
