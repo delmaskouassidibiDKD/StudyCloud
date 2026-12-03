@@ -187,11 +187,14 @@ export interface MarketplaceOfficialCategory {
   id: string;
   slug: string;
   name: string;
+  short_label?: string;
   description?: string;
   icon?: string;
+  logo_url?: string;
   subcategories: string[];
   smart_profile?: string;
   display_order?: number;
+  featured_home?: number;
   is_active?: number;
 }
 
@@ -235,6 +238,7 @@ export interface SellerProduct {
   currency: string;
   category: string;
   subcategory?: string;
+  categories?: string[];
   shop_category_id?: string;
   shop_category_name?: string;
   images: string[];

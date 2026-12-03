@@ -52,4 +52,7 @@ bucket_name = "r2-studycloud-downloads"
 binding = "BUCKET_SECURE"
 bucket_name = "r2-studycloud-secure"
 
+[ai]
+binding = "AI"
+
 

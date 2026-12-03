@@ -2385,11 +2385,14 @@ export const StudyCloudAPI = {
         id: string;
         slug: string;
         name: string;
+        short_label?: string;
         description?: string;
         icon?: string;
+        logo_url?: string;
         subcategories?: string[];
         smart_profile?: string;
         display_order?: number;
+        featured_home?: number;
       }[];
       shopCategories: {
         id: string;
@@ -2398,6 +2401,7 @@ export const StudyCloudAPI = {
         description?: string;
         display_order?: number;
       }[];
+      recentSellerCategories?: string[];
     }>(`/api/marketplace/categories${q}`, { method: 'GET' });
   },
 

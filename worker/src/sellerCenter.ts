@@ -10,6 +10,8 @@
  * ============================================================================
  */
 
+import { FULL_MARKETPLACE_TAXONOMY } from './marketplaceTaxonomy';
+
 export interface SellerCenterContext {
   db: any;
   bucket: any;
@@ -272,24 +274,43 @@ export async function ensureMarketplaceCategoriesSeeded(db: any): Promise<any[]>
       id TEXT PRIMARY KEY,
       slug TEXT UNIQUE NOT NULL,
       name TEXT UNIQUE NOT NULL,
+      short_label TEXT DEFAULT '',
       description TEXT DEFAULT '',
       icon TEXT DEFAULT '📦',
+      logo_url TEXT DEFAULT '',
       subcategories_json TEXT DEFAULT '[]',
       smart_profile TEXT DEFAULT 'Électronique',
       display_order INTEGER DEFAULT 0,
+      featured_home INTEGER DEFAULT 1,
       is_active INTEGER DEFAULT 1,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`
   );
+  await safeExec(db, "ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''");
+  await safeExec(db, "ALTER TABLE marketplace_categories ADD COLUMN short_label TEXT DEFAULT ''");
+  await safeExec(db, 'ALTER TABLE marketplace_categories ADD COLUMN featured_home INTEGER DEFAULT 1');
+
   const cntRow = await safeFirst(db, 'SELECT COUNT(*) AS cnt FROM marketplace_categories');
   if (!cntRow || Number(cntRow.cnt || 0) === 0) {
-    for (const c of DEFAULT_MARKETPLACE_CATEGORIES) {
+    for (const c of FULL_MARKETPLACE_TAXONOMY) {
       await safeExec(
         db,
-        `INSERT OR IGNORE INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
-        [c.id, c.slug, c.name, c.description, c.icon, JSON.stringify(c.subcategories), c.smart_profile, c.display_order]
+        `INSERT OR IGNORE INTO marketplace_categories (id, slug, name, short_label, description, icon, logo_url, subcategories_json, smart_profile, display_order, featured_home, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+          c.id,
+          c.slug,
+          c.name,
+          c.short_label,
+          c.description,
+          c.icon,
+          c.logo_url,
+          JSON.stringify(c.subcategories),
+          c.smart_profile,
+          c.display_order,
+          c.featured_home,
+        ]
       );
     }
   }
@@ -301,11 +322,14 @@ export async function ensureMarketplaceCategoriesSeeded(db: any): Promise<any[]>
     id: String(r.id),
     slug: String(r.slug || ''),
     name: String(r.name || ''),
+    short_label: String(r.short_label || ''),
     description: String(r.description || ''),
     icon: String(r.icon || '📦'),
+    logo_url: String(r.logo_url || ''),
     subcategories: parseJsonSafe<string[]>(r.subcategories_json, []),
     smart_profile: String(r.smart_profile || 'Électronique'),
     display_order: Number(r.display_order || 0),
+    featured_home: Number(r.featured_home ?? 1),
     is_active: Number(r.is_active ?? 1),
   }));
 }
@@ -834,6 +858,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       "ALTER TABLE products ADD COLUMN wholesale_params_json TEXT DEFAULT '[]'",
       "ALTER TABLE products ADD COLUMN product_label TEXT DEFAULT ''",
       "ALTER TABLE products ADD COLUMN diff_prices INTEGER DEFAULT 0",
+      "ALTER TABLE products ADD COLUMN categories_json TEXT DEFAULT '[]'",
     ],
     user_product_interactions: [
       "ALTER TABLE user_product_interactions ADD COLUMN device_type TEXT DEFAULT 'mobile'",
@@ -2329,6 +2354,11 @@ export async function handleSellerCenterRoutes(
         promo_price: compareAt > priceNum ? priceNum : 0,
         shop_category_id: shopCatId,
         shop_category_name: resolvedShopCatName,
+        categories: (() => {
+          const parsedCats = parseJsonSafe<string[]>(p.categories_json, []).filter(Boolean);
+          if (parsedCats.length > 0) return parsedCats.slice(0, 3);
+          return [String(p.category || '').trim(), String(p.subcategory || '').trim()].filter(Boolean).slice(0, 3);
+        })(),
         images,
         imageUrl: images[0] || '',
         tags: parseJsonSafe<string[]>(p.tags_json, []),
@@ -2971,21 +3001,64 @@ export async function handleSellerCenterRoutes(
     }
     const imagesJson = JSON.stringify(imagesArr);
 
-    // Validation catégorie officielle Admin (OBLIGATOIRE)
+    // Validation multi-catégories officielles Admin (1 obligatoire, jusqu'à 3 maximum par produit)
     const officialCategories = await ensureMarketplaceCategoriesSeeded(db);
-    const requestedCategory = cleanPlainText(body.category, 100);
-    if (!requestedCategory) {
-      return errorResponse('Veuillez choisir obligatoirement une catégorie officielle de la plateforme.', 400, origin);
+    const universeByLower = new Map<string, any>();
+    const subToUniverse = new Map<string, { subName: string; universeName: string }>();
+    for (const c of officialCategories) {
+      universeByLower.set(String(c.name || '').toLowerCase(), c);
+      for (const s of Array.isArray(c.subcategories) ? c.subcategories : []) {
+        const cleanSub = String(s || '').trim();
+        if (cleanSub) subToUniverse.set(cleanSub.toLowerCase(), { subName: cleanSub, universeName: String(c.name) });
+      }
     }
-    const matchedOfficial = officialCategories.find(
-      (c: any) => c.name.toLowerCase() === requestedCategory.toLowerCase()
-    );
-    // Autoriser les anciens produits déjà existants à conserver leur ancienne catégorie si non modifiée, mais imposer une catégorie officielle active pour les nouveaux
-    if (!matchedOfficial && !existing && officialCategories.length > 0) {
-      return errorResponse('Catégorie non reconnue. Choisissez obligatoirement une catégorie officielle proposée.', 400, origin);
+
+    const rawCategoriesInput: string[] = Array.isArray(body.categories) && body.categories.length > 0
+      ? body.categories.map((x: any) => cleanPlainText(x, 100)).filter(Boolean)
+      : [cleanPlainText(body.category, 100), cleanPlainText(body.subcategory, 100)].filter(Boolean);
+
+    const dedupedCategories: string[] = [];
+    let resolvedPrimaryUniverse = '';
+    let resolvedFirstSub = cleanPlainText(body.subcategory, 100);
+
+    for (const rawCat of rawCategoriesInput) {
+      if (dedupedCategories.length >= 3) break;
+      const low = rawCat.toLowerCase();
+      const matchedUniv = universeByLower.get(low);
+      const matchedSub = subToUniverse.get(low);
+      let canonicalLabel = rawCat;
+      if (matchedUniv) {
+        canonicalLabel = String(matchedUniv.name);
+        if (!resolvedPrimaryUniverse) resolvedPrimaryUniverse = canonicalLabel;
+      } else if (matchedSub) {
+        canonicalLabel = matchedSub.subName;
+        if (!resolvedPrimaryUniverse) resolvedPrimaryUniverse = matchedSub.universeName;
+        if (!resolvedFirstSub) resolvedFirstSub = matchedSub.subName;
+      } else if (!existing && officialCategories.length > 0) {
+        // Ignorer une catégorie non reconnue si on a déjà d'autres valides
+        continue;
+      }
+      if (!dedupedCategories.some((x) => x.toLowerCase() === canonicalLabel.toLowerCase())) {
+        dedupedCategories.push(canonicalLabel);
+      }
     }
-    const safeCategory = matchedOfficial ? matchedOfficial.name : requestedCategory;
-    const safeSubcategory = cleanPlainText(body.subcategory, 100);
+
+    if (dedupedCategories.length === 0) {
+      const requestedCategory = cleanPlainText(body.category, 100);
+      if (!requestedCategory) {
+        return errorResponse('Veuillez choisir entre 1 et 3 catégories officielles pour publier cet article.', 400, origin);
+      }
+      if (!existing && officialCategories.length > 0) {
+        return errorResponse('Catégorie non reconnue. Choisissez jusqu’à 3 catégories officielles proposées.', 400, origin);
+      }
+      dedupedCategories.push(requestedCategory);
+      resolvedPrimaryUniverse = requestedCategory;
+    }
+
+    const safeCategories = dedupedCategories.slice(0, 3);
+    const safeCategoriesJson = JSON.stringify(safeCategories);
+    const safeCategory = resolvedPrimaryUniverse || safeCategories[0];
+    const safeSubcategory = resolvedFirstSub || (safeCategories.find((x) => x.toLowerCase() !== safeCategory.toLowerCase()) || '');
 
     // Catégorie personnelle de la boutique (OPTIONNELLE, strictement scopée sellerId)
     let safeShopCatId = cleanPlainText(body.shop_category_id, 80);
@@ -3171,7 +3244,7 @@ export async function handleSellerCenterRoutes(
       .prepare(
         `INSERT INTO products (
           id, seller_id, seller_name, seller_phone, seller_whatsapp, seller_avatar_url, seller_country,
-          title, description, price, currency, category, subcategory, shop_category_id, shop_category_name, image_urls_json,
+          title, description, price, currency, category, subcategory, categories_json, shop_category_id, shop_category_name, image_urls_json,
           sku, barcode, brand, manufacturer, origin_country, condition_state, warranty, prep_delay, origin_type,
           promo_price, compare_at_price, original_price, was_published, promo_start, promo_end,
           wholesale_price, min_order_qty, cost_price, extra_fees, commission_rate,
@@ -3182,7 +3255,7 @@ export async function handleSellerCenterRoutes(
           video_url, quality_score, store_id, lifecycle_json, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, '', ?, '', ?, ?, ?, ?, ?,
           ?, ?, ?, ?, '', '',
           ?, ?, ?, ?, ?,
@@ -3199,6 +3272,7 @@ export async function handleSellerCenterRoutes(
           currency = excluded.currency,
           category = excluded.category,
           subcategory = excluded.subcategory,
+          categories_json = excluded.categories_json,
           shop_category_id = excluded.shop_category_id,
           shop_category_name = excluded.shop_category_name,
           image_urls_json = excluded.image_urls_json,
@@ -3258,6 +3332,7 @@ export async function handleSellerCenterRoutes(
         currency,
         safeCategory,
         safeSubcategory,
+        safeCategoriesJson,
         safeShopCatId,
         safeShopCatName,
         imagesJson,

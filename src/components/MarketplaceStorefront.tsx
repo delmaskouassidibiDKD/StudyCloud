@@ -354,6 +354,9 @@ interface MarketCategoryConfig {
   shortLabel: string;
   subtitle: string;
   keywords: string[];
+  logoUrl?: string;
+  subcategories?: string[];
+  featuredHome?: boolean;
 }
 
 const MARKET_CATEGORIES: MarketCategoryConfig[] = [
@@ -853,8 +856,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
   const [selectedShopCategoryId, setSelectedShopCategoryId] = useState<string>('all');
   const [remoteOfficialCategories, setRemoteOfficialCategories] = useState<
-    { id: string; slug: string; name: string; description?: string; icon?: string; subcategories?: string[] }[]
+    {
+      id: string;
+      slug: string;
+      name: string;
+      short_label?: string;
+      description?: string;
+      icon?: string;
+      logo_url?: string;
+      subcategories?: string[];
+      display_order?: number;
+      featured_home?: number;
+    }[]
   >([]);
+  const [activeSubcategoryFilter, setActiveSubcategoryFilter] = useState<string>('');
   const [remoteShopCategories, setRemoteShopCategories] = useState<
     { id: string; seller_id: string; name: string; description?: string; display_order?: number }[]
   >([]);
@@ -955,47 +970,86 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, [selectedShop?.id]);
 
-  // Fusionner les catégories StudyMarket avec toutes les catégories officielles créées par l'Admin
+  // Source de vérité unique depuis D1 + Tableau de bord Admin (logos 3D plein carré + 850+ sous-catégories)
   const effectiveMarketCategories = useMemo<MarketCategoryConfig[]>(() => {
-    const base = [...MARKET_CATEGORIES];
-    const existingLower = new Set(base.map((c) => c.label.toLowerCase()));
-    const extra: MarketCategoryConfig[] = [];
-    for (const rc of remoteOfficialCategories) {
+    if (remoteOfficialCategories.length === 0) {
+      return [...MARKET_CATEGORIES];
+    }
+    const sorted = [...remoteOfficialCategories].sort(
+      (a, b) => Number(a.display_order || 999) - Number(b.display_order || 999)
+    );
+    const seen = new Set<string>();
+    const built: MarketCategoryConfig[] = [];
+    for (const rc of sorted) {
       const n = String(rc.name || '').trim();
       if (!n) continue;
       const nLow = n.toLowerCase();
-      const matchedExisting = base.find(
-        (b) =>
-          b.label.toLowerCase() === nLow ||
-          b.shortLabel.toLowerCase() === nLow ||
-          b.keywords.some((kw) => nLow.includes(kw))
+      if (seen.has(nLow)) continue;
+      seen.add(nLow);
+      const subs = Array.isArray(rc.subcategories)
+        ? rc.subcategories.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+      const shortLbl = String(rc.short_label || '').trim() || (n.length > 16 ? `${n.slice(0, 14)}…` : n);
+      const legacyMatch = MARKET_CATEGORIES.find(
+        (m) =>
+          m.label.toLowerCase() === nLow ||
+          m.shortLabel.toLowerCase() === shortLbl.toLowerCase() ||
+          rc.slug?.includes(String(m.id))
       );
-      if (matchedExisting) {
-        if (!matchedExisting.keywords.includes(nLow)) {
-          matchedExisting.keywords = [...matchedExisting.keywords, nLow];
-        }
-      } else if (!existingLower.has(nLow)) {
-        existingLower.add(nLow);
-        extra.push({
-          id: `adm_${rc.slug || rc.id}` as any,
-          label: n,
-          shortLabel: n.length > 18 ? `${n.slice(0, 16)}…` : n,
-          subtitle: rc.description || (rc.subcategories || []).slice(0, 3).join(', ') || 'Catégorie officielle StudyMarket',
-          keywords: [nLow, ...(rc.subcategories || []).map((s) => String(s).toLowerCase())],
-        });
-      }
+      built.push({
+        id: (legacyMatch ? legacyMatch.id : `adm_${rc.slug || rc.id}`) as any,
+        label: n,
+        shortLabel: shortLbl,
+        subtitle: rc.description || subs.slice(0, 3).join(', ') || 'Rayon officiel StudyMarket',
+        keywords: Array.from(
+          new Set([
+            nLow,
+            shortLbl.toLowerCase(),
+            ...subs.map((s) => s.toLowerCase()),
+            ...(legacyMatch ? legacyMatch.keywords : []),
+          ])
+        ),
+        logoUrl: String(rc.logo_url || '').trim() || undefined,
+        subcategories: subs,
+        featuredHome: Number(rc.featured_home ?? 1) === 1,
+      });
     }
-    return [...base, ...extra];
+    return built.length > 0 ? built : [...MARKET_CATEGORIES];
   }, [remoteOfficialCategories]);
+
+  const homeFeaturedCategories = useMemo(
+    () => effectiveMarketCategories.filter((c) => c.featuredHome !== false),
+    [effectiveMarketCategories]
+  );
 
   const matchesEffectiveCategory = (item: MarketplaceProductItem, catId: MarketCategoryId): boolean => {
     if (catId === 'all') return true;
     const cfg = effectiveMarketCategories.find((c) => c.id === catId);
     if (!cfg) return matchesCategory(item, catId);
+    let itemCats: string[] = [];
+    try {
+      const rawJson = (item as any).categories_json;
+      if (typeof rawJson === 'string' && rawJson.trim()) {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed)) itemCats = parsed.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      } else if (Array.isArray((item as any).categories)) {
+        itemCats = (item as any).categories.map((x: any) => String(x || '').trim().toLowerCase()).filter(Boolean);
+      }
+    } catch {}
     const itemCat = String(item.category || '').toLowerCase().trim();
-    if (itemCat && (itemCat === cfg.label.toLowerCase() || itemCat === cfg.shortLabel.toLowerCase())) return true;
-    const haystack = `${item.category || ''} ${item.subcategory || ''} ${item.title || ''} ${item.description || ''}`.toLowerCase();
-    return cfg.keywords.some((kw) => haystack.includes(kw));
+    const itemSub = String(item.subcategory || '').toLowerCase().trim();
+    if (itemCat) itemCats.push(itemCat);
+    if (itemSub) itemCats.push(itemSub);
+
+    const labelLow = cfg.label.toLowerCase();
+    const shortLow = cfg.shortLabel.toLowerCase();
+    const subSet = new Set((cfg.subcategories || []).map((s) => s.toLowerCase()));
+
+    // 1. Correspondance directe sur l'une des 3 catégories choisies par le vendeur ou une sous-catégorie de cet univers
+    if (itemCats.some((c) => c === labelLow || c === shortLow || subSet.has(c))) return true;
+    // 2. Correspondance textuelle étendue (fallback anciens articles)
+    const haystack = `${itemCats.join(' ')} ${item.title || ''} ${item.description || ''}`.toLowerCase();
+    return cfg.keywords.some((kw) => kw.length >= 3 && haystack.includes(kw));
   };
 
   // Contraste automatique pour les couleurs d'accentuation claires (ex: Blanc, Jaune) vs foncées (Noir, Bleu, Orange)
@@ -2977,18 +3031,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn">
-            {/* Bandeau catégories — rapprochées à gauche (Mobile + PC), bouton "Tout" (...) FIXE au bord droit */}
+            {/* Bandeau catégories 3D plein carré (piloté en direct par D1 + Tableau de bord Admin), bouton "Tout" (...) FIXE au bord droit */}
             <div className="relative w-full">
               <div className="flex items-center justify-start overflow-x-auto no-scrollbar gap-2.5 sm:gap-3.5 md:gap-4 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5">
-                {effectiveMarketCategories.map((cat) => (
+                {homeFeaturedCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => navigateSection('categories', cat.id)}
+                    onClick={() => {
+                      setActiveSubcategoryFilter('');
+                      navigateSection('categories', cat.id);
+                    }}
                     className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
                   >
-                    <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/80 dark:border-slate-700/80 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                      <CategoryStudioArt id={cat.id} className="w-10 h-10 sm:w-11 sm:h-11 group-hover:scale-105 transition-transform" />
+                    <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] flex items-center justify-center transition-all duration-200 bg-stone-100 dark:bg-slate-800">
+                      {cat.logoUrl ? (
+                        <img
+                          src={cat.logoUrl}
+                          alt={cat.shortLabel}
+                          loading="lazy"
+                          className="w-full h-full object-cover block group-hover:scale-105 transition-transform duration-200"
+                        />
+                      ) : (
+                        <CategoryStudioArt id={cat.id} className="w-11 h-11 sm:w-12 sm:h-12 group-hover:scale-105 transition-transform" />
+                      )}
                     </div>
                     <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
                       {cat.shortLabel}
@@ -3077,7 +3143,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             : effectiveMarketCategories;
 
           const activeCatObj = activeCategory === 'all' ? null : effectiveMarketCategories.find((c) => c.id === activeCategory) || null;
-          const splitRightProducts = activeCategory === 'all' ? homeProducts : categoryProducts;
+          const baseSplitRightProducts = activeCategory === 'all' ? homeProducts : categoryProducts;
+          const splitRightProducts = activeSubcategoryFilter
+            ? baseSplitRightProducts.filter((item) => {
+                const subLow = activeSubcategoryFilter.toLowerCase();
+                let itemCats: string[] = [];
+                try {
+                  const rawJson = (item as any).categories_json;
+                  if (typeof rawJson === 'string' && rawJson.trim()) {
+                    const parsed = JSON.parse(rawJson);
+                    if (Array.isArray(parsed)) itemCats = parsed.map((x) => String(x || '').toLowerCase());
+                  }
+                } catch {}
+                return (
+                  itemCats.some((c) => c === subLow || c.includes(subLow)) ||
+                  `${item.category || ''} ${item.subcategory || ''} ${item.title || ''} ${item.description || ''}`
+                    .toLowerCase()
+                    .includes(subLow)
+                );
+              })
+            : baseSplitRightProducts;
 
           // ===============================================================
           // MODE 1 : VUE SPLIT (Par défaut — exact style Image 1, Mobile + PC)
@@ -3229,8 +3314,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             <button
                               key={cat.id}
                               type="button"
-                              onClick={() => setActiveCategory(cat.id)}
-                              className={`relative w-full px-2 sm:px-3 py-2.5 sm:py-3 text-left flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
+                              onClick={() => {
+                                setActiveCategory(cat.id);
+                                setActiveSubcategoryFilter('');
+                              }}
+                              className={`relative w-full px-2 sm:px-3 py-2 sm:py-2.5 text-left flex items-center gap-2 transition-colors cursor-pointer ${
                                 isSelected
                                   ? 'bg-[#FCF3E9] dark:bg-[#141A29] text-stone-950 dark:text-white font-black'
                                   : 'text-stone-600 dark:text-slate-400 hover:bg-stone-200/45 dark:hover:bg-white/5 font-semibold'
@@ -3239,12 +3327,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               {isSelected && (
                                 <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EA580C]" />
                               )}
-                              <CategoryMiniIcon
-                                id={cat.id}
-                                className={`w-3.5 h-3.5 shrink-0 ${
-                                  isSelected ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
-                                }`}
-                              />
+                              {cat.logoUrl ? (
+                                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg overflow-hidden shrink-0 shadow-xs">
+                                  <img src={cat.logoUrl} alt={cat.shortLabel} loading="lazy" className="w-full h-full object-cover block" />
+                                </div>
+                              ) : (
+                                <CategoryMiniIcon
+                                  id={cat.id}
+                                  className={`w-4 h-4 shrink-0 ${
+                                    isSelected ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
+                                  }`}
+                                />
+                              )}
                               <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
                                 {cat.shortLabel}
                               </span>
@@ -3284,6 +3378,36 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
+
+                      {activeCatObj && activeCatObj.subcategories && activeCatObj.subcategories.length > 0 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                          <button
+                            type="button"
+                            onClick={() => setActiveSubcategoryFilter('')}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 cursor-pointer transition ${
+                              !activeSubcategoryFilter
+                                ? 'bg-[#EA580C] text-white'
+                                : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700'
+                            }`}
+                          >
+                            Tout ({activeCatObj.subcategories.length})
+                          </button>
+                          {activeCatObj.subcategories.map((sub) => (
+                            <button
+                              key={sub}
+                              type="button"
+                              onClick={() => setActiveSubcategoryFilter(activeSubcategoryFilter === sub ? '' : sub)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 cursor-pointer transition ${
+                                activeSubcategoryFilter === sub
+                                  ? 'bg-[#EA580C] text-white'
+                                  : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700 hover:border-orange-400'
+                              }`}
+                            >
+                              {sub}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Grille de petits carrés produits avec leur nom SEULEMENT (3/ligne mobile, jusqu'à 7/ligne PC) */}
                       {isLoadingProducts && productsList.length === 0 ? (
@@ -3508,8 +3632,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         style={{ animationDelay: `${Math.min(idx, 12) * 35}ms` }}
                         className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
                       >
-                        <div className="w-14 h-14 rounded-xl bg-[#F5F4F2] dark:bg-[#1c2436] flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
-                          <CategoryStudioArt id={cat.id} className="w-10 h-10" />
+                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] flex items-center justify-center group-hover:scale-105 transition-transform duration-200 bg-stone-100 dark:bg-slate-800">
+                          {cat.logoUrl ? (
+                            <img src={cat.logoUrl} alt={cat.shortLabel} loading="lazy" className="w-full h-full object-cover block" />
+                          ) : (
+                            <CategoryStudioArt id={cat.id} className="w-11 h-11" />
+                          )}
                         </div>
                         <div className="text-center space-y-0.5 w-full">
                           <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">

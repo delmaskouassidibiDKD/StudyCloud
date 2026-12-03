@@ -10,7 +10,7 @@
 // - Formulaire interactif pour modifier le stockage de bienvenue et payant de chaque utilisateur avec sauvegarde D1 en temps réel.
 // ============================================================================
 
-const DASHBOARD_BUILD_VERSION = '2026-12-03-v74';
+const DASHBOARD_BUILD_VERSION = '2026-12-03-v75';
 
 function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 Octets';
@@ -8905,27 +8905,50 @@ function renderDashboardHtml(data) {
           </p>
           <input type="hidden" id="gb-cat-id" value="" />
           <div class="space-y-2.5 text-xs">
+            <!-- Aperçu & Gestion du Logo 3D Plein Carré (R2 + D1) -->
+            <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+              <div class="flex items-center gap-3">
+                <div id="gb-cat-logo-preview" class="w-16 h-16 rounded-2xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center text-2xl">
+                  📦
+                </div>
+                <div class="min-w-0 flex-1 space-y-1.5">
+                  <div class="text-[11px] font-black text-white">Logo 3D Plein Carré (R2)</div>
+                  <div class="text-[10px] text-slate-400">Remplit tout le carré sans bordure ni trait sur StudyMarket.</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <label class="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[10px] font-black cursor-pointer">
+                      📤 Téléverser
+                      <input type="file" id="gb-cat-logo-file" accept="image/png,image/jpeg,image/webp" class="hidden" onchange="uploadGbCategoryLogo(this)" />
+                    </label>
+                    <button type="button" id="gb-cat-gen3d-btn" onclick="generateGbCategory3dLogo()" class="px-2.5 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 text-[10px] font-black cursor-pointer">
+                      ✨ Générer 3D IA
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <input type="text" id="gb-cat-logo-url" data-no-autofill="1" oninput="updateGbCategoryLogoPreview(this.value)" placeholder="URL du logo 3D (auto-rempli après upload ou génération IA)" class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-[10px] text-slate-300 font-mono outline-none focus:border-orange-500" />
+            </div>
             <div>
               <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom de la catégorie *</label>
               <input type="text" id="gb-cat-name" data-no-autofill="1" placeholder="Ex: Fournitures & Scolaire" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
             </div>
             <div class="grid grid-cols-3 gap-2">
-              <div>
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Icône</label>
-                <input type="text" id="gb-cat-icon" data-no-autofill="1" value="📦" maxlength="6" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white text-center outline-none focus:border-orange-500" />
-              </div>
               <div class="col-span-2">
-                <label class="block text-[11px] font-bold text-slate-300 mb-1">Ordre d’affichage</label>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Nom court (accueil)</label>
+                <input type="text" id="gb-cat-short" data-no-autofill="1" placeholder="Ex: Fournitures" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Ordre</label>
                 <input type="number" id="gb-cat-order" value="0" min="0" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
               </div>
             </div>
+            <input type="hidden" id="gb-cat-icon" value="📦" />
             <div>
               <label class="block text-[11px] font-bold text-slate-300 mb-1">Description courte (côté acheteur)</label>
               <input type="text" id="gb-cat-desc" data-no-autofill="1" placeholder="Ex: Calculatrices, règles, cahiers, stylos" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
             </div>
             <div>
-              <label class="block text-[11px] font-bold text-slate-300 mb-1">Sous-catégories proposées (séparées par virgules)</label>
-              <textarea id="gb-cat-subs" rows="2" placeholder="Ex: Calculatrices, Géométrie, Cahiers, Trousses" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500"></textarea>
+              <label class="block text-[11px] font-bold text-slate-300 mb-1">Sous-catégories proposées (séparées par virgules, jusqu’à 200)</label>
+              <textarea id="gb-cat-subs" rows="3" placeholder="Ex: Calculatrices, Géométrie, Cahiers, Trousses" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500"></textarea>
             </div>
             <div>
               <label class="block text-[11px] font-bold text-slate-300 mb-1">Profil de dimensions intelligent (formulaire vendeur)</label>
@@ -8937,13 +8960,29 @@ function renderDashboardHtml(data) {
                 <option value="Chaussures">Chaussures</option>
                 <option value="Cosmétiques">Cosmétiques & Beauté</option>
                 <option value="Sacs">Sacs & Bagages</option>
+                <option value="Bijoux">Montres, Bijoux & Lunettes</option>
                 <option value="Meubles">Maison & Mobilier</option>
+                <option value="Électroménager">Électroménager & Cuisine</option>
+                <option value="Enfants">Bébé, Enfants & Jouets</option>
                 <option value="Alimentation">Alimentation & Boissons</option>
-                <option value="Sport">Sport & Bien-être</option>
+                <option value="Santé">Santé & Bien-être</option>
+                <option value="Sport">Sport & Fitness</option>
+                <option value="Loisirs">Loisirs & Musique</option>
+                <option value="Événements">Événements & Cadeaux</option>
+                <option value="Auto">Auto, Moto & Pièces</option>
+                <option value="Bricolage">Bricolage & BTP</option>
+                <option value="Agriculture">Agriculture & Jardin</option>
+                <option value="Animaux">Animaux & Animalerie</option>
+                <option value="Pro">Pro, Commerce & Gros</option>
+                <option value="Immobilier">Immobilier & Logement</option>
                 <option value="Services">Services & Formations</option>
               </select>
             </div>
             <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer pt-1">
+              <input type="checkbox" id="gb-cat-featured" checked class="accent-orange-500" />
+              <span>Afficher dans le bandeau 3D d’accueil StudyMarket</span>
+            </label>
+            <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
               <input type="checkbox" id="gb-cat-active" checked class="accent-orange-500" />
               <span>Catégorie active (visible aux vendeurs et acheteurs)</span>
             </label>
@@ -26230,34 +26269,151 @@ function formatBytes(bytes, decimals = 2) {
     }
     window.loadGbCategories = loadGbCategories;
 
+    function updateGbCategoryLogoPreview(url) {
+      const box = document.getElementById('gb-cat-logo-preview');
+      if (!box) return;
+      const clean = String(url || '').trim();
+      if (clean && (clean.indexOf('https://') === 0 || clean.indexOf('http://') === 0 || clean.indexOf('/') === 0 || clean.indexOf('data:image/') === 0)) {
+        box.innerHTML = '<img src="' + escapeHtml(clean) + '" alt="" class="w-full h-full object-cover" />';
+      } else {
+        const ic = (document.getElementById('gb-cat-icon') && document.getElementById('gb-cat-icon').value) || '📦';
+        box.innerHTML = '<span>' + escapeHtml(ic) + '</span>';
+      }
+    }
+    window.updateGbCategoryLogoPreview = updateGbCategoryLogoPreview;
+
+    async function uploadGbCategoryLogo(inputEl) {
+      const file = inputEl && inputEl.files && inputEl.files[0];
+      if (!file) return;
+      const fb = document.getElementById('gb-cat-feedback');
+      if (fb) {
+        fb.className = 'text-[11px] p-2.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300';
+        fb.textContent = 'Téléversement du logo 3D vers R2 en cours...';
+      }
+      try {
+        const reader = new FileReader();
+        const dataUrl = await new Promise(function(resolve, reject) {
+          reader.onload = function() { resolve(String(reader.result || '')); };
+          reader.onerror = function() { reject(new Error('Lecture fichier impossible')); };
+          reader.readAsDataURL(file);
+        });
+        const catId = (document.getElementById('gb-cat-id') && document.getElementById('gb-cat-id').value || '').trim();
+        const catName = (document.getElementById('gb-cat-name') && document.getElementById('gb-cat-name').value || 'categorie').trim();
+        const res = await fetch('/api/admin/gestion-boutiques/categories/upload-logo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ categoryId: catId, name: catName, dataUrl: dataUrl }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error((data && data.error) || 'Échec upload R2');
+        const urlEl = document.getElementById('gb-cat-logo-url');
+        if (urlEl) urlEl.value = data.logo_url;
+        updateGbCategoryLogoPreview(data.logo_url);
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+          fb.textContent = '✅ Logo 3D enregistré dans R2 ! Cliquez sur Enregistrer pour appliquer si nécessaire.';
+        }
+        if (catId) await loadGbCategories();
+      } catch (err) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
+          fb.textContent = 'Erreur upload logo : ' + (err.message || String(err));
+        }
+      } finally {
+        if (inputEl) inputEl.value = '';
+      }
+    }
+    window.uploadGbCategoryLogo = uploadGbCategoryLogo;
+
+    async function generateGbCategory3dLogo() {
+      const catId = (document.getElementById('gb-cat-id') && document.getElementById('gb-cat-id').value || '').trim();
+      const catName = (document.getElementById('gb-cat-name') && document.getElementById('gb-cat-name').value || '').trim();
+      const catDesc = (document.getElementById('gb-cat-desc') && document.getElementById('gb-cat-desc').value || '').trim();
+      const fb = document.getElementById('gb-cat-feedback');
+      const btn = document.getElementById('gb-cat-gen3d-btn');
+      if (!catName) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
+          fb.textContent = 'Saisissez d’abord le nom de la catégorie pour générer son logo 3D.';
+        }
+        return;
+      }
+      if (btn) btn.disabled = true;
+      if (fb) {
+        fb.className = 'text-[11px] p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300';
+        fb.textContent = 'Génération du logo 3D plein carré par IA en cours (3 à 6 secondes)...';
+      }
+      try {
+        const res = await fetch('/api/admin/gestion-boutiques/categories/generate-3d-logo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ categoryId: catId, name: catName, description: catDesc }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error((data && data.error) || 'Échec génération 3D');
+        const urlEl = document.getElementById('gb-cat-logo-url');
+        if (urlEl) urlEl.value = data.logo_url;
+        updateGbCategoryLogoPreview(data.logo_url);
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+          fb.textContent = '✅ Logo 3D généré et sauvegardé sur R2 + D1 !';
+        }
+        if (catId) await loadGbCategories();
+      } catch (err) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300';
+          fb.textContent = 'Erreur IA 3D : ' + (err.message || String(err));
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    window.generateGbCategory3dLogo = generateGbCategory3dLogo;
+
     function renderGbCategories() {
       const listEl = document.getElementById('gb-categories-list');
       const countEl = document.getElementById('gb-cat-count');
       if (!listEl) return;
       const q = String((document.getElementById('gb-cat-search') && document.getElementById('gb-cat-search').value) || '').trim().toLowerCase();
-      const rows = (gbState.categories || []).filter(function(c) {
+      const allCats = gbState.categories || [];
+      const totalSubs = allCats.reduce(function(acc, c) { return acc + (Array.isArray(c.subcategories) ? c.subcategories.length : 0); }, 0);
+      const rows = allCats.filter(function(c) {
         if (!q) return true;
-        return String(c.name || '').toLowerCase().indexOf(q) !== -1 || String(c.description || '').toLowerCase().indexOf(q) !== -1;
+        const subsStr = Array.isArray(c.subcategories) ? c.subcategories.join(' ').toLowerCase() : '';
+        return String(c.name || '').toLowerCase().indexOf(q) !== -1
+          || String(c.short_label || '').toLowerCase().indexOf(q) !== -1
+          || String(c.description || '').toLowerCase().indexOf(q) !== -1
+          || subsStr.indexOf(q) !== -1;
       });
-      if (countEl) countEl.textContent = String((gbState.categories || []).length);
+      if (countEl) countEl.textContent = String(allCats.length) + ' univers • ' + String(allCats.length + totalSubs) + ' catégories';
       if (rows.length === 0) {
         listEl.innerHTML = '<div class="py-10 text-center text-xs text-slate-400">Aucune catégorie trouvée.</div>';
         return;
       }
       listEl.innerHTML = rows.map(function(c) {
         const isAct = Number(c.is_active) === 1;
+        const isFeat = Number(c.featured_home ?? 1) === 1;
         const subs = Array.isArray(c.subcategories) ? c.subcategories : [];
-        return '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">'
-          + '<div class="min-w-0 space-y-1">'
+        const logoHtml = c.logo_url
+          ? '<div class="w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-slate-800"><img src="' + escapeHtml(c.logo_url) + '" alt="" class="w-full h-full object-cover" loading="lazy" /></div>'
+          : '<div class="w-14 h-14 rounded-2xl overflow-hidden shrink-0 bg-slate-800 flex items-center justify-center text-2xl">' + escapeHtml(c.icon || '📦') + '</div>';
+        const previewSubs = subs.slice(0, 8);
+        const extraSubs = subs.length - previewSubs.length;
+        return '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">'
+          + '<div class="flex items-start gap-3 min-w-0 flex-1">'
+          + logoHtml
+          + '<div class="min-w-0 space-y-1 flex-1">'
           + '<div class="flex items-center gap-2 flex-wrap">'
-          + '<span class="text-base">' + escapeHtml(c.icon || '📦') + '</span>'
           + '<span class="text-xs font-black text-white">' + escapeHtml(c.name) + '</span>'
+          + (c.short_label ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(c.short_label) + '</span>' : '')
           + '<span class="px-2 py-0.5 rounded-full text-[10px] font-black ' + (isAct ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-700 text-slate-400') + '">' + (isAct ? 'Active' : 'Masquée') + '</span>'
+          + (isFeat ? '<span class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-bold">Accueil 3D</span>' : '')
           + '<span class="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 text-[10px] font-bold">' + Number(c.product_count || 0) + ' produit(s)</span>'
-          + '<span class="text-[10px] text-slate-500 font-mono">Ordre #' + Number(c.display_order || 0) + ' • Profil: ' + escapeHtml(c.smart_profile || 'Électronique') + '</span>'
+          + '<span class="text-[10px] text-slate-500 font-mono">#' + Number(c.display_order || 0) + ' • ' + subs.length + ' sous-cat.</span>'
           + '</div>'
           + (c.description ? '<div class="text-[11px] text-slate-400">' + escapeHtml(c.description) + '</div>' : '')
-          + (subs.length ? '<div class="flex flex-wrap gap-1 pt-0.5">' + subs.map(function(s) { return '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(s) + '</span>'; }).join('') + '</div>' : '')
+          + (previewSubs.length ? '<div class="flex flex-wrap gap-1 pt-0.5">' + previewSubs.map(function(s) { return '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">' + escapeHtml(s) + '</span>'; }).join('') + (extraSubs > 0 ? '<span class="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 text-[10px] font-bold">+' + extraSubs + ' autres</span>' : '') + '</div>' : '')
+          + '</div>'
           + '</div>'
           + '<div class="flex items-center gap-1.5 shrink-0">'
           + '<button type="button" onclick="editGbCategory(&quot;' + escapeHtml(c.id) + '&quot;)" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-bold cursor-pointer">✏️ Modifier</button>'
@@ -26272,14 +26428,18 @@ function formatBytes(bytes, decimals = 2) {
       var el;
       if ((el = document.getElementById('gb-cat-id'))) el.value = '';
       if ((el = document.getElementById('gb-cat-name'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-short'))) el.value = '';
+      if ((el = document.getElementById('gb-cat-logo-url'))) el.value = '';
       if ((el = document.getElementById('gb-cat-icon'))) el.value = '📦';
       if ((el = document.getElementById('gb-cat-order'))) el.value = String((gbState.categories || []).length + 1);
       if ((el = document.getElementById('gb-cat-desc'))) el.value = '';
       if ((el = document.getElementById('gb-cat-subs'))) el.value = '';
       if ((el = document.getElementById('gb-cat-profile'))) el.value = 'Électronique';
+      if ((el = document.getElementById('gb-cat-featured'))) el.checked = true;
       if ((el = document.getElementById('gb-cat-active'))) el.checked = true;
       if ((el = document.getElementById('gb-cat-form-title'))) el.textContent = '➕ Nouvelle catégorie officielle';
       if ((el = document.getElementById('gb-cat-feedback'))) { el.className = 'hidden'; el.textContent = ''; }
+      updateGbCategoryLogoPreview('');
     }
     window.resetGbCategoryForm = resetGbCategoryForm;
 
@@ -26288,13 +26448,17 @@ function formatBytes(bytes, decimals = 2) {
       if (!cat) return;
       document.getElementById('gb-cat-id').value = cat.id;
       document.getElementById('gb-cat-name').value = cat.name || '';
+      if (document.getElementById('gb-cat-short')) document.getElementById('gb-cat-short').value = cat.short_label || '';
+      if (document.getElementById('gb-cat-logo-url')) document.getElementById('gb-cat-logo-url').value = cat.logo_url || '';
       document.getElementById('gb-cat-icon').value = cat.icon || '📦';
       document.getElementById('gb-cat-order').value = String(cat.display_order || 0);
       document.getElementById('gb-cat-desc').value = cat.description || '';
       document.getElementById('gb-cat-subs').value = Array.isArray(cat.subcategories) ? cat.subcategories.join(', ') : '';
       document.getElementById('gb-cat-profile').value = cat.smart_profile || 'Électronique';
+      if (document.getElementById('gb-cat-featured')) document.getElementById('gb-cat-featured').checked = Number(cat.featured_home ?? 1) === 1;
       document.getElementById('gb-cat-active').checked = Number(cat.is_active) === 1;
       document.getElementById('gb-cat-form-title').textContent = '✏️ Modifier : ' + cat.name;
+      updateGbCategoryLogoPreview(cat.logo_url || '');
     }
     window.editGbCategory = editGbCategory;
 
@@ -26304,11 +26468,14 @@ function formatBytes(bytes, decimals = 2) {
       const payload = {
         id: (document.getElementById('gb-cat-id').value || '').trim(),
         name: (document.getElementById('gb-cat-name').value || '').trim(),
+        short_label: (document.getElementById('gb-cat-short') && document.getElementById('gb-cat-short').value || '').trim(),
+        logo_url: (document.getElementById('gb-cat-logo-url') && document.getElementById('gb-cat-logo-url').value || '').trim(),
         icon: (document.getElementById('gb-cat-icon').value || '📦').trim(),
         display_order: parseInt(document.getElementById('gb-cat-order').value || '0', 10) || 0,
         description: (document.getElementById('gb-cat-desc').value || '').trim(),
         subcategories: (document.getElementById('gb-cat-subs').value || '').split(',').map(function(s) { return s.trim(); }).filter(Boolean),
         smart_profile: document.getElementById('gb-cat-profile').value || 'Électronique',
+        featured_home: (document.getElementById('gb-cat-featured') ? document.getElementById('gb-cat-featured').checked : true) ? 1 : 0,
         is_active: document.getElementById('gb-cat-active').checked ? 1 : 0,
       };
       if (!payload.name || payload.name.length < 2) {
@@ -32919,6 +33086,128 @@ self.addEventListener('fetch', (event) => {
           });
         }
 
+        // ── UPLOAD LOGO 3D CATÉGORIE VERS R2 (ET MISE À JOUR D1) ──
+        if (path === '/api/admin/gestion-boutiques/categories/upload-logo' && request.method === 'POST') {
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
+          const r2Bucket = env.BUCKET || env.MON_R2_STUDYCLOUD;
+          if (!r2Bucket) {
+            return new Response(JSON.stringify({ success: false, error: 'Stockage R2 indisponible.' }), { status: 503, headers: gbSecHeaders });
+          }
+          const b = await request.json().catch(() => ({}));
+          const rawDataUrl = String(b.dataUrl || '').trim();
+          const m = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (!m) {
+            return new Response(JSON.stringify({ success: false, error: 'Image base64 invalide (PNG, JPG ou WEBP requis).' }), { status: 400, headers: gbSecHeaders });
+          }
+          const mime = m[1].toLowerCase();
+          const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+          const bin = atob(m[2]);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if (bytes.byteLength > 8 * 1024 * 1024) {
+            return new Response(JSON.stringify({ success: false, error: 'Image trop lourde (max 8 Mo).' }), { status: 413, headers: gbSecHeaders });
+          }
+          const slugBase = String(b.slug || b.name || b.categoryId || 'cat')
+            .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'cat';
+          const fixedSlug = Boolean(b.useCanonicalKey);
+          const key = fixedSlug
+            ? `marketplace/categories/3d/${slugBase}.${ext}`
+            : `marketplace/categories/3d/${slugBase}_${Date.now().toString(36)}.${ext}`;
+          await r2Bucket.put(key, bytes.buffer, { httpMetadata: { contentType: mime } });
+          const logoUrl = `https://api-worker.dkd-technologies.com/api/storage/file/${encodeURIComponent(key)}`;
+          if (b.categoryId) {
+            await db.prepare('UPDATE marketplace_categories SET logo_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+              .bind(logoUrl, cleanAdminStr(b.categoryId, 80)).run().catch(() => {});
+          }
+          return new Response(JSON.stringify({ success: true, key, logo_url: logoUrl }), { status: 200, headers: gbSecHeaders });
+        }
+
+        // ── GÉNÉRATION LOGO 3D PLEIN CARRÉ PAR CLOUDFLARE WORKERS AI (FLUX-1-SCHNELL) ──
+        if (path === '/api/admin/gestion-boutiques/categories/generate-3d-logo' && request.method === 'POST') {
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
+          const r2Bucket = env.BUCKET || env.MON_R2_STUDYCLOUD;
+          if (!env.AI || !r2Bucket) {
+            return new Response(JSON.stringify({ success: false, error: 'Workers AI ou R2 non configuré.' }), { status: 503, headers: gbSecHeaders });
+          }
+          const b = await request.json().catch(() => ({}));
+          const name = cleanAdminStr(b.name || 'Catégorie', 100);
+          const subject = cleanAdminStr(b.promptSubject || b.description || name, 240);
+          const bgPalette = cleanAdminStr(b.bgPalette || 'rich vibrant studio gradient background', 120);
+          const slugBase = String(b.slug || name)
+            .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'cat';
+
+          const aiPrompt = `Ultra-premium 3D clay and glass studio icon of ${subject}, centered large glossy 3D object with soft studio rim lighting on a seamless ${bgPalette} filling the ENTIRE square frame edge to edge, modern e-commerce 3D render like Apple and Blender Cycles, ZERO borders, ZERO white frame, ZERO inner box, ZERO margins, ZERO text, ZERO letters, ZERO watermark`;
+
+          const aiRes = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
+            prompt: aiPrompt,
+            steps: 4,
+          });
+          let imgBytes = null;
+          if (aiRes && typeof aiRes.image === 'string') {
+            const bin = atob(aiRes.image);
+            imgBytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) imgBytes[i] = bin.charCodeAt(i);
+          } else if (aiRes instanceof Uint8Array) {
+            imgBytes = aiRes;
+          } else if (aiRes && typeof aiRes.arrayBuffer === 'function') {
+            imgBytes = new Uint8Array(await aiRes.arrayBuffer());
+          }
+          if (!imgBytes || imgBytes.byteLength < 100) {
+            return new Response(JSON.stringify({ success: false, error: 'Échec génération image 3D IA.' }), { status: 500, headers: gbSecHeaders });
+          }
+          const key = b.useCanonicalKey
+            ? `marketplace/categories/3d/${slugBase}.jpg`
+            : `marketplace/categories/3d/${slugBase}_${Date.now().toString(36)}.jpg`;
+          await r2Bucket.put(key, imgBytes.buffer, { httpMetadata: { contentType: 'image/jpeg' } });
+          const logoUrl = `https://api-worker.dkd-technologies.com/api/storage/file/${encodeURIComponent(key)}`;
+          if (b.categoryId) {
+            await db.prepare('UPDATE marketplace_categories SET logo_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+              .bind(logoUrl, cleanAdminStr(b.categoryId, 80)).run().catch(() => {});
+          }
+          return new Response(JSON.stringify({ success: true, key, logo_url: logoUrl }), { status: 200, headers: gbSecHeaders });
+        }
+
+        // ── SYNCHRONISATION EN MASSE DE LA TAXONOMIE 32 UNIVERS + 1 000+ SOUS-CATÉGORIES ──
+        if (path === '/api/admin/gestion-boutiques/categories/bulk-seed' && request.method === 'POST') {
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN short_label TEXT DEFAULT ''").run().catch(() => {});
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN featured_home INTEGER DEFAULT 1").run().catch(() => {});
+          const b = await request.json().catch(() => ({}));
+          const items = Array.isArray(b.categories) ? b.categories : [];
+          let upserted = 0;
+          for (const item of items) {
+            if (!item || !item.id || !item.name) continue;
+            const subs = Array.isArray(item.subcategories) ? item.subcategories.slice(0, 200) : [];
+            const existing = await db.prepare('SELECT id, logo_url FROM marketplace_categories WHERE id = ? OR slug = ? LIMIT 1')
+              .bind(item.id, item.slug || item.id).first().catch(() => null);
+            if (existing) {
+              const keepLogo = (existing.logo_url && !b.overwriteLogos) ? existing.logo_url : (item.logo_url || existing.logo_url || '');
+              await db.prepare(`
+                UPDATE marketplace_categories
+                SET name = ?, short_label = ?, description = ?, icon = ?, logo_url = ?,
+                    subcategories_json = ?, smart_profile = ?, display_order = ?, featured_home = ?, is_active = 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+              `).bind(
+                item.name, item.short_label || item.name, item.description || '', item.icon || '📦',
+                keepLogo, JSON.stringify(subs), item.smart_profile || 'Électronique',
+                Number(item.display_order || 0), Number(item.featured_home ?? 1), existing.id
+              ).run().catch(() => {});
+            } else {
+              await db.prepare(`
+                INSERT OR IGNORE INTO marketplace_categories (id, slug, name, short_label, description, icon, logo_url, subcategories_json, smart_profile, display_order, featured_home, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+              `).bind(
+                item.id, item.slug || item.id, item.name, item.short_label || item.name,
+                item.description || '', item.icon || '📦', item.logo_url || '',
+                JSON.stringify(subs), item.smart_profile || 'Électronique',
+                Number(item.display_order || 0), Number(item.featured_home ?? 1)
+              ).run().catch(() => {});
+            }
+            upserted++;
+          }
+          return new Response(JSON.stringify({ success: true, upserted }), { status: 200, headers: gbSecHeaders });
+        }
+
         // ── GESTION DES CATÉGORIES PRODUITS OFFICIELLES (OBLIGATOIRES POUR LES VENDEURS) ──
         if (path === '/api/admin/gestion-boutiques/categories') {
           await db.prepare(`
@@ -32926,41 +33215,22 @@ self.addEventListener('fetch', (event) => {
               id TEXT PRIMARY KEY,
               slug TEXT UNIQUE NOT NULL,
               name TEXT UNIQUE NOT NULL,
+              short_label TEXT DEFAULT '',
               description TEXT DEFAULT '',
               icon TEXT DEFAULT '📦',
+              logo_url TEXT DEFAULT '',
               subcategories_json TEXT DEFAULT '[]',
               smart_profile TEXT DEFAULT 'Électronique',
               display_order INTEGER DEFAULT 0,
+              featured_home INTEGER DEFAULT 1,
               is_active INTEGER DEFAULT 1,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP,
               updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
           `).run().catch(() => {});
-
-          const cntRow = await db.prepare('SELECT COUNT(*) AS cnt FROM marketplace_categories').first().catch(() => ({ cnt: 0 }));
-          if (!cntRow || Number(cntRow.cnt || 0) === 0) {
-            const defaultCats = [
-              ['mcat_fournitures', 'fournitures-scolaire', 'Fournitures & Scolaire', 'Calculatrices, règles, géométrie, cahiers, stylos', '📐', ['Calculatrices', 'Instruments géométriques', 'Cahiers & Blocs', 'Stylos & Trousses', 'Matériel de bureau'], 'Fournitures', 1],
-              ['mcat_livres', 'livres-documents-pdf', 'Livres & Documents PDF', 'Cours, annales, fascicules, manuels, e-books', '📚', ['Livres imprimés', 'Fascicules & Annales', 'Documents PDF / Numériques', 'Manuels universitaires'], 'Livres', 2],
-              ['mcat_electronique', 'electronique-tech', 'Électronique & Tech', 'Casques, gadgets, montres, chargeurs, accessoires tech', '🎧', ['Audio & Casques', 'Accessoires & Câbles', 'Montres connectées', 'Gadgets & High-Tech'], 'Électronique', 3],
-              ['mcat_informatique', 'informatique-pc', 'Informatique & PC', 'Ordinateurs portables, souris, claviers, SSD, imprimantes', '💻', ['Ordinateurs portables', 'Souris & Claviers', 'Stockage & SSD / USB', 'Imprimantes & Écrans'], 'Électronique', 4],
-              ['mcat_telephones', 'telephones-audio', 'Téléphones & Audio', 'Smartphones, écouteurs Bluetooth, powerbanks, coques', '📱', ['Smartphones', 'Écouteurs Bluetooth', 'Powerbanks & Chargeurs', 'Coques & Protections'], 'Électronique', 5],
-              ['mcat_mode', 'mode-vetements', 'Mode & Vêtements', 'T-shirts, chemises, robes, pantalons, tenues campus', '👕', ['T-shirts & Chemises', 'Pantalons & Jeans', 'Robes & Ensembles', 'Vestes & Pulls', 'Tenues traditionnelles'], 'Vêtements', 6],
-              ['mcat_chaussures', 'chaussures', 'Chaussures', 'Baskets, sneakers, chaussures habillées, sandales', '👟', ['Baskets & Sneakers', 'Chaussures habillées', 'Sandales & Claquettes', 'Bottes'], 'Chaussures', 7],
-              ['mcat_cosmetiques', 'cosmetiques-beaute', 'Cosmétiques & Beauté', 'Parfums, crèmes, soins visage/corps, cheveux, maquillage', '💄', ['Soins visage & corps', 'Parfums', 'Cheveux', 'Maquillage & Hygiène'], 'Cosmétiques', 8],
-              ['mcat_bagages', 'sacs-bagages', 'Sacs & Bagages', 'Sacs à dos, sacoches PC, cartables, pochettes, valises', '🎒', ['Sacs à dos', 'Sacoches ordinateur', 'Sacs à main', 'Valises & Voyages'], 'Sacs', 9],
-              ['mcat_maison', 'maison-bureau', 'Maison & Bureau', 'Lampes, bureaux, chaises, rangement, électroménager', '🪑', ['Bureaux & Chaises', 'Lampes & Éclairage', 'Rangement', 'Petit électroménager'], 'Meubles', 10],
-              ['mcat_formations', 'formations-cours', 'Formations & Cours', 'Cours particuliers, coaching, ateliers, formations en ligne', '🎓', ['Cours particuliers', 'Formations vidéo', 'Coaching & Prépa examens', 'Ateliers pratiques'], 'Services', 11],
-              ['mcat_services', 'services-campus', 'Services', 'Impression, reliure, rédaction, saisie, réparation, livraison', '🛠️', ['Impression & Reliure', 'Rédaction & Traduction', 'Réparation & Maintenance', 'Livraison & Courses'], 'Services', 12],
-              ['mcat_sport', 'sport-bien-etre', 'Sport & Bien-être', 'Équipements sportifs, maillots, fitness, santé', '⚽', ['Fitness & Musculation', 'Maillots & Tenues sport', 'Accessoires sport', 'Bien-être'], 'Sport', 13],
-              ['mcat_alimentation', 'alimentation', 'Alimentation', 'Snacks, boissons, jus naturels, pâtisserie, produits bio', '🍎', ['Épicerie & Snacks', 'Boissons & Jus', 'Pâtisserie', 'Produits frais & Bio'], 'Alimentation', 14],
-            ];
-            for (const c of defaultCats) {
-              await db.prepare(
-                'INSERT OR IGNORE INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)'
-              ).bind(c[0], c[1], c[2], c[3], c[4], JSON.stringify(c[5]), c[6], c[7]).run().catch(() => {});
-            }
-          }
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN logo_url TEXT DEFAULT ''").run().catch(() => {});
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN short_label TEXT DEFAULT ''").run().catch(() => {});
+          await db.prepare("ALTER TABLE marketplace_categories ADD COLUMN featured_home INTEGER DEFAULT 1").run().catch(() => {});
 
           if (request.method === 'GET') {
             const [catRes, prodCountsRes] = await Promise.all([
@@ -32978,11 +33248,14 @@ self.addEventListener('fetch', (event) => {
                 id: r.id,
                 slug: r.slug,
                 name: r.name,
+                short_label: r.short_label || '',
                 description: r.description || '',
                 icon: r.icon || '📦',
+                logo_url: r.logo_url || '',
                 subcategories: Array.isArray(subs) ? subs : [],
                 smart_profile: r.smart_profile || 'Électronique',
                 display_order: Number(r.display_order || 0),
+                featured_home: Number(r.featured_home ?? 1),
                 is_active: Number(r.is_active ?? 1),
                 product_count: countMap.get(String(r.name || '').toLowerCase()) || 0,
               };
@@ -32998,11 +33271,15 @@ self.addEventListener('fetch', (event) => {
               return new Response(JSON.stringify({ success: false, error: 'Nom de catégorie requis (min. 2 caractères).' }), { status: 400, headers: gbSecHeaders });
             }
             const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || id;
+            const shortLabel = cleanAdminStr(b.short_label || '', 40);
             const icon = cleanAdminStr(b.icon || '📦', 8) || '📦';
-            const description = cleanAdminStr(b.description, 220);
-            const subs = Array.isArray(b.subcategories) ? b.subcategories.map((s) => cleanAdminStr(s, 70)).filter(Boolean).slice(0, 25) : [];
+            const rawLogo = String(b.logo_url || '').trim();
+            const logoUrl = rawLogo && (/^https?:\/\//i.test(rawLogo) || rawLogo.startsWith('/')) ? rawLogo.slice(0, 2048) : '';
+            const description = cleanAdminStr(b.description, 260);
+            const subs = Array.isArray(b.subcategories) ? b.subcategories.map((s) => cleanAdminStr(s, 90)).filter(Boolean).slice(0, 200) : [];
             const smartProfile = cleanAdminStr(b.smart_profile || 'Électronique', 40) || 'Électronique';
-            const displayOrder = Math.max(0, Math.min(999, parseInt(b.display_order ?? 0, 10) || 0));
+            const displayOrder = Math.max(0, Math.min(9999, parseInt(b.display_order ?? 0, 10) || 0));
+            const featuredHome = Number(b.featured_home ?? 1) === 1 ? 1 : 0;
             const isActive = Number(b.is_active ?? 1) === 1 ? 1 : 0;
 
             const existing = await db.prepare('SELECT id, name FROM marketplace_categories WHERE id = ?').bind(id).first().catch(() => null);
@@ -33014,17 +33291,17 @@ self.addEventListener('fetch', (event) => {
             if (existing) {
               await db.prepare(`
                 UPDATE marketplace_categories
-                SET slug = ?, name = ?, description = ?, icon = ?, subcategories_json = ?, smart_profile = ?, display_order = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
+                SET slug = ?, name = ?, short_label = ?, description = ?, icon = ?, logo_url = ?, subcategories_json = ?, smart_profile = ?, display_order = ?, featured_home = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-              `).bind(slug, name, description, icon, JSON.stringify(subs), smartProfile, displayOrder, isActive, id).run();
+              `).bind(slug, name, shortLabel, description, icon, logoUrl, JSON.stringify(subs), smartProfile, displayOrder, featuredHome, isActive, id).run();
               if (existing.name && existing.name !== name) {
                 await db.prepare('UPDATE products SET category = ? WHERE category = ?').bind(name, existing.name).run().catch(() => {});
               }
             } else {
               await db.prepare(`
-                INSERT INTO marketplace_categories (id, slug, name, description, icon, subcategories_json, smart_profile, display_order, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-              `).bind(id, slug + '-' + id.slice(-4), name, description, icon, JSON.stringify(subs), smartProfile, displayOrder, isActive).run();
+                INSERT INTO marketplace_categories (id, slug, name, short_label, description, icon, logo_url, subcategories_json, smart_profile, display_order, featured_home, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `).bind(id, slug + '-' + id.slice(-4), name, shortLabel, description, icon, logoUrl, JSON.stringify(subs), smartProfile, displayOrder, featuredHome, isActive).run();
             }
             return new Response(JSON.stringify({ success: true, id }), { status: existing ? 200 : 201, headers: gbSecHeaders });
           }

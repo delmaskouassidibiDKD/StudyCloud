@@ -16412,12 +16412,45 @@ a:hover{transform:translateY(-2px)}
         const categories = await ensureMarketplaceCategoriesSeeded(env.DB);
         const sellerIdParam = url.searchParams.get('sellerId');
         let shopCategories: any[] = [];
+        let recentSellerCategories: string[] = [];
         try {
           if (sellerIdParam) {
-            const scRes = await env.DB.prepare(
-              'SELECT id, seller_id, name, description, display_order FROM seller_shop_categories WHERE seller_id = ? ORDER BY display_order ASC, name ASC'
-            ).bind(sellerIdParam).all();
+            const [scRes, prodCatsRes] = await Promise.all([
+              env.DB.prepare(
+                'SELECT id, seller_id, name, description, display_order FROM seller_shop_categories WHERE seller_id = ? ORDER BY display_order ASC, name ASC'
+              ).bind(sellerIdParam).all(),
+              env.DB.prepare(
+                'SELECT category, subcategory, categories_json, updated_at FROM products WHERE seller_id = ? ORDER BY datetime(updated_at) DESC LIMIT 80'
+              ).bind(sellerIdParam).all().catch(() => ({ results: [] })),
+            ]);
             shopCategories = scRes.results || [];
+            const freqMap = new Map<string, { label: string; count: number; lastIdx: number }>();
+            (prodCatsRes.results || []).forEach((row: any, idx: number) => {
+              let list: string[] = [];
+              try {
+                const parsed = JSON.parse(row.categories_json || '[]');
+                if (Array.isArray(parsed)) list = parsed.filter(Boolean);
+              } catch {}
+              if (list.length === 0) {
+                if (row.category) list.push(String(row.category));
+                if (row.subcategory) list.push(String(row.subcategory));
+              }
+              for (const item of list) {
+                const label = String(item || '').trim();
+                if (!label) continue;
+                const key = label.toLowerCase();
+                const prev = freqMap.get(key);
+                if (prev) {
+                  prev.count += 1;
+                } else {
+                  freqMap.set(key, { label, count: 1, lastIdx: idx });
+                }
+              }
+            });
+            recentSellerCategories = Array.from(freqMap.values())
+              .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.lastIdx - b.lastIdx))
+              .slice(0, 12)
+              .map((x) => x.label);
           } else {
             const scRes = await env.DB.prepare(
               'SELECT id, seller_id, name, description, display_order FROM seller_shop_categories ORDER BY display_order ASC, name ASC LIMIT 500'
@@ -16425,7 +16458,7 @@ a:hover{transform:translateY(-2px)}
             shopCategories = scRes.results || [];
           }
         } catch {}
-        return jsonResponse({ success: true, categories, shopCategories }, 200, origin);
+        return jsonResponse({ success: true, categories, shopCategories, recentSellerCategories }, 200, origin);
       }
 
       if (path === '/api/products') {
@@ -16459,7 +16492,7 @@ a:hover{transform:translateY(-2px)}
               products.seller_filiere, products.seller_country, products.seller_phone,
               products.seller_whatsapp, products.seller_avatar_url, products.title,
               products.description, products.price, products.currency, products.category,
-              products.subcategory, products.shop_category_id, products.shop_category_name,
+              products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
               products.image_urls_json, products.views, products.sales, products.is_boosted,
               products.boost_formula, products.boost_views_target, products.boost_end_date,
               products.created_at, products.updated_at, products.sku, products.brand,
@@ -16500,8 +16533,32 @@ a:hover{transform:translateY(-2px)}
               AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params: any[] = [];
           if (category && category !== 'Tous') {
-            query += ' AND products.category = ?';
-            params.push(category);
+            const cleanCat = category.trim();
+            // Matching multi-catégories (jusqu'à 3 catégories/produit + sous-catégories de l'univers sélectionné)
+            let matchedUniverseSubs: string[] = [];
+            try {
+              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
+              const matchedUniv = allOfficial.find(
+                (c: any) =>
+                  String(c.name || '').toLowerCase() === cleanCat.toLowerCase() ||
+                  String(c.slug || '').toLowerCase() === cleanCat.toLowerCase() ||
+                  String(c.short_label || '').toLowerCase() === cleanCat.toLowerCase()
+              );
+              if (matchedUniv && Array.isArray(matchedUniv.subcategories)) {
+                matchedUniverseSubs = matchedUniv.subcategories.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 60);
+              }
+            } catch {}
+            const catConds: string[] = [
+              'LOWER(products.category) = LOWER(?)',
+              "LOWER(COALESCE(products.subcategory, '')) = LOWER(?)",
+              "LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)",
+            ];
+            params.push(cleanCat, cleanCat, `%"${cleanCat}"%`);
+            for (const sub of matchedUniverseSubs) {
+              catConds.push("LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)");
+              params.push(`%"${sub}"%`);
+            }
+            query += ` AND (${catConds.join(' OR ')})`;
           }
           if (sellerId) {
             query += ' AND products.seller_id = ?';
@@ -16510,13 +16567,14 @@ a:hover{transform:translateY(-2px)}
           if (search) {
             query += ` AND (
               products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ?
-              OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.brand, '') LIKE ?
+              OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.categories_json, '') LIKE ?
+              OR COALESCE(products.brand, '') LIKE ?
               OR COALESCE(products.sku, '') LIKE ? OR COALESCE(products.keywords, '') LIKE ?
               OR COALESCE(products.tags_json, '') LIKE ? OR COALESCE(products.shop_category_name, '') LIKE ?
               OR products.seller_name LIKE ? OR products.seller_school LIKE ? OR products.seller_filiere LIKE ?
             )`;
             const s = `%${search}%`;
-            params.push(s, s, s, s, s, s, s, s, s, s, s, s);
+            params.push(s, s, s, s, s, s, s, s, s, s, s, s, s);
           }
           query += ' ORDER BY products.created_at DESC';
           const { results } = await env.DB.prepare(query).bind(...params).all();

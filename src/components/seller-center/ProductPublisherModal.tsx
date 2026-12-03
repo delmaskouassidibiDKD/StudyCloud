@@ -91,6 +91,7 @@ interface Props {
   shopName: string;
   marketplaceCategories: MarketplaceOfficialCategory[];
   shopCategories: SellerShopCategory[];
+  recentCategories?: string[];
   activeStoreId: string;
   isDark: boolean;
   onSaved: () => void;
@@ -264,6 +265,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
   shopName,
   marketplaceCategories,
   shopCategories,
+  recentCategories = [],
   isDark,
   onSaved,
   notify,
@@ -282,6 +284,8 @@ export const ProductPublisherModal: React.FC<Props> = ({
   const [extraFeesStr, setExtraFeesStr] = useState('');
   const [category, setCategory] = useState('');
   const [subcategory, setSubcategory] = useState('');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [expandedCatId, setExpandedCatId] = useState<string>('');
   const [shopCategoryId, setShopCategoryId] = useState('');
   const [productLabel, setProductLabel] = useState('');
   const [diffPrices, setDiffPrices] = useState(false);
@@ -458,7 +462,12 @@ export const ProductPublisherModal: React.FC<Props> = ({
       setStockStr(String(p.stock_qty ?? 10));
       setCostPriceStr(p.cost_price ? String(p.cost_price) : '');
       setExtraFeesStr(p.extra_fees ? String(p.extra_fees) : '');
-      setCategory(p.category || officialCats[0]?.name || '');
+      const restoredCats =
+        Array.isArray(p.categories) && p.categories.length > 0
+          ? p.categories.filter(Boolean).slice(0, 3)
+          : [p.category, p.subcategory].filter(Boolean).slice(0, 3) as string[];
+      setSelectedCategories(restoredCats.length > 0 ? restoredCats : officialCats[0]?.name ? [officialCats[0].name] : []);
+      setCategory(p.category || restoredCats[0] || officialCats[0]?.name || '');
       setSubcategory(p.subcategory || '');
       setShopCategoryId(p.shop_category_id || '');
       setProductLabel(p.product_label || '');
@@ -651,6 +660,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
       setExtraFeesStr('');
       setCategory('');
       setSubcategory('');
+      setSelectedCategories([]);
       setShopCategoryId('');
       setProductLabel('');
       setDiffPrices(false);
@@ -1448,8 +1458,9 @@ export const ProductPublisherModal: React.FC<Props> = ({
         price: payloadPrice,
         promo_price: payloadPromo,
         currency,
-        category,
-        subcategory: subcategory.trim(),
+        category: category || selectedCategories[0] || '',
+        subcategory: subcategory.trim() || (selectedCategories[1] || ''),
+        categories: selectedCategories.length > 0 ? selectedCategories.slice(0, 3) : [category].filter(Boolean),
         shop_category_id: shopCategoryId,
         images,
         video_url: videoUrl,
@@ -1984,9 +1995,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
                 {/* Catégorie officielle StudyMarket + Rayon Boutique + Étiquette (Label) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-extrabold mb-1.5">
-                      Catégorie officielle StudyMarket <span className="text-[#FF6B00]">*</span>
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-extrabold">
+                        Catégories StudyMarket <span className="text-[#FF6B00]">*</span>
+                      </label>
+                      <span className={`text-[10.5px] font-bold ${selectedCategories.length >= 3 ? 'text-[#FF6B00]' : subText}`}>
+                        {selectedCategories.length}/3 max
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -1994,19 +2010,60 @@ export const ProductPublisherModal: React.FC<Props> = ({
                         setShowCategoryModal(true);
                         if (errors.category) setErrors((er) => ({ ...er, category: false }));
                       }}
-                      className={`${inputBase} flex items-center justify-between cursor-pointer text-left ${
+                      className={`${inputBase} flex items-center justify-between gap-2 cursor-pointer text-left ${
                         errors.category ? 'border-red-500 ring-1 ring-red-500/30' : ''
                       }`}
                     >
-                      <span className={category ? 'font-bold truncate' : subText}>
-                        {selectedOfficialCat
-                          ? `${selectedOfficialCat.icon || '📦'} ${selectedOfficialCat.name}`
-                          : category || 'Choisir une catégorie...'}
+                      <span className={selectedCategories.length > 0 || category ? 'font-bold truncate' : subText}>
+                        {selectedCategories.length > 0
+                          ? selectedCategories.join(' • ')
+                          : selectedOfficialCat
+                          ? selectedOfficialCat.name
+                          : category || 'Choisir jusqu’à 3 catégories...'}
                       </span>
                       <ChevronDown className="w-4 h-4 opacity-60 shrink-0" />
                     </button>
+                    {selectedCategories.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {selectedCategories.map((catLabel, idx) => (
+                          <span
+                            key={catLabel}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              idx === 0
+                                ? 'bg-[#FF6B00]/15 text-[#FF6B00] border border-[#FF6B00]/30'
+                                : isDark
+                                ? 'bg-slate-800 text-slate-200 border border-slate-700'
+                                : 'bg-stone-100 text-stone-800 border border-stone-200'
+                            }`}
+                          >
+                            <span>{idx === 0 ? '1. ' : `${idx + 1}. `}{catLabel}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = selectedCategories.filter((x) => x !== catLabel);
+                                setSelectedCategories(next);
+                                const primary = next[0] || '';
+                                const matchedUniv = officialCats.find(
+                                  (c) =>
+                                    c.name.toLowerCase() === primary.toLowerCase() ||
+                                    (c.subcategories || []).some((s) => s.toLowerCase() === primary.toLowerCase())
+                                );
+                                setCategory(matchedUniv ? matchedUniv.name : primary);
+                                setSubcategory(
+                                  next.find((x) => !officialCats.some((c) => c.name.toLowerCase() === x.toLowerCase())) || ''
+                                );
+                              }}
+                              className="hover:text-red-500 cursor-pointer"
+                              aria-label="Retirer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {errors.category && (
-                      <p className="text-[11px] text-red-500 mt-1">Veuillez sélectionner une catégorie.</p>
+                      <p className="text-[11px] text-red-500 mt-1">Veuillez sélectionner entre 1 et 3 catégories.</p>
                     )}
                   </div>
 
@@ -3455,68 +3512,288 @@ export const ProductPublisherModal: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ══════════════════ MODALE 4 : CATÉGORIE OFFICIELLE STUDYMARKET ══════════════════ */}
-      {showCategoryModal && (
-        <div
-          className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowCategoryModal(false)}
-        >
+      {/* ══════════════════ MODALE 4 : SÉLECTEUR MULTI-CATÉGORIES (MAX 3 + RECHERCHE + HABITUDES) ══════════════════ */}
+      {showCategoryModal && (() => {
+        const norm = (s: string) =>
+          String(s || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+        const qNorm = norm(categorySearch.trim());
+
+        const toggleCategoryChoice = (label: string, parentUniverseName?: string) => {
+          const exists = selectedCategories.some((x) => x.toLowerCase() === label.toLowerCase());
+          let next: string[];
+          if (exists) {
+            next = selectedCategories.filter((x) => x.toLowerCase() !== label.toLowerCase());
+          } else {
+            if (selectedCategories.length >= 3) {
+              notify('Maximum 3 catégories par produit. Retirez-en une pour en ajouter une autre.');
+              return;
+            }
+            next = [...selectedCategories, label];
+          }
+          setSelectedCategories(next);
+          if (errors.category && next.length > 0) setErrors((er) => ({ ...er, category: false }));
+          const firstChoice = next[0] || '';
+          const matchedUniv = officialCats.find(
+            (c) =>
+              c.name.toLowerCase() === firstChoice.toLowerCase() ||
+              (c.subcategories || []).some((s) => s.toLowerCase() === firstChoice.toLowerCase())
+          );
+          setCategory(matchedUniv ? matchedUniv.name : parentUniverseName || firstChoice);
+          const firstSub =
+            next.find((x) => !officialCats.some((c) => c.name.toLowerCase() === x.toLowerCase())) || '';
+          setSubcategory(firstSub);
+        };
+
+        const flatMatches: { label: string; universe: MarketplaceOfficialCategory; isSub: boolean }[] = [];
+        if (qNorm) {
+          for (const c of officialCats) {
+            if (norm(c.name).includes(qNorm) || norm(c.description || '').includes(qNorm)) {
+              flatMatches.push({ label: c.name, universe: c, isSub: false });
+            }
+            for (const sub of c.subcategories || []) {
+              if (norm(sub).includes(qNorm)) {
+                flatMatches.push({ label: sub, universe: c, isSub: true });
+              }
+            }
+          }
+        }
+
+        const totalAvailable = officialCats.reduce((sum, c) => sum + 1 + (c.subcategories?.length || 0), 0);
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-lg max-h-[82vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
-              isDark ? 'border-slate-700' : 'border-stone-200'
-            }`}
+            className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setShowCategoryModal(false)}
           >
-            <div className="p-3.5 border-b border-stone-200/20 flex items-center gap-2">
-              <Search className="w-4 h-4 opacity-60 shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={categorySearch}
-                onChange={(e) => setCategorySearch(e.target.value)}
-                placeholder="Rechercher une catégorie officielle..."
-                className="flex-1 bg-transparent text-sm outline-none"
-              />
-              <button type="button" onClick={() => setShowCategoryModal(false)} className="p-1 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {officialCats
-                .filter(
-                  (c) =>
-                    !categorySearch.trim() ||
-                    c.name.toLowerCase().includes(categorySearch.toLowerCase()) ||
-                    (c.description || '').toLowerCase().includes(categorySearch.toLowerCase())
-                )
-                .map((c) => {
-                  const selected = category.toLowerCase() === c.name.toLowerCase();
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setCategory(c.name);
-                        setSubcategory('');
-                        setShowCategoryModal(false);
-                      }}
-                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition ${
-                        selected ? 'bg-[#FF6B00]/15 text-[#FF6B00]' : 'hover:bg-stone-500/10'
-                      }`}
-                    >
-                      <span className="text-xl shrink-0">{c.icon || '📦'}</span>
-                      <div className="flex-1 min-w-0">
-                        <div className="font-bold text-sm truncate">{c.name}</div>
-                        {c.description && <div className={`text-[11px] truncate ${subText}`}>{c.description}</div>}
-                      </div>
-                      {selected && <CheckCircle2 className="w-5 h-5 text-[#FF6B00] shrink-0" />}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full sm:max-w-xl h-[86vh] sm:max-h-[84vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+                isDark ? 'border-slate-700' : 'border-stone-200'
+              }`}
+            >
+              {/* En-tête + Barre de recherche instantanée */}
+              <div className="p-3.5 border-b border-stone-200/20 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black">Choisir vos catégories ({selectedCategories.length}/3 max)</h3>
+                    <p className={`text-[11px] ${subText}`}>
+                      {totalAvailable} catégories disponibles • Les acheteurs trouveront votre article dans chaque catégorie choisie.
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setShowCategoryModal(false)} className="p-1.5 rounded-lg hover:bg-stone-500/15 cursor-pointer">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className={`flex items-center gap-2 px-3 py-2 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-700' : 'bg-stone-50 border-stone-200'}`}>
+                  <Search className="w-4 h-4 opacity-60 shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={categorySearch}
+                    onChange={(e) => setCategorySearch(e.target.value)}
+                    placeholder="Rechercher vite (ex: calculatrice, perruque, solaire, iPhone, robe)..."
+                    className="flex-1 bg-transparent text-xs sm:text-sm outline-none"
+                  />
+                  {categorySearch && (
+                    <button type="button" onClick={() => setCategorySearch('')} className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer">
+                      <X className="w-4 h-4" />
                     </button>
-                  );
-                })}
+                  )}
+                </div>
+
+                {selectedCategories.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedCategories.map((catLabel, idx) => (
+                      <span
+                        key={catLabel}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FF6B00] text-white text-[11px] font-bold"
+                      >
+                        <span>{idx + 1}. {catLabel}</span>
+                        <button type="button" onClick={() => toggleCategoryChoice(catLabel)} className="cursor-pointer">
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Liste défilable */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                {/* 1. Section Vos catégories habituelles (affichée en tête quand pas de recherche) */}
+                {!qNorm && recentCategories.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className={`text-[11px] font-black uppercase tracking-wider px-1 ${subText}`}>
+                      Vos catégories habituelles
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentCategories.map((rec) => {
+                        const isPicked = selectedCategories.some((x) => x.toLowerCase() === rec.toLowerCase());
+                        return (
+                          <button
+                            key={rec}
+                            type="button"
+                            onClick={() => toggleCategoryChoice(rec)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition flex items-center gap-1.5 ${
+                              isPicked
+                                ? 'bg-[#FF6B00] text-white'
+                                : isDark
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
+                                : 'bg-orange-50 hover:bg-orange-100 text-stone-900 border border-orange-200'
+                            }`}
+                          >
+                            <span>{rec}</span>
+                            {isPicked && <CheckCircle2 className="w-3.5 h-3.5" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 2. Résultats directs si recherche active */}
+                {qNorm ? (
+                  flatMatches.length === 0 ? (
+                    <div className={`py-10 text-center text-xs ${subText}`}>
+                      Aucune catégorie trouvée pour « {categorySearch} ». Essayez un mot plus court.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {flatMatches.slice(0, 80).map((m) => {
+                        const isPicked = selectedCategories.some((x) => x.toLowerCase() === m.label.toLowerCase());
+                        return (
+                          <button
+                            key={`${m.universe.id}-${m.label}`}
+                            type="button"
+                            onClick={() => toggleCategoryChoice(m.label, m.universe.name)}
+                            className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left cursor-pointer transition ${
+                              isPicked ? 'bg-[#FF6B00]/15 text-[#FF6B00]' : 'hover:bg-stone-500/10'
+                            }`}
+                          >
+                            <div className="w-9 h-9 rounded-xl overflow-hidden shrink-0 bg-stone-200 dark:bg-slate-800 flex items-center justify-center">
+                              {m.universe.logo_url ? (
+                                <img src={m.universe.logo_url} alt="" className="w-full h-full object-cover" />
+                              ) : (
+                                <span className="text-base">{m.universe.icon || '📦'}</span>
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="font-bold text-xs sm:text-sm truncate">{m.label}</div>
+                              <div className={`text-[10.5px] truncate ${subText}`}>
+                                {m.isSub ? `Dans ${m.universe.name}` : m.universe.description || 'Univers principal'}
+                              </div>
+                            </div>
+                            {isPicked && <CheckCircle2 className="w-4 h-4 text-[#FF6B00] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  /* 3. Liste complète des 32 Univers 3D + sous-catégories dépliables */
+                  <div className="space-y-1.5">
+                    <div className={`text-[11px] font-black uppercase tracking-wider px-1 ${subText}`}>
+                      Tous les univers ({officialCats.length})
+                    </div>
+                    {officialCats.map((c) => {
+                      const isUnivPicked = selectedCategories.some((x) => x.toLowerCase() === c.name.toLowerCase());
+                      const isExpanded = expandedCatId === c.id;
+                      const subs = c.subcategories || [];
+                      return (
+                        <div
+                          key={c.id}
+                          className={`rounded-xl border overflow-hidden ${
+                            isDark ? 'border-slate-800 bg-slate-900/40' : 'border-stone-200/80 bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 px-2.5 py-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleCategoryChoice(c.name, c.name)}
+                              className="flex-1 flex items-center gap-3 text-left min-w-0 cursor-pointer"
+                            >
+                              <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 bg-stone-200 dark:bg-slate-800 flex items-center justify-center">
+                                {c.logo_url ? (
+                                  <img src={c.logo_url} alt="" loading="lazy" className="w-full h-full object-cover" />
+                                ) : (
+                                  <span className="text-lg">{c.icon || '📦'}</span>
+                                )}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className={`font-bold text-xs sm:text-sm truncate ${isUnivPicked ? 'text-[#FF6B00]' : ''}`}>
+                                  {c.name}
+                                </div>
+                                <div className={`text-[10.5px] truncate ${subText}`}>
+                                  {subs.length} sous-catégories • {c.description}
+                                </div>
+                              </div>
+                              {isUnivPicked && <CheckCircle2 className="w-4 h-4 text-[#FF6B00] shrink-0" />}
+                            </button>
+                            {subs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedCatId(isExpanded ? '' : c.id)}
+                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer shrink-0 ${
+                                  isDark ? 'bg-slate-800 text-slate-300' : 'bg-stone-100 text-stone-700'
+                                }`}
+                              >
+                                {isExpanded ? 'Masquer' : 'Préciser'}
+                              </button>
+                            )}
+                          </div>
+                          {isExpanded && subs.length > 0 && (
+                            <div className={`px-3 pb-3 pt-1.5 border-t flex flex-wrap gap-1.5 ${isDark ? 'border-slate-800' : 'border-stone-100'}`}>
+                              {subs.map((sub) => {
+                                const subPicked = selectedCategories.some((x) => x.toLowerCase() === sub.toLowerCase());
+                                return (
+                                  <button
+                                    key={sub}
+                                    type="button"
+                                    onClick={() => toggleCategoryChoice(sub, c.name)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                                      subPicked
+                                        ? 'bg-[#FF6B00] text-white'
+                                        : isDark
+                                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                        : 'bg-stone-100 hover:bg-orange-50 text-stone-800'
+                                    }`}
+                                  >
+                                    {sub}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Pied de modale Valider */}
+              <div className="p-3 border-t border-stone-200/20 flex items-center justify-between gap-3 shrink-0">
+                <span className={`text-xs font-semibold ${subText}`}>
+                  {selectedCategories.length === 0
+                    ? 'Sélectionnez 1 à 3 catégories'
+                    : `${selectedCategories.length} / 3 catégorie(s) sélectionnée(s)`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryModal(false)}
+                  className="px-5 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#e56000] text-white text-xs font-black cursor-pointer"
+                >
+                  Valider
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ══════════════════ MODALE 5 : SÉLECTEUR MULTI-UNITÉS (34 + PERSONNALISÉ) ══════════════════ */}
       {showUnitModal && (

@@ -806,6 +806,27 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
           shopName={scopedData.shopProfile?.shop_name || props.shopNameFallback || 'Ma Boutique'}
           marketplaceCategories={scopedData.marketplaceCategories || []}
           shopCategories={scopedData.shopCategories || []}
+          recentCategories={(() => {
+            const counts = new Map<string, { label: string; count: number; idx: number }>();
+            (scopedData.products || []).forEach((prod, idx) => {
+              const cats =
+                Array.isArray(prod.categories) && prod.categories.length > 0
+                  ? prod.categories
+                  : [prod.category, prod.subcategory].filter(Boolean) as string[];
+              cats.forEach((raw) => {
+                const label = String(raw || '').trim();
+                if (!label) return;
+                const key = label.toLowerCase();
+                const prev = counts.get(key);
+                if (prev) prev.count += 1;
+                else counts.set(key, { label, count: 1, idx });
+              });
+            });
+            return Array.from(counts.values())
+              .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.idx - b.idx))
+              .slice(0, 10)
+              .map((x) => x.label);
+          })()}
           activeStoreId="primary"
           isDark={isDark}
           onSaved={() => loadBootstrap(true)}
