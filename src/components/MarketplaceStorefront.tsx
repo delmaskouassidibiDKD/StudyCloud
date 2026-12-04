@@ -87,6 +87,7 @@ export interface MarketplaceProductItem {
   seller_avatar_url?: string;
   shop_name?: string;
   shop_category?: string;
+  categories?: string[];
   shop_avatar_url?: string;
   shop_banner_url?: string;
   shop_description?: string;
@@ -217,7 +218,7 @@ interface MarketplaceStorefrontProps {
   onActiveSectionChange?: (section: MarketSection) => void;
 }
 
-type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes';
+type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes' | 'recherche';
 type OrderStatusFilter = 'all' | 'pending' | 'preparing' | 'shipped' | 'delivered' | 'issues' | 'cancelled';
 type MarketCategoryId = string;
 type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
@@ -1318,6 +1319,92 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [isUtilityDrawerOpen, setIsUtilityDrawerOpen] = useState(false);
   const [isSearchBarOpen, setIsSearchBarOpen] = useState<boolean>(() => Boolean(searchQuery.trim()));
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchBoxContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // =========================================================================
+  // RECHERCHE PROFESSIONNELLE D1 : AUTOCOMPLÉTION EN DIRECT + PAGE DÉDIÉE
+  // Saisir dans le champ ne filtre jamais la page derrière : la base D1 propose
+  // produits (avec image), boutiques et catégories, puis la validation ouvre
+  // la page dédiée Résultats + Suggestions en fin de résultats.
+  // =========================================================================
+  const [searchDraft, setSearchDraft] = useState<string>(() => searchQuery || '');
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState<string>('');
+  const [searchReturnSection, setSearchReturnSection] = useState<Exclude<MarketSection, 'recherche'>>('accueil');
+  const [isSuggestOpen, setIsSuggestOpen] = useState<boolean>(false);
+  const [isLoadingSuggest, setIsLoadingSuggest] = useState<boolean>(false);
+  const [suggestData, setSuggestData] = useState<{
+    query: string;
+    products: {
+      id: string;
+      title: string;
+      price: any;
+      promo_price?: any;
+      currency?: string;
+      image_url?: string;
+      category?: string;
+      seller_id?: string;
+      shop_name?: string;
+    }[];
+    shops: {
+      id: string;
+      shop_name: string;
+      shop_category?: string;
+      shop_avatar_url?: string;
+      city?: string;
+      is_verified?: boolean;
+      product_count?: number;
+    }[];
+    categories: {
+      id: string;
+      slug: string;
+      name: string;
+      parent_id?: string;
+      parent_name?: string;
+      is_subcategory?: boolean;
+      logo_url?: string;
+    }[];
+  }>({ query: '', products: [], shops: [], categories: [] });
+  const suggestReqIdRef = useRef<number>(0);
+
+  const [searchResults, setSearchResults] = useState<MarketplaceProductItem[]>([]);
+  const [searchMatchedShops, setSearchMatchedShops] = useState<
+    {
+      id: string;
+      shop_name: string;
+      shop_category?: string;
+      shop_avatar_url?: string;
+      city?: string;
+      is_verified?: boolean;
+      product_count?: number;
+    }[]
+  >([]);
+  const [searchMatchedCategories, setSearchMatchedCategories] = useState<
+    {
+      id: string;
+      slug: string;
+      name: string;
+      parent_id?: string;
+      parent_name?: string;
+      is_subcategory?: boolean;
+    }[]
+  >([]);
+  const [searchPage, setSearchPage] = useState<number>(1);
+  const [searchTotal, setSearchTotal] = useState<number>(0);
+  const [searchHasMore, setSearchHasMore] = useState<boolean>(false);
+  const [isLoadingSearch, setIsLoadingSearch] = useState<boolean>(false);
+  const [isLoadingMoreSearch, setIsLoadingMoreSearch] = useState<boolean>(false);
+  const [searchSort, setSearchSort] = useState<'relevance' | 'price_asc' | 'price_desc' | 'recent' | 'popular'>('relevance');
+  const [searchSaleMode, setSearchSaleMode] = useState<'all' | 'retail' | 'wholesale'>('all');
+  const searchInfiniteSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const [postSearchSuggestions, setPostSearchSuggestions] = useState<MarketplaceProductItem[]>([]);
+  const [postSearchPage, setPostSearchPage] = useState<number>(1);
+  const [postSearchHasMore, setPostSearchHasMore] = useState<boolean>(false);
+  const [isLoadingPostSearch, setIsLoadingPostSearch] = useState<boolean>(false);
+  const [isLoadingMorePostSearch, setIsLoadingMorePostSearch] = useState<boolean>(false);
+  const postSearchFetchedKeyRef = useRef<string>('');
+  const postSearchSentinelRef = useRef<HTMLDivElement | null>(null);
+
   const headerRef = useRef<HTMLElement | null>(null);
   const mobileMarketNavRef = useRef<HTMLElement | null>(null);
   const [mainBottomNavHeight, setMainBottomNavHeight] = useState<number>(59);
@@ -1695,13 +1782,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, [isSearchBarOpen, activeSection, catViewMode, shopViewMode, selectedShop]);
 
-  // Gestion bouton retour mobile / navigateur pour les sous-vues Catégories, Boutiques et Mes Commandes
+  // Gestion bouton retour mobile / navigateur pour les sous-vues Recherche, Catégories, Boutiques et Mes Commandes
   useBackHandler(
-    (activeSection === 'categories' && catViewMode !== 'split') ||
+    activeSection === 'recherche' ||
+      (activeSection === 'categories' && catViewMode !== 'split') ||
       (activeSection === 'boutiques' && (Boolean(selectedShop) || shopViewMode !== 'split')) ||
       activeSection === 'commandes',
     () => {
-      if (activeSection === 'commandes') {
+      if (activeSection === 'recherche') {
+        setIsSuggestOpen(false);
+        setActiveSection(searchReturnSection || 'accueil');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (activeSection === 'commandes') {
         navigateSection('panier');
       } else if (activeSection === 'boutiques') {
         if (selectedShop) {
@@ -1737,10 +1829,307 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       const next = !prev;
       if (next) {
         window.setTimeout(() => searchInputRef.current?.focus(), 60);
+      } else {
+        setIsSuggestOpen(false);
       }
       return next;
     });
   };
+
+  // Fermer le menu d'autocomplétion au clic extérieur ou touche Échap
+  useEffect(() => {
+    if (!isSuggestOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (searchBoxContainerRef.current && !searchBoxContainerRef.current.contains(e.target as Node)) {
+        setIsSuggestOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsSuggestOpen(false);
+    };
+    document.addEventListener('pointerdown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [isSuggestOpen]);
+
+  // Autocomplétion EN DIRECT depuis la base D1 pendant la saisie (zéro filtrage de la page derrière)
+  useEffect(() => {
+    const trimmed = searchDraft.trim();
+    if (!isSearchBarOpen || !isSuggestOpen || trimmed.length < 1) {
+      if (!trimmed) {
+        setSuggestData({ query: '', products: [], shops: [], categories: [] });
+        setIsLoadingSuggest(false);
+      }
+      return;
+    }
+
+    const reqId = ++suggestReqIdRef.current;
+    setIsLoadingSuggest(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await StudyCloudAPI.getMarketplaceSearchSuggest(trimmed);
+        if (suggestReqIdRef.current !== reqId) return;
+        if (res && res.success) {
+          setSuggestData({
+            query: res.query || trimmed,
+            products: Array.isArray(res.products) ? res.products : [],
+            shops: Array.isArray(res.shops) ? res.shops : [],
+            categories: Array.isArray(res.categories) ? res.categories : [],
+          });
+        }
+      } catch {
+        if (suggestReqIdRef.current === reqId) {
+          setSuggestData({ query: trimmed, products: [], shops: [], categories: [] });
+        }
+      } finally {
+        if (suggestReqIdRef.current === reqId) {
+          setIsLoadingSuggest(false);
+        }
+      }
+    }, 180);
+
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, isSearchBarOpen, isSuggestOpen]);
+
+  // Lancer la recherche complète -> ouvre la page dédiée Résultats chargée en direct depuis D1
+  const launchMarketplaceSearch = useCallback(
+    (rawQuery: string) => {
+      const q = rawQuery.trim();
+      if (!q) return;
+      if (activeSection !== 'recherche') {
+        setSearchReturnSection(activeSection);
+      }
+      setSearchDraft(q);
+      setSubmittedSearchQuery(q);
+      setIsSuggestOpen(false);
+      setIsCartViewOpen(false);
+      setIsUtilityDrawerOpen(false);
+      setSelectedShop(null);
+      setSearchSort('relevance');
+      setSearchSaleMode('all');
+      setSearchResults([]);
+      setSearchMatchedShops([]);
+      setSearchMatchedCategories([]);
+      setSearchPage(1);
+      setSearchTotal(0);
+      setSearchHasMore(false);
+      setPostSearchSuggestions([]);
+      setPostSearchPage(1);
+      setPostSearchHasMore(false);
+      postSearchFetchedKeyRef.current = '';
+      setActiveSection('recherche');
+      searchInputRef.current?.blur();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [activeSection, setIsCartViewOpen]
+  );
+
+  // Chargement page 1 de la page Résultats de recherche EN DIRECT depuis D1
+  useEffect(() => {
+    if (activeSection !== 'recherche' || !submittedSearchQuery.trim()) return;
+    let cancelled = false;
+    setIsLoadingSearch(true);
+    setSearchPage(1);
+    setPostSearchSuggestions([]);
+    setPostSearchPage(1);
+    setPostSearchHasMore(false);
+    postSearchFetchedKeyRef.current = '';
+
+    StudyCloudAPI.searchMarketplace({
+      q: submittedSearchQuery.trim(),
+      page: 1,
+      limit: 20,
+      sort: searchSort,
+      saleMode: searchSaleMode,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = Array.isArray(res?.data) ? res.data.map(mapApiRowToMarketplaceProduct) : [];
+        setSearchResults(rows);
+        setSearchMatchedShops(Array.isArray(res?.shops) ? res.shops : []);
+        setSearchMatchedCategories(Array.isArray(res?.categories) ? res.categories : []);
+        setSearchTotal(Number(res?.pagination?.total ?? rows.length));
+        setSearchHasMore(Boolean(res?.pagination?.hasMore));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSearchResults([]);
+          setSearchTotal(0);
+          setSearchHasMore(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSearch(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, submittedSearchQuery, searchSort, searchSaleMode]);
+
+  // Pagination progressive des résultats de recherche au défilement
+  const loadMoreSearchResults = useCallback(async () => {
+    if (isLoadingSearch || isLoadingMoreSearch || !searchHasMore || !submittedSearchQuery.trim()) return;
+    setIsLoadingMoreSearch(true);
+    const nextPage = searchPage + 1;
+    try {
+      const res = await StudyCloudAPI.searchMarketplace({
+        q: submittedSearchQuery.trim(),
+        page: nextPage,
+        limit: 20,
+        sort: searchSort,
+        saleMode: searchSaleMode,
+      });
+      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+        const mapped = res.data.map(mapApiRowToMarketplaceProduct);
+        setSearchResults((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...mapped.filter((p) => !seen.has(p.id))];
+        });
+        setSearchPage(nextPage);
+        setSearchHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setSearchHasMore(false);
+      }
+    } catch {
+      setSearchHasMore(false);
+    } finally {
+      setIsLoadingMoreSearch(false);
+    }
+  }, [isLoadingSearch, isLoadingMoreSearch, searchHasMore, submittedSearchQuery, searchPage, searchSort, searchSaleMode]);
+
+  useEffect(() => {
+    if (
+      activeSection !== 'recherche' ||
+      !searchInfiniteSentinelRef.current ||
+      !searchHasMore ||
+      isLoadingSearch ||
+      isLoadingMoreSearch
+    ) {
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) loadMoreSearchResults();
+      },
+      { threshold: 0.1, rootMargin: '260px' }
+    );
+    obs.observe(searchInfiniteSentinelRef.current);
+    return () => obs.disconnect();
+  }, [activeSection, searchHasMore, isLoadingSearch, isLoadingMoreSearch, loadMoreSearchResults]);
+
+  // Suggestions post-recherche automatiques D1 dès que les résultats exacts sont terminés (ou si 0 résultat)
+  useEffect(() => {
+    if (
+      activeSection !== 'recherche' ||
+      !submittedSearchQuery.trim() ||
+      isLoadingSearch ||
+      searchHasMore
+    ) {
+      return;
+    }
+    const fetchKey = `${submittedSearchQuery}::${searchSort}::${searchSaleMode}::${searchResults.length}`;
+    if (postSearchFetchedKeyRef.current === fetchKey) return;
+    postSearchFetchedKeyRef.current = fetchKey;
+
+    let cancelled = false;
+    setIsLoadingPostSearch(true);
+    setPostSearchPage(1);
+    const excludeIds = searchResults.map((p) => p.id);
+    const relatedCats = Array.from(
+      new Set(
+        searchResults
+          .flatMap((p) => [p.category, p.subcategory || '', ...(Array.isArray(p.categories) ? p.categories : [])])
+          .map((x) => String(x || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 10);
+
+    StudyCloudAPI.getMarketplacePostSearchSuggestions({
+      excludeIds,
+      categories: relatedCats,
+      page: 1,
+      limit: 16,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = Array.isArray(res?.data) ? res.data.map(mapApiRowToMarketplaceProduct) : [];
+        setPostSearchSuggestions(rows);
+        setPostSearchHasMore(Boolean(res?.pagination?.hasMore));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPostSearchSuggestions([]);
+          setPostSearchHasMore(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPostSearch(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, submittedSearchQuery, searchSort, searchSaleMode, isLoadingSearch, searchHasMore, searchResults]);
+
+  const loadMorePostSearchSuggestions = useCallback(async () => {
+    if (isLoadingPostSearch || isLoadingMorePostSearch || !postSearchHasMore) return;
+    setIsLoadingMorePostSearch(true);
+    const nextPage = postSearchPage + 1;
+    try {
+      const excludeIds = [
+        ...searchResults.map((p) => p.id),
+        ...postSearchSuggestions.map((p) => p.id),
+      ];
+      const relatedCats = Array.from(
+        new Set(searchResults.map((p) => String(p.category || '').trim()).filter(Boolean))
+      ).slice(0, 10);
+      const res = await StudyCloudAPI.getMarketplacePostSearchSuggestions({
+        excludeIds,
+        categories: relatedCats,
+        page: nextPage,
+        limit: 16,
+      });
+      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+        const mapped = res.data.map(mapApiRowToMarketplaceProduct);
+        setPostSearchSuggestions((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...mapped.filter((p) => !seen.has(p.id))];
+        });
+        setPostSearchPage(nextPage);
+        setPostSearchHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setPostSearchHasMore(false);
+      }
+    } catch {
+      setPostSearchHasMore(false);
+    } finally {
+      setIsLoadingMorePostSearch(false);
+    }
+  }, [isLoadingPostSearch, isLoadingMorePostSearch, postSearchHasMore, postSearchPage, searchResults, postSearchSuggestions]);
+
+  useEffect(() => {
+    if (
+      activeSection !== 'recherche' ||
+      !postSearchSentinelRef.current ||
+      !postSearchHasMore ||
+      isLoadingPostSearch ||
+      isLoadingMorePostSearch
+    ) {
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) loadMorePostSearchSuggestions();
+      },
+      { threshold: 0.1, rootMargin: '260px' }
+    );
+    obs.observe(postSearchSentinelRef.current);
+    return () => obs.disconnect();
+  }, [activeSection, postSearchHasMore, isLoadingPostSearch, isLoadingMorePostSearch, loadMorePostSearchSuggestions]);
 
   // Synchronisation avec isCartViewOpen
   useEffect(() => {
@@ -1753,14 +2142,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   const openCategoryFeedDirect = (
     catId: MarketCategoryId,
-    origin: 'accueil' | 'split' | 'expanded_categories' = 'accueil'
+    origin: 'accueil' | 'split' | 'expanded_categories' = 'accueil',
+    presetSubcategory = ''
   ) => {
     setActiveSection('categories');
     setIsCartViewOpen(false);
     setIsUtilityDrawerOpen(false);
+    setIsSuggestOpen(false);
     setSelectedShop(null);
     setActiveCategory(catId);
-    setActiveSubcategoryFilter('');
+    setActiveSubcategoryFilter(presetSubcategory);
     setCatFeedOrigin(origin);
     setCatViewMode('category_feed');
     setCatSearchQuery('');
@@ -1770,10 +2161,78 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // Ouverture directe d'un produit depuis l'autocomplétion D1
+  const handlePickSuggestedProduct = async (item: {
+    id: string;
+    title: string;
+    price: any;
+    promo_price?: any;
+    currency?: string;
+    image_url?: string;
+    category?: string;
+    seller_id?: string;
+    shop_name?: string;
+  }) => {
+    setIsSuggestOpen(false);
+    searchInputRef.current?.blur();
+    try {
+      const res = await StudyCloudAPI.getProductById(item.id);
+      if (res?.success && res.data) {
+        onSelectProduct(mapApiRowToMarketplaceProduct(res.data));
+        return;
+      }
+    } catch {}
+    onSelectProduct(
+      mapApiRowToMarketplaceProduct({
+        id: item.id,
+        title: item.title,
+        price: item.price,
+        promo_price: item.promo_price,
+        currency: item.currency || 'FCFA',
+        category: item.category || '',
+        seller_id: item.seller_id || '',
+        shop_name: item.shop_name || '',
+        image_urls_json: item.image_url ? JSON.stringify([item.image_url]) : '[]',
+      })
+    );
+  };
+
+  // Ouverture directe d'une catégorie ou sous-catégorie proposée par D1
+  const handlePickSuggestedCategory = (cat: {
+    id: string;
+    slug: string;
+    name: string;
+    parent_id?: string;
+    parent_name?: string;
+    is_subcategory?: boolean;
+  }) => {
+    setIsSuggestOpen(false);
+    searchInputRef.current?.blur();
+    const targetId = cat.is_subcategory ? cat.parent_id || cat.slug || cat.id : cat.slug || cat.id;
+    const matched = effectiveMarketCategories.find(
+      (c) =>
+        c.id === targetId ||
+        c.id === cat.id ||
+        c.id === cat.slug ||
+        c.label.toLowerCase() === (cat.parent_name || cat.name).toLowerCase() ||
+        c.shortLabel.toLowerCase() === (cat.parent_name || cat.name).toLowerCase()
+    );
+    if (matched) {
+      openCategoryFeedDirect(
+        matched.id,
+        activeSection === 'accueil' ? 'accueil' : 'split',
+        cat.is_subcategory ? cat.name : ''
+      );
+    } else {
+      launchMarketplaceSearch(cat.name);
+    }
+  };
+
   const navigateSection = (section: MarketSection, presetCategory?: MarketCategoryId) => {
     setActiveSection(section);
     setIsCartViewOpen(section === 'panier');
     setIsUtilityDrawerOpen(false);
+    setIsSuggestOpen(false);
     if (section === 'categories') {
       setCatViewMode('split');
       setActiveCategory(presetCategory ?? 'all');
@@ -2463,7 +2922,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return counts;
   }, [productsList, effectiveMarketCategories]);
 
-  // Recherche globale + filtre mode de vente (Détail / En gros) appliqués à tous les produits
+  // Filtre mode de vente (Détail / En gros) appliqué à l'Accueil sans filtrer pendant la saisie dans le champ de recherche
   const searchedProducts = useMemo(() => {
     let base = productsList;
     if (saleModeFilter === 'wholesale') {
@@ -2477,24 +2936,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     } else if (saleModeFilter === 'retail') {
       base = base.filter((item) => item.sale_mode !== 'wholesale_only');
     }
-    if (!searchQuery.trim()) return base;
-    const q = searchQuery.toLowerCase();
-    return base.filter((item) => {
-      const unitsStr = [item.unit || '', ...(Array.isArray(item.units) ? item.units : [])].join(' ');
-      const modeWords =
-        item.sale_mode === 'wholesale_only'
-          ? 'en gros grossiste wholesale'
-          : item.sale_mode === 'normal_with_wholesale'
-          ? 'en gros grossiste detail wholesale'
-          : 'detail unite';
-      const colorSizeStr = [
-        ...(Array.isArray(item.unit_pricing) ? item.unit_pricing.flatMap((u: any) => (u?.tiers || []).map((t: any) => `${t?.color || ''} ${t?.size || ''}`)) : []),
-        ...(Array.isArray(item.wholesale_params) ? item.wholesale_params.map((w: any) => `${w?.color || ''} ${w?.size || ''}`) : []),
-      ].join(' ');
-      const hay = `${item.title} ${item.description} ${item.category} ${item.subcategory || ''} ${item.brand || ''} ${item.sku || ''} ${item.shop_category_name || ''} ${item.sellerName || ''} ${item.price} ${item.product_label || ''} ${unitsStr} ${modeWords} ${colorSizeStr}`.toLowerCase();
-      return hay.includes(q);
-    });
-  }, [productsList, searchQuery, saleModeFilter]);
+    return base;
+  }, [productsList, saleModeFilter]);
 
   const applySaleModeFilter = (list: MarketplaceProductItem[]): MarketplaceProductItem[] => {
     if (saleModeFilter === 'wholesale') {
@@ -2567,7 +3010,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     (activeSection === 'offres' && (isLoadingOfferProducts || isLoadingMoreOfferProducts)) ||
     (activeSection === 'favoris' && isLoadingFavProducts) ||
     (activeSection === 'boutiques' && !selectedShop && (isLoadingDirectoryShops || isLoadingMoreDirectoryShops)) ||
-    (activeSection === 'boutiques' && Boolean(selectedShop) && (isLoadingSelectedShop || isLoadingMoreSelectedShop));
+    (activeSection === 'boutiques' && Boolean(selectedShop) && (isLoadingSelectedShop || isLoadingMoreSelectedShop)) ||
+    (activeSection === 'recherche' && (isLoadingSearch || isLoadingMoreSearch || isLoadingPostSearch || isLoadingMorePostSearch));
 
   const cartEstimatedTotal = useMemo(() => {
     return cartProducts.reduce((acc, item) => {
@@ -3599,16 +4043,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 type="button"
                 onClick={toggleSearchBar}
                 className={`p-1.5 rounded-full transition-colors cursor-pointer relative flex items-center justify-center active:scale-95 ${
-                  isSearchBarOpen || searchQuery.trim()
+                  isSearchBarOpen || activeSection === 'recherche'
                     ? 'text-[#EA580C] dark:text-orange-400'
                     : 'text-stone-700 dark:text-slate-200 hover:text-[#EA580C]'
                 }`}
-                title={isSearchBarOpen ? 'Masquer la recherche' : 'Rechercher un produit ou une boutique'}
+                title={isSearchBarOpen ? 'Masquer la recherche' : 'Rechercher un produit, une boutique ou une catégorie'}
                 aria-label="Rechercher"
                 aria-expanded={isSearchBarOpen}
               >
                 <Search className="w-[19px] h-[19px] stroke-[2.2]" />
-                {searchQuery.trim() && (
+                {(activeSection === 'recherche' && submittedSearchQuery) && (
                   <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#EA580C] ring-2 ring-[#FFFFFF] dark:ring-[#101624]" />
                 )}
               </button>
@@ -3653,52 +4097,255 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
           </div>
 
-          {/* Ligne 2 (Dépliable à la demande via le bouton loupe) */}
+          {/* Ligne 2 (Dépliable à la demande via le bouton loupe) — Autocomplétion temps réel D1 (Produits + images, Boutiques, Catégories) */}
           {isSearchBarOpen && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (activeSection === 'panier') navigateSection('accueil');
-              }}
-              className="mt-1.5 w-full max-w-md md:max-w-xl mx-auto flex items-center bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-300 dark:border-slate-600 rounded-lg p-1 pl-3 shadow-xs focus-within:border-stone-900 dark:focus-within:border-white transition-all animate-fadeIn"
-            >
-              <Search className="w-4 h-4 text-stone-500 shrink-0" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  if (activeSection === 'panier') setIsCartViewOpen(false);
+            <div ref={searchBoxContainerRef} className="relative mt-1.5 w-full max-w-md md:max-w-2xl mx-auto">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (searchDraft.trim()) {
+                    launchMarketplaceSearch(searchDraft);
+                  }
                 }}
-                placeholder="Rechercher un produit, une boutique..."
-                className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
-              />
-              {searchQuery && (
+                className="w-full flex items-center bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-300 dark:border-slate-600 rounded-xl p-1 pl-3 shadow-xs focus-within:border-[#EA580C] dark:focus-within:border-orange-400 focus-within:ring-2 focus-within:ring-orange-500/15 transition-all animate-fadeIn"
+              >
+                <Search className="w-4 h-4 text-stone-500 shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchDraft}
+                  onFocus={() => {
+                    if (searchDraft.trim().length >= 1) setIsSuggestOpen(true);
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSearchDraft(val);
+                    setIsSuggestOpen(val.trim().length >= 1);
+                  }}
+                  placeholder="Rechercher un produit, une boutique, une catégorie..."
+                  className="flex-1 bg-transparent px-2.5 py-1 text-xs sm:text-[13px] font-medium text-stone-900 dark:text-white placeholder-stone-400 outline-none min-w-0"
+                  autoComplete="off"
+                />
+                {searchDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft('');
+                      setSuggestData({ query: '', products: [], shops: [], categories: [] });
+                      setIsSuggestOpen(false);
+                      searchInputRef.current?.focus();
+                    }}
+                    className="p-1 mr-1 text-stone-400 hover:text-stone-800 dark:hover:text-white rounded-md cursor-pointer shrink-0"
+                    title="Effacer la saisie"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="px-3.5 sm:px-4 py-1.5 rounded-lg bg-stone-900 dark:bg-white hover:bg-[#EA580C] dark:hover:bg-orange-400 text-white dark:text-stone-950 dark:hover:text-white text-xs font-bold transition cursor-pointer shrink-0"
+                >
+                  Rechercher
+                </button>
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="p-1 mr-1 text-stone-400 hover:text-stone-800 dark:hover:text-white rounded-md cursor-pointer shrink-0"
-                  title="Effacer la recherche"
+                  onClick={() => {
+                    setIsSuggestOpen(false);
+                    setIsSearchBarOpen(false);
+                  }}
+                  className="ml-1 p-1.5 rounded-md text-stone-400 hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                  title="Fermer la barre de recherche"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
+              </form>
+
+              {/* Panneau d'autocomplétion instantanée D1 : Produits (avec miniature), Boutiques & Catégories */}
+              {isSuggestOpen && searchDraft.trim().length >= 1 && (
+                <div
+                  className="absolute left-0 right-0 top-full mt-1.5 z-[60] rounded-2xl bg-[#FFFFFF] dark:bg-[#121929] border border-stone-200/95 dark:border-slate-700/90 shadow-[0_22px_50px_-14px_rgba(15,23,42,0.34)] dark:shadow-[0_26px_60px_-12px_rgba(0,0,0,0.85)] overflow-hidden animate-fadeIn"
+                  style={{ maxHeight: 'min(68vh, calc(var(--sc-vv-h, 80dvh) - 9rem))' }}
+                >
+                  <div className="overflow-y-auto divide-y divide-stone-100 dark:divide-slate-800/80" style={{ maxHeight: 'inherit' }}>
+                    {isLoadingSuggest &&
+                    suggestData.products.length === 0 &&
+                    suggestData.shops.length === 0 &&
+                    suggestData.categories.length === 0 ? (
+                      <div className="p-3.5 space-y-2.5">
+                        {[0, 1, 2].map((sIdx) => (
+                          <div key={sIdx} className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-lg bg-stone-100 dark:bg-slate-800 animate-pulse shrink-0" />
+                            <div className="flex-1 space-y-1.5">
+                              <div className="h-3 w-3/4 rounded bg-stone-100 dark:bg-slate-800 animate-pulse" />
+                              <div className="h-2.5 w-1/3 rounded bg-stone-100 dark:bg-slate-800 animate-pulse" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <>
+                        {/* 1. Produits correspondants (avec miniature produit à côté) */}
+                        {suggestData.products.length > 0 && (
+                          <div className="py-1.5">
+                            <div className="px-3.5 py-1 flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-stone-400 dark:text-slate-500">
+                              <span>Produits</span>
+                              {isLoadingSuggest && <Loader2 className="w-3 h-3 animate-spin text-[#EA580C]" />}
+                            </div>
+                            {suggestData.products.map((prod) => {
+                              const displayNum = Number(prod.promo_price || 0) > 0 ? Number(prod.promo_price) : parseNumericPrice(prod.price);
+                              const currencySym = getCurrencySymbol(prod.currency || 'FCFA');
+                              const priceLabel =
+                                displayNum && Number.isFinite(displayNum)
+                                  ? `${displayNum.toLocaleString('fr-FR')} ${currencySym}`
+                                  : String(prod.price || '');
+                              return (
+                                <button
+                                  key={`sug-p-${prod.id}`}
+                                  type="button"
+                                  onClick={() => handlePickSuggestedProduct(prod)}
+                                  className="w-full px-3.5 py-2 hover:bg-stone-50 dark:hover:bg-slate-800/80 flex items-center gap-3 text-left transition cursor-pointer group"
+                                >
+                                  <div className="w-10 h-10 rounded-lg bg-[#F5F4F2] dark:bg-[#1B2436] border border-stone-200/70 dark:border-slate-700/70 overflow-hidden flex items-center justify-center shrink-0 p-0.5">
+                                    {prod.image_url ? (
+                                      <img
+                                        src={prod.image_url}
+                                        alt={prod.title}
+                                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <Package className="w-4 h-4 text-stone-400" />
+                                    )}
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-xs sm:text-[13px] font-bold text-stone-900 dark:text-white truncate group-hover:text-[#EA580C] dark:group-hover:text-orange-400 transition-colors">
+                                      {prod.title}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[10.5px] text-stone-500 dark:text-slate-400 truncate mt-0.5">
+                                      {prod.shop_name && <span className="truncate">{prod.shop_name}</span>}
+                                      {prod.shop_name && prod.category && <span>·</span>}
+                                      {prod.category && <span className="truncate opacity-80">{prod.category}</span>}
+                                    </div>
+                                  </div>
+                                  <div className="text-xs font-black text-[#EA580C] dark:text-orange-400 shrink-0 whitespace-nowrap">
+                                    {priceLabel}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* 2. Boutiques correspondantes */}
+                        {suggestData.shops.length > 0 && (
+                          <div className="py-1.5">
+                            <div className="px-3.5 py-1 text-[10px] font-black uppercase tracking-wider text-stone-400 dark:text-slate-500">
+                              Boutiques
+                            </div>
+                            {suggestData.shops.map((sh) => (
+                              <button
+                                key={`sug-s-${sh.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setIsSuggestOpen(false);
+                                  searchInputRef.current?.blur();
+                                  setSelectedShop({ id: sh.id, name: sh.shop_name });
+                                  setActiveSection('boutiques');
+                                  setIsCartViewOpen(false);
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="w-full px-3.5 py-2 hover:bg-stone-50 dark:hover:bg-slate-800/80 flex items-center gap-3 text-left transition cursor-pointer group"
+                              >
+                                <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200/70 dark:border-blue-800/60 overflow-hidden flex items-center justify-center shrink-0">
+                                  {sh.shop_avatar_url ? (
+                                    <img src={sh.shop_avatar_url} alt={sh.shop_name} className="w-full h-full object-cover" loading="lazy" />
+                                  ) : (
+                                    <Store className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-xs sm:text-[13px] font-extrabold text-stone-900 dark:text-white flex items-center gap-1 truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                                    <span className="truncate">{sh.shop_name}</span>
+                                    {sh.is_verified && <BadgeCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />}
+                                  </div>
+                                  <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">
+                                    {sh.shop_category || 'Boutique StudyMarket'}
+                                    {sh.city ? ` · ${sh.city}` : ''}
+                                    {typeof sh.product_count === 'number' && sh.product_count > 0
+                                      ? ` · ${sh.product_count} article${sh.product_count > 1 ? 's' : ''}`
+                                      : ''}
+                                  </div>
+                                </div>
+                                <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-[10px] font-bold text-stone-600 dark:text-slate-300 shrink-0">
+                                  Boutique
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* 3. Catégories & Sous-catégories correspondantes */}
+                        {suggestData.categories.length > 0 && (
+                          <div className="py-1.5">
+                            <div className="px-3.5 py-1 text-[10px] font-black uppercase tracking-wider text-stone-400 dark:text-slate-500">
+                              Catégories
+                            </div>
+                            {suggestData.categories.map((cat, idx) => (
+                              <button
+                                key={`sug-c-${cat.id}-${cat.name}-${idx}`}
+                                type="button"
+                                onClick={() => handlePickSuggestedCategory(cat)}
+                                className="w-full px-3.5 py-2 hover:bg-stone-50 dark:hover:bg-slate-800/80 flex items-center gap-3 text-left transition cursor-pointer group"
+                              >
+                                <div className="w-8 h-8 rounded-lg bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/25 flex items-center justify-center shrink-0">
+                                  <LayoutGrid className="w-3.5 h-3.5 text-[#EA580C] dark:text-orange-400" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-xs sm:text-[13px] font-bold text-stone-900 dark:text-white truncate group-hover:text-[#EA580C] dark:group-hover:text-orange-400">
+                                    {cat.name}
+                                  </div>
+                                  {cat.is_subcategory && cat.parent_name && (
+                                    <div className="text-[10px] text-stone-500 dark:text-slate-400 truncate">
+                                      Dans {cat.parent_name}
+                                    </div>
+                                  )}
+                                </div>
+                                <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Aucun résultat instantané */}
+                        {!isLoadingSuggest &&
+                          suggestData.products.length === 0 &&
+                          suggestData.shops.length === 0 &&
+                          suggestData.categories.length === 0 && (
+                            <div className="px-4 py-4 text-center text-xs text-stone-500 dark:text-slate-400">
+                              Aucune suggestion directe pour « <span className="font-bold text-stone-800 dark:text-white">{searchDraft.trim()}</span> ». Lancez la recherche pour voir les recommandations.
+                            </div>
+                          )}
+
+                        {/* Pied de menu : lancer la recherche complète */}
+                        <button
+                          type="button"
+                          onClick={() => launchMarketplaceSearch(searchDraft)}
+                          className="w-full px-3.5 py-2.5 bg-stone-50/90 dark:bg-[#172035] hover:bg-orange-50 dark:hover:bg-orange-500/15 flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Search className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                            <span className="text-xs font-extrabold text-stone-900 dark:text-white truncate">
+                              Voir tous les résultats pour « {searchDraft.trim()} »
+                            </span>
+                          </div>
+                          <ArrowRight className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               )}
-              <button
-                type="submit"
-                className="px-3.5 sm:px-4 py-1.5 rounded-md bg-stone-900 dark:bg-white hover:bg-stone-800 dark:hover:bg-stone-200 text-white dark:text-stone-950 text-xs font-bold transition cursor-pointer shrink-0"
-              >
-                Rechercher
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsSearchBarOpen(false)}
-                className="ml-1 p-1.5 rounded-md text-stone-400 hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
-                title="Fermer la barre de recherche"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </form>
+            </div>
           )}
         </div>
 
@@ -7038,6 +7685,224 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </div>
           );
         })()}
+
+        {/* ================================================================= */}
+        {/* PAGE DÉDIÉE : RÉSULTATS DE RECHERCHE D1 + SUGGESTIONS EN FIN      */}
+        {/* Style professionnel identique au menu rayon Catégories            */}
+        {/* ================================================================= */}
+        {activeSection === 'recherche' && (
+          <div className="space-y-5 animate-fadeIn min-w-0 w-full max-w-full">
+            {/* Barre supérieure : Retour + Titre recherche + Contrôles de tri & mode de vente */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection(searchReturnSection || 'accueil');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Retour</span>
+                </button>
+
+                <div className="min-w-0">
+                  <h1 className="text-sm sm:text-lg font-black text-stone-950 dark:text-white tracking-tight truncate">
+                    Résultats pour « {submittedSearchQuery} »
+                  </h1>
+                  <p className="text-[11px] font-medium text-stone-500 dark:text-slate-400">
+                    {isLoadingSearch
+                      ? 'Recherche en direct...'
+                      : `${searchTotal} produit${searchTotal > 1 ? 's' : ''} trouvé${searchTotal > 1 ? 's' : ''}`}
+                  </p>
+                </div>
+              </div>
+
+              {/* Tri & Type de vente (interroge D1 en direct) */}
+              <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
+                <div className="inline-flex items-center rounded-lg border border-stone-200 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#131926] p-0.5">
+                  {(
+                    [
+                      { id: 'all', label: 'Tous' },
+                      { id: 'retail', label: "À l'unité" },
+                      { id: 'wholesale', label: 'En gros' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSearchSaleMode(m.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        searchSaleMode === m.id
+                          ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950'
+                          : 'text-stone-600 dark:text-slate-300 hover:text-stone-950 dark:hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#131926]">
+                  <ArrowUpDown className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+                  <select
+                    value={searchSort}
+                    onChange={(e) => setSearchSort(e.target.value as any)}
+                    aria-label="Trier les résultats"
+                    className="bg-transparent text-xs font-bold text-stone-900 dark:text-white outline-none cursor-pointer"
+                  >
+                    <option value="relevance" className="text-stone-900">Pertinence</option>
+                    <option value="recent" className="text-stone-900">Plus récents</option>
+                    <option value="price_asc" className="text-stone-900">Prix croissant</option>
+                    <option value="price_desc" className="text-stone-900">Prix décroissant</option>
+                    <option value="popular" className="text-stone-900">Populaires</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Boutiques correspondantes à la recherche (bandeau horizontal sobre) */}
+            {searchMatchedShops.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs sm:text-sm font-black text-stone-900 dark:text-white flex items-center gap-1.5">
+                    <Store className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    <span>Boutiques correspondantes</span>
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                  {searchMatchedShops.map((sh) => (
+                    <button
+                      key={`res-shop-${sh.id}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedShop({ id: sh.id, name: sh.shop_name });
+                        setActiveSection('boutiques');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="shrink-0 w-[210px] sm:w-[240px] p-2.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/85 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-500/70 transition flex items-center gap-2.5 text-left cursor-pointer group"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200/60 dark:border-blue-800/50 overflow-hidden flex items-center justify-center shrink-0">
+                        {sh.shop_avatar_url ? (
+                          <img src={sh.shop_avatar_url} alt={sh.shop_name} className="w-full h-full object-cover" loading="lazy" />
+                        ) : (
+                          <Store className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-extrabold text-stone-900 dark:text-white flex items-center gap-1 truncate group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                          <span className="truncate">{sh.shop_name}</span>
+                          {sh.is_verified && <BadgeCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />}
+                        </div>
+                        <div className="text-[10.5px] text-stone-500 dark:text-slate-400 truncate">
+                          {sh.shop_category || 'Boutique'} · {sh.product_count || 0} art.
+                        </div>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Catégories associées à la recherche (pilules cliquables alignées comme le menu Catégories) */}
+            {searchMatchedCategories.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {searchMatchedCategories.map((cat, idx) => (
+                  <button
+                    key={`res-cat-${cat.id}-${cat.name}-${idx}`}
+                    type="button"
+                    onClick={() => handlePickSuggestedCategory(cat)}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 hover:border-[#EA580C] dark:hover:border-orange-400 text-xs font-bold text-stone-800 dark:text-slate-200 hover:text-[#EA580C] dark:hover:text-orange-400 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <LayoutGrid className="w-3 h-3 text-[#EA580C]" />
+                    <span>{cat.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Grille principale des produits correspondants (chargée progressivement depuis D1) */}
+            {isLoadingSearch ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                {Array.from({ length: 12 }).map((_, i) => (
+                  <ProductCardSkeleton key={`search-skel-${i}`} />
+                ))}
+              </div>
+            ) : searchResults.length === 0 ? (
+              <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 p-6 sm:p-8 text-center space-y-2.5">
+                <Search className="w-9 h-9 text-stone-300 dark:text-slate-600 mx-auto" />
+                <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-white">
+                  Aucun produit exact trouvé pour « {submittedSearchQuery} »
+                </h2>
+                <p className="text-xs text-stone-500 dark:text-slate-400 max-w-md mx-auto">
+                  Vérifiez l&apos;orthographe, essayez un terme plus général ou découvrez nos suggestions ci-dessous.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                  {searchResults.map((item, idx) => renderProductCard(item, idx))}
+                </div>
+
+                {/* Sentinelle pagination progressive des résultats exacts */}
+                <div ref={searchInfiniteSentinelRef} className="w-full py-2 flex justify-center">
+                  {isLoadingMoreSearch && (
+                    <div className="inline-flex items-center gap-2 text-xs font-bold text-stone-500 dark:text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#EA580C]" />
+                      <span>Chargement d&apos;autres résultats...</span>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* =============================================================== */}
+            {/* SUGGESTIONS POST-RECHERCHE D1 (apparaît dès que la recherche    */}
+            {/* exacte est terminée ou vide, avec défilement progressif infini) */}
+            {/* =============================================================== */}
+            {!isLoadingSearch && !searchHasMore && (
+              <section className="pt-6 mt-2 border-t border-stone-200/90 dark:border-slate-800 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-black text-stone-950 dark:text-white tracking-tight">
+                      {searchResults.length > 0
+                        ? 'Vous aimerez aussi'
+                        : 'Suggestions qui pourraient vous intéresser'}
+                    </h2>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400">
+                      Sélection proposée en direct pour poursuivre votre découverte
+                    </p>
+                  </div>
+                </div>
+
+                {isLoadingPostSearch && postSearchSuggestions.length === 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <ProductCardSkeleton key={`post-skel-${i}`} />
+                    ))}
+                  </div>
+                ) : postSearchSuggestions.length > 0 ? (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      {postSearchSuggestions.map((item, idx) => renderProductCard(item, idx))}
+                    </div>
+
+                    <div ref={postSearchSentinelRef} className="w-full py-3 flex justify-center">
+                      {isLoadingMorePostSearch && (
+                        <div className="inline-flex items-center gap-2 text-xs font-bold text-stone-500 dark:text-slate-400">
+                          <Loader2 className="w-4 h-4 animate-spin text-[#EA580C]" />
+                          <span>Chargement d&apos;autres suggestions...</span>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : null}
+              </section>
+            )}
+          </div>
+        )}
       </div>
 
       {/* =================================================================== */}

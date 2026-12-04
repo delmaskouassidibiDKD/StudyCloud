@@ -58,9 +58,9 @@ function getHeaderInfo(targetType: ReportTargetType) {
     case 'shop':
       return { title: 'Signaler cette boutique', badge: 'Marketplace · Boutique', Icon: Store };
     case 'resource':
-      return { title: 'Signaler cette ressource', badge: 'Bibliothèque · Ressource', Icon: FileText };
+      return { title: 'Signaler cette ressource', badge: 'Explorer · Ressource', Icon: FileText };
     case 'public_link':
-      return { title: 'Signaler ce lien public', badge: 'Bibliothèque · Lien public', Icon: Link2 };
+      return { title: 'Signaler ce lien public', badge: 'Explorer · Lien public', Icon: Link2 };
   }
 }
 

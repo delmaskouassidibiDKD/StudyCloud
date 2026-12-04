@@ -422,7 +422,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [selectedCategory]);
 
   const [activeSubTab, setActiveSubTab] = useState<'librairie' | 'ressources' | 'liens'>(() => {
-    return (localStorage.getItem('studycloud_library_subtab') as any) || 'ressources';
+    try {
+      const migrated = localStorage.getItem('studycloud_library_default_v2');
+      if (!migrated) {
+        localStorage.setItem('studycloud_library_default_v2', '1');
+        localStorage.setItem('studycloud_library_subtab', 'librairie');
+        return 'librairie';
+      }
+      const saved = localStorage.getItem('studycloud_library_subtab');
+      if (saved === 'librairie' || saved === 'ressources' || saved === 'liens') {
+        return saved;
+      }
+    } catch {}
+    return 'librairie';
   });
 
   useEffect(() => {
@@ -1186,7 +1198,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
-        search: searchQuery.trim() || undefined,
         page: 1,
         limit: 16,
       });
@@ -1220,7 +1231,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     } finally {
       setIsLoadingProducts(false);
     }
-  }, [selectedCategory, searchQuery, mapRowToProduct]);
+  }, [selectedCategory, mapRowToProduct]);
 
   const loadMoreProducts = useCallback(async () => {
     if (isLoadingProducts || isLoadingMoreProducts || !hasMoreProducts) return;
@@ -1231,7 +1242,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
-        search: searchQuery.trim() || undefined,
         page: nextPage,
         limit: 16,
       });
@@ -1252,7 +1262,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     } finally {
       setIsLoadingMoreProducts(false);
     }
-  }, [isLoadingProducts, isLoadingMoreProducts, hasMoreProducts, productsPage, selectedCategory, searchQuery, mapRowToProduct]);
+  }, [isLoadingProducts, isLoadingMoreProducts, hasMoreProducts, productsPage, selectedCategory, mapRowToProduct]);
 
   // Observer pour défilement infini progressif de l'Accueil UNIQUEMENT (jamais si un autre menu est actif)
   useEffect(() => {
@@ -2612,7 +2622,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 w-full max-w-7xl mx-auto">
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-3.5 w-full max-w-7xl mx-auto">
                   {filteredPublicFolders.map((folder) => {
                     const isCopied = copiedLinkId === folder.id;
                     const totalBytes = folder.totalSize || folder.files.reduce((acc, f) => acc + (f.size || 0), 0);
@@ -2630,31 +2640,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     return (
                       <div
                         key={folder.id}
-                        className={`group relative rounded-[22px] p-[4.5px] sm:p-[5px] bg-white dark:bg-[#0f172a] shadow-[0_16px_34px_-10px_rgba(239,68,68,0.24),0_10px_24px_-10px_rgba(15,23,42,0.20),0_2px_6px_rgba(15,23,42,0.08)] dark:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.78),0_0_26px_-8px_rgba(244,63,94,0.34)] hover:-translate-y-1 hover:shadow-[0_24px_44px_-10px_rgba(239,68,68,0.32),0_14px_28px_-10px_rgba(15,23,42,0.26)] dark:hover:shadow-[0_26px_48px_-12px_rgba(0,0,0,0.88),0_0_32px_-6px_rgba(244,63,94,0.45)] transition-all duration-300 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10 ${isMenuOpen ? 'z-40' : 'z-10'}`}
+                        className={`group relative rounded-2xl p-[3px] sm:p-[3.5px] bg-white dark:bg-[#0f172a] shadow-[0_10px_22px_-8px_rgba(239,68,68,0.20),0_6px_14px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.72),0_0_18px_-8px_rgba(244,63,94,0.28)] hover:-translate-y-0.5 hover:shadow-[0_16px_30px_-8px_rgba(239,68,68,0.28),0_10px_20px_-8px_rgba(15,23,42,0.22)] transition-all duration-250 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10 ${isMenuOpen ? 'z-40' : 'z-10'}`}
                         style={{
                           backgroundImage:
                             'linear-gradient(180deg, #FF5A4E 0%, #EF3B33 21%, rgba(239, 59, 51, 0.72) 44%, rgba(239, 59, 51, 0.14) 74%, rgba(203, 213, 225, 0.35) 100%)',
                         }}
                       >
-                        {/* Reflet brillant 3D sur la couronne supérieure */}
+                        {/* Reflet brillant subtil sur la couronne supérieure */}
                         <div
-                          className="pointer-events-none absolute inset-x-1 top-0.5 h-8 rounded-t-[19px] opacity-85"
+                          className="pointer-events-none absolute inset-x-1 top-0.5 h-6 rounded-t-[13px] opacity-80"
                           style={{
                             background:
-                              'linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.10) 58%, rgba(255,255,255,0) 100%)',
+                              'linear-gradient(180deg, rgba(255,255,255,0.40) 0%, rgba(255,255,255,0.08) 58%, rgba(255,255,255,0) 100%)',
                           }}
                         />
 
-                        {/* Bandeau supérieur brillant (modèle image 3) + bouton 3 traits discret en haut à droite */}
-                        <div className="relative z-20 flex items-center justify-center px-8 pt-1 pb-1.5 select-none">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Globe className="w-3 h-3 text-white/95 drop-shadow-[0_1px_2px_rgba(127,29,29,0.5)] shrink-0" />
-                            <span className="text-[10.5px] sm:text-[11.5px] font-black uppercase tracking-[0.16em] text-white drop-shadow-[0_1px_2px_rgba(127,29,29,0.48)] truncate">
-                              LIEN PUBLIC
+                        {/* Bandeau supérieur compact + bouton options discret */}
+                        <div className="relative z-20 flex items-center justify-center px-6 pt-0.5 pb-1 select-none">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <Globe className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-white/95 shrink-0" />
+                            <span className="text-[8.5px] sm:text-[10px] font-black uppercase tracking-[0.12em] text-white drop-shadow-[0_1px_1px_rgba(127,29,29,0.45)] truncate">
+                              <span className="sm:hidden">PUBLIC</span>
+                              <span className="hidden sm:inline">LIEN PUBLIC</span>
                             </span>
                           </div>
 
-                          <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+                          <div className="absolute right-1 top-1/2 -translate-y-1/2">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2662,15 +2673,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 setOpenPublicLinkMenuId((prev) => (prev === folder.id ? null : folder.id));
                               }}
                               style={{ backgroundColor: 'rgba(255, 255, 255, 0.22)' }}
-                              className="p-1 rounded-lg hover:brightness-110 text-white backdrop-blur-sm transition cursor-pointer flex items-center justify-center"
+                              className="p-0.5 sm:p-1 rounded-md hover:brightness-110 text-white backdrop-blur-sm transition cursor-pointer flex items-center justify-center"
                               title="Options de ce lien public"
                             >
-                              <Menu className="w-3.5 h-3.5" />
+                              <Menu className="w-3 h-3" />
                             </button>
                             {isMenuOpen && (
                               <div
                                 onClick={(e) => e.stopPropagation()}
-                                className="absolute right-0 top-full mt-2 w-52 bg-white/98 dark:bg-[#111a2e]/98 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-2xl shadow-[0_20px_45px_-10px_rgba(15,23,42,0.32)] py-1.5 z-50 animate-fadeIn"
+                                className="absolute right-0 top-full mt-1.5 w-44 max-w-[calc(100vw-24px)] bg-white/98 dark:bg-[#111a2e]/98 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-xl shadow-[0_18px_40px_-10px_rgba(15,23,42,0.32)] py-1 z-50 animate-fadeIn"
                               >
                                 <button
                                   type="button"
@@ -2683,34 +2694,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                       targetSubtitle: `${folder.files.length} fichier(s) inclus${folder.country ? ` • ${folder.country}` : ''}`,
                                     });
                                   }}
-                                  className="w-full px-3.5 py-2 text-left text-xs font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 transition cursor-pointer"
+                                  className="w-full px-3 py-2 text-left text-[11px] font-extrabold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 transition cursor-pointer"
                                 >
                                   <Flag className="w-3.5 h-3.5 shrink-0" />
-                                  <span>Signaler ce lien public</span>
+                                  <span>Signaler ce lien</span>
                                 </button>
                               </div>
                             )}
                           </div>
                         </div>
 
-                        {/* Corps interne flottant blanc / sombre 3D */}
-                        <div className="relative z-10 flex-1 flex flex-col justify-between bg-white dark:bg-[#11192c] rounded-[17px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
-                          {/* Zone centrale encadrée en pointillés (signature exacte du modèle image 3) */}
+                        {/* Corps interne compact blanc / sombre */}
+                        <div className="relative z-10 flex-1 flex flex-col justify-between bg-white dark:bg-[#11192c] rounded-[13px] overflow-hidden shadow-[0_1px_6px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+                          {/* Zone centrale encadrée en pointillés compacte */}
                           <div
                             onClick={() => onSelectFolder(folder)}
-                            className="m-2 sm:m-2.5 rounded-[14px] border-[1.5px] border-dashed border-slate-200/95 dark:border-slate-700/80 bg-gradient-to-b from-white via-white to-slate-50/75 dark:from-[#16213b] dark:to-[#10182c] p-2.5 sm:p-3.5 cursor-pointer hover:border-[#FF5A4E]/55 dark:hover:border-rose-400/50 transition-all group/box flex flex-col justify-between gap-3"
+                            className="m-1.5 sm:m-2 rounded-[10px] border border-dashed border-slate-200/95 dark:border-slate-700/80 bg-gradient-to-b from-white via-white to-slate-50/75 dark:from-[#16213b] dark:to-[#10182c] p-2 sm:p-2.5 cursor-pointer hover:border-[#FF5A4E]/55 dark:hover:border-rose-400/50 transition-all group/box flex flex-col justify-between gap-2"
                           >
                             <div>
-                              <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-start justify-between gap-1.5">
                                 <h3
-                                  className="text-[14px] sm:text-[16px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug truncate group-hover/box:text-[#EF3B33] dark:group-hover/box:text-rose-400 transition-colors"
+                                  className="text-[11.5px] sm:text-[13.5px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug truncate group-hover/box:text-[#EF3B33] dark:group-hover/box:text-rose-400 transition-colors"
                                   title={folder.title}
                                 >
                                   {folder.title}
                                 </h3>
                                 {folder.country && (
-                                  <span className="inline-flex items-center gap-0.5 text-[9.5px] sm:text-[10px] font-semibold text-slate-400 dark:text-slate-400 shrink-0 mt-0.5 max-w-[95px]">
-                                    <svg className="w-3 h-3 text-[#EF4444] shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                                  <span className="hidden sm:inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-slate-400 dark:text-slate-400 shrink-0 mt-0.5 max-w-[78px]">
+                                    <svg className="w-2.5 h-2.5 text-[#EF4444] shrink-0" viewBox="0 0 24 24" fill="currentColor">
                                       <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z" />
                                     </svg>
                                     <span className="truncate">{folder.country}</span>
@@ -2718,61 +2729,61 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 )}
                               </div>
 
-                              <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed min-h-[32px] sm:min-h-[36px]">
+                              <p className="mt-1 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug min-h-[26px] sm:min-h-[30px]">
                                 {descriptionDisplay}
                               </p>
                             </div>
 
-                            {/* Pile de fichiers 3D + pilule pastel bleu (style "In Progress") */}
-                            <div className="flex items-center justify-between gap-2 pt-0.5">
-                              <SharedLinkFileStack files={folder.files} />
+                            {/* Pile de fichiers compacte + pilule Ouvrir */}
+                            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                              <SharedLinkFileStack files={folder.files} compact />
 
-                              <span className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded-lg bg-[#E8F3FF] group-hover/box:bg-[#D6E9FF] dark:bg-sky-500/15 dark:group-hover/box:bg-sky-500/25 text-[#2563EB] dark:text-sky-300 text-[10.5px] sm:text-[11.5px] font-bold shadow-[0_2px_8px_rgba(37,99,235,0.12)] transition-all shrink-0">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 sm:px-2 py-0.5 rounded-md bg-[#E8F3FF] group-hover/box:bg-[#D6E9FF] dark:bg-sky-500/15 dark:group-hover/box:bg-sky-500/25 text-[#2563EB] dark:text-sky-300 text-[9.5px] sm:text-[10.5px] font-bold transition-all shrink-0">
                                 <span>Ouvrir</span>
-                                <ChevronRight className="w-3 h-3" />
+                                <ChevronRight className="w-2.5 h-2.5" />
                               </span>
                             </div>
                           </div>
 
-                          {/* Barre de statistiques propre + date (modèle image 3) */}
-                          <div className="px-3 sm:px-3.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
-                            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                              <span className="inline-flex items-center gap-1 shrink-0" title="Nombre de fichiers">
-                                <Folder className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                          {/* Barre de statistiques compacte */}
+                          <div className="px-2 sm:px-2.5 py-1 flex items-center justify-between gap-1 text-[9.5px] sm:text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                              <span className="inline-flex items-center gap-0.5 shrink-0" title="Nombre de fichiers">
+                                <Folder className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                                 <span className="text-slate-700 dark:text-slate-200 font-bold">{folder.files.length}</span>
                               </span>
-                              <span className="inline-flex items-center gap-1 shrink-0" title="Téléchargements">
-                                <Download className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              <span className="inline-flex items-center gap-0.5 shrink-0" title="Téléchargements">
+                                <Download className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                                 <span className="text-slate-700 dark:text-slate-200 font-bold">{downloadsCount}</span>
                               </span>
-                              <span className="inline-flex items-center gap-1 truncate" title="Taille totale">
-                                <HardDrive className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                              <span className="inline-flex items-center gap-0.5 truncate" title="Taille totale">
+                                <HardDrive className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
                                 <span className="text-slate-700 dark:text-slate-200 font-bold truncate">{totalSizeStr}</span>
                               </span>
                             </div>
                             {dateLabel && (
-                              <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+                              <span className="hidden sm:inline text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
                                 {dateLabel}
                               </span>
                             )}
                           </div>
 
-                          {/* Boutons d'action 3D modernes (modèle image 4 : Lien blanc 3D + Télécharger corail brillant 3D) */}
-                          <div className="px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-1 flex items-center gap-2">
+                          {/* Boutons d'action compacts & équilibrés pour 2 cartes/ligne mobile */}
+                          <div className="px-1.5 sm:px-2 pb-1.5 sm:pb-2 pt-0.5 flex items-center gap-1 sm:gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleCopyLink(folder)}
-                              className={`flex-1 py-1.5 sm:py-2 px-2.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.98] ${
+                              className={`flex-1 py-1.5 px-1.5 sm:px-2 rounded-lg text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer active:scale-[0.98] min-w-0 ${
                                 isCopied
-                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-[0_8px_18px_-4px_rgba(16,185,129,0.45)]'
-                                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-slate-200/90 dark:border-slate-600/40 shadow-[0_5px_14px_-3px_rgba(15,23,42,0.10),0_2px_4px_-1px_rgba(15,23,42,0.05)] hover:-translate-y-[1px]'
+                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-xs'
+                                  : 'bg-[#FFFFFF] dark:bg-[#1C2842] hover:bg-slate-50 dark:hover:bg-[#253556] text-slate-700 dark:text-slate-100 hover:text-[#EF4B34] dark:hover:text-orange-400 border border-slate-200/90 dark:border-slate-600/40'
                               }`}
                               title="Copier le lien sécurisé"
                             >
                               {isCopied ? (
-                                <Check className="w-3.5 h-3.5 stroke-[2.6]" />
+                                <Check className="w-3 h-3 stroke-[2.6] shrink-0" />
                               ) : (
-                                <Copy className="w-3.5 h-3.5 text-[#EF4B34] dark:text-orange-400" />
+                                <Copy className="w-3 h-3 text-[#EF4B34] dark:text-orange-400 shrink-0" />
                               )}
                               <span className="truncate">{isCopied ? 'Copié' : 'Lien'}</span>
                             </button>
@@ -2780,11 +2791,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             <button
                               type="button"
                               onClick={(e) => handleDownloadFolder(folder, e)}
-                              className="flex-[1.35] py-1.5 sm:py-2 px-3 rounded-xl bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white text-[11px] sm:text-xs font-extrabold shadow-[0_8px_18px_-4px_rgba(239,75,52,0.45),inset_0_1px_0_rgba(255,255,255,0.34)] hover:-translate-y-[1px] active:scale-[0.98] flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
+                              className="flex-[1.2] py-1.5 px-1.5 sm:px-2.5 rounded-lg bg-gradient-to-r from-[#FF7654] to-[#EF4B34] hover:from-[#FF6540] hover:to-[#E03B24] text-white text-[10px] sm:text-[11px] font-extrabold shadow-xs active:scale-[0.98] flex items-center justify-center gap-1 transition-all cursor-pointer min-w-0"
                               title="Télécharger les fichiers du dossier"
                             >
-                              <Download className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
-                              <span className="truncate">Télécharger</span>
+                              <Download className="w-3 h-3 stroke-[2.5] shrink-0" />
+                              <span className="truncate sm:hidden">Téléch.</span>
+                              <span className="truncate hidden sm:inline">Télécharger</span>
                             </button>
                           </div>
                         </div>

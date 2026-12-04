@@ -16553,6 +16553,651 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Autocomplétion temps réel EN DIRECT depuis D1 (GET /api/marketplace/search-suggest)
+      // Retourne : produits (avec miniature), boutiques et catégories correspondants
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/search-suggest' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+
+        const rawQ = (url.searchParams.get('q') || '').trim();
+        if (!rawQ) {
+          return jsonResponse({ success: true, query: '', products: [], shops: [], categories: [] }, 200, origin);
+        }
+
+        const normStr = (val: string) =>
+          String(val || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .trim();
+        const qNorm = normStr(rawQ);
+        const tokens = qNorm.split(/\s+/).filter((t) => t.length >= 1).slice(0, 5);
+        const likeFull = `%${rawQ}%`;
+        const primaryTokenLike = `%${tokens[0] || rawQ}%`;
+
+        const extractFirstImg = (rawJson: any): string => {
+          try {
+            const arr = typeof rawJson === 'string' ? JSON.parse(rawJson || '[]') : rawJson;
+            if (Array.isArray(arr) && arr.length > 0 && typeof arr[0] === 'string') return arr[0];
+          } catch {}
+          return '';
+        };
+
+        const [prodRes, shopRes, allCats] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+              p.id, p.title, p.price, p.promo_price, p.currency, p.category, p.subcategory,
+              p.brand, p.image_urls_json, p.seller_id, p.views, p.is_boosted, p.created_at,
+              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name, 'Boutique') AS shop_name
+            FROM products p
+            LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+            WHERE COALESCE(p.moderation_status, 'active') = 'active'
+              AND COALESCE(p.status, 'published') = 'published'
+              AND COALESCE(p.visibility, 'public') = 'public'
+              AND COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND (
+                p.title LIKE ? OR p.title LIKE ?
+                OR COALESCE(p.brand, '') LIKE ?
+                OR COALESCE(p.category, '') LIKE ?
+                OR COALESCE(p.subcategory, '') LIKE ?
+                OR COALESCE(p.categories_json, '') LIKE ?
+                OR COALESCE(p.keywords, '') LIKE ?
+                OR COALESCE(sp.shop_name, p.seller_name, '') LIKE ?
+                OR p.description LIKE ?
+              )
+            ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.views, 0) DESC, p.created_at DESC
+            LIMIT 40`
+          )
+            .bind(
+              likeFull,
+              primaryTokenLike,
+              likeFull,
+              likeFull,
+              likeFull,
+              likeFull,
+              likeFull,
+              likeFull,
+              likeFull
+            )
+            .all()
+            .catch(() => ({ results: [] })),
+
+          env.DB.prepare(
+            `SELECT
+              sp.user_id AS id,
+              sp.shop_name,
+              sp.shop_category,
+              sp.shop_avatar_url,
+              sp.city,
+              COALESCE(sp.is_verified, 0) AS is_verified,
+              (SELECT COUNT(*) FROM products p
+               WHERE p.seller_id = sp.user_id
+                 AND COALESCE(p.moderation_status, 'active') = 'active'
+                 AND COALESCE(p.status, 'published') = 'published'
+                 AND COALESCE(p.visibility, 'public') = 'public') AS product_count
+            FROM shop_profiles sp
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+            WHERE COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND COALESCE(TRIM(sp.shop_name), '') != ''
+              AND (
+                sp.shop_name LIKE ? OR sp.shop_name LIKE ?
+                OR COALESCE(sp.shop_category, '') LIKE ?
+                OR COALESCE(sp.city, '') LIKE ?
+              )
+            ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
+            LIMIT 16`
+          )
+            .bind(likeFull, primaryTokenLike, likeFull, likeFull)
+            .all()
+            .catch(() => ({ results: [] })),
+
+          ensureMarketplaceCategoriesSeeded(env.DB).catch(() => []),
+        ]);
+
+        // Scoring précis des produits proposés
+        const scoredProducts = (prodRes.results || [])
+          .map((row: any) => {
+            const tNorm = normStr(row.title);
+            const hay = normStr(`${row.title} ${row.brand || ''} ${row.category || ''} ${row.subcategory || ''} ${row.shop_name || ''}`);
+            let score = 0;
+            if (tNorm === qNorm) score += 200;
+            else if (tNorm.startsWith(qNorm)) score += 140;
+            else if (tNorm.includes(qNorm)) score += 95;
+            else if (hay.includes(qNorm)) score += 50;
+            const matchedTokens = tokens.filter((tk) => hay.includes(tk)).length;
+            score += matchedTokens * 22;
+            if (matchedTokens === tokens.length && tokens.length > 1) score += 40;
+            score += Math.min(20, Number(row.views || 0) / 20);
+            if (Number(row.is_boosted || 0) === 1) score += 8;
+            return {
+              score,
+              matchedTokens,
+              item: {
+                id: String(row.id),
+                title: String(row.title || ''),
+                price: row.price,
+                promo_price: row.promo_price || null,
+                currency: row.currency || 'FCFA',
+                image_url: extractFirstImg(row.image_urls_json),
+                category: String(row.category || ''),
+                seller_id: String(row.seller_id || ''),
+                shop_name: String(row.shop_name || ''),
+              },
+            };
+          })
+          .filter((x) => x.score > 0 && (tokens.length === 1 || x.matchedTokens >= Math.min(tokens.length, 1)))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 6)
+          .map((x) => x.item);
+
+        // Scoring des boutiques proposées
+        const scoredShops = (shopRes.results || [])
+          .map((sh: any) => {
+            const nNorm = normStr(sh.shop_name);
+            const cNorm = normStr(sh.shop_category || '');
+            let score = 0;
+            if (nNorm === qNorm) score += 180;
+            else if (nNorm.startsWith(qNorm)) score += 120;
+            else if (nNorm.includes(qNorm)) score += 80;
+            else if (cNorm.includes(qNorm)) score += 45;
+            else if (tokens.some((tk) => nNorm.includes(tk) || cNorm.includes(tk))) score += 25;
+            if (Number(sh.is_verified || 0) === 1) score += 15;
+            score += Math.min(15, Number(sh.product_count || 0));
+            return {
+              score,
+              item: {
+                id: String(sh.id),
+                shop_name: String(sh.shop_name || ''),
+                shop_category: String(sh.shop_category || ''),
+                shop_avatar_url: String(sh.shop_avatar_url || ''),
+                city: String(sh.city || ''),
+                is_verified: Number(sh.is_verified || 0) === 1,
+                product_count: Number(sh.product_count || 0),
+              },
+            };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 4)
+          .map((x) => x.item);
+
+        // Matching des catégories et sous-catégories D1
+        const catMatches: {
+          score: number;
+          item: {
+            id: string;
+            slug: string;
+            name: string;
+            parent_id?: string;
+            parent_name?: string;
+            is_subcategory: boolean;
+            logo_url?: string;
+          };
+        }[] = [];
+
+        for (const c of allCats as any[]) {
+          const nameNorm = normStr(c.name || '');
+          const shortNorm = normStr(c.short_label || '');
+          const slugNorm = normStr(c.slug || '');
+          let score = 0;
+          if (nameNorm === qNorm || shortNorm === qNorm) score = 160;
+          else if (nameNorm.startsWith(qNorm) || shortNorm.startsWith(qNorm)) score = 115;
+          else if (nameNorm.includes(qNorm) || shortNorm.includes(qNorm) || slugNorm.includes(qNorm)) score = 75;
+          else if (tokens.length > 1 && tokens.every((tk) => nameNorm.includes(tk))) score = 60;
+          if (score > 0) {
+            catMatches.push({
+              score,
+              item: {
+                id: String(c.id || c.slug || ''),
+                slug: String(c.slug || c.id || ''),
+                name: String(c.name || c.short_label || ''),
+                is_subcategory: false,
+                logo_url: c.logo_url || undefined,
+              },
+            });
+          }
+          if (Array.isArray(c.subcategories)) {
+            for (const sub of c.subcategories) {
+              const subName = String(sub || '').trim();
+              if (!subName) continue;
+              const subNorm = normStr(subName);
+              let subScore = 0;
+              if (subNorm === qNorm) subScore = 150;
+              else if (subNorm.startsWith(qNorm)) subScore = 105;
+              else if (subNorm.includes(qNorm)) subScore = 68;
+              else if (tokens.length > 1 && tokens.every((tk) => subNorm.includes(tk))) subScore = 55;
+              if (subScore > 0) {
+                catMatches.push({
+                  score: subScore,
+                  item: {
+                    id: String(c.id || c.slug || ''),
+                    slug: String(c.slug || c.id || ''),
+                    name: subName,
+                    parent_id: String(c.id || c.slug || ''),
+                    parent_name: String(c.short_label || c.name || ''),
+                    is_subcategory: true,
+                    logo_url: c.logo_url || undefined,
+                  },
+                });
+              }
+            }
+          }
+        }
+
+        const topCategories = catMatches
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5)
+          .map((x) => x.item);
+
+        return jsonResponse(
+          {
+            success: true,
+            query: rawQ,
+            products: scoredProducts,
+            shops: scoredShops,
+            categories: topCategories,
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
+      // Page dédiée Résultats de Recherche StudyMarket EN DIRECT depuis D1
+      // GET /api/marketplace/search?q=...&page=1&limit=20&sort=relevance&saleMode=all
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/search' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+
+        const rawQ = (url.searchParams.get('q') || '').trim();
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.max(1, Math.min(48, parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+        const sort = (url.searchParams.get('sort') || 'relevance').trim().toLowerCase();
+        const saleMode = (url.searchParams.get('saleMode') || 'all').trim().toLowerCase();
+
+        if (!rawQ) {
+          return jsonResponse(
+            { success: true, query: '', data: [], shops: [], categories: [], pagination: { page, limit, total: 0, hasMore: false } },
+            200,
+            origin
+          );
+        }
+
+        const normStr = (val: string) =>
+          String(val || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .trim();
+        const qNorm = normStr(rawQ);
+        const tokens = Array.from(new Set(qNorm.split(/\s+/).filter((t) => t.length >= 2))).slice(0, 6);
+        const effectiveTokens = tokens.length > 0 ? tokens : [qNorm];
+
+        // Construit une clause SQL large couvrant l'expression complète ou l'un des mots-clés
+        const searchFields = [
+          'products.title',
+          'products.description',
+          'products.category',
+          "COALESCE(products.subcategory, '')",
+          "COALESCE(products.categories_json, '')",
+          "COALESCE(products.brand, '')",
+          "COALESCE(products.sku, '')",
+          "COALESCE(products.keywords, '')",
+          "COALESCE(products.tags_json, '')",
+          "COALESCE(products.shop_category_name, '')",
+          'products.seller_name',
+          "COALESCE(shop_profiles.shop_name, '')",
+          "COALESCE(shop_profiles.shop_category, '')",
+        ];
+
+        const tokenSqlClauses: string[] = [];
+        const bindParams: any[] = [];
+        // Clause expression complète
+        tokenSqlClauses.push(`(${searchFields.map((f) => `${f} LIKE ?`).join(' OR ')})`);
+        for (let i = 0; i < searchFields.length; i++) bindParams.push(`%${rawQ}%`);
+        // Clauses par mot-clé individuel si recherche multi-mots
+        if (effectiveTokens.length > 1) {
+          for (const tk of effectiveTokens.slice(0, 4)) {
+            tokenSqlClauses.push(`(products.title LIKE ? OR COALESCE(products.brand, '') LIKE ? OR products.category LIKE ? OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.categories_json, '') LIKE ? OR COALESCE(shop_profiles.shop_name, products.seller_name, '') LIKE ?)`);
+            const lk = `%${tk}%`;
+            bindParams.push(lk, lk, lk, lk, lk, lk);
+          }
+        }
+
+        const sql = `SELECT
+            products.id, products.seller_id, products.seller_name, products.seller_school,
+            products.seller_filiere, products.seller_country, products.seller_phone,
+            products.seller_whatsapp, products.seller_avatar_url, products.title,
+            products.description, products.price, products.currency, products.category,
+            products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
+            products.image_urls_json, products.views, products.sales, products.is_boosted,
+            products.boost_formula, products.boost_views_target, products.boost_end_date,
+            products.created_at, products.updated_at, products.sku, products.brand,
+            products.origin_country, products.condition_state, products.warranty,
+            products.prep_delay, products.origin_type, products.promo_price,
+            products.compare_at_price, products.original_price, products.was_published,
+            products.wholesale_price, products.min_order_qty, products.stock_qty,
+            products.low_stock_threshold, products.video_url, products.favorites_count,
+            products.variants_json, products.tiered_pricing_json, products.dimensions_json,
+            products.custom_specs_json, products.sale_mode, products.unit,
+            products.units_json, products.unit_pricing_json, products.wholesale_params_json,
+            products.product_label, products.diff_prices,
+            COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
+            COALESCE(shop_profiles.shop_category, '') AS shop_category,
+            COALESCE(NULLIF(shop_profiles.shop_avatar_url, ''), products.seller_avatar_url) AS shop_avatar_url,
+            COALESCE(shop_profiles.shop_banner_url, '') AS shop_banner_url,
+            COALESCE(shop_profiles.shop_description, '') AS shop_description,
+            COALESCE(shop_profiles.city, '') AS shop_city,
+            COALESCE(shop_profiles.country, '') AS shop_country,
+            COALESCE(shop_profiles.hours_json, '{}') AS shop_hours_json,
+            COALESCE(shop_profiles.terms_of_sale, '') AS shop_terms_of_sale,
+            COALESCE(shop_profiles.return_policy, '') AS shop_return_policy,
+            COALESCE(shop_profiles.theme_accent, '#f97316') AS shop_theme_accent,
+            COALESCE(shop_profiles.promo_banner_text, '') AS shop_promo_banner_text,
+            COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
+            COALESCE(shop_profiles.banner_fit_mode, 'full') AS shop_banner_fit_mode,
+            COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
+            COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified,
+            COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name
+          FROM products
+          LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
+          LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
+          LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
+          WHERE COALESCE(products.moderation_status, 'active') = 'active'
+            AND COALESCE(products.status, 'published') = 'published'
+            AND COALESCE(products.visibility, 'public') = 'public'
+            AND COALESCE(shop_profiles.is_blocked, 0) = 0
+            AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0
+            AND (${tokenSqlClauses.join(' OR ')})
+          ORDER BY products.created_at DESC
+          LIMIT 400`;
+
+        const { results: rawRows } = await env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] }));
+        const parseNumPrice = (row: any): number => {
+          const cand = row.promo_price || row.price;
+          if (typeof cand === 'number' && Number.isFinite(cand)) return cand;
+          const cleaned = String(cand || '').replace(/[^\d.,]/g, '').replace(',', '.');
+          const n = parseFloat(cleaned);
+          return Number.isFinite(n) ? n : 999999999;
+        };
+
+        let scored = (rawRows || [])
+          .filter((row: any) => {
+            if (saleMode === 'wholesale') {
+              let hasWp = false;
+              try {
+                const parsed = JSON.parse(row.wholesale_params_json || '[]');
+                hasWp = Array.isArray(parsed) && parsed.length > 0;
+              } catch {}
+              return (
+                row.sale_mode === 'wholesale_only' ||
+                row.sale_mode === 'normal_with_wholesale' ||
+                Number(row.wholesale_price || 0) > 0 ||
+                hasWp
+              );
+            }
+            if (saleMode === 'retail') {
+              return row.sale_mode !== 'wholesale_only';
+            }
+            return true;
+          })
+          .map((row: any) => {
+            const titleN = normStr(row.title);
+            const catN = normStr(`${row.category || ''} ${row.subcategory || ''} ${row.categories_json || ''} ${row.resolved_shop_category_name || ''}`);
+            const shopN = normStr(`${row.shop_name || ''} ${row.seller_name || ''} ${row.shop_category || ''}`);
+            const brandN = normStr(`${row.brand || ''} ${row.sku || ''}`);
+            const descN = normStr(`${row.description || ''} ${row.keywords || ''} ${row.tags_json || ''}`);
+            const fullHay = `${titleN} ${brandN} ${catN} ${shopN} ${descN}`;
+
+            let score = 0;
+            if (titleN === qNorm) score += 300;
+            else if (titleN.startsWith(qNorm)) score += 200;
+            else if (titleN.includes(qNorm)) score += 140;
+            if (brandN.includes(qNorm)) score += 90;
+            if (catN.includes(qNorm)) score += 85;
+            if (shopN.includes(qNorm)) score += 75;
+            if (descN.includes(qNorm)) score += 35;
+
+            const matchedCount = effectiveTokens.filter((tk) => fullHay.includes(tk)).length;
+            const titleTokenMatches = effectiveTokens.filter((tk) => titleN.includes(tk)).length;
+            score += matchedCount * 28 + titleTokenMatches * 24;
+            if (matchedCount === effectiveTokens.length && effectiveTokens.length > 1) score += 70;
+            if (Number(row.is_boosted || 0) === 1) score += 15;
+            score += Math.min(25, Number(row.views || 0) / 15);
+
+            return { row, score };
+          })
+          .filter((x) => x.score > 0);
+
+        if (sort === 'price_asc') {
+          scored.sort((a, b) => parseNumPrice(a.row) - parseNumPrice(b.row));
+        } else if (sort === 'price_desc') {
+          scored.sort((a, b) => parseNumPrice(b.row) - parseNumPrice(a.row));
+        } else if (sort === 'recent') {
+          scored.sort((a, b) => String(b.row.created_at || '').localeCompare(String(a.row.created_at || '')));
+        } else if (sort === 'popular') {
+          scored.sort((a, b) => (Number(b.row.views || 0) + Number(b.row.sales || 0) * 5) - (Number(a.row.views || 0) + Number(a.row.sales || 0) * 5));
+        } else {
+          scored.sort((a, b) => b.score - a.score);
+        }
+
+        const total = scored.length;
+        const offset = (page - 1) * limit;
+        const pageRows = scored.slice(offset, offset + limit).map((x) => x.row);
+
+        // Sur la page 1, joindre aussi les boutiques et catégories correspondantes en direct depuis D1
+        let matchedShops: any[] = [];
+        let matchedCategories: any[] = [];
+        if (page === 1) {
+          const likeFull = `%${rawQ}%`;
+          const [shopsDb, catsDb] = await Promise.all([
+            env.DB.prepare(
+              `SELECT
+                sp.user_id AS id,
+                sp.shop_name,
+                sp.shop_category,
+                sp.shop_avatar_url,
+                sp.city,
+                COALESCE(sp.is_verified, 0) AS is_verified,
+                (SELECT COUNT(*) FROM products p
+                 WHERE p.seller_id = sp.user_id
+                   AND COALESCE(p.moderation_status, 'active') = 'active'
+                   AND COALESCE(p.status, 'published') = 'published'
+                   AND COALESCE(p.visibility, 'public') = 'public') AS product_count
+              FROM shop_profiles sp
+              LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+              WHERE COALESCE(sp.is_blocked, 0) = 0
+                AND COALESCE(umr.shop_blocked, 0) = 0
+                AND COALESCE(TRIM(sp.shop_name), '') != ''
+                AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)
+              ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
+              LIMIT 8`
+            )
+              .bind(likeFull, likeFull, likeFull)
+              .all()
+              .catch(() => ({ results: [] })),
+            ensureMarketplaceCategoriesSeeded(env.DB).catch(() => []),
+          ]);
+
+          matchedShops = (shopsDb.results || []).map((sh: any) => ({
+            id: String(sh.id),
+            shop_name: String(sh.shop_name || ''),
+            shop_category: String(sh.shop_category || ''),
+            shop_avatar_url: String(sh.shop_avatar_url || ''),
+            city: String(sh.city || ''),
+            is_verified: Number(sh.is_verified || 0) === 1,
+            product_count: Number(sh.product_count || 0),
+          }));
+
+          const catAcc: any[] = [];
+          for (const c of catsDb as any[]) {
+            const cNameN = normStr(c.name || '');
+            const cShortN = normStr(c.short_label || '');
+            if (
+              cNameN.includes(qNorm) ||
+              cShortN.includes(qNorm) ||
+              effectiveTokens.some((tk) => cNameN.includes(tk) || cShortN.includes(tk))
+            ) {
+              catAcc.push({
+                id: String(c.id || c.slug || ''),
+                slug: String(c.slug || c.id || ''),
+                name: String(c.short_label || c.name || ''),
+                is_subcategory: false,
+              });
+            }
+            if (Array.isArray(c.subcategories)) {
+              for (const sub of c.subcategories) {
+                const subStr = String(sub || '').trim();
+                const subN = normStr(subStr);
+                if (subStr && (subN.includes(qNorm) || effectiveTokens.some((tk) => subN.includes(tk)))) {
+                  catAcc.push({
+                    id: String(c.id || c.slug || ''),
+                    slug: String(c.slug || c.id || ''),
+                    name: subStr,
+                    parent_id: String(c.id || c.slug || ''),
+                    parent_name: String(c.short_label || c.name || ''),
+                    is_subcategory: true,
+                  });
+                }
+              }
+            }
+          }
+          matchedCategories = catAcc.slice(0, 10);
+        }
+
+        return jsonResponse(
+          {
+            success: true,
+            query: rawQ,
+            data: pageRows,
+            shops: matchedShops,
+            categories: matchedCategories,
+            pagination: {
+              page,
+              limit,
+              total,
+              hasMore: offset + limit < total,
+            },
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
+      // Suggestions post-recherche EN DIRECT depuis D1 (affichées quand les résultats exacts sont finis)
+      // GET /api/marketplace/search-suggestions-after?excludeIds=...&categories=...&page=1&limit=16
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/search-suggestions-after' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.max(1, Math.min(36, parseInt(url.searchParams.get('limit') || '16', 10) || 16));
+        const excludeSet = new Set(
+          (url.searchParams.get('excludeIds') || '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .slice(0, 200)
+        );
+        const prefCats = (url.searchParams.get('categories') || '')
+          .split(',')
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 12);
+
+        const { results } = await env.DB.prepare(
+          `SELECT
+            products.id, products.seller_id, products.seller_name, products.seller_school,
+            products.seller_filiere, products.seller_country, products.seller_phone,
+            products.seller_whatsapp, products.seller_avatar_url, products.title,
+            products.description, products.price, products.currency, products.category,
+            products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
+            products.image_urls_json, products.views, products.sales, products.is_boosted,
+            products.boost_formula, products.boost_views_target, products.boost_end_date,
+            products.created_at, products.updated_at, products.sku, products.brand,
+            products.origin_country, products.condition_state, products.warranty,
+            products.prep_delay, products.origin_type, products.promo_price,
+            products.compare_at_price, products.original_price, products.was_published,
+            products.wholesale_price, products.min_order_qty, products.stock_qty,
+            products.low_stock_threshold, products.video_url, products.favorites_count,
+            products.variants_json, products.tiered_pricing_json, products.dimensions_json,
+            products.custom_specs_json, products.sale_mode, products.unit,
+            products.units_json, products.unit_pricing_json, products.wholesale_params_json,
+            products.product_label, products.diff_prices,
+            COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
+            COALESCE(shop_profiles.shop_category, '') AS shop_category,
+            COALESCE(NULLIF(shop_profiles.shop_avatar_url, ''), products.seller_avatar_url) AS shop_avatar_url,
+            COALESCE(shop_profiles.shop_banner_url, '') AS shop_banner_url,
+            COALESCE(shop_profiles.shop_description, '') AS shop_description,
+            COALESCE(shop_profiles.city, '') AS shop_city,
+            COALESCE(shop_profiles.country, '') AS shop_country,
+            COALESCE(shop_profiles.hours_json, '{}') AS shop_hours_json,
+            COALESCE(shop_profiles.terms_of_sale, '') AS shop_terms_of_sale,
+            COALESCE(shop_profiles.return_policy, '') AS shop_return_policy,
+            COALESCE(shop_profiles.theme_accent, '#f97316') AS shop_theme_accent,
+            COALESCE(shop_profiles.promo_banner_text, '') AS shop_promo_banner_text,
+            COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
+            COALESCE(shop_profiles.banner_fit_mode, 'full') AS shop_banner_fit_mode,
+            COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
+            COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified,
+            COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name
+          FROM products
+          LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
+          LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
+          LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
+          WHERE COALESCE(products.moderation_status, 'active') = 'active'
+            AND COALESCE(products.status, 'published') = 'published'
+            AND COALESCE(products.visibility, 'public') = 'public'
+            AND COALESCE(shop_profiles.is_blocked, 0) = 0
+            AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0
+          ORDER BY COALESCE(products.is_boosted, 0) DESC, COALESCE(products.views, 0) DESC, products.created_at DESC
+          LIMIT 260`
+        )
+          .all()
+          .catch(() => ({ results: [] }));
+
+        const candidates = (results || [])
+          .filter((row: any) => !excludeSet.has(String(row.id)))
+          .map((row: any) => {
+            const catStr = `${row.category || ''} ${row.subcategory || ''} ${row.categories_json || ''}`.toLowerCase();
+            const relScore = prefCats.some((c) => catStr.includes(c)) ? 100 : 0;
+            const popScore = Number(row.is_boosted || 0) * 30 + Math.min(40, Number(row.views || 0) / 10);
+            return { row, score: relScore + popScore };
+          })
+          .sort((a, b) => b.score - a.score)
+          .map((x) => x.row);
+
+        const total = candidates.length;
+        const offset = (page - 1) * limit;
+        const pageItems = candidates.slice(offset, offset + limit);
+
+        return jsonResponse(
+          {
+            success: true,
+            data: pageItems,
+            pagination: {
+              page,
+              limit,
+              total,
+              hasMore: offset + limit < total,
+            },
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
       // Détail d'un produit unique chargé EN DIRECT depuis D1 (GET /api/products/:id)
       // ----------------------------------------------------------------------
       const singleProductMatch = path.match(/^\/api\/products\/([^/]+)$/);

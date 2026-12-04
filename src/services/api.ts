@@ -2371,6 +2371,107 @@ export const StudyCloudAPI = {
     }>(`/api/marketplace/shops?${q.toString()}`);
   },
 
+  async getMarketplaceSearchSuggest(queryText: string) {
+    const q = new URLSearchParams();
+    q.set('q', queryText.trim());
+    q.set('_t', String(Date.now()));
+    return request<{
+      success: boolean;
+      query: string;
+      products: {
+        id: string;
+        title: string;
+        price: any;
+        promo_price?: any;
+        currency?: string;
+        image_url?: string;
+        category?: string;
+        seller_id?: string;
+        shop_name?: string;
+      }[];
+      shops: {
+        id: string;
+        shop_name: string;
+        shop_category?: string;
+        shop_avatar_url?: string;
+        city?: string;
+        is_verified?: boolean;
+        product_count?: number;
+      }[];
+      categories: {
+        id: string;
+        slug: string;
+        name: string;
+        parent_id?: string;
+        parent_name?: string;
+        is_subcategory?: boolean;
+        logo_url?: string;
+      }[];
+    }>(`/api/marketplace/search-suggest?${q.toString()}`);
+  },
+
+  async searchMarketplace(params: {
+    q: string;
+    page?: number;
+    limit?: number;
+    sort?: string;
+    saleMode?: string;
+  }) {
+    const q = new URLSearchParams();
+    q.set('q', params.q.trim());
+    if (params.page) q.set('page', String(params.page));
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.sort) q.set('sort', params.sort);
+    if (params.saleMode) q.set('saleMode', params.saleMode);
+    q.set('_t', String(Date.now()));
+    return request<{
+      success: boolean;
+      query: string;
+      data: any[];
+      shops?: {
+        id: string;
+        shop_name: string;
+        shop_category?: string;
+        shop_avatar_url?: string;
+        city?: string;
+        is_verified?: boolean;
+        product_count?: number;
+      }[];
+      categories?: {
+        id: string;
+        slug: string;
+        name: string;
+        parent_id?: string;
+        parent_name?: string;
+        is_subcategory?: boolean;
+      }[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/api/marketplace/search?${q.toString()}`);
+  },
+
+  async getMarketplacePostSearchSuggestions(params: {
+    excludeIds?: string[];
+    categories?: string[];
+    page?: number;
+    limit?: number;
+  }) {
+    const q = new URLSearchParams();
+    if (params.excludeIds && params.excludeIds.length > 0) {
+      q.set('excludeIds', params.excludeIds.slice(0, 180).join(','));
+    }
+    if (params.categories && params.categories.length > 0) {
+      q.set('categories', params.categories.slice(0, 12).join(','));
+    }
+    if (params.page) q.set('page', String(params.page));
+    if (params.limit) q.set('limit', String(params.limit));
+    q.set('_t', String(Date.now()));
+    return request<{
+      success: boolean;
+      data: any[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/api/marketplace/search-suggestions-after?${q.toString()}`);
+  },
+
   async createProduct(product: any) {
     return request('/api/products', { method: 'POST', body: JSON.stringify(product) });
   },

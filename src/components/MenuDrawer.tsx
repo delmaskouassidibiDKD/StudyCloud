@@ -189,7 +189,7 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                 className="w-full bg-[#2D4A3E] hover:bg-[#1e332a] text-white font-bold text-xs py-2.5 px-3 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] transition-all flex items-center justify-center gap-2 cursor-pointer active:translate-x-0.5 active:translate-y-0.5 text-center leading-tight"
               >
                 <Upload className="w-4 h-4 shrink-0" />
-                <span className="text-[11px]">Publier un fichier ( sujet, documents..) dans la bibliothèque</span>
+                <span className="text-[11px]">Publier un fichier (sujets, documents...) dans Explorer</span>
               </button>
 
               <button

@@ -2,7 +2,7 @@ import React from 'react';
 import { 
   Upload, 
   Share2, 
-  BookOpen, 
+  Compass, 
   LayoutDashboard, 
   UserCircle, 
   Sparkles, 
@@ -75,9 +75,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
     },
     { 
       id: 'library' as NavigationTab, 
-      label: 'Bibliothèque', 
-      icon: BookOpen,
-      // Vert émeraude / jade serein
+      label: 'Explorer', 
+      icon: Compass,
+      // Vert émeraude / jade serein (regroupe Marketplace, Ressources & Liens publics)
       aura: 'radial-gradient(circle, rgba(52, 211, 153, 0.75) 0%, rgba(16, 185, 129, 0.35) 45%, transparent 72%)',
       activeBg: 'linear-gradient(90deg, rgba(52, 211, 153, 0.16) 0%, rgba(16, 185, 129, 0.08) 100%)',
       activeBorder: 'rgba(52, 211, 153, 0.45)',
@@ -165,8 +165,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, foldersCou
     },
     { 
       id: 'library' as NavigationTab, 
-      label: 'Bibliothèque', 
-      icon: BookOpen,
+      label: 'Explorer', 
+      icon: Compass,
       aura: 'radial-gradient(circle, rgba(52, 211, 153, 0.8) 0%, rgba(16, 185, 129, 0.4) 45%, transparent 72%)',
       activeBg: 'rgba(52, 211, 153, 0.15)',
       activeBorder: 'rgba(52, 211, 153, 0.4)',

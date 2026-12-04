@@ -536,7 +536,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
 
                 <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-slate-400 bg-stone-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-stone-100 dark:border-slate-800">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Les ressources partagées dans la bibliothèque publique ne sont pas décomptées de votre espace personnel.</span>
+                  <span>Les ressources partagées dans Explorer (Ressources) ne sont pas décomptées de votre espace personnel.</span>
                 </div>
               </div>
 
