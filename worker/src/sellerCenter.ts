@@ -36,6 +36,15 @@ export interface SellerCenterContext {
   extractUserId: (request: Request, env: any, body?: any) => Promise<string | null>;
   jsonResponse: (data: any, status?: number, origin?: string) => Response;
   errorResponse: (message: string, status?: number, origin?: string) => Response;
+  checkStorageQuota?: (userId: string, incomingBytes?: number) => Promise<{
+    allowed: boolean;
+    error?: string;
+    totalAllowedMb?: number;
+    totalUsedMb?: number;
+    remainingBytes?: number;
+  }>;
+  recalculateUserStorage?: (userId: string) => Promise<any>;
+  waitUntil?: (promise: Promise<any>) => void;
 }
 
 let _sellerSchemaEnsured = false;
@@ -2073,6 +2082,58 @@ export async function handleSellerCenterRoutes(
     }
   }
 
+  // ==========================================================================
+  // CONTRÔLE STRICT DU QUOTA DE STOCKAGE STUDYCLOUD (D1 + R2) — RIEN DE GRATUIT
+  // ==========================================================================
+  // La vente est gratuite, mais 100 % de l'occupation D1/R2 est facturée au
+  // propriétaire de la boutique (sellerId). On ne bloque jamais les suppressions,
+  // les déconnexions ou les libérations d'espace.
+  const isStorageFreeingOrControlRoute =
+    method === 'GET' ||
+    method === 'HEAD' ||
+    method === 'DELETE' ||
+    path.endsWith('/delete') ||
+    path.endsWith('/delete-draft') ||
+    path === '/api/seller/collab/heartbeat' ||
+    path === '/api/seller/collab/check-menu' ||
+    path === '/api/seller/collab/logout' ||
+    path === '/api/seller/admin-messages/read' ||
+    path === '/api/seller/settings/team/lookup-user' ||
+    path === '/api/seller/ads/currency' ||
+    path === '/api/seller/ads/status' ||
+    path === '/api/seller/promotions/status' ||
+    path === '/api/seller/settings/team/toggle' ||
+    path === '/api/seller/wallet/payout-methods/default' ||
+    (path === '/api/seller/products/bulk' && ['delete', 'archive', 'draft'].includes(String(body?.action || '').toLowerCase()));
+
+  if (!isStorageFreeingOrControlRoute && ctx.checkStorageQuota) {
+    let incomingBytes = 256;
+    try {
+      const serialized = JSON.stringify(body || {});
+      incomingBytes = Math.max(256, new TextEncoder().encode(serialized).byteLength + 160);
+    } catch {
+      incomingBytes = 512;
+    }
+    const quotaCheck = await ctx.checkStorageQuota(sellerId, incomingBytes);
+    if (!quotaCheck.allowed) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'STORAGE_LIMIT_EXCEEDED',
+          isStorageLimitExceeded: true,
+          error:
+            quotaCheck.error ||
+            "L'espace de stockage StudyCloud de cette boutique est plein. Libérez de l'espace ou augmentez votre forfait stockage pour continuer à enregistrer des données.",
+          totalAllowedMb: quotaCheck.totalAllowedMb,
+          totalUsedMb: quotaCheck.totalUsedMb,
+        },
+        413,
+        origin
+      );
+    }
+  }
+
+  const executeSellerRoute = async (): Promise<Response> => {
   // Endpoints de présence / vérification menu / déconnexion collaborateur
   if (path === '/api/seller/collab/check-menu' && method === 'POST') {
     const menuId = String(body.menu_id || 'overview').trim();
@@ -6256,9 +6317,40 @@ export async function handleSellerCenterRoutes(
   const aiFileDelMatch = path.match(/^\/api\/seller\/ai\/files\/([^/]+)$/);
   if (aiFileDelMatch && method === 'DELETE') {
     const fId = decodeURIComponent(aiFileDelMatch[1]);
+    const existingAiFile = await safeFirst(
+      db,
+      'SELECT r2_key FROM seller_ai_files WHERE id = ? AND seller_id = ? LIMIT 1',
+      [fId, sellerId]
+    );
     await safeExec(db, 'DELETE FROM seller_ai_files WHERE id = ? AND seller_id = ?', [fId, sellerId]);
+    if (existingAiFile?.r2_key && ctx.bucket && typeof ctx.bucket.delete === 'function') {
+      await ctx.bucket.delete(String(existingAiFile.r2_key)).catch(() => {});
+    }
     return jsonResponse({ success: true }, 200, origin);
   }
 
   return errorResponse('Route Seller Center introuvable.', 404, origin);
+  };
+
+  const sellerResponse = await executeSellerRoute();
+
+  // Recalcul temps réel de user_storage_usage après toute écriture/suppression réussie du Seller Center
+  if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    sellerResponse &&
+    sellerResponse.status >= 200 &&
+    sellerResponse.status < 300 &&
+    path !== '/api/seller/collab/heartbeat' &&
+    path !== '/api/seller/collab/check-menu' &&
+    path !== '/api/seller/settings/team/lookup-user' &&
+    ctx.recalculateUserStorage
+  ) {
+    const recalcPromise = ctx.recalculateUserStorage(sellerId).catch(() => {});
+    if (ctx.waitUntil) {
+      ctx.waitUntil(recalcPromise);
+    }
+  }
+
+  return sellerResponse;
 }

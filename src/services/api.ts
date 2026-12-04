@@ -3612,6 +3612,32 @@ export interface UserStorageQuotaDetails {
       classAverages: number;
     };
   };
+  studyMarketStorage?: {
+    hasShop: boolean;
+    r2FilesCount: number;
+    r2Bytes: number;
+    r2Formatted: string;
+    d1RowsCount: number;
+    d1Bytes: number;
+    d1Formatted: string;
+    totalBytes: number;
+    totalFormatted: string;
+    percentage: number;
+    tablesCount: number;
+    summary: {
+      hasShop: boolean;
+      productsCount: number;
+      ordersCount: number;
+      adsCount: number;
+      promotionsCount: number;
+      videosCount: number;
+      aiMessagesCount: number;
+      cliptokMessagesCount: number;
+      teamMembersCount: number;
+      totalTablesWithData: number;
+    };
+    r2Folders: Record<string, { count: number; bytes: number }>;
+  };
   wordsUsage: {
     name: string;
     subtitle: string;

@@ -12,6 +12,14 @@ export interface ClipTokContext {
   extractUserId?: () => Promise<string | null>;
   jsonResponse: (data: any, status?: number, origin?: string) => Response;
   errorResponse: (message: string, status?: number, origin?: string) => Response;
+  checkStorageQuota?: (userId: string, incomingBytes?: number) => Promise<{
+    allowed: boolean;
+    error?: string;
+    totalAllowedMb?: number;
+    totalUsedMb?: number;
+  }>;
+  recalculateUserStorage?: (userId: string) => Promise<any>;
+  waitUntil?: (promise: Promise<any>) => void;
 }
 
 const WORKER_PUBLIC_BASE_URL = 'https://api-worker.dkd-technologies.com';
@@ -638,6 +646,7 @@ export async function handleClipTokRoutes(
       let imageKey = '';
       let imageUrl = '';
       let messageType: 'text' | 'image' | 'product' = 'text';
+      let decodedImage: { bytes: Uint8Array; mimeType: string; ext?: string } | null = null;
 
       if (imageBase64) {
         if (!bucket) return errorResponse('Stockage images indisponible.', 503, origin);
@@ -647,9 +656,32 @@ export async function handleClipTokRoutes(
         if (!validation.valid) {
           return errorResponse(validation.error || 'Image refusée.', 400, origin);
         }
-        imageKey = `cliptok-media/${convId}/${msgId}.${validation.ext}`;
-        await bucket.put(imageKey, decoded.bytes, {
-          httpMetadata: { contentType: validation.mimeType || 'image/jpeg' },
+        decodedImage = { bytes: decoded.bytes, mimeType: validation.mimeType || 'image/jpeg', ext: validation.ext };
+      }
+
+      // Contrôle strict du quota de stockage (texte D1 + image R2)
+      if (ctx.checkStorageQuota) {
+        const textBytes = new TextEncoder().encode(textBody + productTitle + productImage).byteLength;
+        const incomingBytes = textBytes + (decodedImage ? decodedImage.bytes.byteLength : 0) + 160;
+        const quota = await ctx.checkStorageQuota(actor.userId, incomingBytes);
+        if (!quota.allowed) {
+          return jsonResponse(
+            {
+              success: false,
+              code: 'STORAGE_LIMIT_EXCEEDED',
+              isStorageLimitExceeded: true,
+              error: quota.error || "Votre espace de stockage StudyCloud est plein. Libérez de l'espace ou augmentez votre forfait.",
+            },
+            413,
+            origin
+          );
+        }
+      }
+
+      if (decodedImage) {
+        imageKey = `cliptok-media/${convId}/${msgId}.${decodedImage.ext || 'jpg'}`;
+        await bucket.put(imageKey, decodedImage.bytes, {
+          httpMetadata: { contentType: decodedImage.mimeType },
         });
         imageUrl = `${WORKER_PUBLIC_BASE_URL}/api/cliptok/media/${encodeURIComponent(imageKey)}`;
         messageType = 'image';
@@ -715,6 +747,12 @@ export async function handleClipTokRoutes(
         )
         .bind(preview, messageType, actor.userId, nowIso, nowIso, convId)
         .run();
+
+      // Recalcul temps réel de la consommation de l'expéditeur (D1 + R2)
+      if (ctx.recalculateUserStorage) {
+        const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+        if (ctx.waitUntil) ctx.waitUntil(p);
+      }
 
       return jsonResponse(
         {

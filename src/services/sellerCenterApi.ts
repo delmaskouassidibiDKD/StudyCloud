@@ -96,9 +96,13 @@ async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' | 'DELE
   }
   const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data?.success === false) {
-    const err: any = new Error(data?.error || `Erreur serveur (${res.status})`);
+    const err: any = new Error(data?.error || data?.message || `Erreur serveur (${res.status})`);
     err.status = res.status;
     err.code = data?.code || '';
+    err.isStorageLimitExceeded = Boolean(data?.isStorageLimitExceeded || res.status === 413 || data?.code === 'STORAGE_LIMIT_EXCEEDED');
+    if (err.isStorageLimitExceeded && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('studycloud_storage_quota_exceeded', { detail: { message: err.message } }));
+    }
     throw err;
   }
   return data as T;
@@ -473,8 +477,13 @@ export async function uploadSellerFileToR2(
   file: File,
   folder: 'products' | 'videos' | 'branding' | 'proofs' | 'ai_files'
 ): Promise<{ url: string; key: string }> {
-  const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'seller';
-  const cleanUser = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'seller';
+  const shopCtx = getActiveSellerShopContext();
+  const ownerId =
+    shopCtx.shopId ||
+    resolveStoredUserId() ||
+    (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) ||
+    'seller';
+  const cleanUser = ownerId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'seller';
   const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
   const key = `marketplace/seller/${cleanUser}/${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
   const uploaded = await StudyCloudAPI.uploadFileToR2(file, key, file.type || undefined, file.size);

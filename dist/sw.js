@@ -3,10 +3,10 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-vmx9ccs6t';
+const CACHE_NAME = 'studycloud-pwa-vmx9dw6qb';
 
 // Liste injectée automatiquement à chaque build Vite (contient index-*.js, vendor-react-*.js, index-*.css...)
-const BUILD_APP_ASSETS = ["/assets/index-CYd1Y5Yq.js","/assets/vendor-react-DQyCuIb2.js","/assets/vendor-icons-BGPTmQGx.js","/assets/vendor-pdf-B5tYFR6d.js","/assets/vendor-office-TtYmHSRp.js","/assets/vendor-math-B1DGHzvn.js","/assets/vendor-calendar-BLx5pBbz.js","/assets/vendor-charts-D7EJoZef.js","/assets/vendor-math-BOvhZl6_.css","/assets/index-D3tjJlda.css"];
+const BUILD_APP_ASSETS = ["/assets/index-DRbNxOmC.js","/assets/vendor-react-DQyCuIb2.js","/assets/vendor-icons-BGPTmQGx.js","/assets/vendor-pdf-B5tYFR6d.js","/assets/vendor-office-TtYmHSRp.js","/assets/vendor-math-B1DGHzvn.js","/assets/vendor-calendar-BLx5pBbz.js","/assets/vendor-charts-D7EJoZef.js","/assets/vendor-math-BOvhZl6_.css","/assets/index-zYy5su6z.css"];
 
 // Ressources fondamentales du "Shell" de l'application pré-mises en cache dès l'installation
 const CORE_SHELL_ASSETS = [
@@ -423,4 +423,4 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// BUILD_DEPLOY_VERSION_mx9ccs6t
+// BUILD_DEPLOY_VERSION_mx9dw6qb

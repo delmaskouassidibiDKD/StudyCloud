@@ -28,6 +28,7 @@ import {
   PUBLIC_LINK_BLOCKED_MESSAGE,
 } from './moderationAndSupport';
 import { handleClipTokRoutes } from './cliptokChat';
+import { computeStudyMarketStorageUsage } from './studyMarketStorage';
 import {
   handleSellerCenterRoutes,
   ensureSellerCenterTables,
@@ -4542,7 +4543,8 @@ async function checkUserStorageQuota(db: any, userId: string, incomingBytes: num
 }
 
 /**
- * Recalcule rigoureusement le stockage de l'utilisateur sur toutes les tables (incluant les 9 tables du module Moyenne + images R2)
+ * Recalcule rigoureusement le stockage de l'utilisateur sur TOUTES les tables
+ * (Cloud + 9 tables Moyenne + 41 tables StudyMarket/Seller Center/Ads/ClipTok + 100 % des fichiers R2 réels)
  * et met à jour user_storage_usage avec la vraie taille brute d'origine pour la facturation.
  */
 async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: any) {
@@ -4560,11 +4562,6 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       secureStats,
       trashStats,
       folderCount,
-      productStats,
-      shopStats,
-      cartStats,
-      sellerFollowStats,
-      prodInteractionStats,
       chatStats,
       sessionStats,
       aiContentStats,
@@ -4587,7 +4584,6 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       referralStats,
       thumbnailStats,
       wallpaperStats,
-      productImagesRows,
       compressionStats,
       dismissedRecentStats,
       sharedFolderDlStats,
@@ -4595,7 +4591,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       studyImportedStats,
       aiPerceptionStats,
       syncItemStats,
-      teacherStorage
+      teacherStorage,
+      studyMarketStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -4608,12 +4605,6 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as origBytes, COALESCE(SUM(size_bytes), 0) as compBytes FROM secure_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as origBytes, COALESCE(SUM(size_bytes), 0) as compBytes FROM trash_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt FROM classeur_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0 })),
-      
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(description) + LENGTH(COALESCE(image_urls_json, '[]')) + LENGTH(COALESCE(category, '')) + LENGTH(COALESCE(seller_phone, '')) + LENGTH(COALESCE(seller_whatsapp, ''))), 0) as textBytes FROM products WHERE seller_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(shop_name) + LENGTH(COALESCE(shop_description, '')) + LENGTH(COALESCE(shop_phone, '')) + LENGTH(COALESCE(shop_whatsapp, '')) + LENGTH(COALESCE(shop_avatar_url, '')) + LENGTH(COALESCE(shop_banner_url, ''))), 0) as textBytes FROM shop_profiles WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(product_id) + LENGTH(COALESCE(notes, ''))), 0) as textBytes FROM cart_items WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(seller_id)), 0) as textBytes FROM seller_follows WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(product_id) + LENGTH(COALESCE(interaction_type, ''))), 0) as textBytes FROM user_product_interactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(message_text) + LENGTH(COALESCE(sender, ''))), 0) as textBytes FROM chat_messages WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(matiere_name)), 0) as textBytes FROM study_sessions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
@@ -4645,9 +4636,6 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       // 2. Fonds d'écran personnalisés (user_wallpapers) dans R2 et D1
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size), 0) as r2Bytes, COALESCE(SUM(LENGTH(name) + LENGTH(url) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM user_wallpapers WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
 
-      // 3. Images réelles de la boutique (products) dans R2 et D1
-      db.prepare("SELECT image_urls_json FROM products WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
-
       // 4. file_compression_records dans D1 (excluant la publication publique pour les documents partagés comme demandé)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(file_name) + LENGTH(category) + LENGTH(COALESCE(folder_id, '')) + LENGTH(original_size_formatted) + LENGTH(compressed_size_formatted) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM file_compression_records WHERE user_id = ? AND category NOT IN ('published', 'public', 'published_documents')").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
@@ -4670,38 +4658,27 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(content) + LENGTH(id) + LENGTH(category)), 0) as textBytes FROM sync_items WHERE user_id = ? AND is_deleted = 0").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
-      computeTeacherGradebookStorageUsage(db, userId, rawEnv)
+      computeTeacherGradebookStorageUsage(db, userId, rawEnv),
+
+      // 12. Module StudyMarket, Seller Center, Publicités & ClipTok (41 tables D1 + 100 % des objets R2 réels dédupliqués)
+      computeStudyMarketStorageUsage(db, userId, rawEnv)
     ]);
 
-    // Calcul précis des octets d'images de la boutique dans R2
-    let productImagesR2Bytes = 0;
-    const prodImgRows: any = (productImagesRows?.results || []);
-    for (const p of prodImgRows) {
-      try {
-        const parsedUrls = JSON.parse(p.image_urls_json || "[]");
-        if (Array.isArray(parsedUrls)) {
-          for (const u of parsedUrls) {
-            if (typeof u === 'string') {
-              if (u.startsWith('data:')) {
-                productImagesR2Bytes += Math.round(u.length * 0.75);
-              } else if (u.trim().length > 0) {
-                productImagesR2Bytes += 250 * 1024; // Estimation réaliste 250 Ko par image R2
-              }
-            }
-          }
-        }
-      } catch (e) {}
-    }
-    if (productImagesR2Bytes === 0 && Number(productStats?.cnt || 0) > 0) {
-      productImagesR2Bytes = Number(productStats.cnt) * 150 * 1024;
-    }
+    const smR2Bytes = Number(studyMarketStorage?.r2Bytes || 0);
+    const smR2FilesCount = Number(studyMarketStorage?.r2FilesCount || 0);
+    const smProductMediaBytes =
+      Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) +
+      Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
+    const smProductMediaCount =
+      Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) +
+      Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
 
     const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + 
                        Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + 
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
                        Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
-                       Number(teacherStorage?.r2FilesCount || 0);
+                       Number(teacherStorage?.r2FilesCount || 0) + smR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -4712,12 +4689,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0) +
                              Number(teacherStorage?.r2CompressedBytes ?? teacherStorage?.r2Bytes ?? 0);
 
-    const productCount = Number(productStats?.cnt || 0);
-    const totalR2Bytes = totalFileR2Bytes + productImagesR2Bytes;
+    const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes;
 
-    const totalD1TextBytes = Number(productStats?.textBytes || 0) + Number(shopStats?.textBytes || 0) + Number(cartStats?.textBytes || 0) +
-                             Number(sellerFollowStats?.textBytes || 0) + Number(prodInteractionStats?.textBytes || 0) +
-                             Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
+    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
                              Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) +
                              Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) +
@@ -4730,11 +4705,10 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) +
                              Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) +
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
-                             Number(teacherStorage?.d1TextBytes || 0);
+                             Number(teacherStorage?.d1TextBytes || 0) +
+                             Number(studyMarketStorage?.d1TextBytes || 0);
 
-    const totalD1Rows = totalFiles + Number(folderCount?.cnt || 0) +
-                        productCount + Number(shopStats?.cnt || 0) + Number(cartStats?.cnt || 0) +
-                        Number(sellerFollowStats?.cnt || 0) + Number(prodInteractionStats?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -4747,7 +4721,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) +
                         Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) +
                         Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
-                        Number(teacherStorage?.d1RowsCount || 0);
+                        Number(teacherStorage?.d1RowsCount || 0) +
+                        Number(studyMarketStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -4760,7 +4735,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                                    Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0) +
                                    Number(teacherStorage?.r2Bytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + productImagesR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
@@ -4784,7 +4759,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         trash: { count: Number(trashStats?.cnt || 0), originalBytes: Number(trashStats?.origBytes || 0), compressedBytes: Number(trashStats?.compBytes || 0) },
         thumbnails: { count: Number(thumbnailStats?.cnt || 0), bytes: Number(thumbnailStats?.r2Bytes || 0) },
         wallpapers: { count: Number(wallpaperStats?.cnt || 0), bytes: Number(wallpaperStats?.r2Bytes || 0) },
-        product_images: { count: productCount, bytes: productImagesR2Bytes },
+        product_images: { count: smProductMediaCount, bytes: smProductMediaBytes },
+        studymarket_videos: studyMarketStorage.r2Breakdown.marketplaceSellerVideos,
+        studymarket_branding: studyMarketStorage.r2Breakdown.marketplaceSellerBranding,
+        studymarket_proofs: studyMarketStorage.r2Breakdown.marketplaceSellerProofs,
+        studymarket_ai_files: studyMarketStorage.r2Breakdown.marketplaceSellerAiFiles,
+        cliptok_media: studyMarketStorage.r2Breakdown.cliptokMedia,
         study_imported_files: { count: Number(studyImportedStats?.cnt || 0), originalBytes: Number(studyImportedStats?.origBytes || 0), compressedBytes: Number(studyImportedStats?.compBytes || 0) },
         teacher_school_logos: {
           count: Number(teacherStorage?.schoolLogosCount || 0),
@@ -4805,6 +4785,21 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
           compressedBytes: Number(teacherStorage?.delmasFilesCompressedBytes || teacherStorage?.delmasFilesBytes || 0)
         }
       },
+      boutique: {
+        products_count: productCount,
+        products_d1_bytes: Number(studyMarketStorage?.tables?.products?.estimatedBytes || 0),
+        products_r2_bytes: smProductMediaBytes,
+        shop_profile_bytes: Number(studyMarketStorage?.tables?.shop_profiles?.estimatedBytes || 0),
+        cart_items_count: Number(studyMarketStorage?.tables?.cart_items?.count || 0),
+        cart_items_bytes: Number(studyMarketStorage?.tables?.cart_items?.estimatedBytes || 0),
+        seller_follows_count: Number(studyMarketStorage?.tables?.seller_follows?.count || 0),
+        interactions_count: Number(studyMarketStorage?.tables?.user_product_interactions?.count || 0),
+        studymarket_total_d1_bytes: Number(studyMarketStorage?.d1EstimatedBytes || 0),
+        studymarket_total_d1_rows: Number(studyMarketStorage?.d1RowsCount || 0),
+        studymarket_total_r2_bytes: smR2Bytes,
+        studymarket_total_r2_files: smR2FilesCount,
+      },
+      studymarket: studyMarketStorage,
       donnees_d1: {
         wallpapers_config: { count: Number(wallpaperStats?.cnt || 0), bytes: Number(wallpaperStats?.textBytes || 0) },
         compression_records: { count: Number(compressionStats?.cnt || 0), bytes: Number(compressionStats?.textBytes || 0) },
@@ -4814,6 +4809,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         ai_document_perceptions: { count: Number(aiPerceptionStats?.cnt || 0), bytes: Number(aiPerceptionStats?.textBytes || 0) },
         sync_items: { count: Number(syncItemStats?.cnt || 0), bytes: Number(syncItemStats?.textBytes || 0) },
         study_imported_meta: { count: Number(studyImportedStats?.cnt || 0), bytes: Number(studyImportedStats?.textBytes || 0) },
+        studymarket_seller_all: {
+          count: Number(studyMarketStorage?.d1RowsCount || 0),
+          bytes: Number(studyMarketStorage?.d1EstimatedBytes || 0),
+          textBytes: Number(studyMarketStorage?.d1TextBytes || 0),
+          tablesCount: Object.keys(studyMarketStorage?.tables || {}).length,
+        },
         teacher_gradebook: {
           count: Number(teacherStorage?.d1RowsCount || 0),
           bytes: Number(teacherStorage?.d1EstimatedBytes || 0),
@@ -4875,6 +4876,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       totalFiles,
       totalD1Rows,
       teacherStorage,
+      studyMarketStorage,
       breakdown
     };
   } catch (err) {
@@ -6542,6 +6544,13 @@ a:hover{transform:translateY(-2px)}
           extractUserId: extractRequestUserId,
           jsonResponse,
           errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+          waitUntil: (p: Promise<any>) => {
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          },
         });
         if (cliptokRes) return cliptokRes;
       }
@@ -6559,6 +6568,13 @@ a:hover{transform:translateY(-2px)}
           extractUserId: extractRequestUserId,
           jsonResponse,
           errorResponse,
+          checkStorageQuota: (uid: string, incomingBytes?: number) =>
+            checkUserStorageQuota(env.DB, uid, incomingBytes || 0, rawEnv),
+          recalculateUserStorage: (uid: string) =>
+            recalculateAndSaveUserStorage(env.DB, uid, rawEnv),
+          waitUntil: (p: Promise<any>) => {
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          },
         });
         if (sellerRes) return sellerRes;
       }
@@ -8737,10 +8753,24 @@ a:hover{transform:translateY(-2px)}
           }
         }
 
+        // Si un collaborateur téléverse un média dans marketplace/seller/<ownerId>/..., facturer le propriétaire de la boutique
+        let storageOwnerId = reqUserId;
+        if (key.startsWith('marketplace/seller/') && env.DB) {
+          const seg = key.split('/')[2] || '';
+          if (seg && seg !== reqUserId) {
+            const ownerRow: any = await env.DB.prepare(
+              'SELECT user_id FROM shop_profiles WHERE user_id = ? LIMIT 1'
+            ).bind(seg).first().catch(() => null);
+            if (ownerRow?.user_id) {
+              storageOwnerId = String(ownerRow.user_id);
+            }
+          }
+        }
+
         // Vérification stricte du quota utilisateur en base D1 (les ressources publiques published/files/ sont exonérées)
-        if (reqUserId && env.DB && !key.startsWith('published/files/')) {
+        if (storageOwnerId && env.DB && !key.startsWith('published/files/')) {
           if (effectiveSize > 0) {
-            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, effectiveSize);
+            const quotaCheck = await checkUserStorageQuota(env.DB, storageOwnerId, effectiveSize, rawEnv);
             if (!quotaCheck.allowed) {
               return new Response(JSON.stringify({
                 success: false,
@@ -8758,6 +8788,12 @@ a:hover{transform:translateY(-2px)}
         await env.BUCKET.put(key, fileBuffer, {
           httpMetadata: { contentType },
         });
+
+        // Recalcul immédiat de user_storage_usage pour comptabiliser chaque fichier R2 StudyMarket / Cloud
+        if (storageOwnerId && env.DB && !key.startsWith('published/files/')) {
+          const recalcP = recalculateAndSaveUserStorage(env.DB, storageOwnerId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(recalcP);
+        }
 
         const fileUrl = `${url.origin}/api/storage/file/${encodeURIComponent(key)}`;
         return jsonResponse({ success: true, key, url: fileUrl }, 200, origin);
@@ -16193,6 +16229,27 @@ a:hover{transform:translateY(-2px)}
           const safeSpecialtiesJson = JSON.stringify(safeSpecialties);
           if (!safeName) return errorResponse('Le nom de la boutique est requis.', 400, origin);
 
+          // Contrôle strict du quota de stockage StudyCloud même pour la création/modification du nom ou profil boutique
+          const profileIncomingBytes =
+            new TextEncoder().encode(
+              safeName + safePhone + safeWhatsapp + (safeAvatar || '') + safeCategory + safeSpecialtiesJson
+            ).byteLength + 160;
+          const profileQuota = await checkUserStorageQuota(env.DB, verifiedUserId, profileIncomingBytes, rawEnv);
+          if (!profileQuota.allowed) {
+            return jsonResponse(
+              {
+                success: false,
+                code: 'STORAGE_LIMIT_EXCEEDED',
+                isStorageLimitExceeded: true,
+                error:
+                  profileQuota.error ||
+                  "Votre espace de stockage StudyCloud est plein. Libérez de l'espace ou augmentez votre forfait pour créer ou modifier votre boutique.",
+              },
+              413,
+              origin
+            );
+          }
+
           await env.DB.prepare(`
             INSERT INTO shop_profiles (user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, shop_specialties_json, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -16206,6 +16263,8 @@ a:hover{transform:translateY(-2px)}
               updated_at = CURRENT_TIMESTAMP
           `).bind(verifiedUserId, safeName, safePhone, safeWhatsapp, safeAvatar, safeCategory, safeSpecialtiesJson).run();
           await ensureSellerAdWallet(env.DB, verifiedUserId, { grantWelcomeIfEligible: true, sellerShopName: safeName }).catch(() => {});
+          const shopRecalc = recalculateAndSaveUserStorage(env.DB, verifiedUserId, rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(shopRecalc);
           return jsonResponse({ success: true, message: 'Profil boutique mis à jour', shop_specialties: safeSpecialties }, 200, origin);
         }
       }
@@ -16265,6 +16324,8 @@ a:hover{transform:translateY(-2px)}
 
           // 5. Supprimer le profil boutique
           await env.DB.prepare('DELETE FROM shop_profiles WHERE user_id = ?').bind(userId).run().catch(() => {});
+          const delShopRecalc = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delShopRecalc);
         } else if (shopName) {
           await env.DB.prepare('DELETE FROM shop_profiles WHERE LOWER(shop_name) = LOWER(?)').bind(shopName).run().catch(() => {});
         }
@@ -17715,6 +17776,27 @@ a:hover{transform:translateY(-2px)}
             }, 403, origin);
           }
 
+          // Contrôle strict du quota de stockage StudyCloud (D1 + R2) avant publication produit
+          const prodIncomingBytes =
+            new TextEncoder().encode(
+              String(title || '') + String(description || '') + String(imageUrlsJson || '[]') + String(category || '')
+            ).byteLength + 256;
+          const prodQuota = await checkUserStorageQuota(env.DB, String(sellerId), prodIncomingBytes, rawEnv);
+          if (!prodQuota.allowed) {
+            return jsonResponse(
+              {
+                success: false,
+                code: 'STORAGE_LIMIT_EXCEEDED',
+                isStorageLimitExceeded: true,
+                error:
+                  prodQuota.error ||
+                  "Votre espace de stockage StudyCloud est plein. Libérez de l'espace ou augmentez votre forfait stockage pour publier un nouveau produit.",
+              },
+              413,
+              origin
+            );
+          }
+
           let finalSellerName = sellerName;
           let finalSellerSchool = sellerSchool;
           let finalSellerFiliere = sellerFiliere;
@@ -17790,6 +17872,9 @@ a:hover{transform:translateY(-2px)}
             boostViewsTarget || 0,
             boostEndDate || null
           ).run();
+
+          const prodRecalc = recalculateAndSaveUserStorage(env.DB, String(sellerId), rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(prodRecalc);
 
           return jsonResponse({ success: true, id: productId, message: 'Produit publié avec succès' }, 201, origin);
         }
@@ -18040,6 +18125,12 @@ a:hover{transform:translateY(-2px)}
           const averageRating = totalReviews > 0
             ? Number((list.reduce((sum: number, r: any) => sum + Math.max(1, Math.min(5, Number(r.rating) || 5)), 0) / totalReviews).toFixed(1))
             : rating;
+
+          const revUsersToRecalc = Array.from(new Set([reqUserId, ownerId].filter(Boolean)));
+          for (const uid of revUsersToRecalc) {
+            const p = recalculateAndSaveUserStorage(env.DB, uid, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          }
 
           return jsonResponse({
             success: true,
@@ -18873,6 +18964,15 @@ a:hover{transform:translateY(-2px)}
               .catch(() => {});
           }
 
+          // Recalcul temps réel de la consommation D1 (commandes) pour l'acheteur et chaque boutique vendeuse
+          const orderUsersToRecalc = Array.from(
+            new Set([reqUserId, ...createdOrders.map((o: any) => String(o.seller_id || '')).filter((s: string) => s && s !== 'default-seller')])
+          );
+          for (const uid of orderUsersToRecalc) {
+            const p = recalculateAndSaveUserStorage(env.DB, uid, rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          }
+
           return jsonResponse({ success: true, orders: createdOrders, appliedPromo }, 201, origin);
         }
 
@@ -19540,6 +19640,10 @@ a:hover{transform:translateY(-2px)}
               VALUES (?, ?, ?, ?)
             `).bind(crypto.randomUUID(), userId, productId, safeQty).run();
           }
+          if (userId && userId !== 'default-user') {
+            const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+          }
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === 'DELETE') {
@@ -19549,6 +19653,10 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?').bind(userId, productId).run();
           } else if (cartItemId) {
             await env.DB.prepare('DELETE FROM cart_items WHERE id = ?').bind(cartItemId).run();
+          }
+          if (userId && userId !== 'default-user') {
+            const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
           }
           return jsonResponse({ success: true, message: 'Article retiré du panier' }, 200, origin);
         }
@@ -21750,6 +21858,42 @@ a:hover{transform:translateY(-2px)}
                 gradebooks: 0,
                 students: 0,
                 classAverages: 0,
+              },
+            };
+          })(),
+          studyMarketStorage: (() => {
+            const sm = telemetryData?.studyMarketStorage;
+            const r2Bytes = Number(sm?.r2Bytes || 0);
+            const d1Bytes = Number(sm?.d1EstimatedBytes || 0);
+            const totalSmBytes = r2Bytes + d1Bytes;
+            return {
+              hasShop: Boolean(sm?.summary?.hasShop),
+              r2FilesCount: Number(sm?.r2FilesCount || 0),
+              r2Bytes,
+              r2Formatted: formatSize(r2Bytes),
+              d1RowsCount: Number(sm?.d1RowsCount || 0),
+              d1Bytes,
+              d1Formatted: formatSize(d1Bytes),
+              totalBytes: totalSmBytes,
+              totalFormatted: formatSize(totalSmBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round((totalSmBytes / totalAllowedBytes) * 100)) : 0,
+              tablesCount: Object.keys(sm?.tables || {}).length,
+              summary: sm?.summary || {
+                hasShop: false,
+                productsCount: 0,
+                ordersCount: 0,
+                adsCount: 0,
+                promotionsCount: 0,
+                videosCount: 0,
+                aiMessagesCount: 0,
+                cliptokMessagesCount: 0,
+                teamMembersCount: 0,
+                totalTablesWithData: 0,
+              },
+              r2Folders: sm?.r2Folders || {
+                'marketplace/seller/': { count: 0, bytes: 0 },
+                'products/images/': { count: 0, bytes: 0 },
+                'cliptok-media/': { count: 0, bytes: 0 },
               },
             };
           })(),

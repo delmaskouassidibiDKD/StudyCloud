@@ -2127,7 +2127,44 @@ const TABLES_METADATA = [
     example: "{ id: 'subcat_google', category_id: 'cat_ia', name: 'Google', icon: '🏷️', sort_order: 1 }",
     isExempted: true,
     exemptReason: "Sous-catégories officielles du DKD store"
-  }
+  },
+  // === TABLES STUDYMARKET, SELLER CENTER, PUBLICITÉS & CLIPTOK (100 % FACTURÉES AU COMPTE) ===
+  { table: 'seller_stores', label: 'Multi-boutiques vendeur (StudyMarket)', uiConnection: 'Seller Center > Multi-Boutiques', role: 'Enregistre les sous-boutiques, noms, logos, bannières et coordonnées du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'st_1', seller_id: 'usr_1', name: 'Boutique Campus' }" },
+  { table: 'seller_shop_categories', label: 'Rayons & catégories personnalisés boutique', uiConnection: 'Seller Center > Catégories boutique', role: 'Stocke les rayons personnalisés créés par le vendeur pour organiser son catalogue.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'scat_1', seller_id: 'usr_1', name: 'Accessoires PC' }" },
+  { table: 'seller_collections', label: 'Collections produits boutique', uiConnection: 'Seller Center > Collections', role: 'Enregistre les collections thématiques de produits, descriptions et couvertures.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'col_1', seller_id: 'usr_1', name: 'Pack Rentrée' }" },
+  { table: 'marketplace_orders', label: 'Commandes StudyMarket (Boutiques & Acheteurs)', uiConnection: 'StudyMarket > Mes Commandes & Seller Center > Commandes', role: 'Conserve toutes les commandes, adresses de livraison, suivis, statuts, litiges et historiques events_json.', usage: 'Facturé sur le quota D1.', example: "{ id: 'ord_1', order_ref: 'SC-1024', seller_id: 'usr_1', total_amount: 15000 }" },
+  { table: 'seller_warehouses', label: 'Entrepôts & Stocks multi-sites vendeur', uiConnection: 'Seller Center > Inventaire & Entrepôts', role: 'Enregistre les entrepôts, adresses, capacités et quantités par entrepôt (stocks_json).', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'wh_1', seller_id: 'usr_1', name: 'Dépôt Cocody' }" },
+  { table: 'seller_stock_movements', label: 'Journal des mouvements de stock vendeur', uiConnection: 'Seller Center > Inventaire > Historique', role: 'Trace chaque entrée, sortie, transfert ou ajustement de stock effectué par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'mv_1', seller_id: 'usr_1', movement_type: 'in', qty_delta: 20 }" },
+  { table: 'seller_suppliers', label: 'Fournisseurs de la boutique', uiConnection: 'Seller Center > Fournisseurs', role: 'Stocke le répertoire fournisseurs, contacts, délais et notes du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'sup_1', seller_id: 'usr_1', name: 'Grossiste Plateau' }" },
+  { table: 'seller_purchase_orders', label: 'Bons de commande fournisseurs', uiConnection: 'Seller Center > Réapprovisionnements', role: 'Conserve les bons de commande fournisseurs, lignes items_json et factures.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'po_1', seller_id: 'usr_1', reference: 'PO-2026-01' }" },
+  { table: 'seller_ad_campaigns', label: 'Campagnes publicitaires StudyMarket', uiConnection: 'Seller Center > Publicités & Marketing', role: 'Enregistre les campagnes sponsorisées, visuels, ciblage, mots-clés, budgets et performances.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ad_1', seller_id: 'usr_1', ad_format: 'carousel_banner' }" },
+  { table: 'seller_ad_wallets', label: 'Portefeuilles Carte Pub Visa vendeur', uiConnection: 'Seller Center > Publicités > Carte Pub Visa', role: 'Stocke les paramètres et soldes de la Carte Pub virtuelle du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ user_id: 'usr_1', card_number_last4: '4821', preferred_currency: 'XOF' }" },
+  { table: 'seller_ad_wallet_ledger', label: 'Relevé comptable Carte Pub Visa', uiConnection: 'Seller Center > Publicités > Relevé', role: 'Trace toutes les recharges, débits, remboursements et crédits cadeaux publicitaires.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'adled_1', seller_id: 'usr_1', entry_type: 'campaign_lock' }" },
+  { table: 'ad_tracking_events', label: 'Événements de suivi publicitaire (vues/clics)', uiConnection: 'StudyMarket Ads > Anti-fraude & Statistiques', role: 'Enregistre chaque impression unique, clic, ajout panier et conversion attribuée à la campagne.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ev_1', seller_id: 'usr_1', event_type: 'click' }" },
+  { table: 'ad_daily_stats', label: 'Statistiques journalières des publicités', uiConnection: 'Seller Center > Publicités > Graphiques', role: 'Agrège les performances quotidiennes par campagne publicitaire.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ campaign_id: 'ad_1', day_key: '2026-12-04', impressions: 420 }" },
+  { table: 'seller_promotions', label: 'Codes promo & Offres Flash vendeur', uiConnection: 'Seller Center > Promotions & Offres Flash', role: 'Stocke les coupons, codes de réduction et offres flash à compte à rebours du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'pr_1', seller_id: 'usr_1', promo_type: 'flash_sale' }" },
+  { table: 'seller_wallet_transactions', label: 'Écritures comptables & finances vendeur', uiConnection: 'Seller Center > Finances & Trésorerie', role: 'Enregistre les revenus, dépenses manuelles et mouvements financiers de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'tx_1', seller_id: 'usr_1', tx_type: 'expense', amount: 5000 }" },
+  { table: 'seller_payout_methods', label: 'Comptes de paiement / encaissement vendeur', uiConnection: 'Seller Center > Finances > Moyens de paiement', role: 'Enregistre les numéros Wave, Orange Money, MTN, Moov et IBAN de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'pm_1', seller_id: 'usr_1', provider: 'Wave' }" },
+  { table: 'seller_payout_requests', label: 'Demandes de retrait vendeur', uiConnection: 'Seller Center > Finances > Retraits', role: 'Trace les demandes de décaissement effectuées par le vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'prq_1', seller_id: 'usr_1', amount: 25000 }" },
+  { table: 'seller_videos', label: 'Vidéos vitrine & démonstrations produits', uiConnection: 'Seller Center > Vidéos & Lives', role: 'Stocke les fiches vidéos, titres, descriptions, liens R2 et statistiques de rétention.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'svid_1', seller_id: 'usr_1', title: 'Démo Casio FX-991' }" },
+  { table: 'seller_video_views', label: 'Vues enregistrées sur les vidéos vendeur', uiConnection: 'StudyMarket > Vidéos produits', role: 'Trace les vues uniques sur les vidéos publiées par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ video_id: 'svid_1', viewer_key: 'u_9' }" },
+  { table: 'seller_lives', label: 'Sessions Live Shopping vendeur', uiConnection: 'Seller Center > Vidéos & Lives', role: 'Enregistre les lives planifiés/passés, produits épinglés et commentaires.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'live_1', seller_id: 'usr_1', title: 'Live Rentrée' }" },
+  { table: 'seller_customer_groups', label: 'Groupes CRM clients vendeur', uiConnection: 'Seller Center > Messages & CRM', role: 'Segmente les clients de la boutique (VIP, grossistes, habitués).', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'cg_1', seller_id: 'usr_1', name: 'Clients VIP' }" },
+  { table: 'seller_quick_replies', label: 'Réponses rapides CRM vendeur', uiConnection: 'Seller Center > Messages & CRM', role: 'Stocke les modèles de messages pré-enregistrés du vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'qr_1', seller_id: 'usr_1', shortcut: '/livraison' }" },
+  { table: 'seller_announcements', label: 'Annonces communauté de la boutique', uiConnection: 'Seller Center > Communauté & Vitrine Boutique', role: 'Stocke les annonces, nouveautés et communications publiées aux abonnés.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ann_1', seller_id: 'usr_1', title: 'Nouvel arrivage !' }" },
+  { table: 'seller_team_members', label: 'Collaborateurs & employés de la boutique', uiConnection: 'Seller Center > Paramètres > Équipe', role: 'Enregistre les membres autorisés, rôles, permissions JSON et codes d’accès.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'tm_1', seller_id: 'usr_1', role: 'Gestionnaire commandes' }" },
+  { table: 'seller_team_sessions', label: 'Sessions de connexion de l’équipe boutique', uiConnection: 'Seller Center > Équipe > Présence', role: 'Trace les heures de connexion et présence des collaborateurs de la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'ts_1', seller_id: 'usr_1', is_active: 1 }" },
+  { table: 'seller_activity_logs', label: 'Journal d’audit & activité vendeur', uiConnection: 'Seller Center > Activité & Sécurité', role: 'Conserve l’historique de toutes les actions réalisées dans le tableau de bord vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'log_1', seller_id: 'usr_1', action: 'Produit modifié' }" },
+  { table: 'shop_verification_requests', label: 'Demandes de vérification boutique', uiConnection: 'Seller Center > Badge Vérifié', role: 'Stocke les demandes de certification boutique et justificatifs.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'vr_1', seller_id: 'usr_1', status: 'approved' }" },
+  { table: 'seller_admin_messages', label: 'Boîte de réception officielle boutique', uiConnection: 'Seller Center > Messages Admin', role: 'Conserve les notifications et messages officiels reçus par la boutique.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'sam_1', seller_id: 'usr_1', title: 'Badge approuvé' }" },
+  { table: 'seller_meta_settings', label: 'Paramètres avancés boutique (Fidélité, Objectifs, A/B, Agenda)', uiConnection: 'Seller Center > Paramètres & Fidélité', role: 'Stocke les configurations JSON de fidélité, sécurité, objectifs de vente, tests A/B et agenda vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ seller_id: 'usr_1', loyalty_json: '{...}' }" },
+  { table: 'seller_ai_conversations', label: 'Discussions Assistant IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Enregistre les conversations stratégiques et rédactionnelles du vendeur avec l’IA.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saic_1', seller_id: 'usr_1', title: 'Plan marketing' }" },
+  { table: 'seller_ai_messages', label: 'Messages Assistant IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Stocke chaque question, réponse IA et pièces jointes JSON de l’assistant vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saim_1', seller_id: 'usr_1', sender: 'assistant' }" },
+  { table: 'seller_ai_files', label: 'Fichiers & textes extraits IA Vendeur', uiConnection: 'Seller Center > Assistant IA Vendeur', role: 'Stocke les métadonnées, aperçus base64 et textes extraits des fichiers importés dans l’IA vendeur.', usage: 'Facturé sur le quota stockage du vendeur.', example: "{ id: 'saif_1', seller_id: 'usr_1', file_name: 'catalogue.pdf' }" },
+  { table: 'product_reviews', label: 'Avis clients & réponses boutique', uiConnection: 'StudyMarket > Fiche Produit > Avis & Seller Center > Avis', role: 'Enregistre les notes, commentaires, médias et réponses officielles du vendeur.', usage: 'Facturé sur le quota stockage.', example: "{ id: 'rev_1', product_id: 'prod_1', rating: 5 }" },
+  { table: 'product_review_helpful', label: 'Votes « Utile » sur avis produits', uiConnection: 'StudyMarket > Avis clients', role: 'Enregistre les votes d’utilité sur les avis produits.', usage: 'Facturé sur le quota stockage.', example: "{ review_id: 'rev_1', user_id: 'usr_2' }" },
+  { table: 'cliptok_conversations', label: 'Conversations messagerie ClipTok', uiConnection: 'StudyMarket > ClipTok (Boutiques ↔ Clients)', role: 'Enregistre les fils de discussion directs entre boutiques et acheteurs.', usage: 'Facturé sur le quota stockage.', example: "{ id: 'ctc_1', participant_a: 'usr_1', participant_b: 'usr_2' }" },
+  { table: 'cliptok_messages', label: 'Messages messagerie ClipTok', uiConnection: 'StudyMarket > ClipTok', role: 'Stocke tous les messages texte, fiches produits partagées et références photos ClipTok.', usage: 'Facturé sur le quota stockage de l’expéditeur.', example: "{ id: 'ctm_1', sender_id: 'usr_1', message_type: 'text' }" }
 ];
 
 /**
@@ -2178,11 +2215,27 @@ const R2_FOLDERS_METADATA = [
   },
   {
     folder: 'products/images/',
-    name: 'Photos des articles de la boutique DKD',
-    uiConnection: "Boutique StudyCloud > Fiches articles & Carrousel photos",
-    role: "Contient les photographies réelles des calculatrices, livres, outils et composants électroniques proposés dans la boutique DKD.",
-    usage: "Affiché en haute définition dans la vitrine de la boutique pour les acheteurs.",
-    examples: "casio_graph35_front.jpg, arduino_uno_kit.png",
+    name: 'Photos des articles StudyMarket (ancien dossier)',
+    uiConnection: "StudyMarket > Fiches articles & Carrousel photos",
+    role: "Contient les photographies des produits mis en vente sur StudyMarket.",
+    usage: "Facturé à 100 % sur le quota R2 du vendeur.",
+    examples: "products/images/usr_1/casio_graph35_front.jpg",
+  },
+  {
+    folder: 'marketplace/seller/',
+    name: 'Médias complets Seller Center (Photos, Vidéos, Logos, Bannières, Pubs, Preuves, Fichiers IA)',
+    uiConnection: "Seller Center > Produits, Vidéos, Vitrine, Publicités, Retours & Assistant IA Vendeur",
+    role: "Héberge l’ensemble des fichiers physiques téléversés par les vendeurs StudyMarket dans Cloudflare R2.",
+    usage: "Scanné en direct dans R2 et facturé à l’octet exact sur le quota stockage du propriétaire de la boutique.",
+    examples: "marketplace/seller/usr_1/products/photo.webp, marketplace/seller/usr_1/videos/demo.mp4, marketplace/seller/usr_1/branding/banner.jpg",
+  },
+  {
+    folder: 'cliptok-media/',
+    name: 'Images & pièces jointes envoyées sur ClipTok (Boutiques ↔ Clients)',
+    uiConnection: "StudyMarket > Messagerie directe ClipTok",
+    role: "Héberge les photos échangées entre vendeurs et acheteurs dans les conversations ClipTok.",
+    usage: "Facturé à l’octet exact sur le quota stockage de l’expéditeur.",
+    examples: "cliptok-media/ctc_123/ctm_456.jpg",
   },
   {
     folder: 'avatars/',
@@ -2245,10 +2298,254 @@ const R2_FOLDERS_METADATA = [
  */
 
 /**
- * Recalcule rigoureusement le stockage de l'utilisateur sur les 36 tables
+ * Mesure exhaustive StudyMarket / Seller Center / Publicités / ClipTok (41 tables D1 + 100 % R2 réel)
+ * Strictement synchronisée avec worker/src/studyMarketStorage.ts — rien n'est gratuit pour les vendeurs.
+ */
+const _adminTableColsCache = new Map();
+async function queryAdminD1TableExact(db, tableName, whereClause, params) {
+  try {
+    let cols = _adminTableColsCache.get(tableName);
+    if (!cols) {
+      const info = await db.prepare('PRAGMA table_info(' + tableName + ')').all();
+      cols = (info && info.results ? info.results : [])
+        .map((r) => String(r && r.name ? r.name : '').trim())
+        .filter((n) => /^[a-zA-Z0-9_]+$/.test(n));
+      if (cols.length > 0) _adminTableColsCache.set(tableName, cols);
+    }
+    if (!cols || cols.length === 0) return { count: 0, textBytes: 0, estimatedBytes: 0 };
+    const expr = cols.map((c) => 'LENGTH(CAST(COALESCE("' + c + '", \'\') AS BLOB))').join(' + ');
+    const row = await db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(' + expr + '), 0) AS textBytes FROM ' + tableName + ' WHERE ' + whereClause).bind(...params).first();
+    const count = Math.max(0, Number(row && row.cnt ? row.cnt : 0));
+    const textBytes = Math.max(0, Number(row && row.textBytes ? row.textBytes : 0));
+    return { count, textBytes, estimatedBytes: count > 0 ? (textBytes + count * 160) : 0 };
+  } catch (_) {
+    return { count: 0, textBytes: 0, estimatedBytes: 0 };
+  }
+}
+
+function extractAdminStudyMarketR2Key(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.startsWith('data:')) return '';
+  const m1 = s.match(/\/api\/storage\/file\/([^?#]+)/i);
+  if (m1 && m1[1]) { try { return decodeURIComponent(m1[1]).replace(/^\/+/, ''); } catch (_) { return m1[1].replace(/^\/+/, ''); } }
+  const m2 = s.match(/\/api\/cliptok\/media\/([^?#]+)/i);
+  if (m2 && m2[1]) { try { return decodeURIComponent(m2[1]).replace(/^\/+/, ''); } catch (_) { return m2[1].replace(/^\/+/, ''); } }
+  const m3 = s.match(/\/api\/cloud\/file\/([^?#]+)/i);
+  if (m3 && m3[1]) { try { return decodeURIComponent(m3[1]).replace(/^\/+/, ''); } catch (_) { return m3[1].replace(/^\/+/, ''); } }
+  if (s.startsWith('marketplace/') || s.startsWith('products/images/') || s.startsWith('cliptok-media/')) return s.replace(/^\/+/, '');
+  return '';
+}
+
+async function computeStudyMarketStorageAdmin(db, userId, bucket) {
+  const specs = [
+    ['shop_profiles', 'user_id = ?', [userId]],
+    ['products', 'seller_id = ?', [userId]],
+    ['seller_stores', 'seller_id = ?', [userId]],
+    ['seller_shop_categories', 'seller_id = ?', [userId]],
+    ['seller_collections', 'seller_id = ?', [userId]],
+    ['marketplace_orders', 'seller_id = ? OR buyer_id = ?', [userId, userId]],
+    ['seller_warehouses', 'seller_id = ?', [userId]],
+    ['seller_stock_movements', 'seller_id = ?', [userId]],
+    ['seller_suppliers', 'seller_id = ?', [userId]],
+    ['seller_purchase_orders', 'seller_id = ?', [userId]],
+    ['seller_ad_campaigns', 'seller_id = ?', [userId]],
+    ['seller_ad_wallets', 'user_id = ?', [userId]],
+    ['seller_ad_wallet_ledger', 'user_id = ? OR seller_id = ?', [userId, userId]],
+    ['ad_tracking_events', 'seller_id = ?', [userId]],
+    ['ad_daily_stats', 'campaign_id IN (SELECT id FROM seller_ad_campaigns WHERE seller_id = ?)', [userId]],
+    ['seller_promotions', 'seller_id = ?', [userId]],
+    ['seller_wallet_transactions', 'seller_id = ?', [userId]],
+    ['seller_payout_methods', 'seller_id = ?', [userId]],
+    ['seller_payout_requests', 'seller_id = ?', [userId]],
+    ['seller_videos', 'seller_id = ?', [userId]],
+    ['seller_video_views', 'video_id IN (SELECT id FROM seller_videos WHERE seller_id = ?)', [userId]],
+    ['seller_lives', 'seller_id = ?', [userId]],
+    ['seller_customer_groups', 'seller_id = ?', [userId]],
+    ['seller_quick_replies', 'seller_id = ?', [userId]],
+    ['seller_announcements', 'seller_id = ?', [userId]],
+    ['seller_team_members', 'seller_id = ?', [userId]],
+    ['seller_team_sessions', 'seller_id = ?', [userId]],
+    ['seller_activity_logs', 'seller_id = ?', [userId]],
+    ['shop_verification_requests', 'seller_id = ?', [userId]],
+    ['seller_admin_messages', 'seller_id = ?', [userId]],
+    ['seller_meta_settings', 'seller_id = ?', [userId]],
+    ['seller_ai_conversations', 'seller_id = ?', [userId]],
+    ['seller_ai_messages', 'seller_id = ?', [userId]],
+    ['seller_ai_files', 'seller_id = ?', [userId]],
+    ['product_reviews', 'user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)', [userId, userId]],
+    ['product_review_helpful', 'user_id = ? OR review_id IN (SELECT r.id FROM product_reviews r INNER JOIN products p ON p.id = r.product_id WHERE p.seller_id = ?)', [userId, userId]],
+    ['cart_items', 'user_id = ?', [userId]],
+    ['seller_follows', 'user_id = ? OR seller_id = ?', [userId, userId]],
+    ['user_product_interactions', 'user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)', [userId, userId]],
+    ['cliptok_conversations', 'participant_a = ? OR participant_b = ?', [userId, userId]],
+    ['cliptok_messages', 'sender_id = ?', [userId]],
+  ];
+
+  const statsArr = await Promise.all(specs.map((sp) => queryAdminD1TableExact(db, sp[0], sp[1], sp[2])));
+  const tables = {};
+  let d1RowsCount = 0;
+  let d1TextBytes = 0;
+  let d1EstimatedBytes = 0;
+  let totalTablesWithData = 0;
+  for (let i = 0; i < specs.length; i++) {
+    const tName = specs[i][0];
+    const st = statsArr[i];
+    tables[tName] = st;
+    d1RowsCount += st.count;
+    d1TextBytes += st.textBytes;
+    d1EstimatedBytes += st.estimatedBytes;
+    if (st.count > 0) totalTablesWithData++;
+  }
+
+  const r2Breakdown = {
+    marketplaceSellerProducts: { count: 0, bytes: 0 },
+    marketplaceSellerVideos: { count: 0, bytes: 0 },
+    marketplaceSellerBranding: { count: 0, bytes: 0 },
+    marketplaceSellerProofs: { count: 0, bytes: 0 },
+    marketplaceSellerAiFiles: { count: 0, bytes: 0 },
+    marketplaceSellerOther: { count: 0, bytes: 0 },
+    legacyProductImages: { count: 0, bytes: 0 },
+    cliptokMedia: { count: 0, bytes: 0 },
+  };
+  const seenKeys = new Map();
+  const addObj = (key, sz) => {
+    const k = String(key || '').replace(/^\/+/, '');
+    if (!k || sz <= 0 || seenKeys.has(k)) return;
+    seenKeys.set(k, sz);
+    if (k.startsWith('cliptok-media/')) { r2Breakdown.cliptokMedia.count++; r2Breakdown.cliptokMedia.bytes += sz; }
+    else if (k.startsWith('products/images/')) { r2Breakdown.legacyProductImages.count++; r2Breakdown.legacyProductImages.bytes += sz; }
+    else if (k.includes('/products/')) { r2Breakdown.marketplaceSellerProducts.count++; r2Breakdown.marketplaceSellerProducts.bytes += sz; }
+    else if (k.includes('/videos/')) { r2Breakdown.marketplaceSellerVideos.count++; r2Breakdown.marketplaceSellerVideos.bytes += sz; }
+    else if (k.includes('/branding/')) { r2Breakdown.marketplaceSellerBranding.count++; r2Breakdown.marketplaceSellerBranding.bytes += sz; }
+    else if (k.includes('/proofs/')) { r2Breakdown.marketplaceSellerProofs.count++; r2Breakdown.marketplaceSellerProofs.bytes += sz; }
+    else if (k.includes('/ai_files/')) { r2Breakdown.marketplaceSellerAiFiles.count++; r2Breakdown.marketplaceSellerAiFiles.bytes += sz; }
+    else { r2Breakdown.marketplaceSellerOther.count++; r2Breakdown.marketplaceSellerOther.bytes += sz; }
+  };
+
+  if (bucket && typeof bucket.list === 'function') {
+    const cleanFull = String(userId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const clean24 = cleanFull.slice(0, 24);
+    const prefixes = Array.from(new Set([
+      'marketplace/seller/' + userId + '/',
+      cleanFull ? 'marketplace/seller/' + cleanFull + '/' : '',
+      clean24 && clean24.length >= 12 ? 'marketplace/seller/' + clean24 + '/' : '',
+      'products/images/' + userId + '/',
+      cleanFull ? 'products/images/' + cleanFull + '/' : '',
+      'marketplace/' + userId + '/',
+    ].filter(Boolean)));
+    for (const pfx of prefixes) {
+      try {
+        let cursor = undefined;
+        let trunc = true;
+        let pg = 0;
+        while (trunc && pg < 10) {
+          pg++;
+          const res = await bucket.list({ prefix: pfx, cursor, limit: 1000 });
+          for (const o of (res && res.objects ? res.objects : [])) {
+            if (o && o.key) addObj(o.key, Number(o.size || 0));
+          }
+          trunc = Boolean(res && res.truncated);
+          cursor = res ? res.cursor : undefined;
+        }
+      } catch (_) {}
+    }
+  }
+
+  const [prodRows, shopRow, storeRows, vidRows, collRows, adRows, aiRows, ordRows, revRows, ctRows] = await Promise.all([
+    db.prepare('SELECT image_urls_json, video_url FROM products WHERE seller_id = ?').bind(userId).all().catch(() => db.prepare('SELECT image_urls_json FROM products WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] }))),
+    db.prepare('SELECT shop_avatar_url, shop_banner_url FROM shop_profiles WHERE user_id = ? LIMIT 1').bind(userId).first().catch(() => db.prepare('SELECT shop_avatar_url FROM shop_profiles WHERE user_id = ? LIMIT 1').bind(userId).first().catch(() => null)),
+    db.prepare('SELECT logo_url, banner_url FROM seller_stores WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT video_url, thumbnail_url FROM seller_videos WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT cover_url FROM seller_collections WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT image_key, image_url FROM cliptok_messages WHERE sender_id = ? AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '')").bind(userId).all().catch(() => ({ results: [] })),
+  ]);
+
+  const missingMap = new Map();
+  const reg = (rawVal, fallbackSz) => {
+    const k = extractAdminStudyMarketR2Key(rawVal);
+    if (!k || seenKeys.has(k)) return;
+    const prev = missingMap.get(k) || 0;
+    if (!missingMap.has(k) || fallbackSz > prev) missingMap.set(k, Math.max(prev, fallbackSz || 0));
+  };
+  for (const p of (prodRows && prodRows.results ? prodRows.results : [])) {
+    try { const arr = JSON.parse(p.image_urls_json || '[]'); if (Array.isArray(arr)) arr.forEach((u) => reg(u, 0)); } catch (_) {}
+    if (p.video_url) reg(p.video_url, 0);
+  }
+  if (shopRow) { reg(shopRow.shop_avatar_url, 0); reg(shopRow.shop_banner_url, 0); }
+  for (const s of (storeRows && storeRows.results ? storeRows.results : [])) { reg(s.logo_url, 0); reg(s.banner_url, 0); }
+  for (const v of (vidRows && vidRows.results ? vidRows.results : [])) { reg(v.video_url, 0); reg(v.thumbnail_url, 0); }
+  for (const c of (collRows && collRows.results ? collRows.results : [])) { reg(c.cover_url, 0); }
+  for (const a of (adRows && adRows.results ? adRows.results : [])) { reg(a.creative_image_url, 0); }
+  for (const f of (aiRows && aiRows.results ? aiRows.results : [])) {
+    const sz = Math.max(0, Number(f.size_bytes || 0));
+    if (f.r2_key) reg(f.r2_key, sz);
+    else if (f.file_url) reg(f.file_url, sz);
+    else if (sz > 0) { r2Breakdown.marketplaceSellerAiFiles.count++; r2Breakdown.marketplaceSellerAiFiles.bytes += sz; }
+  }
+  for (const o of (ordRows && ordRows.results ? ordRows.results : [])) { reg(o.return_proof_url, 0); }
+  for (const r of (revRows && revRows.results ? revRows.results : [])) {
+    try { const arr = JSON.parse(r.media_urls_json || '[]'); if (Array.isArray(arr)) arr.forEach((u) => reg(u, 0)); } catch (_) {}
+  }
+  for (const m of (ctRows && ctRows.results ? ctRows.results : [])) {
+    if (m.image_key) reg(m.image_key, 0);
+    else if (m.image_url) reg(m.image_url, 0);
+  }
+
+  const pend = Array.from(missingMap.entries()).slice(0, 120);
+  if (pend.length > 0) {
+    const heads = await Promise.all(pend.map(async ([k, fb]) => {
+      let realSz = 0;
+      if (bucket && typeof bucket.head === 'function') {
+        try { const h = await bucket.head(k); if (h && Number(h.size || 0) > 0) realSz = Number(h.size); } catch (_) {}
+      }
+      return { k, sz: realSz > 0 ? realSz : fb };
+    }));
+    for (const h of heads) if (h.sz > 0) addObj(h.k, h.sz);
+  }
+
+  const sellerPfxCount = r2Breakdown.marketplaceSellerProducts.count + r2Breakdown.marketplaceSellerVideos.count + r2Breakdown.marketplaceSellerBranding.count + r2Breakdown.marketplaceSellerProofs.count + r2Breakdown.marketplaceSellerAiFiles.count + r2Breakdown.marketplaceSellerOther.count;
+  const sellerPfxBytes = r2Breakdown.marketplaceSellerProducts.bytes + r2Breakdown.marketplaceSellerVideos.bytes + r2Breakdown.marketplaceSellerBranding.bytes + r2Breakdown.marketplaceSellerProofs.bytes + r2Breakdown.marketplaceSellerAiFiles.bytes + r2Breakdown.marketplaceSellerOther.bytes;
+  const r2FilesCount = sellerPfxCount + r2Breakdown.legacyProductImages.count + r2Breakdown.cliptokMedia.count;
+  const r2Bytes = sellerPfxBytes + r2Breakdown.legacyProductImages.bytes + r2Breakdown.cliptokMedia.bytes;
+
+  return {
+    r2FilesCount,
+    r2Bytes,
+    d1RowsCount,
+    d1TextBytes,
+    d1EstimatedBytes,
+    totalBytes: r2Bytes + d1EstimatedBytes,
+    r2Breakdown,
+    r2Folders: {
+      'marketplace/seller/': { count: sellerPfxCount, bytes: sellerPfxBytes },
+      'products/images/': { count: r2Breakdown.legacyProductImages.count, bytes: r2Breakdown.legacyProductImages.bytes },
+      'cliptok-media/': { count: r2Breakdown.cliptokMedia.count, bytes: r2Breakdown.cliptokMedia.bytes },
+    },
+    tables,
+    summary: {
+      hasShop: (tables.shop_profiles && tables.shop_profiles.count > 0) || (tables.products && tables.products.count > 0),
+      productsCount: (tables.products && tables.products.count) || 0,
+      ordersCount: (tables.marketplace_orders && tables.marketplace_orders.count) || 0,
+      adsCount: (tables.seller_ad_campaigns && tables.seller_ad_campaigns.count) || 0,
+      promotionsCount: (tables.seller_promotions && tables.seller_promotions.count) || 0,
+      videosCount: (tables.seller_videos && tables.seller_videos.count) || 0,
+      aiMessagesCount: (tables.seller_ai_messages && tables.seller_ai_messages.count) || 0,
+      cliptokMessagesCount: (tables.cliptok_messages && tables.cliptok_messages.count) || 0,
+      teamMembersCount: (tables.seller_team_members && tables.seller_team_members.count) || 0,
+      totalTablesWithData,
+    },
+  };
+}
+
+/**
+ * Recalcule rigoureusement le stockage de l'utilisateur sur TOUTES les tables (Cloud + 41 tables StudyMarket/Seller/ClipTok + Moyenne + R2)
  * et met à jour user_storage_usage.
  */
-async function recalculateAndSaveUserStorage(db, userId) {
+async function recalculateAndSaveUserStorage(db, userId, bucket = null) {
   if (!db || !userId) return null;
   try {
     await ensureStorageTables(db);
@@ -2265,11 +2562,6 @@ async function recalculateAndSaveUserStorage(db, userId) {
       secureStats,
       trashStats,
       folderCount,
-      productStats,
-      shopStats,
-      cartStats,
-      sellerFollowStats,
-      prodInteractionStats,
       chatStats,
       sessionStats,
       aiContentStats,
@@ -2292,11 +2584,14 @@ async function recalculateAndSaveUserStorage(db, userId) {
       referralStats,
       thumbnailStats,
       wallpaperStats,
-      productImagesRows,
       compressionStats,
       dismissedRecentStats,
       sharedFolderDlStats,
-      upgradeReqStats
+      upgradeReqStats,
+      studyImportedStats,
+      aiPerceptionStats,
+      syncItemStats,
+      studyMarketStorage
     ] = await Promise.all([
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM video_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(CASE WHEN original_size_bytes > 0 THEN original_size_bytes ELSE size_bytes END), 0) as origBytes, COALESCE(SUM(CASE WHEN compressed_size_bytes > 0 THEN compressed_size_bytes ELSE size_bytes END), 0) as compBytes FROM audio_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
@@ -2309,12 +2604,6 @@ async function recalculateAndSaveUserStorage(db, userId) {
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as origBytes, COALESCE(SUM(size_bytes), 0) as compBytes FROM secure_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as origBytes, COALESCE(SUM(size_bytes), 0) as compBytes FROM trash_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt FROM classeur_folders WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0 })),
-      
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(description) + LENGTH(COALESCE(image_urls_json, '[]')) + LENGTH(COALESCE(category, '')) + LENGTH(COALESCE(seller_phone, '')) + LENGTH(COALESCE(seller_whatsapp, ''))), 0) as textBytes FROM products WHERE seller_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(shop_name) + LENGTH(COALESCE(shop_description, '')) + LENGTH(COALESCE(shop_phone, '')) + LENGTH(COALESCE(shop_whatsapp, '')) + LENGTH(COALESCE(shop_avatar_url, '')) + LENGTH(COALESCE(shop_banner_url, ''))), 0) as textBytes FROM shop_profiles WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(product_id) + LENGTH(COALESCE(notes, ''))), 0) as textBytes FROM cart_items WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(seller_id)), 0) as textBytes FROM seller_follows WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(product_id) + LENGTH(COALESCE(interaction_type, ''))), 0) as textBytes FROM user_product_interactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(message_text) + LENGTH(COALESCE(sender, ''))), 0) as textBytes FROM chat_messages WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(matiere_name)), 0) as textBytes FROM study_sessions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
@@ -2340,56 +2629,31 @@ async function recalculateAndSaveUserStorage(db, userId) {
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(message) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM notifications WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(referred_user_id) + LENGTH(COALESCE(referred_user_name, ''))), 0) as textBytes FROM referrals WHERE referrer_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
-      // 1. Miniatures & Vignettes de médias (media_thumbnails) dans R2 et D1
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size_bytes), 0) as r2Bytes, COALESCE(SUM(LENGTH(COALESCE(thumbnail_base64, '')) + LENGTH(COALESCE(thumbnail_url, '')) + LENGTH(COALESCE(thumbnail_r2_key, ''))), 0) as textBytes FROM media_thumbnails WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
-
-      // 2. Fonds d'écran personnalisés (user_wallpapers) dans R2 et D1
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size), 0) as r2Bytes, COALESCE(SUM(LENGTH(name) + LENGTH(url) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM user_wallpapers WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, r2Bytes: 0, textBytes: 0 })),
-
-      // 3. Images réelles de la boutique (products) dans R2 et D1
-      db.prepare("SELECT image_urls_json FROM products WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
-
-      // 4. file_compression_records dans D1 (excluant la publication publique pour les documents partagés comme demandé)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(file_name) + LENGTH(category) + LENGTH(COALESCE(folder_id, '')) + LENGTH(original_size_formatted) + LENGTH(compressed_size_formatted) + LENGTH(COALESCE(r2_key, ''))), 0) as textBytes FROM file_compression_records WHERE user_id = ? AND category NOT IN ('published', 'public', 'published_documents')").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-
-      // 5. user_dismissed_recents dans D1 (récents masqués)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(file_id, ''))), 0) as textBytes FROM user_dismissed_recents WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-
-      // 6. shared_folder_downloads dans D1 (téléchargements des partages de l'utilisateur)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(ip_address, ''))), 0) as textBytes FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(pack_id, '')) + LENGTH(COALESCE(pack_name, '')) + LENGTH(COALESCE(contact_phone, '')) + LENGTH(COALESCE(notes, '')) + LENGTH(COALESCE(status, ''))), 0) as textBytes FROM storage_upgrade_requests WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(size), 0) as origBytes, COALESCE(SUM(size), 0) as compBytes, COALESCE(SUM(LENGTH(name) + LENGTH(COALESCE(type, '')) + LENGTH(COALESCE(extension, '')) + LENGTH(COALESCE(r2_key, '')) + LENGTH(COALESCE(file_url, ''))), 0) as textBytes FROM study_imported_files WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, origBytes: 0, compBytes: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(perception_report) + LENGTH(COALESCE(file_name, '')) + LENGTH(file_signature)), 0) as textBytes FROM ai_document_perceptions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(content) + LENGTH(id) + LENGTH(category)), 0) as textBytes FROM sync_items WHERE user_id = ? AND is_deleted = 0").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
-      // 7. storage_upgrade_requests dans D1 (commandes de stockage et facturation)
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(pack_id, '')) + LENGTH(COALESCE(pack_name, '')) + LENGTH(COALESCE(contact_phone, '')) + LENGTH(COALESCE(notes, '')) + LENGTH(COALESCE(status, ''))), 0) as textBytes FROM storage_upgrade_requests WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 }))
+      // Mesure exhaustive des 41 tables D1 + 100 % R2 réel StudyMarket, Seller Center, Publicités & ClipTok
+      computeStudyMarketStorageAdmin(db, userId, bucket)
     ]);
 
-    // Calcul précis des octets d'images de la boutique dans R2
-    let productImagesR2Bytes = 0;
-    const prodImgRows = (productImagesRows?.results || []);
-    for (const p of prodImgRows) {
-      try {
-        const parsedUrls = JSON.parse(p.image_urls_json || "[]");
-        if (Array.isArray(parsedUrls)) {
-          for (const u of parsedUrls) {
-            if (typeof u === 'string') {
-              if (u.startsWith('data:')) {
-                productImagesR2Bytes += Math.round(u.length * 0.75);
-              } else if (u.trim().length > 0) {
-                productImagesR2Bytes += 250 * 1024; // Estimation réaliste 250 Ko par image R2
-              }
-            }
-          }
-        }
-      } catch (e) {}
-    }
-    if (productImagesR2Bytes === 0 && Number(productStats?.cnt || 0) > 0) {
-      productImagesR2Bytes = Number(productStats.cnt) * 150 * 1024;
-    }
+    const smR2Bytes = Number(studyMarketStorage && studyMarketStorage.r2Bytes ? studyMarketStorage.r2Bytes : 0);
+    const smR2FilesCount = Number(studyMarketStorage && studyMarketStorage.r2FilesCount ? studyMarketStorage.r2FilesCount : 0);
+    const smProductMediaBytes = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.bytes || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.bytes || 0);
+    const smProductMediaCount = Number(studyMarketStorage?.r2Breakdown?.marketplaceSellerProducts?.count || 0) + Number(studyMarketStorage?.r2Breakdown?.legacyProductImages?.count || 0);
 
     const totalFiles = Number(videoStats?.cnt || 0) + Number(audioStats?.cnt || 0) + Number(imageStats?.cnt || 0) + 
                        Number(docStats?.cnt || 0) + Number(classeurStats?.cnt || 0) + Number(matiereFileStats?.cnt || 0) + 
                        Number(studyFileStats?.cnt || 0) +
                        Number(downloadStats?.cnt || 0) + Number(secureStats?.cnt || 0) + Number(trashStats?.cnt || 0) +
-                       Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0);
+                       Number(thumbnailStats?.cnt || 0) + Number(wallpaperStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) +
+                       smR2FilesCount;
 
     const totalFileR2Bytes = Number(videoStats?.compBytes || 0) + Number(audioStats?.compBytes || 0) + 
                              Number(imageStats?.compBytes || 0) + Number(docStats?.compBytes || 0) + 
@@ -2397,14 +2661,12 @@ async function recalculateAndSaveUserStorage(db, userId) {
                              Number(studyFileStats?.compBytes || 0) +
                              Number(downloadStats?.compBytes || 0) + Number(secureStats?.compBytes || 0) + 
                              Number(trashStats?.compBytes || 0) +
-                             Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0);
+                             Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.compBytes || 0);
 
-    const productCount = Number(productStats?.cnt || 0);
-    const totalR2Bytes = totalFileR2Bytes + productImagesR2Bytes;
+    const productCount = Number(studyMarketStorage?.tables?.products?.count || 0);
+    const totalR2Bytes = totalFileR2Bytes + smR2Bytes;
 
-    const totalD1TextBytes = Number(productStats?.textBytes || 0) + Number(shopStats?.textBytes || 0) + Number(cartStats?.textBytes || 0) +
-                             Number(sellerFollowStats?.textBytes || 0) + Number(prodInteractionStats?.textBytes || 0) +
-                             Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
+    const totalD1TextBytes = Number(chatStats?.textBytes || 0) + Number(sessionStats?.textBytes || 0) + Number(aiContentStats?.textBytes || 0) +
                              Number(alarmStats?.textBytes || 0) + Number(gradeStats?.textBytes || 0) + Number(noteStats?.textBytes || 0) +
                              Number(linkStats?.textBytes || 0) + Number(calendarStats?.textBytes || 0) +
                              Number(scheduleConfigStats?.textBytes || 0) + Number(scheduleStats?.textBytes || 0) +
@@ -2416,11 +2678,11 @@ async function recalculateAndSaveUserStorage(db, userId) {
                              Number(notifStats?.textBytes || 0) + Number(referralStats?.textBytes || 0) +
                              Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) +
                              Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) +
-                             Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0);
+                             Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) +
+                             Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
+                             Number(studyMarketStorage?.d1TextBytes || 0);
 
-    const totalD1Rows = totalFiles + Number(folderCount?.cnt || 0) +
-                        productCount + Number(shopStats?.cnt || 0) + Number(cartStats?.cnt || 0) +
-                        Number(sellerFollowStats?.cnt || 0) + Number(prodInteractionStats?.cnt || 0) +
+    const totalD1Rows = (totalFiles - smR2FilesCount) + Number(folderCount?.cnt || 0) +
                         Number(chatStats?.cnt || 0) + Number(sessionStats?.cnt || 0) + Number(aiContentStats?.cnt || 0) +
                         Number(alarmStats?.cnt || 0) + Number(gradeStats?.cnt || 0) + Number(noteStats?.cnt || 0) +
                         Number(linkStats?.cnt || 0) + Number(calendarStats?.cnt || 0) +
@@ -2432,7 +2694,9 @@ async function recalculateAndSaveUserStorage(db, userId) {
                         Number(userProfileStats?.cnt || 0) + Number(userPrefsStats?.cnt || 0) +
                         Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) +
                         Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) +
-                        Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0);
+                        Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) +
+                        Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
+                        Number(studyMarketStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
 
@@ -2442,14 +2706,15 @@ async function recalculateAndSaveUserStorage(db, userId) {
                                    Number(studyFileStats?.origBytes || 0) +
                                    Number(downloadStats?.origBytes || 0) + Number(secureStats?.origBytes || 0) + 
                                    Number(trashStats?.origBytes || 0) +
-                                   Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0);
+                                   Number(thumbnailStats?.r2Bytes || 0) + Number(wallpaperStats?.r2Bytes || 0) + Number(studyImportedStats?.origBytes || 0);
 
-    const totalOriginalBytes = totalFileOriginalBytes + productImagesR2Bytes + estimatedD1Bytes;
+    const totalOriginalBytes = totalFileOriginalBytes + smR2Bytes + estimatedD1Bytes;
     const totalActuallyConsumed = totalR2Bytes + estimatedD1Bytes;
     const savedBytes = Math.max(0, totalOriginalBytes - totalActuallyConsumed);
     const compRatio = totalOriginalBytes > 0 ? Math.round((savedBytes / totalOriginalBytes) * 1000) / 10 : 0;
 
     const breakdown = {
+      meta: { total_d1_rows: totalD1Rows },
       fichiers_media: {
         videos: { count: Number(videoStats?.cnt || 0), originalBytes: Number(videoStats?.origBytes || 0), compressedBytes: Number(videoStats?.compBytes || 0) },
         audio: { count: Number(audioStats?.cnt || 0), originalBytes: Number(audioStats?.origBytes || 0), compressedBytes: Number(audioStats?.compBytes || 0) },
@@ -2463,18 +2728,29 @@ async function recalculateAndSaveUserStorage(db, userId) {
         trash: { count: Number(trashStats?.cnt || 0), originalBytes: Number(trashStats?.origBytes || 0), compressedBytes: Number(trashStats?.compBytes || 0) },
         thumbnails: { count: Number(thumbnailStats?.cnt || 0), bytes: Number(thumbnailStats?.r2Bytes || 0) },
         wallpapers: { count: Number(wallpaperStats?.cnt || 0), bytes: Number(wallpaperStats?.r2Bytes || 0) },
-        product_images: { count: productCount, bytes: productImagesR2Bytes }
+        product_images: { count: smProductMediaCount, bytes: smProductMediaBytes },
+        studymarket_videos: studyMarketStorage.r2Breakdown.marketplaceSellerVideos,
+        studymarket_branding: studyMarketStorage.r2Breakdown.marketplaceSellerBranding,
+        studymarket_proofs: studyMarketStorage.r2Breakdown.marketplaceSellerProofs,
+        studymarket_ai_files: studyMarketStorage.r2Breakdown.marketplaceSellerAiFiles,
+        cliptok_media: studyMarketStorage.r2Breakdown.cliptokMedia,
+        study_imported_files: { count: Number(studyImportedStats?.cnt || 0), originalBytes: Number(studyImportedStats?.origBytes || 0), compressedBytes: Number(studyImportedStats?.compBytes || 0) }
       },
       boutique: {
         products_count: productCount,
-        products_d1_bytes: Number(productStats?.textBytes || 0),
-        products_r2_bytes: productImagesR2Bytes,
-        shop_profile_bytes: Number(shopStats?.textBytes || 0),
-        cart_items_count: Number(cartStats?.cnt || 0),
-        cart_items_bytes: Number(cartStats?.textBytes || 0),
-        seller_follows_count: Number(sellerFollowStats?.cnt || 0),
-        interactions_count: Number(prodInteractionStats?.cnt || 0)
+        products_d1_bytes: Number(studyMarketStorage?.tables?.products?.estimatedBytes || 0),
+        products_r2_bytes: smProductMediaBytes,
+        shop_profile_bytes: Number(studyMarketStorage?.tables?.shop_profiles?.estimatedBytes || 0),
+        cart_items_count: Number(studyMarketStorage?.tables?.cart_items?.count || 0),
+        cart_items_bytes: Number(studyMarketStorage?.tables?.cart_items?.estimatedBytes || 0),
+        seller_follows_count: Number(studyMarketStorage?.tables?.seller_follows?.count || 0),
+        interactions_count: Number(studyMarketStorage?.tables?.user_product_interactions?.count || 0),
+        studymarket_total_d1_bytes: Number(studyMarketStorage?.d1EstimatedBytes || 0),
+        studymarket_total_d1_rows: Number(studyMarketStorage?.d1RowsCount || 0),
+        studymarket_total_r2_bytes: smR2Bytes,
+        studymarket_total_r2_files: smR2FilesCount
       },
+      studymarket: studyMarketStorage,
       espace_etude_ia: {
         chat_messages_count: Number(chatStats?.cnt || 0),
         chat_messages_bytes: Number(chatStats?.textBytes || 0),
@@ -2504,7 +2780,8 @@ async function recalculateAndSaveUserStorage(db, userId) {
         compression_records: { count: Number(compressionStats?.cnt || 0), bytes: Number(compressionStats?.textBytes || 0) },
         dismissed_recents: { count: Number(dismissedRecentStats?.cnt || 0), bytes: Number(dismissedRecentStats?.textBytes || 0) },
         shared_folder_downloads: { count: Number(sharedFolderDlStats?.cnt || 0), bytes: Number(sharedFolderDlStats?.textBytes || 0) },
-        storage_upgrade_requests: { count: Number(upgradeReqStats?.cnt || 0), bytes: Number(upgradeReqStats?.textBytes || 0) }
+        storage_upgrade_requests: { count: Number(upgradeReqStats?.cnt || 0), bytes: Number(upgradeReqStats?.textBytes || 0) },
+        studymarket_seller_all: { count: Number(studyMarketStorage?.d1RowsCount || 0), bytes: Number(studyMarketStorage?.d1EstimatedBytes || 0) }
       }
     };
 
@@ -2634,8 +2911,8 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
     usage = await safeFirst(db, `SELECT * FROM user_storage_usage WHERE user_id = ?`, [userId]);
   }
   if (!usage) {
-    // Calcul complet et enregistrement persistant dans user_storage_usage
-    usage = await recalculateAndSaveUserStorage(db, userId);
+    // Calcul complet et enregistrement persistant dans user_storage_usage (avec scan R2 réel)
+    usage = await recalculateAndSaveUserStorage(db, userId, bucket);
   }
 
   let breakdown = {};
@@ -2649,6 +2926,15 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
 
   const media = breakdown.fichiers_media || {};
   const boutique = breakdown.boutique || {};
+  const smData = breakdown.studymarket || {};
+  const smTables = smData.tables || {};
+  const smR2Folders = smData.r2Folders || {};
+  const smStat = (tblName) => {
+    const s = smTables[tblName];
+    const cnt = Number(s?.count || 0);
+    const bts = Number(s?.estimatedBytes || s?.textBytes || 0);
+    return { count: cnt, bytes: bts, formatted: formatBytes(bts), isExempted: false };
+  };
   const ia = breakdown.espace_etude_ia || {};
   const apps = breakdown.applications || {};
 
@@ -2693,8 +2979,8 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
   const sharedDownloadsStats = await safeFirst(db, "SELECT COUNT(*) as count FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)", [userId], { count: 0 });
 
   // Statut boutique & profil
-  const hasShop = (boutique.products_count > 0) || (user.shop_name && user.shop_name.length > 0);
   const shopProfile = await safeFirst(db, `SELECT * FROM shop_profiles WHERE user_id = ?`, [userId]);
+  const hasShop = Boolean(shopProfile?.shop_name) || (boutique.products_count > 0) || Boolean(user.shop_name && user.shop_name.length > 0);
   const shopName = shopProfile?.shop_name || user.shop_name || (hasShop ? ('Boutique de ' + (user.name || 'l\'étudiant')) : '');
   const shopPhone = shopProfile?.shop_phone || user.phone || '';
   const shopWhatsapp = shopProfile?.shop_whatsapp || '';
@@ -2769,11 +3055,47 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
     shared_folders: { count: apps.dossiers_partages?.count || 0, bytes: apps.dossiers_partages?.bytes || 0, formatted: formatBytes(apps.dossiers_partages?.bytes || 0), isExempted: false },
     shared_folder_files: { count: apps.dossiers_partages?.count || 0, bytes: apps.dossiers_partages?.bytes || 0, formatted: formatBytes(apps.dossiers_partages?.bytes || 0), isExempted: false },
     shared_folder_downloads: { count: sharedDownloadsStats.count, bytes: sharedDownloadsStats.count * 64, formatted: formatBytes(sharedDownloadsStats.count * 64), isExempted: true, exemptReason: "Téléchargements de liens publics" },
-    shop_profiles: { count: hasShop ? 1 : 0, bytes: boutique.shop_profile_bytes || 180, formatted: formatBytes(boutique.shop_profile_bytes || 180), isExempted: false },
-    products: { count: boutique.products_count || 0, bytes: boutique.products_d1_bytes || 0, formatted: formatBytes(boutique.products_d1_bytes || 0), isExempted: false },
-    cart_items: { count: boutique.cart_items_count || 0, bytes: boutique.cart_items_bytes || 0, formatted: formatBytes(boutique.cart_items_bytes || 0), isExempted: false },
-    seller_follows: { count: boutique.seller_follows_count || 0, bytes: (boutique.seller_follows_count || 0) * 64, formatted: formatBytes((boutique.seller_follows_count || 0) * 64), isExempted: false },
-    user_product_interactions: { count: boutique.interactions_count || 0, bytes: (boutique.interactions_count || 0) * 64, formatted: formatBytes((boutique.interactions_count || 0) * 64), isExempted: false },
+    shop_profiles: smTables.shop_profiles ? smStat('shop_profiles') : { count: hasShop ? 1 : 0, bytes: boutique.shop_profile_bytes || 0, formatted: formatBytes(boutique.shop_profile_bytes || 0), isExempted: false },
+    products: smTables.products ? smStat('products') : { count: boutique.products_count || 0, bytes: boutique.products_d1_bytes || 0, formatted: formatBytes(boutique.products_d1_bytes || 0), isExempted: false },
+    cart_items: smTables.cart_items ? smStat('cart_items') : { count: boutique.cart_items_count || 0, bytes: boutique.cart_items_bytes || 0, formatted: formatBytes(boutique.cart_items_bytes || 0), isExempted: false },
+    seller_follows: smTables.seller_follows ? smStat('seller_follows') : { count: boutique.seller_follows_count || 0, bytes: (boutique.seller_follows_count || 0) * 64, formatted: formatBytes((boutique.seller_follows_count || 0) * 64), isExempted: false },
+    user_product_interactions: smTables.user_product_interactions ? smStat('user_product_interactions') : { count: boutique.interactions_count || 0, bytes: (boutique.interactions_count || 0) * 64, formatted: formatBytes((boutique.interactions_count || 0) * 64), isExempted: false },
+    seller_stores: smStat('seller_stores'),
+    seller_shop_categories: smStat('seller_shop_categories'),
+    seller_collections: smStat('seller_collections'),
+    marketplace_orders: smStat('marketplace_orders'),
+    seller_warehouses: smStat('seller_warehouses'),
+    seller_stock_movements: smStat('seller_stock_movements'),
+    seller_suppliers: smStat('seller_suppliers'),
+    seller_purchase_orders: smStat('seller_purchase_orders'),
+    seller_ad_campaigns: smStat('seller_ad_campaigns'),
+    seller_ad_wallets: smStat('seller_ad_wallets'),
+    seller_ad_wallet_ledger: smStat('seller_ad_wallet_ledger'),
+    ad_tracking_events: smStat('ad_tracking_events'),
+    ad_daily_stats: smStat('ad_daily_stats'),
+    seller_promotions: smStat('seller_promotions'),
+    seller_wallet_transactions: smStat('seller_wallet_transactions'),
+    seller_payout_methods: smStat('seller_payout_methods'),
+    seller_payout_requests: smStat('seller_payout_requests'),
+    seller_videos: smStat('seller_videos'),
+    seller_video_views: smStat('seller_video_views'),
+    seller_lives: smStat('seller_lives'),
+    seller_customer_groups: smStat('seller_customer_groups'),
+    seller_quick_replies: smStat('seller_quick_replies'),
+    seller_announcements: smStat('seller_announcements'),
+    seller_team_members: smStat('seller_team_members'),
+    seller_team_sessions: smStat('seller_team_sessions'),
+    seller_activity_logs: smStat('seller_activity_logs'),
+    shop_verification_requests: smStat('shop_verification_requests'),
+    seller_admin_messages: smStat('seller_admin_messages'),
+    seller_meta_settings: smStat('seller_meta_settings'),
+    seller_ai_conversations: smStat('seller_ai_conversations'),
+    seller_ai_messages: smStat('seller_ai_messages'),
+    seller_ai_files: smStat('seller_ai_files'),
+    product_reviews: smStat('product_reviews'),
+    product_review_helpful: smStat('product_review_helpful'),
+    cliptok_conversations: smStat('cliptok_conversations'),
+    cliptok_messages: smStat('cliptok_messages'),
     user_purchases_history: { count: purchaseStats.count, bytes: purchaseStats.count * 240, formatted: formatBytes(purchaseStats.count * 240), isExempted: true, exemptReason: "Historique d'achat et justificatifs" },
     storage_subscription_plans: { count: 0, bytes: 0, formatted: '0 Octets', isExempted: true, exemptReason: "Grille tarifaire des forfaits de stockage" },
     storage_upgrade_requests: { count: reqStats.count, bytes: reqStats.count * 350, formatted: formatBytes(reqStats.count * 350), isExempted: true, exemptReason: "Demandes d'upgrade et justificatifs" },
@@ -2807,7 +3129,24 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
     'ai-studies/': { count: media.study_files?.count || 0, bytes: media.study_files?.compressedBytes || 0, formatted: formatBytes(media.study_files?.compressedBytes || 0), isExempted: false },
     'published/files/': { count: pubStats.count, bytes: exemptR2Bytes, formatted: formatBytes(exemptR2Bytes), isExempted: true, exemptReason: "Ressources publiques de la bibliothèque partagée" },
     'shared-links/files/': { count: apps.dossiers_partages?.count || 0, bytes: apps.dossiers_partages?.bytes || 0, formatted: formatBytes(apps.dossiers_partages?.bytes || 0), isExempted: false },
-    'products/images/': { count: boutique.products_count || 0, bytes: boutique.products_r2_bytes || 0, formatted: formatBytes(boutique.products_r2_bytes || 0), isExempted: false },
+    'products/images/': {
+      count: Number(smR2Folders['products/images/']?.count || 0),
+      bytes: Number(smR2Folders['products/images/']?.bytes || 0),
+      formatted: formatBytes(Number(smR2Folders['products/images/']?.bytes || 0)),
+      isExempted: false
+    },
+    'marketplace/seller/': {
+      count: Number(smR2Folders['marketplace/seller/']?.count || 0),
+      bytes: Number(smR2Folders['marketplace/seller/']?.bytes || 0),
+      formatted: formatBytes(Number(smR2Folders['marketplace/seller/']?.bytes || 0)),
+      isExempted: false
+    },
+    'cliptok-media/': {
+      count: Number(smR2Folders['cliptok-media/']?.count || 0),
+      bytes: Number(smR2Folders['cliptok-media/']?.bytes || 0),
+      formatted: formatBytes(Number(smR2Folders['cliptok-media/']?.bytes || 0)),
+      isExempted: false
+    },
     'avatars/': { count: (user.avatar_url && user.avatar_url.includes('avatars/')) ? 1 : 0, bytes: (user.avatar_url && user.avatar_url.includes('avatars/')) ? 85000 : 0, formatted: formatBytes((user.avatar_url && user.avatar_url.includes('avatars/')) ? 85000 : 0), isExempted: false },
     'storage-receipts/': { count: reqStats.receipt_bytes > 0 ? reqStats.count : 0, bytes: reqStats.receipt_bytes, formatted: formatBytes(reqStats.receipt_bytes), isExempted: true, exemptReason: "Reçus de paiement Wave/OM/Moov/MTN" },
     'payment-methods/': { count: 0, bytes: 0, formatted: '0 Octets', isExempted: true, exemptReason: "Moyens de paiement de l'entreprise" },
@@ -2892,7 +3231,7 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
       d1: {
         totalBytes: d1TotalBytes,
         totalFormatted: d1TotalFormatted,
-        totalRows: Number(usage?.total_files_count || 0) + 15,
+        totalRows: Number(breakdown?.meta?.total_d1_rows || (Number(usage?.total_files_count || 0) + Number(smData?.d1RowsCount || 0) + 15)),
         tables: userTablesStats
       },
       compression: {
@@ -2910,7 +3249,7 @@ async function inspectUserStorageDetail(db, bucket, user, globalConfig, preloade
         r2Formatted: r2TotalFormatted,
         d1Bytes: d1TotalBytes,
         d1Formatted: d1TotalFormatted,
-        d1Rows: Number(usage?.total_files_count || 0) + 15
+        d1Rows: Number(breakdown?.meta?.total_d1_rows || (Number(usage?.total_files_count || 0) + Number(smData?.d1RowsCount || 0) + 15))
       },
       gross: {
         totalBytes: origTotalBytes + totalExemptBytes,
@@ -3148,6 +3487,8 @@ async function inspectRealR2Global(bucket, db, detailedUsers) {
     'published/files/': { count: 0, bytes: 0, formatted: '0 Octets' },
     'shared-links/files/': { count: 0, bytes: 0, formatted: '0 Octets' },
     'products/images/': { count: 0, bytes: 0, formatted: '0 Octets' },
+    'marketplace/seller/': { count: 0, bytes: 0, formatted: '0 Octets' },
+    'cliptok-media/': { count: 0, bytes: 0, formatted: '0 Octets' },
     'avatars/': { count: 0, bytes: 0, formatted: '0 Octets' },
     'storage-receipts/': { count: 0, bytes: 0, formatted: '0 Octets' },
     'payment-methods/': { count: 0, bytes: 0, formatted: '0 Octets' },
@@ -11527,7 +11868,7 @@ function formatBytes(bytes, decimals = 2) {
               <span class="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 font-bold">R2 Réel</span>
             </div>
             <div class="text-lg font-black text-blue-400 mt-1">\${displayR2Formatted}</div>
-            <div class="text-[10px] text-slate-400 font-medium truncate">\${(r2.folders['user-files/']?.count || 0) + (r2.folders['ai-studies/']?.count || 0) + (r2.folders['products/images/']?.count || 0)} fichiers hébergés</div>
+            <div class="text-[10px] text-slate-400 font-medium truncate">\${(r2.folders['user-files/']?.count || 0) + (r2.folders['ai-studies/']?.count || 0) + (r2.folders['products/images/']?.count || 0) + (r2.folders['marketplace/seller/']?.count || 0) + (r2.folders['cliptok-media/']?.count || 0)} fichiers hébergés</div>
           </div>
 
           <div class="bg-slate-900/90 p-3 rounded-xl border border-slate-800 border-l-4 border-l-emerald-500 shadow-sm">
@@ -30590,7 +30931,7 @@ self.addEventListener('fetch', (event) => {
         if (!targetUserId) {
           return new Response(JSON.stringify({ success: false, error: 'userId requis' }), { status: 400, headers: corsHeaders(origin) });
         }
-        const updatedUsage = await recalculateAndSaveUserStorage(db, targetUserId);
+        const updatedUsage = await recalculateAndSaveUserStorage(db, targetUserId, bucket);
         const userRow = await safeFirst(db, `SELECT * FROM users WHERE id = ?`, [targetUserId]);
         const detailedUser = await inspectUserStorageDetail(db, bucket, userRow || { id: targetUserId }, globalConfigRow, updatedUsage);
         return new Response(JSON.stringify({ success: true, user: detailedUser, usage: updatedUsage }), {
@@ -30606,7 +30947,7 @@ self.addEventListener('fetch', (event) => {
         const allU = await safeQuery(db, `SELECT id FROM users`, []);
         const uList = (allU && allU.results) ? allU.results : [];
         for (const u of uList) {
-          await recalculateAndSaveUserStorage(db, u.id);
+          await recalculateAndSaveUserStorage(db, u.id, bucket);
         }
         return new Response(JSON.stringify({ success: true, count: uList.length }), {
           status: 200,
@@ -33348,8 +33689,11 @@ self.addEventListener('fetch', (event) => {
           const paidMb = Number(quotaRow?.paid_total_mb ?? 0);
           const bonusMb = Number(quotaRow?.bonus_total_mb ?? 0);
           const totalMb = welcomeMb + paidMb + bonusMb;
-          const usedBytes = Number(usageRow?.total_used_bytes || ((Number(usageRow?.r2_used_bytes || 0) + Number(usageRow?.d1_used_bytes || 0))));
-          const usedMb = usedBytes > 0 ? usedBytes / (1024 * 1024) : Number(usageRow?.total_used_mb || 0);
+          const liveUsageRow = usageRow || (await recalculateAndSaveUserStorage(db, sellerId, bucket).catch(() => null));
+          const usedR2Bytes = Number(liveUsageRow?.total_r2_compressed_bytes || 0);
+          const usedD1Bytes = Number(liveUsageRow?.total_d1_database_bytes || 0);
+          const usedBytes = Number(liveUsageRow?.total_original_bytes || (usedR2Bytes + usedD1Bytes));
+          const usedMb = usedBytes > 0 ? Number((usedBytes / (1024 * 1024)).toFixed(3)) : 0;
 
           return new Response(JSON.stringify({
             success: true,

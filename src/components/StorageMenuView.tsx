@@ -20,7 +20,8 @@ import {
   Database,
   BarChart3,
   Upload,
-  GraduationCap
+  GraduationCap,
+  Store
 } from 'lucide-react';
 import {
   getUserStorageQuota,
@@ -218,6 +219,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const filesStorage = storageData?.filesStorage;
   const dataStorage = storageData?.dataStorage;
   const teacherStorage = storageData?.teacherGradebookStorage;
+  const studyMarketStorage = storageData?.studyMarketStorage;
 
   // Couleur de la jauge selon le pourcentage
   const gaugeColor = totalPercentage >= 90
@@ -643,6 +645,69 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     </div>
                     <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
                       {teacherStorage.d1Formatted}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Détail spécifique : Boutique StudyMarket, Seller Center & ClipTok (R2 + D1 — 100 % facturé) */}
+            {studyMarketStorage && (studyMarketStorage.totalBytes > 0 || studyMarketStorage.hasShop) && (
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-orange-50/40 dark:bg-slate-900/50 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="p-2 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-900">
+                      <Store className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                        Boutique StudyMarket, Seller Center &amp; ClipTok (R2 &amp; D1)
+                      </h3>
+                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
+                        Inclus dans votre consommation globale · {studyMarketStorage.tablesCount || 41} tables D1 &amp; médias R2 suivis
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-black text-orange-700 dark:text-orange-400">
+                      {studyMarketStorage.totalFormatted}
+                    </span>
+                    <span className="px-2 py-0.5 bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 font-bold text-[10px] rounded-lg border border-orange-200 dark:border-orange-900">
+                      {studyMarketStorage.percentage}% du quota
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Part R2 StudyMarket */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
+                        <Server className="w-3.5 h-3.5 shrink-0" />
+                        <span>Médias Boutique &amp; ClipTok (R2)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {studyMarketStorage.r2FilesCount} fichier(s) · photos, vidéos, logos, bannières, pubs &amp; IA
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {studyMarketStorage.r2Formatted}
+                    </span>
+                  </div>
+
+                  {/* Part D1 StudyMarket */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-orange-700 dark:text-orange-400">
+                        <Database className="w-3.5 h-3.5 shrink-0" />
+                        <span>Données Boutique &amp; Ventes (D1)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {studyMarketStorage.summary.productsCount} produit(s) · {studyMarketStorage.summary.ordersCount} cmd · {studyMarketStorage.summary.adsCount} pub(s) · {studyMarketStorage.d1RowsCount} ligne(s) SQL
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {studyMarketStorage.d1Formatted}
                     </span>
                   </div>
                 </div>
