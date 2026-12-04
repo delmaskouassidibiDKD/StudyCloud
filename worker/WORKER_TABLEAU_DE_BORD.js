@@ -26956,12 +26956,12 @@ function formatBytes(bytes, decimals = 2) {
         var imgHtml = safeGbImg(c.creative_image_url) ? '<img src="' + safeGbImg(c.creative_image_url) + '" class="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0 bg-slate-900" />' : '';
         var actionsHtml = '';
         if (appr === 'pending_review' && c.payment_status === 'paid') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'approve\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black cursor-pointer">Approuver &amp; Diffuser</button>';
-          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'reject\')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer">Refuser (+ Rembourser)</button>';
+          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;approve&quot;)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black cursor-pointer">Approuver &amp; Diffuser</button>';
+          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;reject&quot;)" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer">Refuser (+ Rembourser)</button>';
         } else if (appr === 'approved') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'suspend\')" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[11px] font-bold cursor-pointer">Suspendre</button>';
+          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;suspend&quot;)" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[11px] font-bold cursor-pointer">Suspendre</button>';
         } else if (appr === 'suspended') {
-          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'resume\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer">Réactiver</button>';
+          actionsHtml += '<button type="button" onclick="decideGbAd(&quot;' + escapeHtml(c.id) + '&quot;, &quot;resume&quot;)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer">Réactiver</button>';
         }
         return '<div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">'
           + '<div class="flex flex-wrap items-start justify-between gap-3">'
@@ -27037,11 +27037,11 @@ function formatBytes(bytes, decimals = 2) {
           + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-orange-400 font-bold">Engagé</div><div class="font-black text-white">' + Math.round(Number(w.reserved_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
           + '</div>'
           + '<label class="flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ' + (freeOn ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200' : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700') + '">'
-          + '<input type="checkbox" ' + (freeOn ? 'checked ' : '') + 'onchange="toggleGbShopFreeAds(\'' + escapeHtml(w.user_id) + '\', this.checked, \'' + safeShop + '\')" class="mt-0.5 accent-emerald-500 w-3.5 h-3.5 shrink-0 cursor-pointer" />'
+          + '<input type="checkbox" ' + (freeOn ? 'checked ' : '') + 'onchange="toggleGbShopFreeAds(&quot;' + escapeHtml(w.user_id) + '&quot;, this.checked, &quot;' + safeShop + '&quot;)" class="mt-0.5 accent-emerald-500 w-3.5 h-3.5 shrink-0 cursor-pointer" />'
           + '<span class="min-w-0 leading-tight"><span class="block text-[11px] font-black ' + (freeOn ? 'text-emerald-300' : 'text-slate-200') + '">Autoriser publicités gratuites (priorité basse)</span><span class="block text-[10px] text-slate-400 mt-0.5">Toutes les pubs à 0 FCFA en diffusion directe, toujours classées après les campagnes payantes.</span></span>'
           + '</label>'
           + '<div class="flex items-center gap-1.5 pt-0.5">'
-          + '<button type="button" onclick="creditGbShopWallet(\'' + escapeHtml(w.user_id) + '\', \'' + safeShop + '\')" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
+          + '<button type="button" onclick="creditGbShopWallet(&quot;' + escapeHtml(w.user_id) + '&quot;, &quot;' + safeShop + '&quot;)" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
           + '</div></div>';
       }).join('');
     }
