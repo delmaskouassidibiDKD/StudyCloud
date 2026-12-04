@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { SHOP_SPECIALTIES_CATALOG } from './types';
+import { StudyCloudAPI } from '../../services/api';
 
 interface JoinCollabFormState {
   shop_name: string;
@@ -30,6 +31,8 @@ interface ShopOnboardingPortalProps {
   onSelectAvatarFile: (file: File) => void;
   setupShopCategory: string;
   onChangeShopCategory: (val: string) => void;
+  setupShopSpecialties?: string[];
+  onChangeShopSpecialties?: (vals: string[]) => void;
   setupCustomCategory: string;
   onChangeCustomCategory: (val: string) => void;
   isSubmittingSetup: boolean;
@@ -100,6 +103,8 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
   onSelectAvatarFile,
   setupShopCategory,
   onChangeShopCategory,
+  setupShopSpecialties,
+  onChangeShopSpecialties,
   setupCustomCategory,
   onChangeCustomCategory,
   isSubmittingSetup,
@@ -146,8 +151,89 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
     }
   }, [effectiveMode, createStep, joinStep]);
 
-  const resolvedCategory =
-    setupShopCategory === 'Autre' ? setupCustomCategory.trim() : setupShopCategory.trim();
+  // Charger en direct les spécialités officielles depuis Cloudflare D1
+  const [liveSpecialties, setLiveSpecialties] = useState<
+    { id: string; label: string; shortLabel: string; description?: string }[]
+  >(SHOP_SPECIALTIES_CATALOG);
+  const [specialtySearch, setSpecialtySearch] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    StudyCloudAPI.getShopSpecialties()
+      .then((res) => {
+        if (!active || !res?.success || !Array.isArray(res.specialties) || res.specialties.length === 0) return;
+        setLiveSpecialties(
+          res.specialties.map((s) => ({
+            id: String(s.id || s.slug),
+            label: String(s.name || s.short_label || ''),
+            shortLabel: String(s.short_label || s.name || ''),
+            description: s.description || '',
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedSpecialties = useMemo<string[]>(() => {
+    if (Array.isArray(setupShopSpecialties)) return setupShopSpecialties;
+    if (setupShopCategory && setupShopCategory !== 'Autre') return [setupShopCategory];
+    if (setupShopCategory === 'Autre' && setupCustomCategory.trim()) return [setupCustomCategory.trim()];
+    return [];
+  }, [setupShopSpecialties, setupShopCategory, setupCustomCategory]);
+
+  const updateSelectedSpecialties = (nextList: string[]) => {
+    const clean = Array.from(new Set(nextList.map((s) => s.trim()).filter(Boolean))).slice(0, 5);
+    if (onChangeShopSpecialties) {
+      onChangeShopSpecialties(clean);
+    }
+    onChangeShopCategory(clean[0] || '');
+    if (stepError) setStepError('');
+  };
+
+  const toggleSpecialty = (label: string) => {
+    const exists = selectedSpecialties.some((s) => s.toLowerCase() === label.toLowerCase());
+    if (exists) {
+      updateSelectedSpecialties(selectedSpecialties.filter((s) => s.toLowerCase() !== label.toLowerCase()));
+      return;
+    }
+    if (selectedSpecialties.length >= 5) {
+      setStepError('Vous pouvez associer au maximum 5 spécialités à votre boutique.');
+      return;
+    }
+    updateSelectedSpecialties([...selectedSpecialties, label]);
+  };
+
+  const handleAddCustomSpecialty = () => {
+    const val = setupCustomCategory.trim();
+    if (val.length < 2) return;
+    if (selectedSpecialties.length >= 5) {
+      setStepError('Maximum 5 spécialités atteint. Retirez-en une pour en ajouter une autre.');
+      return;
+    }
+    updateSelectedSpecialties([...selectedSpecialties, val]);
+    onChangeCustomCategory('');
+  };
+
+  const filteredSpecialtiesList = useMemo(() => {
+    const q = specialtySearch
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!q) return liveSpecialties;
+    return liveSpecialties.filter((sp) => {
+      const hay = `${sp.label} ${sp.shortLabel} ${sp.description || ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return hay.includes(q);
+    });
+  }, [liveSpecialties, specialtySearch]);
+
+  const resolvedCategory = selectedSpecialties[0] || '';
 
   const validateCreateStep = (step: 1 | 2 | 3): boolean => {
     if (step === 1) {
@@ -161,8 +247,8 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
       }
     }
     if (step === 2) {
-      if (!resolvedCategory) {
-        setStepError("Veuillez sélectionner ou préciser le secteur d'activité de votre boutique.");
+      if (selectedSpecialties.length === 0) {
+        setStepError("Veuillez sélectionner au moins 1 spécialité pour votre boutique (5 maximum).");
         return false;
       }
     }
@@ -786,29 +872,87 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                   </div>
                 )}
 
-                {/* ÉTAPE 02 : SECTEUR D'ACTIVITÉ */}
+                {/* ÉTAPE 02 : SPÉCIALITÉS DE LA BOUTIQUE (1 À 5 SPÉCIALITÉS MAX EN DIRECT D1) */}
                 {createStep === 2 && (
-                  <div className="space-y-6">
+                  <div className="space-y-5">
                     <div>
-                      <label className={labelClass}>
-                        Sélectionnez votre secteur d&apos;activité principal <span className="text-[#DC2626]">*</span>
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className={labelClass}>
+                          Choisissez vos spécialités boutique <span className="text-[#DC2626]">*</span>
+                        </label>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                            selectedSpecialties.length >= 5
+                              ? 'bg-orange-500/15 border-orange-500/40 text-orange-600 dark:text-orange-400'
+                              : isDark
+                              ? 'bg-[#152238] border-[#263248] text-[#93C5FD]'
+                              : 'bg-slate-100 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {selectedSpecialties.length} / 5 max
+                        </span>
+                      </div>
                       <p className={`text-[11px] mb-3 ${mutedText}`}>
-                        Ce classement permet aux acheteurs de trouver votre boutique par spécialité dans le répertoire StudyMarket.
+                        Associez jusqu&apos;à <strong>5 spécialités</strong> à votre boutique afin que les acheteurs vous trouvent facilement dans chaque rayon du répertoire Boutiques StudyMarket.
                       </p>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {SHOP_SPECIALTIES_CATALOG.map((spOpt) => {
-                          const selected = setupShopCategory === spOpt.label;
+                      {/* Pastilles des spécialités déjà sélectionnées */}
+                      {selectedSpecialties.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-3 p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#1E293B] bg-[#F8FAFC] dark:bg-[#0B101B]">
+                          {selectedSpecialties.map((label, idx) => (
+                            <span
+                              key={`sel-sp-${label}`}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
+                                idx === 0
+                                  ? isDark
+                                    ? 'bg-[#1D3557] border-[#3B82F6] text-white'
+                                    : 'bg-[#0F172A] border-[#0F172A] text-white'
+                                  : isDark
+                                  ? 'bg-[#152238] border-[#334155] text-[#E2E8F0]'
+                                  : 'bg-white border-slate-300 text-slate-800'
+                              }`}
+                            >
+                              <span className="truncate max-w-[210px]">{label}</span>
+                              {idx === 0 && (
+                                <span className="text-[9px] uppercase tracking-wider opacity-75">Principale</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => toggleSpecialty(label)}
+                                className="ml-0.5 opacity-75 hover:opacity-100 cursor-pointer font-black"
+                                title="Retirer cette spécialité"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Champ de recherche rapide dans les spécialités D1 */}
+                      <div className="mb-3">
+                        <input
+                          type="text"
+                          value={specialtySearch}
+                          onChange={(e) => setSpecialtySearch(e.target.value)}
+                          placeholder={`Rechercher parmi ${liveSpecialties.length} spécialités (ex. Informatique, Mode, Cosmétiques...)`}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-1">
+                        {filteredSpecialtiesList.map((spOpt) => {
+                          const selected = selectedSpecialties.some(
+                            (s) => s.toLowerCase() === spOpt.label.toLowerCase()
+                          );
+                          const disabledLimit = !selected && selectedSpecialties.length >= 5;
                           return (
                             <button
                               key={spOpt.id}
                               type="button"
-                              onClick={() => {
-                                onChangeShopCategory(spOpt.label);
-                                if (stepError) setStepError('');
-                              }}
-                              className={`px-3.5 py-3 rounded-lg border text-left text-xs font-semibold flex items-center gap-3 transition-colors cursor-pointer ${
+                              disabled={disabledLimit}
+                              onClick={() => toggleSpecialty(spOpt.label)}
+                              className={`px-3 py-2.5 rounded-lg border text-left text-xs font-semibold flex items-start gap-2.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                                 selected
                                   ? isDark
                                     ? 'bg-[#152238] border-[#3B82F6] text-[#FFFFFF]'
@@ -819,71 +963,36 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                               }`}
                             >
                               <span
-                                className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                                className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 text-[10px] font-black ${
                                   selected
                                     ? isDark
-                                      ? 'border-[#3B82F6]'
-                                      : 'border-[#0F172A]'
+                                      ? 'bg-[#3B82F6] border-[#3B82F6] text-white'
+                                      : 'bg-[#0F172A] border-[#0F172A] text-white'
                                     : 'border-[#94A3B8]'
                                 }`}
                               >
-                                {selected && (
-                                  <span
-                                    className={`w-2 h-2 rounded-full ${
-                                      isDark ? 'bg-[#3B82F6]' : 'bg-[#0F172A]'
-                                    }`}
-                                  />
-                                )}
+                                {selected ? '✓' : ''}
                               </span>
-                              <span className="leading-snug">{spOpt.label}</span>
+                              <div className="min-w-0">
+                                <div className="leading-snug">{spOpt.label}</div>
+                                {spOpt.description && (
+                                  <div className={`text-[10px] font-normal line-clamp-1 mt-0.5 ${mutedText}`}>
+                                    {spOpt.description}
+                                  </div>
+                                )}
+                              </div>
                             </button>
                           );
                         })}
-
-                        {/* Option Autre secteur */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onChangeShopCategory('Autre');
-                            if (stepError) setStepError('');
-                          }}
-                          className={`px-3.5 py-3 rounded-lg border text-left text-xs font-semibold flex items-center gap-3 transition-colors cursor-pointer sm:col-span-2 ${
-                            setupShopCategory === 'Autre'
-                              ? isDark
-                                ? 'bg-[#152238] border-[#3B82F6] text-[#FFFFFF]'
-                                : 'bg-[#F8FAFC] border-[#0F172A] text-[#0F172A]'
-                              : isDark
-                              ? 'bg-[#0B101B] border-[#1E293B] text-[#CBD5E1] hover:border-[#334155]'
-                              : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#334155] hover:border-[#CBD5E1]'
-                          }`}
-                        >
-                          <span
-                            className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
-                              setupShopCategory === 'Autre'
-                                ? isDark
-                                  ? 'border-[#3B82F6]'
-                                  : 'border-[#0F172A]'
-                                : 'border-[#94A3B8]'
-                            }`}
-                          >
-                            {setupShopCategory === 'Autre' && (
-                              <span
-                                className={`w-2 h-2 rounded-full ${
-                                  isDark ? 'bg-[#3B82F6]' : 'bg-[#0F172A]'
-                                }`}
-                              />
-                            )}
-                          </span>
-                          <span>Autre secteur d&apos;activité (saisie personnalisée)</span>
-                        </button>
                       </div>
                     </div>
 
-                    {setupShopCategory === 'Autre' && (
-                      <div>
-                        <label className={labelClass}>
-                          Intitulé exact de votre secteur d&apos;activité <span className="text-[#DC2626]">*</span>
-                        </label>
+                    {/* Ajout d'une spécialité personnalisée (dans la limite des 5) */}
+                    <div className={`rounded-lg border p-3 space-y-2 ${subtleBoxBg}`}>
+                      <label className={`text-[11px] font-semibold block ${isDark ? 'text-[#CBD5E1]' : 'text-[#334155]'}`}>
+                        Votre spécialité n&apos;est pas dans la liste ? Ajoutez-la :
+                      </label>
+                      <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={setupCustomCategory}
@@ -891,13 +1000,27 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                             onChangeCustomCategory(e.target.value);
                             if (stepError) setStepError('');
                           }}
-                          placeholder="Précisez votre spécialité commerciale..."
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomSpecialty();
+                            }
+                          }}
+                          placeholder="Ex. : Imprimerie 3D, Librairie juridique..."
                           maxLength={80}
-                          className={inputClass}
-                          autoFocus
+                          disabled={selectedSpecialties.length >= 5}
+                          className={`${inputClass} flex-1`}
                         />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSpecialty}
+                          disabled={selectedSpecialties.length >= 5 || setupCustomCategory.trim().length < 2}
+                          className={`${secondaryBtnClass} shrink-0 disabled:opacity-45`}
+                        >
+                          Ajouter
+                        </button>
                       </div>
-                    )}
+                    </div>
 
                     <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                       <button type="button" onClick={() => setCreateStep(1)} className={secondaryBtnClass}>
@@ -1029,10 +1152,29 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                         </button>
                       </div>
 
-                      <div className="p-3.5 sm:p-4 flex items-center justify-between gap-4">
+                      <div className="p-3.5 sm:p-4 flex items-start justify-between gap-4">
                         <div className="min-w-0">
-                          <div className={`text-[11px] font-medium ${mutedText}`}>Secteur d&apos;activité</div>
-                          <div className="text-sm font-bold truncate mt-0.5">{resolvedCategory || '—'}</div>
+                          <div className={`text-[11px] font-medium ${mutedText}`}>
+                            Spécialités boutique ({selectedSpecialties.length}/5)
+                          </div>
+                          {selectedSpecialties.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 mt-1.5">
+                              {selectedSpecialties.map((spLabel) => (
+                                <span
+                                  key={`recap-sp-${spLabel}`}
+                                  className={`px-2 py-0.5 rounded-md text-xs font-bold border ${
+                                    isDark
+                                      ? 'bg-[#152238] border-[#334155] text-white'
+                                      : 'bg-white border-slate-300 text-slate-900'
+                                  }`}
+                                >
+                                  {spLabel}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="text-sm font-bold truncate mt-0.5">{resolvedCategory || '—'}</div>
+                          )}
                         </div>
                         <button
                           type="button"

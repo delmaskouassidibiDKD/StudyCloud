@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Menu,
   Search,
@@ -223,26 +224,13 @@ type OrderStatusFilter = 'all' | 'pending' | 'preparing' | 'shipped' | 'delivere
 type MarketCategoryId = string;
 type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
 type ShopViewMode = 'split' | 'expanded_shops' | 'favorite_shops';
-type ShopSpecialtyId =
-  | 'all'
-  | 'electrique'
-  | 'cosmetiques'
-  | 'fournitures'
-  | 'informatique'
-  | 'telephones'
-  | 'livres'
-  | 'mode'
-  | 'bagages'
-  | 'maison'
-  | 'formations'
-  | 'services'
-  | 'sport';
+type ShopSpecialtyId = string;
 type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
 type OfferTab = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
 type SaleModeFilter = 'all' | 'wholesale' | 'retail';
 
 interface ShopSpecialtyConfig {
-  id: Exclude<ShopSpecialtyId, 'all'>;
+  id: string;
   label: string;
   shortLabel: string;
   keywords: string[];
@@ -326,31 +314,64 @@ const SHOP_SPECIALTIES: ShopSpecialtyConfig[] = [
 const ShopSpecialtyMiniIcon: React.FC<{ id: ShopSpecialtyId; className?: string }> = ({ id, className = 'w-3.5 h-3.5' }) => {
   switch (id) {
     case 'all':
-      return <Sparkles className={className} />;
+      return <Store className={className} />;
     case 'electrique':
+    case 'electromenager':
+    case 'depannage_tech':
       return <Zap className={className} />;
     case 'cosmetiques':
+    case 'parfumerie':
+    case 'coiffure':
+    case 'sante':
       return <Heart className={className} />;
     case 'fournitures':
       return <Calculator className={className} />;
     case 'informatique':
+    case 'gaming':
+    case 'digital':
       return <Laptop className={className} />;
     case 'telephones':
       return <Smartphone className={className} />;
+    case 'audio_photo':
+      return <Headphones className={className} />;
     case 'livres':
       return <BookOpen className={className} />;
     case 'mode':
+    case 'mode_femme':
+    case 'mode_homme':
+    case 'mode_africaine':
+    case 'chaussures':
       return <Shirt className={className} />;
     case 'bagages':
+    case 'bijoux':
+    case 'optique':
       return <ShoppingBag className={className} />;
     case 'maison':
+    case 'meubles':
+    case 'cuisine':
       return <Armchair className={className} />;
     case 'formations':
       return <GraduationCap className={className} />;
     case 'services':
+    case 'evenementiel':
       return <Briefcase className={className} />;
     case 'sport':
       return <Dumbbell className={className} />;
+    case 'livraison':
+    case 'auto_moto':
+      return <Truck className={className} />;
+    case 'grossiste':
+      return <Layers className={className} />;
+    case 'immobilier':
+      return <Home className={className} />;
+    case 'alimentation':
+    case 'restauration':
+    case 'patisserie':
+    case 'agriculture':
+    case 'bebe_enfants':
+    case 'quincaillerie_btp':
+    case 'animaux':
+      return <Package className={className} />;
     default:
       return <Store className={className} />;
   }
@@ -885,16 +906,32 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [remoteShopCategories, setRemoteShopCategories] = useState<
     { id: string; seller_id: string; name: string; description?: string; display_order?: number }[]
   >([]);
+  const [remoteShopSpecialties, setRemoteShopSpecialties] = useState<ShopSpecialtyConfig[]>([]);
 
-  // Charger en direct les catégories officielles Admin + les catégories personnalisées des boutiques
+  // Charger en direct les catégories officielles Admin, les catégories boutique ET les 40+ spécialités boutiques depuis D1
   useEffect(() => {
     let active = true;
     const loadCats = async () => {
       try {
-        const res = await StudyCloudAPI.getMarketplaceCategories();
-        if (!active || !res?.success) return;
-        if (Array.isArray(res.categories)) setRemoteOfficialCategories(res.categories);
-        if (Array.isArray(res.shopCategories)) setRemoteShopCategories(res.shopCategories);
+        const [res, specRes] = await Promise.all([
+          StudyCloudAPI.getMarketplaceCategories(),
+          StudyCloudAPI.getShopSpecialties().catch(() => null),
+        ]);
+        if (!active) return;
+        if (res?.success) {
+          if (Array.isArray(res.categories)) setRemoteOfficialCategories(res.categories);
+          if (Array.isArray(res.shopCategories)) setRemoteShopCategories(res.shopCategories);
+        }
+        if (specRes?.success && Array.isArray(specRes.specialties) && specRes.specialties.length > 0) {
+          setRemoteShopSpecialties(
+            specRes.specialties.map((s) => ({
+              id: String(s.id || s.slug),
+              label: String(s.name || s.short_label || ''),
+              shortLabel: String(s.short_label || s.name || ''),
+              keywords: Array.isArray(s.keywords) ? s.keywords : [],
+            }))
+          );
+        }
       } catch {}
     };
     loadCats();
@@ -904,6 +941,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       window.removeEventListener('studycloud_products_updated', loadCats);
     };
   }, []);
+
+  const effectiveShopSpecialties = useMemo<ShopSpecialtyConfig[]>(() => {
+    return remoteShopSpecialties.length > 0 ? remoteShopSpecialties : SHOP_SPECIALTIES;
+  }, [remoteShopSpecialties]);
 
   // Réinitialiser le rayon boutique sélectionné & charger les actualités + vidéos en direct quand on ouvre une boutique
   const [shopAnnouncements, setShopAnnouncements] = useState<
@@ -1148,6 +1189,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
   const [orderSortDir, setOrderSortDir] = useState<'newest' | 'oldest'>('newest');
   const [openOrderMenuId, setOpenOrderMenuId] = useState<string | null>(null);
+  const [openOrderMenuPos, setOpenOrderMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const orderMenuPortalRef = useRef<HTMLDivElement | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [confirmingReceiptId, setConfirmingReceiptId] = useState<string | null>(null);
   const [trackingOrder, setTrackingOrder] = useState<MarketplaceOrderItem | null>(null);
@@ -1210,9 +1253,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   useEffect(() => {
     if (!openOrderMenuId) return;
-    const handleOutside = () => setOpenOrderMenuId(null);
-    window.addEventListener('click', handleOutside);
-    return () => window.removeEventListener('click', handleOutside);
+    const handleOutside = (e: PointerEvent) => {
+      if (orderMenuPortalRef.current?.contains(e.target as Node)) return;
+      setOpenOrderMenuId(null);
+      setOpenOrderMenuPos(null);
+    };
+    const handleClose = () => {
+      setOpenOrderMenuId(null);
+      setOpenOrderMenuPos(null);
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('resize', handleClose);
+    window.addEventListener('scroll', handleClose, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('resize', handleClose);
+      window.removeEventListener('scroll', handleClose, true);
+    };
   }, [openOrderMenuId]);
 
   const handleCancelOrder = async (orderId: string) => {
@@ -2599,6 +2656,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     city?: string;
     avatar?: string;
     shopCategory?: string;
+    shopSpecialties?: string[];
     bannerUrl?: string;
     description?: string;
     hoursText?: string;
@@ -2638,6 +2696,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             )
             .filter(Boolean)
         : [];
+      const parsedSpecs: string[] = Array.isArray(sh.shop_specialties)
+        ? sh.shop_specialties.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 5)
+        : typeof sh.shop_specialties_json === 'string'
+        ? (() => {
+            try {
+              const p = JSON.parse(sh.shop_specialties_json);
+              return Array.isArray(p) ? p.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 5) : [];
+            } catch {
+              return [];
+            }
+          })()
+        : [];
+      const fallbackSpecList =
+        parsedSpecs.length > 0 ? parsedSpecs : sh.shop_category ? [String(sh.shop_category).trim()] : [];
       return {
         id: String(sh.id),
         name: String(sh.shop_name || 'Boutique StudyMarket'),
@@ -2646,7 +2718,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         country: sh.country || "Côte d'Ivoire",
         city: sh.city || '',
         avatar: sh.shop_avatar_url || '',
-        shopCategory: sh.shop_category || '',
+        shopCategory: fallbackSpecList[0] || sh.shop_category || '',
+        shopSpecialties: fallbackSpecList,
         bannerUrl: sh.shop_banner_url || '',
         description: sh.shop_description || '',
         hoursText: parsedHours,
@@ -3400,26 +3473,41 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return cards;
   }, [productsList, countdown.hours, countdown.mins, flashDealProduct]);
 
-  // Helper de correspondance Boutique <-> Spécialité (priorité à la spécialité officielle choisie par le vendeur !)
+  // Helper de correspondance Boutique <-> Spécialité (supporte les 5 spécialités D1 d'une boutique !)
   const shopMatchesSpecialty = (shop: (typeof shopsList)[number], specId: ShopSpecialtyId): boolean => {
     if (specId === 'all') return true;
-    const spec = SHOP_SPECIALTIES.find((s) => s.id === specId);
+    const spec = effectiveShopSpecialties.find((s) => s.id === specId);
     if (!spec) return true;
-    const declared = String(shop.shopCategory || '').trim().toLowerCase();
-    if (declared) {
-      // Si la boutique a explicitement choisi une des 12 spécialités officielles, on respecte strictement son choix
-      const matchedDeclaredSpec = SHOP_SPECIALTIES.find(
-        (s) =>
-          s.label.toLowerCase() === declared ||
-          s.shortLabel.toLowerCase() === declared ||
-          s.id.toLowerCase() === declared
+    const declaredList = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(shop.shopSpecialties) ? shop.shopSpecialties : []),
+          shop.shopCategory || '',
+        ]
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    if (declaredList.length > 0) {
+      const targetNames = [spec.id.toLowerCase(), spec.label.toLowerCase(), spec.shortLabel.toLowerCase()];
+      if (declaredList.some((d) => targetNames.some((t) => d === t || d.includes(t) || t.includes(d)))) {
+        return true;
+      }
+      // Si la boutique a des spécialités officielles explicitement choisies en base, on vérifie qu'au moins une correspond
+      const hasOfficialDeclared = declaredList.some((d) =>
+        effectiveShopSpecialties.some(
+          (s) =>
+            s.label.toLowerCase() === d ||
+            s.shortLabel.toLowerCase() === d ||
+            s.id.toLowerCase() === d
+        )
       );
-      if (matchedDeclaredSpec) {
-        return matchedDeclaredSpec.id === specId;
+      if (hasOfficialDeclared) {
+        return false;
       }
     }
     const hay = [
-      shop.shopCategory || '',
+      ...declaredList,
       shop.name,
       shop.school || '',
       shop.filiere || '',
@@ -3959,7 +4047,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         ref={headerRef}
         className={`fixed top-[48px] md:top-[52px] left-0 right-0 ${
           isSidebarHidden ? 'md:left-0' : 'md:left-64'
-        } z-30 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
+        } z-40 bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-b border-stone-200/80 dark:border-slate-800 shadow-[0_4px_14px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.72)] transition-all`}
       >
         <div className="w-full px-3 sm:px-4 md:px-5 py-1 sm:py-1.5">
           {/* Ligne 1 ultra-compacte : ☰ + Logo ADN StudyMarket | 5 Menus (Desktop) | Loupe simple + ClipTok + Panier */}
@@ -4453,16 +4541,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             <section className="space-y-3">
               <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-2">
                 <h2 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight flex items-center gap-2">
-                  <span>{searchQuery.trim() ? `Résultats pour « ${searchQuery.trim()} »` : 'Produits populaires'}</span>
+                  <span>Produits populaires</span>
                 </h2>
-                <button
-                  type="button"
-                  onClick={onRefresh}
-                  className="text-xs sm:text-sm font-bold text-stone-700 dark:text-slate-300 hover:text-stone-950 dark:hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <span>Actualiser</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
               </div>
 
               {isLoadingProducts && productsList.length === 0 ? (
@@ -5442,6 +5522,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   : ('full' as const),
               bannerPosY: Number(selectedShopLiveProfile?.banner_pos_y ?? activeShopObj?.bannerPosY ?? 50),
               shopCategory: selectedShopLiveProfile?.shop_category || activeShopObj?.shopCategory || '',
+              shopSpecialties: (() => {
+                const raw = Array.isArray(selectedShopLiveProfile?.shop_specialties)
+                  ? selectedShopLiveProfile.shop_specialties
+                  : Array.isArray(activeShopObj?.shopSpecialties)
+                  ? activeShopObj.shopSpecialties
+                  : [];
+                const cleaned = Array.from(new Set(raw.map((s: any) => String(s || '').trim()).filter(Boolean))).slice(0, 5) as string[];
+                if (cleaned.length > 0) return cleaned;
+                const fallback = String(selectedShopLiveProfile?.shop_category || activeShopObj?.shopCategory || '').trim();
+                return fallback ? [fallback] : [];
+              })(),
               city: selectedShopLiveProfile?.city || activeShopObj?.city || '',
               country: selectedShopLiveProfile?.country || activeShopObj?.country || '',
               school: activeShopObj?.school || '',
@@ -5633,11 +5724,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               <span>Vérifiée</span>
                             </span>
                           )}
-                          {resolvedShop.shopCategory && (
+                          {resolvedShop.shopSpecialties && resolvedShop.shopSpecialties.length > 0 ? (
+                            resolvedShop.shopSpecialties.map((spTag) => (
+                              <span
+                                key={`vitrine-sp-${spTag}`}
+                                className="px-2 py-0.5 rounded-md bg-stone-200/75 dark:bg-slate-800 text-stone-700 dark:text-slate-300 text-[10.5px] font-bold"
+                              >
+                                {spTag}
+                              </span>
+                            ))
+                          ) : resolvedShop.shopCategory ? (
                             <span className="px-2 py-0.5 rounded-md bg-stone-200/75 dark:bg-slate-800 text-stone-700 dark:text-slate-300 text-[10.5px] font-bold">
                               {resolvedShop.shopCategory}
                             </span>
-                          )}
+                          ) : null}
                           {resolvedShop.isFollowed && (
                             <span className="px-2 py-0.5 rounded-md bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-[10.5px] font-bold">
                               Abonné
@@ -5984,16 +6084,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             );
           }
 
-          // Filtrage des spécialités et boutiques pour Split / Plein Écran / Favorites
+          // Filtrage des spécialités D1 (40+) et boutiques pour Split / Plein Écran / Favorites
           const normalizedShopQ = shopSearch.trim().toLowerCase();
           const filteredSpecialties = normalizedShopQ
-            ? SHOP_SPECIALTIES.filter((sp) =>
+            ? effectiveShopSpecialties.filter((sp) =>
                 `${sp.label} ${sp.shortLabel} ${sp.keywords.join(' ')}`.toLowerCase().includes(normalizedShopQ)
               )
-            : SHOP_SPECIALTIES;
+            : effectiveShopSpecialties;
 
           const activeSpecialtyObj =
-            activeShopSpecialty === 'all' ? null : SHOP_SPECIALTIES.find((s) => s.id === activeShopSpecialty) || null;
+            activeShopSpecialty === 'all'
+              ? null
+              : effectiveShopSpecialties.find((s) => s.id === activeShopSpecialty) || null;
 
           const favoriteShops = shopsList.filter((shop) => favoriteShopIds.includes(shop.id));
 
@@ -6321,7 +6423,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           const isFavoritesView = shopViewMode === 'favorite_shops';
           const activeExpandedSpecialtyObj =
             !isFavoritesView && expandedShopSpecialty !== 'all'
-              ? SHOP_SPECIALTIES.find((s) => s.id === expandedShopSpecialty) || null
+              ? effectiveShopSpecialties.find((s) => s.id === expandedShopSpecialty) || null
               : null;
 
           const baseFullShops = isFavoritesView
@@ -7201,86 +7303,132 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               </div>
                             </div>
 
-                            {/* Menu 3 traits */}
+                            {/* Menu 3 traits (rendu en portail au-dessus de toutes les commandes sur mobile & PC) */}
                             <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setOpenOrderMenuId((prev) => (prev === ord.id ? null : ord.id));
+                                  if (isMenuOpen) {
+                                    setOpenOrderMenuId(null);
+                                    setOpenOrderMenuPos(null);
+                                    return;
+                                  }
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const vw = window.innerWidth;
+                                  const vh = window.visualViewport?.height || window.innerHeight;
+                                  const menuW = Math.min(232, vw - 20);
+                                  const itemCount = 3 + (canRequestReturn ? 1 : 0) + (canCancel ? 1 : 0);
+                                  const estH = itemCount * 40 + 20;
+                                  const left = Math.max(10, Math.min(rect.right - menuW, vw - menuW - 10));
+                                  let top = rect.bottom + 6;
+                                  if (top + estH > vh - 12 && rect.top > estH + 14) {
+                                    top = Math.max(12, rect.top - estH - 6);
+                                  } else {
+                                    top = Math.max(12, Math.min(top, vh - estH - 12));
+                                  }
+                                  setOpenOrderMenuPos({ top, left, width: menuW });
+                                  setOpenOrderMenuId(ord.id);
                                 }}
-                                className="w-8 h-8 rounded-lg hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200 flex items-center justify-center transition cursor-pointer active:scale-95"
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                                  isMenuOpen
+                                    ? 'bg-stone-200 dark:bg-slate-700 text-stone-950 dark:text-white'
+                                    : 'hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-700 dark:text-slate-200'
+                                }`}
                                 title="Options de la commande"
                                 aria-label="Options de la commande"
                               >
                                 <Menu className="w-4 h-4 stroke-[2.2]" />
                               </button>
 
-                              {isMenuOpen && (
-                                <div className="absolute right-0 top-full mt-1 w-56 bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-200 dark:border-slate-700 rounded-xl shadow-xl py-1 z-40 animate-fadeIn">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenOrderMenuId(null);
-                                      setTrackingOrder(ord);
+                              {isMenuOpen &&
+                                openOrderMenuPos &&
+                                typeof document !== 'undefined' &&
+                                createPortal(
+                                  <div
+                                    ref={orderMenuPortalRef}
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{
+                                      position: 'fixed',
+                                      top: `${openOrderMenuPos.top}px`,
+                                      left: `${openOrderMenuPos.left}px`,
+                                      width: `${openOrderMenuPos.width}px`,
                                     }}
-                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    className="bg-[#FFFFFF] dark:bg-[#171f32] border border-stone-200 dark:border-slate-700 rounded-xl shadow-[0_20px_48px_-10px_rgba(15,23,42,0.42)] dark:shadow-[0_24px_54px_-10px_rgba(0,0,0,0.85)] py-1.5 z-[100060] animate-fadeIn"
                                   >
-                                    <Truck className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                                    <span>Suivi & chronologie</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenOrderMenuId(null);
-                                      openOrderProductDetail(ord);
-                                    }}
-                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Package className="w-3.5 h-3.5 text-stone-500 shrink-0" />
-                                    <span>Voir le produit</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenOrderMenuId(null);
-                                      setSelectedShop({ id: ord.seller_id, name: ord.seller_name });
-                                      navigateSection('boutiques');
-                                    }}
-                                    className="w-full px-3 py-2 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                                  >
-                                    <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                                    <span>Voir la boutique</span>
-                                  </button>
-                                  {canRequestReturn && (
-                                    <>
-                                      <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
-                                      <button
-                                        type="button"
-                                        onClick={() => openBuyerReturnModal(ord)}
-                                        className="w-full px-3 py-2 text-left text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 flex items-center gap-2 cursor-pointer"
-                                      >
-                                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                        <span>Retour / Signaler un problème</span>
-                                      </button>
-                                    </>
-                                  )}
-                                  {canCancel && (
-                                    <>
-                                      <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
-                                      <button
-                                        type="button"
-                                        disabled={cancellingOrderId === ord.id}
-                                        onClick={() => handleCancelOrder(ord.id)}
-                                        className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                                      >
-                                        <XCircle className="w-3.5 h-3.5 shrink-0" />
-                                        <span>{cancellingOrderId === ord.id ? 'Annulation...' : 'Annuler la commande'}</span>
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenOrderMenuId(null);
+                                        setOpenOrderMenuPos(null);
+                                        setTrackingOrder(ord);
+                                      }}
+                                      className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                    >
+                                      <Truck className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
+                                      <span>Suivi &amp; chronologie</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenOrderMenuId(null);
+                                        setOpenOrderMenuPos(null);
+                                        openOrderProductDetail(ord);
+                                      }}
+                                      className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                    >
+                                      <Package className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+                                      <span>Voir le produit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenOrderMenuId(null);
+                                        setOpenOrderMenuPos(null);
+                                        setSelectedShop({ id: ord.seller_id, name: ord.seller_name });
+                                        navigateSection('boutiques');
+                                      }}
+                                      className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                    >
+                                      <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                      <span>Voir la boutique</span>
+                                    </button>
+                                    {canRequestReturn && (
+                                      <>
+                                        <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenOrderMenuPos(null);
+                                            openBuyerReturnModal(ord);
+                                          }}
+                                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 flex items-center gap-2.5 cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Retour / Signaler un problème</span>
+                                        </button>
+                                      </>
+                                    )}
+                                    {canCancel && (
+                                      <>
+                                        <div className="my-1 border-t border-stone-100 dark:border-slate-800" />
+                                        <button
+                                          type="button"
+                                          disabled={cancellingOrderId === ord.id}
+                                          onClick={() => {
+                                            setOpenOrderMenuPos(null);
+                                            handleCancelOrder(ord.id);
+                                          }}
+                                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
+                                        >
+                                          <XCircle className="w-3.5 h-3.5 shrink-0" />
+                                          <span>{cancellingOrderId === ord.id ? 'Annulation...' : 'Annuler la commande'}</span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>,
+                                  document.body
+                                )}
                             </div>
                           </div>
 
@@ -8018,6 +8166,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <span>Actualiser le catalogue</span>
                 </button>
               </div>
+            </div>
+
+            {/* Pied du tiroir : Bouton "Créer ma boutique" (ouvre directement le portail création / gestion boutique) */}
+            <div className="shrink-0 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-stone-200/80 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#171e2e]">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUtilityDrawerOpen(false);
+                  window.dispatchEvent(
+                    new CustomEvent('studycloud_open_shop_portal', { detail: { mode: 'create' } })
+                  );
+                }}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-[#EA580C] hover:bg-[#D94E08] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer active:scale-[0.98]"
+              >
+                <Store className="w-4 h-4 shrink-0" />
+                <span>Créer ma boutique</span>
+              </button>
             </div>
           </div>
         </div>

@@ -32,6 +32,8 @@ import {
   handleSellerCenterRoutes,
   ensureSellerCenterTables,
   ensureMarketplaceCategoriesSeeded,
+  ensureShopSpecialtiesSeeded,
+  normalizeShopSpecialtiesInput,
   reserveOrderStockOnCreate,
   applyOrderStockTransition,
   evaluateSellerPromoCode,
@@ -16130,6 +16132,10 @@ a:hover{transform:translateY(-2px)}
             data: profile
               ? {
                   ...profile,
+                  shop_specialties: normalizeShopSpecialtiesInput(
+                    profile.shop_specialties_json,
+                    profile.shop_category
+                  ),
                   subscriber_count: subscriberCount,
                   is_blocked: shopBlock.blocked ? 1 : 0,
                   block_reason: shopBlock.reason,
@@ -16173,21 +16179,27 @@ a:hover{transform:translateY(-2px)}
           const safeName = cleanStr(body.shopName, 100);
           const safePhone = cleanStr(body.shopPhone, 40);
           const safeWhatsapp = cleanStr(body.shopWhatsapp, 40);
-          const safeCategory = cleanStr(body.shopCategory || 'Vente de produits électriques & Tech', 120);
+          const safeSpecialties = normalizeShopSpecialtiesInput(
+            body.shopSpecialties ?? body.shop_specialties,
+            body.shopCategory || body.shop_category || 'Vente de produits électriques & Tech'
+          );
+          const safeCategory = safeSpecialties[0] || cleanStr(body.shopCategory || 'Vente de produits électriques & Tech', 120);
+          const safeSpecialtiesJson = JSON.stringify(safeSpecialties);
           if (!safeName) return errorResponse('Le nom de la boutique est requis.', 400, origin);
 
           await env.DB.prepare(`
-            INSERT INTO shop_profiles (user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO shop_profiles (user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, shop_specialties_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(user_id) DO UPDATE SET
               shop_name = excluded.shop_name,
               shop_phone = excluded.shop_phone,
               shop_whatsapp = excluded.shop_whatsapp,
               shop_avatar_url = COALESCE(excluded.shop_avatar_url, shop_profiles.shop_avatar_url),
               shop_category = excluded.shop_category,
+              shop_specialties_json = excluded.shop_specialties_json,
               updated_at = CURRENT_TIMESTAMP
-          `).bind(verifiedUserId, safeName, safePhone, safeWhatsapp, safeAvatar, safeCategory).run();
-          return jsonResponse({ success: true, message: 'Profil boutique mis à jour' }, 200, origin);
+          `).bind(verifiedUserId, safeName, safePhone, safeWhatsapp, safeAvatar, safeCategory, safeSpecialtiesJson).run();
+          return jsonResponse({ success: true, message: 'Profil boutique mis à jour', shop_specialties: safeSpecialties }, 200, origin);
         }
       }
 
@@ -16333,6 +16345,9 @@ a:hover{transform:translateY(-2px)}
           try {
             await db.prepare("ALTER TABLE shop_profiles ADD COLUMN shop_category TEXT DEFAULT 'Vente digital (PDF)'").run();
           } catch(e) {}
+          try {
+            await db.prepare("ALTER TABLE shop_profiles ADD COLUMN shop_specialties_json TEXT DEFAULT '[]'").run();
+          } catch(e) {}
 
           await db.prepare(`
             CREATE TABLE IF NOT EXISTS products (
@@ -16462,6 +16477,16 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Spécialités officielles des boutiques EN DIRECT depuis D1 (40+ spécialités)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/shop-specialties' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const specialties = await ensureShopSpecialtiesSeeded(env.DB);
+        return jsonResponse({ success: true, specialties }, 200, origin);
+      }
+
+      // ----------------------------------------------------------------------
       // Liste paginée en direct des boutiques actives (Menu Boutiques D1)
       // ----------------------------------------------------------------------
       if (path === '/api/marketplace/shops' && method === 'GET') {
@@ -16478,6 +16503,7 @@ a:hover{transform:translateY(-2px)}
             sp.user_id AS id,
             sp.shop_name,
             sp.shop_category,
+            COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
             sp.shop_avatar_url,
             sp.shop_banner_url,
             sp.shop_description,
@@ -16509,18 +16535,45 @@ a:hover{transform:translateY(-2px)}
             AND COALESCE(TRIM(sp.shop_name), '') != ''`;
         const bindParams: any[] = [];
         if (search) {
-          sql += ` AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.shop_description, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)`;
+          sql += ` AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.shop_specialties_json, '') LIKE ? OR COALESCE(sp.shop_description, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)`;
           const s = `%${search}%`;
-          bindParams.push(s, s, s, s);
+          bindParams.push(s, s, s, s, s);
         }
         if (specialty && specialty !== 'all') {
-          sql += ` AND LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?)`;
-          bindParams.push(`%${specialty}%`);
+          const catalogSpecs = await ensureShopSpecialtiesSeeded(env.DB).catch(() => []);
+          const matchedSpec = catalogSpecs.find(
+            (x: any) =>
+              String(x.id || '').toLowerCase() === specialty.toLowerCase() ||
+              String(x.slug || '').toLowerCase() === specialty.toLowerCase() ||
+              String(x.name || '').toLowerCase() === specialty.toLowerCase() ||
+              String(x.short_label || '').toLowerCase() === specialty.toLowerCase()
+          );
+          const matchTerms = Array.from(
+            new Set(
+              [specialty, matchedSpec?.name, matchedSpec?.short_label]
+                .map((t) => String(t || '').trim())
+                .filter(Boolean)
+            )
+          );
+          const conds: string[] = [];
+          for (const term of matchTerms) {
+            conds.push("LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?)");
+            conds.push("LOWER(COALESCE(sp.shop_specialties_json, '')) LIKE LOWER(?)");
+            bindParams.push(`%${term}%`, `%${term}%`);
+          }
+          if (conds.length > 0) {
+            sql += ` AND (${conds.join(' OR ')})`;
+          }
         }
         sql += ` ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC, datetime(sp.updated_at) DESC`;
 
         const { results } = await env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] }));
-        const allShops = (results || []).filter((s: any) => Number(s.product_count || 0) > 0 || search);
+        const allShops = (results || [])
+          .filter((s: any) => Number(s.product_count || 0) > 0 || search || (specialty && specialty !== 'all'))
+          .map((sh: any) => ({
+            ...sh,
+            shop_specialties: normalizeShopSpecialtiesInput(sh.shop_specialties_json, sh.shop_category),
+          }));
         const total = allShops.length;
         const offset = (page - 1) * limit;
         const pageShops = allShops.slice(offset, offset + limit);
@@ -16631,6 +16684,7 @@ a:hover{transform:translateY(-2px)}
               sp.user_id AS id,
               sp.shop_name,
               sp.shop_category,
+              COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
               sp.shop_avatar_url,
               sp.city,
               COALESCE(sp.is_verified, 0) AS is_verified,
@@ -16647,12 +16701,13 @@ a:hover{transform:translateY(-2px)}
               AND (
                 sp.shop_name LIKE ? OR sp.shop_name LIKE ?
                 OR COALESCE(sp.shop_category, '') LIKE ?
+                OR COALESCE(sp.shop_specialties_json, '') LIKE ?
                 OR COALESCE(sp.city, '') LIKE ?
               )
             ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
             LIMIT 16`
           )
-            .bind(likeFull, primaryTokenLike, likeFull, likeFull)
+            .bind(likeFull, primaryTokenLike, likeFull, likeFull, likeFull)
             .all()
             .catch(() => ({ results: [] })),
 
@@ -17003,6 +17058,7 @@ a:hover{transform:translateY(-2px)}
                 sp.user_id AS id,
                 sp.shop_name,
                 sp.shop_category,
+                COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
                 sp.shop_avatar_url,
                 sp.city,
                 COALESCE(sp.is_verified, 0) AS is_verified,
@@ -17016,11 +17072,11 @@ a:hover{transform:translateY(-2px)}
               WHERE COALESCE(sp.is_blocked, 0) = 0
                 AND COALESCE(umr.shop_blocked, 0) = 0
                 AND COALESCE(TRIM(sp.shop_name), '') != ''
-                AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)
+                AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.shop_specialties_json, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)
               ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
               LIMIT 8`
             )
-              .bind(likeFull, likeFull, likeFull)
+              .bind(likeFull, likeFull, likeFull, likeFull)
               .all()
               .catch(() => ({ results: [] })),
             ensureMarketplaceCategoriesSeeded(env.DB).catch(() => []),

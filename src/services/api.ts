@@ -2541,6 +2541,22 @@ export const StudyCloudAPI = {
     }>(`/api/marketplace/categories${q}`, { method: 'GET' });
   },
 
+  async getShopSpecialties() {
+    return request<{
+      success: boolean;
+      specialties: {
+        id: string;
+        slug: string;
+        name: string;
+        short_label: string;
+        description?: string;
+        keywords?: string[];
+        display_order?: number;
+        is_active?: number;
+      }[];
+    }>(`/api/marketplace/shop-specialties?_t=${Date.now()}`, { method: 'GET' });
+  },
+
   async getProductReviews(productId: string) {
     return request<{
       success: boolean;

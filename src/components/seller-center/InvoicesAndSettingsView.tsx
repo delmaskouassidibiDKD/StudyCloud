@@ -2,7 +2,8 @@
  * Factures, Documents, Rapports, Catalogue Digital & QR Boutique (Pages 35–36, 42–43)
  * + Paramètres Boutique, Personnalisation, Multi-Store Manager, Équipe & Sécurité (Pages 36–37, 42)
  */
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { StudyCloudAPI } from '../../services/api';
 import {
   FileText,
   Download,
@@ -114,6 +115,28 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   const [docStart, setDocStart] = useState(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
   const [docEnd, setDocEnd] = useState(new Date().toISOString().slice(0, 10));
 
+  // Extraction propre des 1 à 5 spécialités de la boutique
+  const parseInitialSpecialties = (profile: any): string[] => {
+    const rawArr = Array.isArray(profile?.shop_specialties)
+      ? profile.shop_specialties
+      : typeof profile?.shop_specialties_json === 'string'
+      ? (() => {
+          try {
+            const parsed = JSON.parse(profile.shop_specialties_json);
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        })()
+      : [];
+    const cleaned = Array.from(
+      new Set(rawArr.map((x: any) => String(x || '').trim()).filter(Boolean))
+    ).slice(0, 5) as string[];
+    if (cleaned.length > 0) return cleaned;
+    const fallback = String(profile?.shop_category || SHOP_SPECIALTIES_CATALOG[0].label).trim();
+    return fallback ? [fallback] : [SHOP_SPECIALTIES_CATALOG[0].label];
+  };
+
   // Paramètres Boutique Tabs (Multi-Store supprimé)
   const [setTab, setSetTab] = useState<'info' | 'branding' | 'team' | 'security'>('info');
   const [profileForm, setProfileForm] = useState({
@@ -121,6 +144,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     shop_phone: sp.shop_phone || '',
     shop_whatsapp: sp.shop_whatsapp || '',
     shop_category: sp.shop_category || SHOP_SPECIALTIES_CATALOG[0].label,
+    shop_specialties: parseInitialSpecialties(sp),
     shop_description: sp.shop_description || '',
     shop_avatar_url: sp.shop_avatar_url || '',
     shop_banner_url: sp.shop_banner_url || '',
@@ -137,6 +161,52 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     banner_fit_mode: (sp.banner_fit_mode === 'reduced' ? 'reduced' : 'full') as 'full' | 'reduced',
     banner_pos_y: Number(sp.banner_pos_y ?? 50),
   });
+  const [specialtySearchQuery, setSpecialtySearchQuery] = useState('');
+  const [customSpecialtyInput, setCustomSpecialtyInput] = useState('');
+  const [liveSpecialtiesCatalog, setLiveSpecialtiesCatalog] = useState<
+    { id: string; label: string; shortLabel: string; description?: string }[]
+  >(() =>
+    Array.isArray(data.shopSpecialties) && data.shopSpecialties.length > 0
+      ? data.shopSpecialties.map((s) => ({
+          id: s.id || s.slug,
+          label: s.name || s.short_label,
+          shortLabel: s.short_label || s.name,
+          description: s.description || '',
+        }))
+      : SHOP_SPECIALTIES_CATALOG
+  );
+
+  useEffect(() => {
+    if (Array.isArray(data.shopSpecialties) && data.shopSpecialties.length > 0) {
+      setLiveSpecialtiesCatalog(
+        data.shopSpecialties.map((s) => ({
+          id: s.id || s.slug,
+          label: s.name || s.short_label,
+          shortLabel: s.short_label || s.name,
+          description: s.description || '',
+        }))
+      );
+      return;
+    }
+    let active = true;
+    StudyCloudAPI.getShopSpecialties()
+      .then((res) => {
+        if (!active || !res?.success || !Array.isArray(res.specialties) || res.specialties.length === 0) return;
+        setLiveSpecialtiesCatalog(
+          res.specialties.map((s) => ({
+            id: s.id || s.slug,
+            label: s.name || s.short_label,
+            shortLabel: s.short_label || s.name,
+            description: s.description || '',
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [data.shopSpecialties]);
+
   const logoRef = useRef<HTMLInputElement>(null);
   const bannerRef = useRef<HTMLInputElement>(null);
   const [clearBannerFlag, setClearBannerFlag] = useState(false);
@@ -148,6 +218,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
     p: sp?.shop_phone,
     w: sp?.shop_whatsapp,
     c: sp?.shop_category,
+    spList: sp?.shop_specialties || sp?.shop_specialties_json,
     d: sp?.shop_description,
     a: sp?.shop_avatar_url,
     b: sp?.shop_banner_url,
@@ -169,11 +240,13 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   useEffect(() => {
     if (!sp?.shop_name) return;
     setClearBannerFlag(false);
+    const parsedList = parseInitialSpecialties(sp);
     setProfileForm({
       shop_name: sp.shop_name || '',
       shop_phone: sp.shop_phone || '',
       shop_whatsapp: sp.shop_whatsapp || '',
-      shop_category: sp.shop_category || SHOP_SPECIALTIES_CATALOG[0].label,
+      shop_category: parsedList[0] || sp.shop_category || SHOP_SPECIALTIES_CATALOG[0].label,
+      shop_specialties: parsedList,
       shop_description: sp.shop_description || '',
       shop_avatar_url: sp.shop_avatar_url || '',
       shop_banner_url: sp.shop_banner_url || '',
@@ -563,10 +636,16 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   // ============================================================================
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedSpecs = Array.from(
+      new Set((profileForm.shop_specialties || []).map((s) => s.trim()).filter(Boolean))
+    ).slice(0, 5);
+    const primaryCat = cleanedSpecs[0] || profileForm.shop_category || SHOP_SPECIALTIES_CATALOG[0].label;
     setSavingProfile(true);
     try {
       await SellerCenterAPI.saveShopSettings({
         ...profileForm,
+        shop_category: primaryCat,
+        shop_specialties: cleanedSpecs.length > 0 ? cleanedSpecs : [primaryCat],
         clear_banner: clearBannerFlag,
         hours: { text: profileForm.hours_text },
       });
@@ -576,7 +655,7 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
         localStorage.setItem('unifolder_shop_phone', profileForm.shop_phone);
         localStorage.setItem('unifolder_shop_whatsapp', profileForm.shop_whatsapp);
         if (profileForm.shop_avatar_url) localStorage.setItem('unifolder_shop_avatar', profileForm.shop_avatar_url);
-        localStorage.setItem('unifolder_shop_category', profileForm.shop_category);
+        localStorage.setItem('unifolder_shop_category', primaryCat);
       }
       window.dispatchEvent(new Event('studycloud_products_updated'));
       notify('Paramètres et personnalisation enregistrés avec succès !');
@@ -766,9 +845,58 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
   };
 
   const permGroups = Array.from(new Set(SELLER_PERMISSION_CATALOG.map((p) => p.group)));
-  const isCustomSpecialty =
-    profileForm.shop_category &&
-    !SHOP_SPECIALTIES_CATALOG.some((s) => s.label === profileForm.shop_category);
+  const filteredSpecialtiesForSettings = useMemo(() => {
+    const q = specialtySearchQuery
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (!q) return liveSpecialtiesCatalog;
+    return liveSpecialtiesCatalog.filter((spOpt) =>
+      `${spOpt.label} ${spOpt.shortLabel} ${spOpt.description || ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .includes(q)
+    );
+  }, [liveSpecialtiesCatalog, specialtySearchQuery]);
+
+  const toggleProfileSpecialty = (label: string) => {
+    const current = profileForm.shop_specialties || [];
+    const exists = current.some((s) => s.toLowerCase() === label.toLowerCase());
+    if (exists) {
+      if (current.length <= 1) {
+        notify('Votre boutique doit conserver au moins 1 spécialité.');
+        return;
+      }
+      const next = current.filter((s) => s.toLowerCase() !== label.toLowerCase());
+      setProfileForm({ ...profileForm, shop_specialties: next, shop_category: next[0] || '' });
+      return;
+    }
+    if (current.length >= 5) {
+      notify('Maximum 5 spécialités autorisées par boutique.');
+      return;
+    }
+    const next = [...current, label];
+    setProfileForm({ ...profileForm, shop_specialties: next, shop_category: next[0] || label });
+  };
+
+  const addCustomProfileSpecialty = () => {
+    const val = customSpecialtyInput.trim();
+    if (val.length < 2) return;
+    const current = profileForm.shop_specialties || [];
+    if (current.length >= 5) {
+      notify('Maximum 5 spécialités autorisées par boutique.');
+      return;
+    }
+    if (current.some((s) => s.toLowerCase() === val.toLowerCase())) {
+      setCustomSpecialtyInput('');
+      return;
+    }
+    const next = [...current, val];
+    setProfileForm({ ...profileForm, shop_specialties: next, shop_category: next[0] || val });
+    setCustomSpecialtyInput('');
+  };
 
   const settingsTabs = [
     { id: 'info', label: 'Infos boutique', icon: <Store className="w-3.5 h-3.5" /> },
@@ -845,24 +973,118 @@ export const InvoicesAndSettingsView: React.FC<Props> = ({
                     className={sellerInputClass(isDark)}
                   />
                 </div>
-                <div>
-                  <label className="block font-bold mb-1">Spécialité de la boutique * (visible côté acheteur)</label>
-                  <select
-                    value={profileForm.shop_category}
-                    onChange={(e) => setProfileForm({ ...profileForm, shop_category: e.target.value })}
-                    className={sellerInputClass(isDark)}
-                  >
-                    {SHOP_SPECIALTIES_CATALOG.map((spOpt) => (
-                      <option key={spOpt.id} value={spOpt.label}>
-                        {spOpt.label}
-                      </option>
+                <div className="sm:col-span-2 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block font-bold">
+                      Spécialités de la boutique * (jusqu&apos;à 5 max — visibles côté acheteur)
+                    </label>
+                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-black bg-orange-500/15 text-orange-500 border border-orange-500/30">
+                      {(profileForm.shop_specialties || []).length} / 5
+                    </span>
+                  </div>
+
+                  {/* Pastilles sélectionnées */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(profileForm.shop_specialties || []).map((spLabel, idx) => (
+                      <span
+                        key={`set-sp-${spLabel}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                          idx === 0
+                            ? 'bg-orange-500/15 border-orange-500/40 text-orange-500'
+                            : isDark
+                            ? 'bg-[#171e2f] border-white/10 text-slate-200'
+                            : 'bg-slate-100 border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <span>{spLabel}</span>
+                        {idx === 0 && <span className="text-[9px] uppercase opacity-75">Principale</span>}
+                        <button
+                          type="button"
+                          onClick={() => toggleProfileSpecialty(spLabel)}
+                          className="ml-0.5 font-black opacity-75 hover:opacity-100 cursor-pointer"
+                          title="Retirer cette spécialité"
+                        >
+                          ×
+                        </button>
+                      </span>
                     ))}
-                    {isCustomSpecialty && (
-                      <option value={profileForm.shop_category}>{profileForm.shop_category}</option>
-                    )}
-                  </select>
-                  <div className="text-[10px] opacity-65 mt-1">
-                    Permet aux acheteurs de trouver votre boutique dans le bon rayon sur StudyMarket.
+                  </div>
+
+                  {/* Recherche + grille de sélection D1 */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={specialtySearchQuery}
+                      onChange={(e) => setSpecialtySearchQuery(e.target.value)}
+                      placeholder={`Rechercher parmi ${liveSpecialtiesCatalog.length} spécialités...`}
+                      className={`${sellerInputClass(isDark)} pl-8`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
+                    {filteredSpecialtiesForSettings.map((spOpt) => {
+                      const isChecked = (profileForm.shop_specialties || []).some(
+                        (s) => s.toLowerCase() === spOpt.label.toLowerCase()
+                      );
+                      const limitReached = !isChecked && (profileForm.shop_specialties || []).length >= 5;
+                      return (
+                        <button
+                          key={spOpt.id}
+                          type="button"
+                          disabled={limitReached}
+                          onClick={() => toggleProfileSpecialty(spOpt.label)}
+                          className={`px-2.5 py-2 rounded-xl border text-left text-[11px] font-bold flex items-center gap-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            isChecked
+                              ? 'bg-orange-500/15 border-orange-500/50 text-orange-400'
+                              : isDark
+                              ? 'bg-[#131825] border-white/10 text-slate-300 hover:border-white/25'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 text-[9px] font-black ${
+                              isChecked
+                                ? 'bg-orange-500 border-orange-500 text-white'
+                                : 'border-slate-400/60'
+                            }`}
+                          >
+                            {isChecked ? '✓' : ''}
+                          </span>
+                          <span className="truncate">{spOpt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Spécialité personnalisée */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={customSpecialtyInput}
+                      onChange={(e) => setCustomSpecialtyInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addCustomProfileSpecialty();
+                        }
+                      }}
+                      disabled={(profileForm.shop_specialties || []).length >= 5}
+                      placeholder="Ajouter une autre spécialité personnalisée..."
+                      className={`${sellerInputClass(isDark)} flex-1`}
+                    />
+                    <button
+                      type="button"
+                      onClick={addCustomProfileSpecialty}
+                      disabled={(profileForm.shop_specialties || []).length >= 5 || customSpecialtyInput.trim().length < 2}
+                      className="px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-white font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Ajouter
+                    </button>
+                  </div>
+
+                  <div className="text-[10px] opacity-65">
+                    Les acheteurs retrouveront automatiquement votre boutique dans chacune de vos spécialités sur StudyMarket.
                   </div>
                 </div>
                 <div>

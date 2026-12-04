@@ -343,11 +343,26 @@ export default function App() {
       const sec = ((e as CustomEvent)?.detail?.section || 'all') as NotificationSidebarSection;
       setGlobalNotificationsModal({ open: true, section: sec });
     };
+    const onOpenShopPortal = (e: Event) => {
+      const mode = String((e as CustomEvent)?.detail?.mode || 'create');
+      try {
+        if (mode === 'create') {
+          sessionStorage.setItem('studycloud_open_shop_create', '1');
+        }
+        localStorage.setItem('studycloud_settings_subview', 'service');
+      } catch {}
+      setCurrentTab('settings');
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event('studycloud_settings_activate_service'));
+      }, 40);
+    };
     window.addEventListener('studycloud_shop_blocked', onShopBlocked);
     window.addEventListener('studycloud_open_notifications', onOpenNotif);
+    window.addEventListener('studycloud_open_shop_portal', onOpenShopPortal);
     return () => {
       window.removeEventListener('studycloud_shop_blocked', onShopBlocked);
       window.removeEventListener('studycloud_open_notifications', onOpenNotif);
+      window.removeEventListener('studycloud_open_shop_portal', onOpenShopPortal);
     };
   }, []);
 

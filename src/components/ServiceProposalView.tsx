@@ -87,7 +87,15 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
   const [subscribersCount, setSubscribersCount] = useState<number>(0);
 
   // First-time shop creation or collaborator join onboarding states
-  const [onboardingMode, setOnboardingMode] = useState<'choose' | 'create' | 'join'>('choose');
+  const [onboardingMode, setOnboardingMode] = useState<'choose' | 'create' | 'join'>(() => {
+    try {
+      if (sessionStorage.getItem('studycloud_open_shop_create') === '1') {
+        sessionStorage.removeItem('studycloud_open_shop_create');
+        return 'create';
+      }
+    } catch {}
+    return 'choose';
+  });
   const [hasCollabAccess, setHasCollabAccess] = useState<boolean>(false);
   const [initialCollabShopId, setInitialCollabShopId] = useState<string>('');
   const [forceCreateShopMode, setForceCreateShopMode] = useState<boolean>(false);
@@ -97,6 +105,7 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
   const [setupShopAvatarUrl, setSetupShopAvatarUrl] = useState('');
   const [setupAvatarUploading, setSetupAvatarUploading] = useState(false);
   const [setupShopCategory, setSetupShopCategory] = useState(SHOP_SPECIALTIES_CATALOG[0].label);
+  const [setupShopSpecialties, setSetupShopSpecialties] = useState<string[]>([SHOP_SPECIALTIES_CATALOG[0].label]);
   const [setupCustomCategory, setSetupCustomCategory] = useState('');
   const [isSubmittingSetup, setIsSubmittingSetup] = useState(false);
   const setupAvatarInputRef = useRef<HTMLInputElement>(null);
@@ -370,7 +379,17 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
 
   const handleCreateShopSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const finalCategory = setupShopCategory === 'Autre' ? setupCustomCategory.trim() : setupShopCategory;
+    const cleanedSpecialties = Array.from(
+      new Set(
+        (setupShopSpecialties.length > 0
+          ? setupShopSpecialties
+          : [setupShopCategory === 'Autre' ? setupCustomCategory.trim() : setupShopCategory]
+        )
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 5);
+    const finalCategory = cleanedSpecialties[0] || '';
     if (!setupShopName.trim() || !setupShopPhone.trim() || !finalCategory) {
       triggerToast("Veuillez renseigner tous les champs obligatoires.");
       return;
@@ -384,7 +403,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
       shopPhone: setupShopPhone.trim(),
       shopWhatsapp: setupShopWhatsapp.trim() || setupShopPhone.trim(),
       shopAvatarUrl: setupShopAvatarUrl || null,
-      shopCategory: finalCategory
+      shopCategory: finalCategory,
+      shopSpecialties: cleanedSpecialties,
     };
 
     try {
@@ -955,6 +975,8 @@ export const ServiceProposalView: React.FC<ServiceProposalViewProps> = ({ onBack
           onSelectAvatarFile={processSetupAvatar}
           setupShopCategory={setupShopCategory}
           onChangeShopCategory={setSetupShopCategory}
+          setupShopSpecialties={setupShopSpecialties}
+          onChangeShopSpecialties={setSetupShopSpecialties}
           setupCustomCategory={setupCustomCategory}
           onChangeCustomCategory={setSetupCustomCategory}
           isSubmittingSetup={isSubmittingSetup}

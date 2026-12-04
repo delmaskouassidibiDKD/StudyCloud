@@ -334,6 +334,136 @@ export async function ensureMarketplaceCategoriesSeeded(db: any): Promise<any[]>
   }));
 }
 
+export const FULL_SHOP_SPECIALTIES_CATALOG: {
+  id: string;
+  slug: string;
+  name: string;
+  short_label: string;
+  description: string;
+  keywords: string[];
+  display_order: number;
+}[] = [
+  { id: 'electrique', slug: 'electrique', name: 'Vente de produits électriques & Tech', short_label: 'Produits électriques', description: 'Matériel électrique, lampes, câbles, multiprises, composants & énergie', keywords: ['électri', 'electri', 'électron', 'electron', 'electrotechnique', 'calculatrice', 'chargeur', 'câble', 'lampe', 'ventilateur', 'tech', 'énergie', 'solaire'], display_order: 1 },
+  { id: 'fournitures', slug: 'fournitures', name: 'Fournitures scolaires & Bureau', short_label: 'Fournitures scolaires', description: 'Cahiers, stylos, calculatrices, règles, kits géométrie & matériel de bureau', keywords: ['fourniture', 'scolaire', 'géométr', 'règle', 'cahier', 'stylo', 'calculatrice', 'trousse', 'compas', 'bureau', 'papeterie'], display_order: 2 },
+  { id: 'livres', slug: 'livres', name: 'Librairie, Cours & Documents PDF', short_label: 'Livres & PDF', description: 'Livres, manuels, annales, fascicules, cours imprimés et ebooks PDF', keywords: ['livre', 'pdf', 'cours', 'annale', 'fascicule', 'manuel', 'ebook', 'vente digital', 'document', 'librairie'], display_order: 3 },
+  { id: 'informatique', slug: 'informatique', name: 'Informatique, PC & Accessoires', short_label: 'Informatique & PC', description: 'Ordinateurs portables, PC bureau, claviers, souris, disques SSD & imprimantes', keywords: ['ordinateur', 'pc', 'laptop', 'macbook', 'clavier', 'souris', 'ssd', 'informatique', 'imprimante', 'clé usb'], display_order: 4 },
+  { id: 'telephones', slug: 'telephones', name: 'Téléphones, Smartphones & Accessoires', short_label: 'Téléphones & Mobile', description: 'Smartphones, tablettes, coques, chargeurs rapides, powerbanks & montres connectées', keywords: ['téléphone', 'smartphone', 'iphone', 'samsung', 'tecno', 'infinix', 'xiaomi', 'powerbank', 'coque', 'tablette'], display_order: 5 },
+  { id: 'audio_photo', slug: 'audio_photo', name: 'Audio, Photo & Vidéo', short_label: 'Audio & Photo', description: 'Casques, écouteurs Bluetooth, enceintes, micros, caméras, trépieds & ring lights', keywords: ['audio', 'casque', 'écouteur', 'airpods', 'enceinte', 'micro', 'caméra', 'photo', 'vidéo', 'trépied', 'ring light'], display_order: 6 },
+  { id: 'cosmetiques', slug: 'cosmetiques', name: 'Vente de produits cosmétiques & Beauté', short_label: 'Cosmétiques & Beauté', description: 'Soins visage & corps, crèmes, maquillage, lotions, savons & hygiène', keywords: ['cosmétique', 'cosmetique', 'beauté', 'crème', 'savon', 'lotion', 'soin', 'maquillage', 'hygiène', 'skincare'], display_order: 7 },
+  { id: 'parfumerie', slug: 'parfumerie', name: 'Parfumerie & Senteurs', short_label: 'Parfumerie', description: 'Parfums homme & femme, eaux de toilette, brumes, encens & diffuseurs', keywords: ['parfum', 'eau de parfum', 'brume', 'déodorant', 'encens', 'senteur', 'oud', 'musc'], display_order: 8 },
+  { id: 'coiffure', slug: 'coiffure', name: 'Coiffure, Perruques & Soins Capillaires', short_label: 'Coiffure & Perruques', description: 'Perruques, mèches, tissages, huiles capillaires, tondeuses & accessoires cheveux', keywords: ['perruque', 'mèche', 'tissage', 'cheveux', 'coiffure', 'tondeuse', 'lisseur', 'shampoing', 'capillaire'], display_order: 9 },
+  { id: 'mode', slug: 'mode', name: 'Mode, Vêtements & Prêt-à-Porter', short_label: 'Mode & Vêtements', description: 'Prêt-à-porter mixte, ensembles, t-shirts, chemises, pantalons & tenues pro', keywords: ['mode', 'vêtement', 't-shirt', 'chemise', 'pantalon', 'tenue', 'blouse', 'prêt-à-porter', 'boutique mode'], display_order: 10 },
+  { id: 'mode_femme', slug: 'mode_femme', name: 'Mode Femme & Robes', short_label: 'Mode Femme', description: 'Robes, ensembles féminins, tailleurs, jupes, lingerie & vêtements tendance femme', keywords: ['robe', 'femme', 'jupe', 'tailleur', 'lingerie', 'abayas', 'ensemble femme', 'mode féminine'], display_order: 11 },
+  { id: 'mode_homme', slug: 'mode_homme', name: 'Mode Homme & Costumes', short_label: 'Mode Homme', description: 'Costumes, polos, chemises, jeans, streetwear & tenues élégantes homme', keywords: ['homme', 'costume', 'polo', 'jean', 'streetwear', 'veste', 'blazer', 'mode masculine'], display_order: 12 },
+  { id: 'chaussures', slug: 'chaussures', name: 'Chaussures, Baskets & Sneakers', short_label: 'Chaussures & Baskets', description: 'Sneakers, baskets sport, mocassins, escarpins, sandales & chaussures de ville', keywords: ['chaussure', 'basket', 'sneaker', 'nike', 'adidas', 'mocassin', 'sandale', 'escarpin', 'botte'], display_order: 13 },
+  { id: 'bagages', slug: 'bagages', name: 'Sacs, Bagages & Maroquinerie', short_label: 'Sacs & Bagages', description: 'Sacs à dos, sacs à main, sacoches PC, portefeuilles, cartables & valises', keywords: ['sac', 'bagage', 'étui', 'sacoche', 'cartable', 'valise', 'pochette', 'portefeuille', 'maroquinerie'], display_order: 14 },
+  { id: 'bijoux', slug: 'bijoux', name: 'Bijoux, Montres & Accessoires Mode', short_label: 'Bijoux & Montres', description: 'Montres classiques & luxe, bracelets, colliers, bagues, boucles & ceintures', keywords: ['bijou', 'montre', 'bracelet', 'collier', 'bague', 'boucle', 'ceinture', 'accessoire mode', 'or', 'argent'], display_order: 15 },
+  { id: 'optique', slug: 'optique', name: 'Optique & Lunetterie', short_label: 'Optique & Lunettes', description: 'Lunettes de soleil, lunettes anti-lumière bleue, montures & accessoires optiques', keywords: ['lunette', 'optique', 'monture', 'solaire', 'anti-lumière', 'verre'], display_order: 16 },
+  { id: 'mode_africaine', slug: 'mode_africaine', name: 'Mode Africaine, Wax & Artisanat', short_label: 'Wax & Artisanat', description: 'Pagne wax, bazin, kita, tenues traditionnelles, couture sur mesure & artisanat local', keywords: ['wax', 'pagne', 'bazin', 'kita', 'africain', 'couture', 'artisanat', 'boubou', 'traditionnel'], display_order: 17 },
+  { id: 'maison', slug: 'maison', name: 'Maison, Décoration & Rangement', short_label: 'Maison & Déco', description: 'Décoration intérieure, rideaux, draps, linge de maison, rangement & luminaires', keywords: ['maison', 'décoration', 'rideau', 'drap', 'linge', 'rangement', 'luminaire', 'tapis', 'coussin'], display_order: 18 },
+  { id: 'electromenager', slug: 'electromenager', name: 'Électroménager & Climatisation', short_label: 'Électroménager', description: 'Réfrigérateurs, gazinières, micro-ondes, mixeurs, ventilateurs, climatiseurs & fers', keywords: ['électroménager', 'frigo', 'réfrigérateur', 'gazinière', 'micro-onde', 'mixeur', 'blender', 'climatiseur', 'fer à repasser'], display_order: 19 },
+  { id: 'meubles', slug: 'meubles', name: 'Meubles, Literie & Mobilier Bureau', short_label: 'Meubles & Literie', description: 'Bureaux, chaises ergonomiques, matelas, lits, armoires, tables & salons', keywords: ['meuble', 'bureau', 'chaise', 'matelas', 'lit', 'armoire', 'canapé', 'salon', 'table', 'literie'], display_order: 20 },
+  { id: 'cuisine', slug: 'cuisine', name: 'Cuisine, Vaisselle & Arts de la Table', short_label: 'Cuisine & Vaisselle', description: 'Marmites, poêles, thermos, gourdes, couverts, assiettes & ustensiles de cuisine', keywords: ['cuisine', 'vaisselle', 'marmite', 'poêle', 'thermos', 'gourde', 'assiette', 'ustensile', 'tasse'], display_order: 21 },
+  { id: 'alimentation', slug: 'alimentation', name: 'Alimentation, Épicerie & Produits Locaux', short_label: 'Alimentation & Épicerie', description: 'Produits alimentaires, épices, miel, céréales, produits bio, snacks & vivriers', keywords: ['alimentation', 'épicerie', 'miel', 'épice', 'bio', 'riz', 'huile', 'snack', 'vivrier', 'chocolat', 'café'], display_order: 22 },
+  { id: 'restauration', slug: 'restauration', name: 'Restauration, Fast-Food & Traiteur', short_label: 'Restauration & Traiteur', description: 'Plats préparés, livraison repas campus, grillades, fast-food & service traiteur', keywords: ['restaurant', 'repas', 'traiteur', 'fast-food', 'burger', 'pizza', 'grillade', 'garba', 'attiéké', 'plat'], display_order: 23 },
+  { id: 'patisserie', slug: 'patisserie', name: 'Pâtisserie, Boulangerie & Boissons', short_label: 'Pâtisserie & Boissons', description: 'Gâteaux d’anniversaire, viennoiseries, crêpes, jus naturels, bissap & cocktails', keywords: ['gâteau', 'pâtisserie', 'boulangerie', 'jus', 'bissap', 'boisson', 'crêpe', 'viennoiserie', 'dessert'], display_order: 24 },
+  { id: 'sante', slug: 'sante', name: 'Santé, Parapharmacie & Bien-être', short_label: 'Santé & Bien-être', description: 'Compléments alimentaires, produits naturels, parapharmacie, matériel médical & bien-être', keywords: ['santé', 'parapharmacie', 'complément', 'vitamine', 'médical', 'bien-être', 'plantes', 'tensiomètre'], display_order: 25 },
+  { id: 'sport', slug: 'sport', name: 'Sport, Fitness & Musculation', short_label: 'Sport & Fitness', description: 'Maillots, équipements sportifs, haltères, tapis yoga, nutrition sportive & accessoires', keywords: ['sport', 'fitness', 'musculation', 'maillot', 'ballon', 'haltère', 'yoga', 'gym', 'vélo'], display_order: 26 },
+  { id: 'gaming', slug: 'gaming', name: 'Jeux Vidéo, Consoles & Gaming', short_label: 'Gaming & Consoles', description: 'PS5, Xbox, Nintendo, manettes, chaises gamer, écrans, cartes cadeaux & jeux vidéo', keywords: ['gaming', 'console', 'ps5', 'ps4', 'xbox', 'manette', 'jeu vidéo', 'gamer', 'nintendo'], display_order: 27 },
+  { id: 'digital', slug: 'digital', name: 'Produits Digitaux, Logiciels & Templates', short_label: 'Produits Digitaux', description: 'Logiciels, licences, templates Canva/Notion, packs graphiques, abonnements & ressources numériques', keywords: ['digital', 'logiciel', 'template', 'canva', 'notion', 'licence', 'numérique', 'abonnement', 'pack'], display_order: 28 },
+  { id: 'formations', slug: 'formations', name: 'Formations, Cours & Coaching', short_label: 'Formations & Cours', description: 'Formations en ligne & présentiel, cours particuliers, tutorat, préparation examens & coaching', keywords: ['formation', 'coaching', 'tutorat', 'atelier', 'bootcamp', 'cours particuliers', 'répétiteur', 'langue'], display_order: 29 },
+  { id: 'services', slug: 'services', name: 'Services, Impression, Reliure & Design', short_label: 'Services & Impression', description: 'Impression, photocopie, reliure mémoires, infographie, création logos, CV & bureautique', keywords: ['service', 'impression', 'photocopie', 'reliure', 'saisie', 'mémoire', 'design', 'logo', 'infographie', 'cv'], display_order: 30 },
+  { id: 'depannage_tech', slug: 'depannage_tech', name: 'Dépannage Informatique, Mobile & Réseaux', short_label: 'Dépannage Tech', description: 'Réparation téléphones & PC, installation logiciels, maintenance informatique & Wi-Fi', keywords: ['réparation', 'dépannage', 'maintenance', 'écran cassé', 'installation', 'formatage', 'réseau'], display_order: 31 },
+  { id: 'bebe_enfants', slug: 'bebe_enfants', name: 'Bébé, Enfants & Jouets', short_label: 'Bébé & Enfants', description: 'Vêtements enfants, puériculture, poussettes, couches, jouets éducatifs & articles bébé', keywords: ['bébé', 'enfant', 'jouet', 'puériculture', 'poussette', 'couche', 'layette', 'éducatif'], display_order: 32 },
+  { id: 'auto_moto', slug: 'auto_moto', name: 'Auto, Moto & Accessoires Véhicules', short_label: 'Auto & Moto', description: 'Pièces auto/moto, casques, pneus, huiles moteur, accessoires habitacle & entretien véhicule', keywords: ['auto', 'moto', 'voiture', 'casque moto', 'pneu', 'pièce', 'véhicule', 'huile moteur', 'batterie'], display_order: 33 },
+  { id: 'quincaillerie_btp', slug: 'quincaillerie_btp', name: 'Quincaillerie, Outillage & Matériaux BTP', short_label: 'Quincaillerie & BTP', description: 'Outils, perceuses, peinture, plomberie, serrurerie, électricité bâtiment & matériaux BTP', keywords: ['quincaillerie', 'outillage', 'btp', 'peinture', 'plomberie', 'perceuse', 'matériaux', 'fer', 'ciment'], display_order: 34 },
+  { id: 'agriculture', slug: 'agriculture', name: 'Agriculture, Élevage & Agroalimentaire', short_label: 'Agriculture & Agro', description: 'Semences, matériel agricole, intrants, produits fermiers, élevage & transformation agro', keywords: ['agriculture', 'élevage', 'semence', 'ferme', 'agroalimentaire', 'volaille', 'engrais', 'récolte'], display_order: 35 },
+  { id: 'evenementiel', slug: 'evenementiel', name: 'Événementiel, Photo, Sonorisation & Déco', short_label: 'Événementiel', description: 'Location matériel événementiel, sonorisation, décoration cérémonies, photographie & animation', keywords: ['événementiel', 'mariage', 'sonorisation', 'dj', 'photographe', 'location', 'déco fête', 'cérémonie'], display_order: 36 },
+  { id: 'immobilier', slug: 'immobilier', name: 'Immobilier, Résidences & Colocation', short_label: 'Immobilier & Logement', description: 'Studios étudiants, chambres, résidences meublées, appartements, terrains & colocation', keywords: ['immobilier', 'studio', 'chambre', 'colocation', 'résidence', 'appartement', 'maison à louer', 'terrain'], display_order: 37 },
+  { id: 'livraison', slug: 'livraison', name: 'Livraison, Coursier & Logistique', short_label: 'Livraison & Logistique', description: 'Livraison express colis, courses urbaines, déménagement, fret & transport logistique', keywords: ['livraison', 'coursier', 'colis', 'déménagement', 'transport', 'logistique', 'express'], display_order: 38 },
+  { id: 'grossiste', slug: 'grossiste', name: 'Grossiste, Destockage & Import-Export', short_label: 'Grossiste & Import', description: 'Vente en gros, lots revendeurs, import-export Chine/Turquie/Dubaï & déstockage', keywords: ['grossiste', 'en gros', 'lot', 'revendeur', 'import', 'export', 'déstockage', 'fournisseur'], display_order: 39 },
+  { id: 'animaux', slug: 'animaux', name: 'Animaux & Animalerie', short_label: 'Animaux & Animalerie', description: 'Croquettes, accessoires chiens & chats, cages, aquariophilie & soins vétérinaires', keywords: ['animal', 'animaux', 'chien', 'chat', 'croquette', 'animalerie', 'cage', 'aquarium'], display_order: 40 },
+];
+
+export function normalizeShopSpecialtiesInput(rawList: any, fallbackCategory?: string): string[] {
+  const arr = Array.isArray(rawList)
+    ? rawList
+    : typeof rawList === 'string' && rawList.trim().startsWith('[')
+    ? parseJsonSafe<string[]>(rawList, [])
+    : [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  const pushOne = (v: any) => {
+    const s = cleanPlainText(v, 120);
+    if (!s) return;
+    const k = s.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    cleaned.push(s);
+  };
+  for (const item of arr) {
+    if (cleaned.length >= 5) break;
+    pushOne(item);
+  }
+  if (cleaned.length === 0 && fallbackCategory) {
+    pushOne(fallbackCategory);
+  }
+  return cleaned.slice(0, 5);
+}
+
+export async function ensureShopSpecialtiesSeeded(db: any): Promise<any[]> {
+  await safeExec(
+    db,
+    `CREATE TABLE IF NOT EXISTS shop_specialties (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT UNIQUE NOT NULL,
+      short_label TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      keywords_json TEXT DEFAULT '[]',
+      display_order INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`
+  );
+
+  const cntRow = await safeFirst(db, 'SELECT COUNT(*) AS cnt FROM shop_specialties');
+  if (!cntRow || Number(cntRow.cnt || 0) < FULL_SHOP_SPECIALTIES_CATALOG.length) {
+    for (const sp of FULL_SHOP_SPECIALTIES_CATALOG) {
+      await safeExec(
+        db,
+        `INSERT OR IGNORE INTO shop_specialties (id, slug, name, short_label, description, keywords_json, display_order, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+          sp.id,
+          sp.slug,
+          sp.name,
+          sp.short_label,
+          sp.description,
+          JSON.stringify(sp.keywords),
+          sp.display_order,
+        ]
+      );
+    }
+  }
+
+  const rows = await safeAll(
+    db,
+    `SELECT * FROM shop_specialties WHERE COALESCE(is_active, 1) = 1 ORDER BY display_order ASC, name ASC`
+  );
+  return rows.map((r: any) => ({
+    id: String(r.id),
+    slug: String(r.slug || r.id),
+    name: String(r.name || ''),
+    short_label: String(r.short_label || r.name || ''),
+    description: String(r.description || ''),
+    keywords: parseJsonSafe<string[]>(r.keywords_json, []),
+    display_order: Number(r.display_order || 0),
+    is_active: Number(r.is_active ?? 1),
+  }));
+}
+
 async function ensureMissingColumnsForTables(
   db: any,
   altersByTable: Record<string, string[]>
@@ -798,6 +928,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
       "ALTER TABLE shop_profiles ADD COLUMN banner_pos_y INTEGER DEFAULT 50",
       "ALTER TABLE shop_profiles ADD COLUMN is_blocked INTEGER DEFAULT 0",
       "ALTER TABLE shop_profiles ADD COLUMN block_reason TEXT DEFAULT ''",
+      "ALTER TABLE shop_profiles ADD COLUMN shop_specialties_json TEXT DEFAULT '[]'",
     ],
     products: [
       "ALTER TABLE products ADD COLUMN sku TEXT DEFAULT ''",
@@ -923,6 +1054,7 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
   });
 
   await ensureMarketplaceCategoriesSeeded(db);
+  await ensureShopSpecialtiesSeeded(db);
 
   // 3. Index & rattrapage en un seul batch D1
   const postSqls = [
@@ -2053,6 +2185,7 @@ export async function handleSellerCenterRoutes(
       adminMessagesRaw,
       verificationRequestsRaw,
       marketplaceCategories,
+      shopSpecialtiesCatalog,
       shopCategoriesRaw,
       productMessagesRows,
     ] = await Promise.all([
@@ -2161,6 +2294,7 @@ export async function handleSellerCenterRoutes(
             [sellerId]
           ),
       ensureMarketplaceCategoriesSeeded(db),
+      ensureShopSpecialtiesSeeded(db),
       safeAll(
         db,
         'SELECT * FROM seller_shop_categories WHERE seller_id = ? ORDER BY display_order ASC, name ASC',
@@ -2563,6 +2697,10 @@ export async function handleSellerCenterRoutes(
         shopProfile: shopProfile
           ? {
               ...shopProfile,
+              shop_specialties: normalizeShopSpecialtiesInput(
+                shopProfile.shop_specialties_json,
+                shopProfile.shop_category
+              ),
               verification_status: verifStatus,
               hours: parseJsonSafe<Record<string, any>>(shopProfile.hours_json, {}),
               featured_product_ids: parseJsonSafe<string[]>(shopProfile.featured_product_ids_json, []),
@@ -2665,6 +2803,7 @@ export async function handleSellerCenterRoutes(
         announcements: hasPerm('loyalty') ? announcementsRaw : [],
         collections: [],
         marketplaceCategories,
+        shopSpecialties: shopSpecialtiesCatalog,
         shopCategories:
           hasPerm('products') || hasPerm('inventory') || hasPerm('overview')
             ? shopCategoriesRaw.map((sc: any) => ({
@@ -4807,7 +4946,12 @@ export async function handleSellerCenterRoutes(
     const safeShopWhatsapp = cleanPlainText(body.shop_whatsapp, 40);
     const safeAvatarUrl = body.clear_avatar ? '' : sanitizeSafeMediaUrl(body.shop_avatar_url);
     const safeBannerUrl = body.clear_banner ? '' : sanitizeSafeMediaUrl(body.shop_banner_url);
-    const safeCategory = cleanPlainText(body.shop_category || 'Vente de produits électriques & Tech', 120);
+    const safeSpecialties = normalizeShopSpecialtiesInput(
+      body.shop_specialties ?? body.shopSpecialties,
+      body.shop_category || 'Vente de produits électriques & Tech'
+    );
+    const safeCategory = safeSpecialties[0] || cleanPlainText(body.shop_category || 'Vente de produits électriques & Tech', 120);
+    const safeSpecialtiesJson = JSON.stringify(safeSpecialties);
     const safeDescription = cleanPlainText(body.shop_description, 2000);
     const safeAddress = cleanPlainText(body.address, 250);
     const safeCountry = cleanPlainText(body.country || "Côte d'Ivoire", 80);
@@ -4827,17 +4971,18 @@ export async function handleSellerCenterRoutes(
     await db
       .prepare(
         `INSERT INTO shop_profiles (
-          user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category,
+          user_id, shop_name, shop_phone, shop_whatsapp, shop_avatar_url, shop_category, shop_specialties_json,
           shop_description, shop_banner_url, address, country, city, email, hours_json,
           terms_of_sale, return_policy, theme_accent, featured_product_ids_json, promo_banner_text, display_order_mode,
           banner_fit_mode, banner_pos_y, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id) DO UPDATE SET
           shop_name = excluded.shop_name,
           shop_phone = excluded.shop_phone,
           shop_whatsapp = excluded.shop_whatsapp,
           shop_avatar_url = CASE WHEN ? = 1 THEN '' WHEN excluded.shop_avatar_url != '' THEN excluded.shop_avatar_url ELSE shop_profiles.shop_avatar_url END,
           shop_category = excluded.shop_category,
+          shop_specialties_json = excluded.shop_specialties_json,
           shop_description = excluded.shop_description,
           shop_banner_url = CASE WHEN ? = 1 THEN '' WHEN excluded.shop_banner_url != '' THEN excluded.shop_banner_url ELSE shop_profiles.shop_banner_url END,
           address = excluded.address,
@@ -4862,6 +5007,7 @@ export async function handleSellerCenterRoutes(
         safeShopWhatsapp,
         safeAvatarUrl,
         safeCategory,
+        safeSpecialtiesJson,
         safeDescription,
         safeBannerUrl,
         safeAddress,

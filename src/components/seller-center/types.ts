@@ -17,24 +17,53 @@ export interface ShopSpecialtyOption {
   id: string;
   label: string;
   shortLabel: string;
+  description?: string;
 }
 
 /**
- * 12 Spécialités officielles partagées entre Création Boutique, Paramètres Boutique et le menu Boutiques (StudyMarket)
+ * Catalogue complet des 40 spécialités officielles (synchronisé avec la table D1 shop_specialties)
  */
 export const SHOP_SPECIALTIES_CATALOG: ShopSpecialtyOption[] = [
   { id: 'electrique', label: 'Vente de produits électriques & Tech', shortLabel: 'Produits électriques' },
-  { id: 'cosmetiques', label: 'Vente de produits cosmétiques & Beauté', shortLabel: 'Produits cosmétiques' },
   { id: 'fournitures', label: 'Fournitures scolaires & Bureau', shortLabel: 'Fournitures scolaires' },
-  { id: 'informatique', label: 'Informatique, PC & Accessoires', shortLabel: 'Informatique & PC' },
-  { id: 'telephones', label: 'Téléphones, Smartphones & Audio', shortLabel: 'Téléphones & Audio' },
   { id: 'livres', label: 'Librairie, Cours & Documents PDF', shortLabel: 'Livres & PDF' },
-  { id: 'mode', label: 'Mode, Vêtements & Chaussures', shortLabel: 'Mode & Vêtements' },
+  { id: 'informatique', label: 'Informatique, PC & Accessoires', shortLabel: 'Informatique & PC' },
+  { id: 'telephones', label: 'Téléphones, Smartphones & Accessoires', shortLabel: 'Téléphones & Mobile' },
+  { id: 'audio_photo', label: 'Audio, Photo & Vidéo', shortLabel: 'Audio & Photo' },
+  { id: 'cosmetiques', label: 'Vente de produits cosmétiques & Beauté', shortLabel: 'Cosmétiques & Beauté' },
+  { id: 'parfumerie', label: 'Parfumerie & Senteurs', shortLabel: 'Parfumerie' },
+  { id: 'coiffure', label: 'Coiffure, Perruques & Soins Capillaires', shortLabel: 'Coiffure & Perruques' },
+  { id: 'mode', label: 'Mode, Vêtements & Prêt-à-Porter', shortLabel: 'Mode & Vêtements' },
+  { id: 'mode_femme', label: 'Mode Femme & Robes', shortLabel: 'Mode Femme' },
+  { id: 'mode_homme', label: 'Mode Homme & Costumes', shortLabel: 'Mode Homme' },
+  { id: 'chaussures', label: 'Chaussures, Baskets & Sneakers', shortLabel: 'Chaussures & Baskets' },
   { id: 'bagages', label: 'Sacs, Bagages & Maroquinerie', shortLabel: 'Sacs & Bagages' },
-  { id: 'maison', label: 'Maison, Bureau & Électroménager', shortLabel: 'Maison & Électro.' },
+  { id: 'bijoux', label: 'Bijoux, Montres & Accessoires Mode', shortLabel: 'Bijoux & Montres' },
+  { id: 'optique', label: 'Optique & Lunetterie', shortLabel: 'Optique & Lunettes' },
+  { id: 'mode_africaine', label: 'Mode Africaine, Wax & Artisanat', shortLabel: 'Wax & Artisanat' },
+  { id: 'maison', label: 'Maison, Décoration & Rangement', shortLabel: 'Maison & Déco' },
+  { id: 'electromenager', label: 'Électroménager & Climatisation', shortLabel: 'Électroménager' },
+  { id: 'meubles', label: 'Meubles, Literie & Mobilier Bureau', shortLabel: 'Meubles & Literie' },
+  { id: 'cuisine', label: 'Cuisine, Vaisselle & Arts de la Table', shortLabel: 'Cuisine & Vaisselle' },
+  { id: 'alimentation', label: 'Alimentation, Épicerie & Produits Locaux', shortLabel: 'Alimentation & Épicerie' },
+  { id: 'restauration', label: 'Restauration, Fast-Food & Traiteur', shortLabel: 'Restauration & Traiteur' },
+  { id: 'patisserie', label: 'Pâtisserie, Boulangerie & Boissons', shortLabel: 'Pâtisserie & Boissons' },
+  { id: 'sante', label: 'Santé, Parapharmacie & Bien-être', shortLabel: 'Santé & Bien-être' },
+  { id: 'sport', label: 'Sport, Fitness & Musculation', shortLabel: 'Sport & Fitness' },
+  { id: 'gaming', label: 'Jeux Vidéo, Consoles & Gaming', shortLabel: 'Gaming & Consoles' },
+  { id: 'digital', label: 'Produits Digitaux, Logiciels & Templates', shortLabel: 'Produits Digitaux' },
   { id: 'formations', label: 'Formations, Cours & Coaching', shortLabel: 'Formations & Cours' },
-  { id: 'services', label: 'Services, Impression & Reliure', shortLabel: 'Services Campus' },
-  { id: 'sport', label: 'Sport, Fitness & Bien-être', shortLabel: 'Sport & Bien-être' },
+  { id: 'services', label: 'Services, Impression, Reliure & Design', shortLabel: 'Services & Impression' },
+  { id: 'depannage_tech', label: 'Dépannage Informatique, Mobile & Réseaux', shortLabel: 'Dépannage Tech' },
+  { id: 'bebe_enfants', label: 'Bébé, Enfants & Jouets', shortLabel: 'Bébé & Enfants' },
+  { id: 'auto_moto', label: 'Auto, Moto & Accessoires Véhicules', shortLabel: 'Auto & Moto' },
+  { id: 'quincaillerie_btp', label: 'Quincaillerie, Outillage & Matériaux BTP', shortLabel: 'Quincaillerie & BTP' },
+  { id: 'agriculture', label: 'Agriculture, Élevage & Agroalimentaire', shortLabel: 'Agriculture & Agro' },
+  { id: 'evenementiel', label: 'Événementiel, Photo, Sonorisation & Déco', shortLabel: 'Événementiel' },
+  { id: 'immobilier', label: 'Immobilier, Résidences & Colocation', shortLabel: 'Immobilier & Logement' },
+  { id: 'livraison', label: 'Livraison, Coursier & Logistique', shortLabel: 'Livraison & Logistique' },
+  { id: 'grossiste', label: 'Grossiste, Destockage & Import-Export', shortLabel: 'Grossiste & Import' },
+  { id: 'animaux', label: 'Animaux & Animalerie', shortLabel: 'Animaux & Animalerie' },
 ];
 
 export interface SellerPermissionOption {
@@ -632,6 +661,14 @@ export interface SellerBootstrapData {
   announcements: { id: string; title: string; body: string; kind: string; product_id?: string; reach_count: number; likes_count: number; created_at: string }[];
   collections: { id: string; name: string; description: string; cover_url?: string; product_ids: string[]; display_order: number }[];
   marketplaceCategories?: MarketplaceOfficialCategory[];
+  shopSpecialties?: {
+    id: string;
+    slug: string;
+    name: string;
+    short_label: string;
+    description?: string;
+    keywords?: string[];
+  }[];
   shopCategories?: SellerShopCategory[];
   teamMembers: SellerTeamMemberItem[];
   activityLogs: { id: string; actor_user_id?: string; actor_name: string; action: string; details: string; menu_id?: string; event_type?: string; ip_hint: string; created_at: string }[];

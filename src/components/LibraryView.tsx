@@ -2640,7 +2640,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     return (
                       <div
                         key={folder.id}
-                        className={`group relative rounded-2xl p-[3px] sm:p-[3.5px] bg-white dark:bg-[#0f172a] shadow-[0_10px_22px_-8px_rgba(239,68,68,0.20),0_6px_14px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.72),0_0_18px_-8px_rgba(244,63,94,0.28)] hover:-translate-y-0.5 hover:shadow-[0_16px_30px_-8px_rgba(239,68,68,0.28),0_10px_20px_-8px_rgba(15,23,42,0.22)] transition-all duration-250 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10 ${isMenuOpen ? 'z-40' : 'z-10'}`}
+                        className={`group relative rounded-2xl p-[3px] sm:p-[3.5px] bg-white dark:bg-[#0f172a] shadow-[0_10px_22px_-8px_rgba(239,68,68,0.20),0_6px_14px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.72),0_0_18px_-8px_rgba(244,63,94,0.28)] ${
+                          isMenuOpen ? 'z-50' : 'z-10 hover:-translate-y-0.5'
+                        } hover:shadow-[0_16px_30px_-8px_rgba(239,68,68,0.28),0_10px_20px_-8px_rgba(15,23,42,0.22)] transition-all duration-250 flex flex-col w-full ring-1 ring-white/85 dark:ring-white/10`}
                         style={{
                           backgroundImage:
                             'linear-gradient(180deg, #FF5A4E 0%, #EF3B33 21%, rgba(239, 59, 51, 0.72) 44%, rgba(239, 59, 51, 0.14) 74%, rgba(203, 213, 225, 0.35) 100%)',

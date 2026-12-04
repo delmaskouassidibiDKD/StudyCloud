@@ -2302,7 +2302,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       {showActionMenu && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full mt-1.5 w-56 bg-[#FFFFFF] dark:bg-[#151D2E] border border-stone-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-50 animate-fadeIn"
+          className="absolute right-0 top-full mt-1.5 w-56 max-w-[calc(100vw-24px)] bg-[#FFFFFF] dark:bg-[#151D2E] border border-stone-200 dark:border-slate-700 rounded-xl shadow-2xl py-1.5 z-[60] animate-fadeIn"
         >
           <button
             type="button"
@@ -2364,7 +2364,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       } z-[100000] bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`}
     >
       {/* ===================== HEADER PLAT UNIFORME ===================== */}
-      <header className="sticky top-0 z-30 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
+      <header className="sticky top-0 z-40 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
         {/* Gauche : Retour (sur mobile revient à la boutique si ouvert depuis la boutique) */}
         <div className="flex items-center gap-2 min-w-0">
           <button

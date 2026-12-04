@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, PlusCircle, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale } from 'lucide-react';
+import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Store, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PromotionView } from './PromotionView';
 import { SettingsPricingView } from './SettingsPricingView';
@@ -46,6 +46,29 @@ export const SettingsView: React.FC = () => {
   // Gestion du bouton matériel / virtuel retour d'Android
   useBackHandler(activeSubView !== 'none', () => setActiveSubView('none'), 'settings-subview');
   useBackHandler(showContactMenu, () => setShowContactMenu(false), 'settings-contact-menu');
+
+  // Ouverture directe de l'espace boutique / création boutique depuis StudyMarket (bouton "Créer ma boutique")
+  useEffect(() => {
+    const onActivateService = async () => {
+      const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
+      if (uid && uid !== 'default-user') {
+        try {
+          const st = await StudyCloudAPI.getMyModerationStatus(uid);
+          if (st?.shopBlocked) {
+            window.dispatchEvent(
+              new CustomEvent('studycloud_shop_blocked', {
+                detail: { reason: st.shopBlockReason || '' },
+              })
+            );
+            return;
+          }
+        } catch {}
+      }
+      setActiveSubView('service');
+    };
+    window.addEventListener('studycloud_settings_activate_service', onActivateService);
+    return () => window.removeEventListener('studycloud_settings_activate_service', onActivateService);
+  }, [user?.id]);
 
   if (activeSubView === 'promotion') {
     return <PromotionView onBack={() => setActiveSubView('none')} />;
@@ -217,33 +240,7 @@ export const SettingsView: React.FC = () => {
               <span className="truncate">Partager StudyCloud</span>
             </button>
 
-            {/* 3. Abonnement */}
-            <button 
-              onClick={() => setActiveSubView('pricing')}
-              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-amber-50 dark:hover:bg-amber-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
-            >
-              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-amber-500/10 flex items-center justify-center shrink-0">
-                <Crown className="w-5 h-5 md:w-6 md:h-6 text-amber-600" />
-              </div>
-              <span className="truncate">Abonnement</span>
-            </button>
-
-            {/* 4. Notifications — ouvre directement le Centre Notifications unifié */}
-            <button 
-              onClick={() => {
-                window.dispatchEvent(
-                  new CustomEvent('studycloud_open_notifications', { detail: { section: 'all' } })
-                );
-              }}
-              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
-            >
-              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-orange-500/10 flex items-center justify-center shrink-0">
-                <Bell className="w-5 h-5 md:w-6 md:h-6 text-orange-600" />
-              </div>
-              <span className="truncate">Notifications</span>
-            </button>
-
-            {/* 5. Proposer un service */}
+            {/* 3. Proposer un service (Boutique) */}
             <button 
               onClick={async () => {
                 const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
@@ -262,12 +259,38 @@ export const SettingsView: React.FC = () => {
                 }
                 setActiveSubView('service');
               }}
-              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-purple-50 dark:hover:bg-purple-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
+              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
             >
-              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-purple-500/10 flex items-center justify-center shrink-0">
-                <PlusCircle className="w-5 h-5 md:w-6 md:h-6 text-purple-600" />
+              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-orange-500/15 flex items-center justify-center shrink-0">
+                <Store className="w-5 h-5 md:w-6 md:h-6 text-[#EA580C] dark:text-orange-400" />
               </div>
               <span className="truncate">Proposer un service</span>
+            </button>
+
+            {/* 4. Abonnement */}
+            <button 
+              onClick={() => setActiveSubView('pricing')}
+              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-amber-50 dark:hover:bg-amber-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
+            >
+              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-amber-500/10 flex items-center justify-center shrink-0">
+                <Crown className="w-5 h-5 md:w-6 md:h-6 text-amber-600" />
+              </div>
+              <span className="truncate">Abonnement</span>
+            </button>
+
+            {/* 5. Notifications — ouvre directement le Centre Notifications unifié */}
+            <button 
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent('studycloud_open_notifications', { detail: { section: 'all' } })
+                );
+              }}
+              className="w-full min-h-[64px] md:min-h-[70px] flex items-center justify-start gap-3 sm:gap-3.5 bg-[#FDFBF7] dark:bg-stone-900/90 hover:bg-orange-50 dark:hover:bg-orange-950/30 border-2 md:border-3 border-stone-800 dark:border-stone-700 rounded-2xl py-3.5 md:py-4 px-4 sm:px-5 text-stone-900 dark:text-white font-extrabold text-sm sm:text-base shadow-[4px_4px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 active:shadow-[1px_1px_0px_0px_#1c1917]"
+            >
+              <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl bg-orange-500/10 flex items-center justify-center shrink-0">
+                <Bell className="w-5 h-5 md:w-6 md:h-6 text-orange-600" />
+              </div>
+              <span className="truncate">Notifications</span>
             </button>
 
             {/* 6. Service client officiel */}
