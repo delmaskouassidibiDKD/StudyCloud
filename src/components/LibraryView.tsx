@@ -776,9 +776,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => window.removeEventListener('studycloud_refresh_published_docs', handleLiveRefresh);
   }, [loadPublishedDocs]);
 
-  // Observer pour défilement infini automatique via IntersectionObserver
+  // Observer pour défilement infini automatique via IntersectionObserver (uniquement si onglet Ressources actif)
   useEffect(() => {
-    if (!infiniteSentinelRef.current || !hasMoreDocs || isLoadingMoreDocs || isLoadingDocs) return;
+    if (activeSubTab !== 'ressources' || !infiniteSentinelRef.current || !hasMoreDocs || isLoadingMoreDocs || isLoadingDocs) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting) {
@@ -789,11 +789,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     );
     observer.observe(infiniteSentinelRef.current);
     return () => observer.disconnect();
-  }, [hasMoreDocs, isLoadingMoreDocs, isLoadingDocs, loadMorePublishedDocs]);
+  }, [activeSubTab, hasMoreDocs, isLoadingMoreDocs, isLoadingDocs, loadMorePublishedDocs]);
 
-  // Défilement infini continu basé sur l'événement scroll (support mobile et conteneur #root)
+  // Défilement infini continu basé sur l'événement scroll (uniquement si onglet Ressources actif)
   useEffect(() => {
-    if (!hasMoreDocs || isLoadingMoreDocs || isLoadingDocs) return;
+    if (activeSubTab !== 'ressources' || !hasMoreDocs || isLoadingMoreDocs || isLoadingDocs) return;
 
     let timeoutId: any = null;
     const handleScroll = () => {
@@ -820,7 +820,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       rootEl?.removeEventListener('scroll', handleScroll);
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [hasMoreDocs, isLoadingMoreDocs, isLoadingDocs, loadMorePublishedDocs]);
+  }, [activeSubTab, hasMoreDocs, isLoadingMoreDocs, isLoadingDocs, loadMorePublishedDocs]);
 
 
   useEffect(() => {
@@ -882,8 +882,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [activeSubTab, loadPublicFolders]);
 
-  // Products state for Librairie tab (Chargement 100% temps réel depuis D1, sans cache local)
+  // Products state for Librairie tab (Chargement 100% temps réel depuis D1, strictement sur le menu Accueil actif)
   const [productsList, setProductsList] = useState<ProductItem[]>([]);
+  const [activeMarketSection, setActiveMarketSection] = useState<string>('accueil');
 
   const [selectedDetailProduct, setSelectedDetailProduct] = useState<ProductItem | null>(null);
   const [activeDetailImageIndex, setActiveDetailImageIndex] = useState<number>(0);
@@ -1187,14 +1188,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
         search: searchQuery.trim() || undefined,
         page: 1,
-        limit: 24,
+        limit: 16,
       });
       if (res && res.success && Array.isArray(res.data)) {
         const mapped = res.data.map(mapRowToProduct);
         setProductsList(mapped);
         setHasMoreProducts(Boolean(res.pagination?.hasMore));
 
-        // Détection d'un produit spécifique depuis l'URL (?product=123)
+        // Détection d'un produit spécifique depuis l'URL (?product=123) -> charge en direct par ID depuis D1
         try {
           const targetProductId = new URLSearchParams(window.location.search).get('product');
           if (targetProductId) {
@@ -1204,9 +1205,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               setSelectedDetailProduct(found);
               setActiveDetailImageIndex(0);
             } else {
-              StudyCloudAPI.getProducts({ search: targetProductId, limit: 1 }).then(r => {
-                if (r.success && r.data && r.data[0]) {
-                  setSelectedDetailProduct(mapRowToProduct(r.data[0]));
+              StudyCloudAPI.getProductById(targetProductId).then(r => {
+                if (r?.success && r.data) {
+                  setSelectedDetailProduct(mapRowToProduct(r.data));
                   setActiveDetailImageIndex(0);
                 }
               }).catch(() => {});
@@ -1232,7 +1233,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
         search: searchQuery.trim() || undefined,
         page: nextPage,
-        limit: 24,
+        limit: 16,
       });
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapRowToProduct);
@@ -1253,9 +1254,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }, [isLoadingProducts, isLoadingMoreProducts, hasMoreProducts, productsPage, selectedCategory, searchQuery, mapRowToProduct]);
 
-  // Observer pour défilement infini automatique des produits
+  // Observer pour défilement infini progressif de l'Accueil UNIQUEMENT (jamais si un autre menu est actif)
   useEffect(() => {
-    if (!infiniteProductsSentinelRef.current || !hasMoreProducts || isLoadingMoreProducts || isLoadingProducts) return;
+    if (
+      activeSubTab !== 'librairie' ||
+      activeMarketSection !== 'accueil' ||
+      !infiniteProductsSentinelRef.current ||
+      !hasMoreProducts ||
+      isLoadingMoreProducts ||
+      isLoadingProducts
+    ) {
+      return;
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting) {
@@ -1266,18 +1276,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     );
     observer.observe(infiniteProductsSentinelRef.current);
     return () => observer.disconnect();
-  }, [hasMoreProducts, isLoadingMoreProducts, isLoadingProducts, loadMoreProducts]);
+  }, [activeSubTab, activeMarketSection, hasMoreProducts, isLoadingMoreProducts, isLoadingProducts, loadMoreProducts]);
 
+  // Charge l'Accueil en direct depuis D1 UNIQUEMENT lorsqu'on est sur Accueil (zéro rafraîchissement 30s en arrière-plan)
   useEffect(() => {
-    if (activeSubTab === 'librairie') {
+    if (activeSubTab === 'librairie' && activeMarketSection === 'accueil') {
       loadProducts();
-      // Rafraîchissement automatique en arrière-plan toutes les 30 secondes pour les nouveaux produits
-      const pollInterval = setInterval(() => {
-        loadProducts();
-      }, 30000);
-      return () => clearInterval(pollInterval);
     }
-  }, [activeSubTab, loadProducts]);
+  }, [activeSubTab, activeMarketSection, loadProducts]);
 
   // Écouter l'événement temps réel émis lors de la publication d'un produit ou clic sur « Voir la boutique »
   useEffect(() => {
@@ -1982,6 +1988,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               StudyCloudAPI.trackProductInteraction(userId, item.id, 'view').catch(() => {});
             }}
             onRefresh={handleGlobalRefresh}
+            onActiveSectionChange={setActiveMarketSection}
           />
         )}
 

@@ -34,11 +34,15 @@ import {
   Minus,
   Plus,
   Tag,
+  Search,
+  MapPin,
+  FileText,
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { setViewerExpandLevel } from '../utils/viewerExpandManager';
 import { StudyCloudAPI } from '../services/api';
+import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
 import { ReportContentTarget } from './ReportContentModal';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
 import { ClipTokInitialTarget } from './ClipTokView';
@@ -136,7 +140,7 @@ const formatReviewDate = (raw?: string): string => {
 };
 
 export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
-  product,
+  product: initialProduct,
   productsList,
   isSidebarHidden,
   cartItemIds,
@@ -155,9 +159,65 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onOpenClipTok,
   triggerToast,
 }) => {
+  // Produit 100 % vivant chargé en direct depuis Cloudflare D1 (jamais figé en local)
+  const [liveProduct, setLiveProduct] = useState<MarketplaceProductItem>(initialProduct);
+  const [isLoadingLiveProduct, setIsLoadingLiveProduct] = useState(false);
+  const product = liveProduct;
+
+  useEffect(() => {
+    let alive = true;
+    setLiveProduct(initialProduct);
+    setActiveImageIndex(0);
+    setIsDescriptionExpanded(false);
+    setIsLoadingLiveProduct(true);
+    StudyCloudAPI.getProductById(initialProduct.id)
+      .then((res) => {
+        if (!alive) return;
+        if (res?.success && res.data) {
+          const fresh = mapApiRowToMarketplaceProduct(res.data);
+          if (fresh) {
+            setLiveProduct((prev) => ({
+              ...prev,
+              ...fresh,
+              imageUrls:
+                Array.isArray(fresh.imageUrls) && fresh.imageUrls.length > 0
+                  ? fresh.imageUrls
+                  : prev.imageUrls,
+            }));
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setIsLoadingLiveProduct(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [initialProduct.id]);
+
   // Desktop : panneau latéral gauche repliable fluidement
   const [isDetailPanelOpen, setIsDetailPanelOpen] = useState(true);
-  const [desktopRightTab, setDesktopRightTab] = useState<'shop' | 'similar'>('shop');
+  const [desktopRightTab, setDesktopRightTab] = useState<'shop' | 'videos' | 'announcements' | 'similar'>('shop');
+  const [rightShopSearch, setRightShopSearch] = useState('');
+  const [rightShopCategoryId, setRightShopCategoryId] = useState<string>('all');
+
+  // Données boutique & produits similaires chargés EN DIRECT depuis D1 (pagination progressive au défilement)
+  const [liveShopProfile, setLiveShopProfile] = useState<any | null>(null);
+  const [liveShopProducts, setLiveShopProducts] = useState<MarketplaceProductItem[]>([]);
+  const [shopProductsPage, setShopProductsPage] = useState(1);
+  const [shopProductsHasMore, setShopProductsHasMore] = useState(false);
+  const [isLoadingShopProducts, setIsLoadingShopProducts] = useState(false);
+  const [isLoadingMoreShopProducts, setIsLoadingMoreShopProducts] = useState(false);
+  const [liveShopCategories, setLiveShopCategories] = useState<{ id: string; name: string }[]>([]);
+  const [liveShopAnnouncements, setLiveShopAnnouncements] = useState<any[]>([]);
+  const [liveShopVideos, setLiveShopVideos] = useState<any[]>([]);
+  const [liveSimilarProducts, setLiveSimilarProducts] = useState<MarketplaceProductItem[]>([]);
+  const [similarPage, setSimilarPage] = useState(1);
+  const [similarHasMore, setSimilarHasMore] = useState(false);
+  const [isLoadingSimilar, setIsLoadingSimilar] = useState(false);
+  const shopSentinelRef = useRef<HTMLDivElement | null>(null);
+  const desktopRightScrollRef = useRef<HTMLElement | null>(null);
 
   // Mobile : vue directe produit -> clic "Voir la boutique" -> vue boutique -> clic produit -> retour revient à la boutique
   const [mobileView, setMobileView] = useState<'product' | 'shop'>('product');
@@ -338,65 +398,192 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return Array.from(new Set(imgs));
   }, [product]);
 
-  // Informations de la boutique vendeuse
+  // Informations de la boutique vendeuse (priorité au profil live D1)
   const currentSellerId = product.sellerId || product.seller_id || '';
-  const currentSellerName = product.sellerName || product.seller_name || shopName || 'Boutique StudyCloud';
-  const currentSellerPhone = product.sellerPhone || product.seller_phone || shopPhone || '';
-  const currentSellerAvatar = product.sellerAvatarUrl || product.seller_avatar_url || shopAvatarUrl || '';
+  const currentSellerName =
+    liveShopProfile?.shop_name || (product as any).shop_name || product.sellerName || product.seller_name || shopName || 'Boutique StudyMarket';
+  const currentSellerPhone =
+    liveShopProfile?.shop_whatsapp || liveShopProfile?.shop_phone || product.sellerPhone || product.seller_phone || shopPhone || '';
+  const currentSellerAvatar =
+    liveShopProfile?.shop_avatar_url || (product as any).shop_avatar_url || product.sellerAvatarUrl || product.seller_avatar_url || shopAvatarUrl || '';
+  const currentShopBanner =
+    liveShopProfile?.shop_banner_url || (product as any).shop_banner_url || '';
+  const currentShopBannerPosY = Number(liveShopProfile?.banner_pos_y ?? (product as any).shop_banner_pos_y ?? 50);
+  const currentShopAccent = liveShopProfile?.theme_accent || (product as any).shop_theme_accent || '#EA580C';
+  const currentShopCategory = liveShopProfile?.shop_category || (product as any).shop_category || '';
+  const currentShopCity = liveShopProfile?.city || (product as any).shop_city || '';
+  const currentShopCountry = liveShopProfile?.country || (product as any).shop_country || '';
+  const currentShopDescription = liveShopProfile?.shop_description || (product as any).shop_description || '';
+  const currentShopReturnPolicy = liveShopProfile?.return_policy || (product as any).shop_return_policy || '';
+  const currentShopTerms = liveShopProfile?.terms_of_sale || (product as any).shop_terms_of_sale || '';
+  const currentShopVerified = Number(liveShopProfile?.is_verified ?? (product as any).shop_is_verified ?? 0) === 1;
+  const currentShopSubscribers = Number(liveShopProfile?.subscriber_count ?? (product as any).shop_subscriber_count ?? 0);
   const currentSellerSchool = product.sellerSchool || product.seller_school || '';
   const currentSellerFiliere = product.sellerFiliere || product.seller_filiere || '';
   const isCurrentSellerSubscribed = currentSellerId
     ? followedSellerIds.includes(currentSellerId)
     : isSubscribed;
 
-  // Produits de la boutique vs Produits similaires (toute la Marketplace, pas uniquement cette boutique)
-  const { sameShopProducts, similarProducts } = useMemo(() => {
-    const normalize = (v?: string) => (v || '').trim().toLowerCase();
-    const targetId = normalize(currentSellerId);
-    const targetName = normalize(currentSellerName);
+  // Charger EN DIRECT depuis D1 le profil boutique, ses produits (page 1), ses rayons, annonces et vidéos
+  useEffect(() => {
+    if (!currentSellerId) return;
+    let alive = true;
+    setIsLoadingShopProducts(true);
+    setShopProductsPage(1);
+    setRightShopSearch('');
+    setRightShopCategoryId('all');
+    setDesktopRightTab('shop');
 
-    const isSameSeller = (p: MarketplaceProductItem) => {
-      const pId = normalize(p.sellerId || p.seller_id);
-      const pName = normalize(p.sellerName || p.seller_name);
-      if (targetId && pId) return pId === targetId;
-      if (targetName && pName) return pName === targetName;
-      return p.id === product.id;
+    Promise.all([
+      StudyCloudAPI.getShopProfile(currentSellerId).catch(() => null),
+      StudyCloudAPI.getProducts({ sellerId: currentSellerId, page: 1, limit: 12 }).catch(() => null),
+      StudyCloudAPI.getMarketplaceCategories(currentSellerId).catch(() => null),
+      StudyCloudAPI.getShopAnnouncements(currentSellerId).catch(() => null),
+      StudyCloudAPI.getShopVideos(currentSellerId).catch(() => null),
+    ]).then(([profRes, prodRes, catRes, annRes, vidRes]) => {
+      if (!alive) return;
+      if (profRes?.success && profRes.data) setLiveShopProfile(profRes.data);
+      if (prodRes?.success && Array.isArray(prodRes.data)) {
+        const mapped = prodRes.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        setLiveShopProducts(mapped);
+        setShopProductsHasMore(Boolean(prodRes.pagination?.hasMore));
+      } else {
+        setLiveShopProducts([]);
+        setShopProductsHasMore(false);
+      }
+      if (catRes?.success && Array.isArray(catRes.shopCategories)) {
+        setLiveShopCategories(catRes.shopCategories.map((c: any) => ({ id: String(c.id), name: String(c.name) })));
+      } else {
+        setLiveShopCategories([]);
+      }
+      setLiveShopAnnouncements(annRes?.success && Array.isArray(annRes.announcements) ? annRes.announcements : []);
+      setLiveShopVideos(vidRes?.success && Array.isArray(vidRes.videos) ? vidRes.videos : []);
+      setIsLoadingShopProducts(false);
+    });
+
+    return () => {
+      alive = false;
     };
+  }, [currentSellerId]);
 
-    const shopOnly = productsList.filter(isSameSeller);
-    const shopWithCurrent = shopOnly.some((p) => p.id === product.id)
-      ? shopOnly
-      : [product, ...shopOnly];
+  const loadMoreShopProducts = useCallback(async () => {
+    if (!currentSellerId || isLoadingShopProducts || isLoadingMoreShopProducts || !shopProductsHasMore) return;
+    setIsLoadingMoreShopProducts(true);
+    const nextPage = shopProductsPage + 1;
+    try {
+      const res = await StudyCloudAPI.getProducts({ sellerId: currentSellerId, page: nextPage, limit: 12 });
+      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+        const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        setLiveShopProducts((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...mapped.filter((x) => !seen.has(x.id))];
+        });
+        setShopProductsPage(nextPage);
+        setShopProductsHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setShopProductsHasMore(false);
+      }
+    } catch {
+      setShopProductsHasMore(false);
+    } finally {
+      setIsLoadingMoreShopProducts(false);
+    }
+  }, [currentSellerId, isLoadingShopProducts, isLoadingMoreShopProducts, shopProductsHasMore, shopProductsPage]);
 
-    // Produits similaires à travers TOUTE la Marketplace (priorité catégorie + mots-clés similaires, puis autres boutiques)
-    const targetCat = normalize(product.category);
-    const targetWords = normalize(product.title)
-      .split(/[^a-z0-9à-ÿ]+/i)
-      .filter((w) => w.length >= 3);
+  useEffect(() => {
+    if (!shopSentinelRef.current || !shopProductsHasMore || isLoadingMoreShopProducts || isLoadingShopProducts) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting) loadMoreShopProducts();
+      },
+      { threshold: 0.1, rootMargin: '200px' }
+    );
+    obs.observe(shopSentinelRef.current);
+    return () => obs.disconnect();
+  }, [shopProductsHasMore, isLoadingMoreShopProducts, isLoadingShopProducts, loadMoreShopProducts]);
 
-    const candidates = productsList
-      .filter((p) => p.id !== product.id)
-      .map((p) => {
-        let score = 0;
-        if (targetCat && normalize(p.category) === targetCat) score += 10;
-        const pTitle = normalize(p.title);
-        const pDesc = normalize(p.description);
-        for (const w of targetWords) {
-          if (pTitle.includes(w)) score += 4;
-          else if (pDesc.includes(w)) score += 1;
+  // Charger EN DIRECT depuis D1 les produits similaires proposés (sans données locales figées)
+  useEffect(() => {
+    let alive = true;
+    setIsLoadingSimilar(true);
+    setSimilarPage(1);
+    StudyCloudAPI.getProducts({
+      category: product.category || undefined,
+      excludeId: product.id,
+      page: 1,
+      limit: 10,
+    })
+      .then(async (res) => {
+        if (!alive) return;
+        let list = res?.success && Array.isArray(res.data) ? res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean) : [];
+        let more = Boolean(res?.pagination?.hasMore);
+        if (list.length < 4) {
+          const fallback = await StudyCloudAPI.getProducts({ excludeId: product.id, page: 1, limit: 10 }).catch(() => null);
+          if (!alive) return;
+          if (fallback?.success && Array.isArray(fallback.data)) {
+            const seen = new Set(list.map((x) => x.id));
+            const extra = fallback.data.map(mapApiRowToMarketplaceProduct).filter((x: any) => x && !seen.has(x.id));
+            list = [...list, ...extra].slice(0, 12);
+            more = Boolean(fallback.pagination?.hasMore);
+          }
         }
-        // Favoriser légèrement la diversité des autres boutiques tout en gardant les vrais similaires
-        if (!isSameSeller(p)) score += 2;
-        return { p, score };
+        setLiveSimilarProducts(list);
+        setSimilarHasMore(more);
       })
-      .sort((a, b) => b.score - a.score)
-      .map((entry) => entry.p);
-
-    return {
-      sameShopProducts: shopWithCurrent,
-      similarProducts: candidates,
+      .catch(() => {
+        if (alive) setLiveSimilarProducts([]);
+      })
+      .finally(() => {
+        if (alive) setIsLoadingSimilar(false);
+      });
+    return () => {
+      alive = false;
     };
-  }, [productsList, product, currentSellerId, currentSellerName]);
+  }, [product.id, product.category]);
+
+  const loadMoreSimilarProducts = useCallback(async () => {
+    if (isLoadingSimilar || !similarHasMore) return;
+    const nextPage = similarPage + 1;
+    setIsLoadingSimilar(true);
+    try {
+      const res = await StudyCloudAPI.getProducts({ excludeId: product.id, page: nextPage, limit: 10 });
+      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+        const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        setLiveSimilarProducts((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...mapped.filter((x) => !seen.has(x.id))];
+        });
+        setSimilarPage(nextPage);
+        setSimilarHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setSimilarHasMore(false);
+      }
+    } catch {
+      setSimilarHasMore(false);
+    } finally {
+      setIsLoadingSimilar(false);
+    }
+  }, [isLoadingSimilar, similarHasMore, similarPage, product.id]);
+
+  // Produits de la boutique (100 % D1 filtrés par rayon & recherche boutique) et Produits similaires D1
+  const sameShopProducts = useMemo(() => {
+    const base =
+      liveShopProducts.length > 0
+        ? liveShopProducts
+        : productsList.filter((p) => String(p.sellerId || p.seller_id || '') === String(currentSellerId));
+    const q = rightShopSearch.trim().toLowerCase();
+    return base.filter((p) => {
+      if (rightShopCategoryId !== 'all' && String((p as any).shop_category_id || '') !== rightShopCategoryId) {
+        return false;
+      }
+      if (q) {
+        return `${p.title} ${p.description} ${p.category}`.toLowerCase().includes(q);
+      }
+      return true;
+    });
+  }, [liveShopProducts, productsList, currentSellerId, rightShopSearch, rightShopCategoryId]);
+
+  const similarProducts = liveSimilarProducts;
 
   // Charger les avis D1 en direct pour le produit affiché (et pré-remplir si l'utilisateur a déjà noté)
   useEffect(() => {
@@ -796,27 +983,44 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     }
   };
 
-  // Ouvrir un produit depuis la vue boutique mobile (mémorise le retour vers la boutique)
+  // Ouvrir un produit depuis la vue boutique mobile (mémorise le retour vers la boutique + charge en direct D1)
   const handleOpenProductFromMobileShop = (item: MarketplaceProductItem) => {
+    setLiveProduct(item);
     onSelectProduct(item);
+    setActiveImageIndex(0);
+    setIsDescriptionExpanded(false);
     setOpenedFromShop(true);
     setMobileView('product');
-    modalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    modalScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Ouvrir un produit similaire sur mobile (reste dans le flux produit)
+  // Ouvrir un produit similaire sur mobile (entre dedans + charge en direct depuis D1)
   const handleOpenSimilarOnMobile = (item: MarketplaceProductItem) => {
+    setLiveProduct(item);
     onSelectProduct(item);
+    setActiveImageIndex(0);
+    setIsDescriptionExpanded(false);
     setOpenedFromShop(false);
     setMobileView('product');
-    modalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    modalScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Ouvrir un produit dans la grille PC (remet uniquement la colonne gauche produit en haut, sans bouger la droite)
-  const handleDesktopCardClick = (item: MarketplaceProductItem) => {
+  // Ouvrir un produit depuis la boutique (colonne droite) ou les produits proposés (colonne gauche) -> charge EN DIRECT depuis D1
+  const handleDesktopCardClick = (item: MarketplaceProductItem, fromProposedLeft = false) => {
+    const isDifferentShop =
+      String(item.sellerId || item.seller_id || '') !== String(currentSellerId || '');
+    setLiveProduct(item);
     onSelectProduct(item);
     setIsDetailPanelOpen(true);
-    desktopLeftScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    setActiveImageIndex(0);
+    setIsDescriptionExpanded(false);
+    // Ramener la fiche produit gauche au début du NOUVEAU produit (instantané pour montrer l'entrée directe dans le produit)
+    if (desktopLeftScrollRef.current) {
+      desktopLeftScrollRef.current.scrollTo({ top: 0, behavior: fromProposedLeft ? 'auto' : 'smooth' });
+    }
+    if (isDifferentShop && desktopRightScrollRef.current) {
+      desktopRightScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
   };
 
   const openClipTokForSeller = () => {
@@ -1923,7 +2127,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
           }`}
         >
-          {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}
+          {isCurrentSellerSubscribed ? 'Abonné' : "S'abonner"}
         </button>
 
         {/* Bouton Voir la boutique (sur mobile ouvre la page boutique complète) */}
@@ -2232,22 +2436,42 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       {/* VERSION TÉLÉPHONE (< lg) : PRODUIT DIRECT OU VUE BOUTIQUE COMPLÈTE  */}
       {/* =================================================================== */}
       <div className="lg:hidden flex-1 w-full">
+        {isLoadingLiveProduct && (
+          <div className="sticky top-0 left-0 right-0 h-[3px] overflow-hidden bg-orange-100 dark:bg-slate-800 z-20">
+            <div className="h-full w-1/2 bg-[#EA580C] animate-pulse" />
+          </div>
+        )}
         {mobileView === 'product' ? (
           <>
             <div className="px-4 pt-3 pb-24">
               {renderFlatProductShowcase('mobile')}
 
-              {/* Produits similaires en bas quand on défile (toute la Marketplace, pas forcément la boutique) */}
-              {similarProducts.length > 0 && (
+              {/* Produits similaires en bas quand on défile (chargés en direct depuis D1) */}
+              {(similarProducts.length > 0 || isLoadingSimilar) && (
                 <section className="pt-6 mt-6 border-t border-stone-200/80 dark:border-slate-800 space-y-3.5">
-                  <h3 className="text-[15px] font-black text-stone-950 dark:text-white tracking-tight">
-                    Produits similaires
-                  </h3>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-[15px] font-black text-stone-950 dark:text-white tracking-tight">
+                      Produits similaires
+                    </h3>
+                    {isLoadingSimilar && (
+                      <span className="text-[11px] font-semibold text-stone-400">Chargement…</span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     {similarProducts.map((item, idx) =>
                       renderCleanProductTile(item, idx, handleOpenSimilarOnMobile, false)
                     )}
                   </div>
+                  {similarHasMore && (
+                    <button
+                      type="button"
+                      onClick={loadMoreSimilarProducts}
+                      disabled={isLoadingSimilar}
+                      className="w-full py-2.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
+                    >
+                      {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits similaires'}
+                    </button>
+                  )}
                 </section>
               )}
             </div>
@@ -2295,86 +2519,151 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             </div>
           </>
         ) : (
-          /* VUE BOUTIQUE SUR TÉLÉPHONE (après clic sur "Voir la boutique") */
-          <div className="px-4 pt-4 pb-14 space-y-5 animate-fadeIn">
-            {/* En-tête Boutique plat dans le fond de la page (sans bloc encadré) */}
-            <div className="space-y-3.5 pb-4 border-b border-stone-200/80 dark:border-slate-800">
-              <div className="flex items-center gap-3.5">
-                <div className="w-14 h-14 rounded-xl bg-stone-900 dark:bg-slate-800 text-white font-black text-base overflow-hidden shrink-0 flex items-center justify-center">
-                  {currentSellerAvatar ? (
-                    <img src={currentSellerAvatar} alt={currentSellerName} className="w-full h-full object-cover" />
-                  ) : (
-                    currentSellerName.substring(0, 2).toUpperCase()
-                  )}
-                </div>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <h2 className="font-black text-lg text-stone-950 dark:text-white truncate">
-                      {currentSellerName}
-                    </h2>
-                    <BadgeCheck className="w-4 h-4 text-stone-900 dark:text-white shrink-0" />
-                  </div>
-                  {currentSellerPhone && (
-                    <p className="text-xs text-stone-600 dark:text-slate-400 flex items-center gap-1.5">
-                      <Phone className="w-3 h-3 shrink-0" />
-                      <span>{currentSellerPhone}</span>
-                    </p>
-                  )}
-                  {(currentSellerSchool || currentSellerFiliere) && (
-                    <p className="text-[11px] text-stone-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
-                      <GraduationCap className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        {[currentSellerSchool, currentSellerFiliere].filter(Boolean).join(' • ')}
-                      </span>
-                    </p>
-                  )}
-                </div>
+          /* VUE BOUTIQUE SUR TÉLÉPHONE (bannière continue bord à bord + identité style Facebook + produits live D1) */
+          <div className="pb-14 animate-fadeIn">
+            {currentShopBanner && (
+              <div className="relative w-full h-44 sm:h-52 overflow-hidden bg-stone-200 dark:bg-slate-900">
+                <img
+                  src={currentShopBanner}
+                  alt={currentSellerName}
+                  className="w-full h-full object-cover block"
+                  style={{ objectPosition: `center ${currentShopBannerPosY}%` }}
+                />
+                <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/35 to-transparent pointer-events-none" />
               </div>
+            )}
 
-              {/* Actions Boutique rectangulaires */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleToggleFollow}
-                  className={`flex-1 h-9 px-3 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
-                    isCurrentSellerSubscribed
-                      ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
-                      : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
-                  }`}
-                >
-                  {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}
-                </button>
-
-                {onOpenClipTok && currentSellerId && (
-                  <button
-                    type="button"
-                    onClick={openClipTokForSeller}
-                    className="flex-1 h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+            <div className="px-4 space-y-5">
+              {/* En-tête Boutique plat dans le fond de la page (zéro encadrement) */}
+              <div className={`${currentShopBanner ? '-mt-8 relative z-10' : 'pt-4'} space-y-3 pb-4 border-b border-stone-200/80 dark:border-slate-800`}>
+                <div className="flex items-end gap-3">
+                  <div
+                    className={`w-16 h-16 rounded-2xl font-black text-base overflow-hidden shrink-0 flex items-center justify-center shadow-md ${
+                      currentShopBanner
+                        ? 'ring-4 ring-[#FAF8F6] dark:ring-[#0B0F17] bg-white dark:bg-slate-900'
+                        : 'bg-stone-900 dark:bg-slate-800'
+                    }`}
+                    style={{ color: currentSellerAvatar ? undefined : '#ffffff', backgroundColor: currentSellerAvatar ? undefined : currentShopAccent }}
                   >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>ClipTok</span>
-                  </button>
+                    {currentSellerAvatar ? (
+                      <img src={currentSellerAvatar} alt={currentSellerName} className="w-full h-full object-cover" />
+                    ) : (
+                      currentSellerName.substring(0, 2).toUpperCase()
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 pb-0.5 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2 className="font-black text-lg text-stone-950 dark:text-white truncate">
+                        {currentSellerName}
+                      </h2>
+                      {currentShopVerified && (
+                        <BadgeCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      )}
+                    </div>
+                    {currentShopCategory && (
+                      <p className="text-[11px] font-semibold text-stone-500 dark:text-slate-400 truncate">
+                        {currentShopCategory}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-600 dark:text-slate-400">
+                  {(currentShopCity || currentShopCountry) && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      {[currentShopCity, currentShopCountry].filter(Boolean).join(', ')}
+                    </span>
+                  )}
+                  {currentSellerPhone && (
+                    <span className="inline-flex items-center gap-1">
+                      <Phone className="w-3 h-3 shrink-0" />
+                      {currentSellerPhone}
+                    </span>
+                  )}
+                  {currentShopSubscribers > 0 && (
+                    <span>{currentShopSubscribers} abonné{currentShopSubscribers > 1 ? 's' : ''}</span>
+                  )}
+                </div>
+
+                {currentShopDescription && (
+                  <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed">
+                    {currentShopDescription}
+                  </p>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleShareShop}
-                  className="h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
-                >
-                  {justCopiedShare ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-                  <span>{justCopiedShare ? 'Copié' : 'Partager'}</span>
-                </button>
-              </div>
-            </div>
+                {(currentShopReturnPolicy || currentShopTerms) && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-stone-500 dark:text-slate-400">
+                    {currentShopReturnPolicy && (
+                      <span className="inline-flex items-center gap-1">
+                        <RotateCcw className="w-3 h-3 shrink-0" />
+                        <span>{currentShopReturnPolicy}</span>
+                      </span>
+                    )}
+                    {currentShopTerms && (
+                      <span className="inline-flex items-center gap-1">
+                        <FileText className="w-3 h-3 shrink-0" />
+                        <span>{currentShopTerms}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
 
-            {/* Tous les produits de cette boutique */}
-            <div className="space-y-3">
-              <h3 className="text-sm font-black text-stone-950 dark:text-white">
-                Articles de la boutique
-              </h3>
-              <div className="grid grid-cols-2 gap-3">
-                {sameShopProducts.map((item, idx) =>
-                  renderCleanProductTile(item, idx, handleOpenProductFromMobileShop, false)
+                {/* Actions Boutique rectangulaires */}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleToggleFollow}
+                    className={`flex-1 h-9 px-3 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
+                      isCurrentSellerSubscribed
+                        ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
+                        : 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
+                    }`}
+                  >
+                    {isCurrentSellerSubscribed ? 'Abonné' : "S'abonner"}
+                  </button>
+
+                  {onOpenClipTok && currentSellerId && (
+                    <button
+                      type="button"
+                      onClick={openClipTokForSeller}
+                      className="flex-1 h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>ClipTok</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleShareShop}
+                    className="h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
+                  >
+                    {justCopiedShare ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                    <span>{justCopiedShare ? 'Copié' : 'Partager'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Tous les produits de cette boutique (paginés en direct D1) */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-black text-stone-950 dark:text-white">
+                  Articles de la boutique ({sameShopProducts.length})
+                </h3>
+                <div className="grid grid-cols-2 gap-3">
+                  {sameShopProducts.map((item, idx) =>
+                    renderCleanProductTile(item, idx, handleOpenProductFromMobileShop, false)
+                  )}
+                </div>
+                {shopProductsHasMore && (
+                  <button
+                    type="button"
+                    onClick={loadMoreShopProducts}
+                    disabled={isLoadingMoreShopProducts}
+                    className="w-full py-2.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
+                  >
+                    {isLoadingMoreShopProducts ? 'Chargement...' : 'Charger plus d’articles'}
+                  </button>
                 )}
               </div>
             </div>
@@ -2384,174 +2673,362 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
       {/* =================================================================== */}
       {/* VERSION ORDINATEUR (lg+) : 2 COLONNES À DÉFILEMENT INDÉPENDANT      */}
-      {/* Gauche = Produit + Avis + Produits similaires (#FAF8F6)             */}
-      {/* Droite = Boutique fond très légèrement orangé (#FCF3E9)             */}
+      {/* Gauche = Fiche Produit Live D1 + Avis + Produits similaires         */}
+      {/* Droite = Vitrine Boutique en forme réduite (bannière continue + rayons + produits D1) */}
       {/* =================================================================== */}
       <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
         {/* Colonne Gauche : Fiche Produit + Produits similaires — défile indépendamment de la droite */}
         <aside
           ref={desktopLeftScrollRef}
           aria-hidden={!isDetailPanelOpen}
-          className={`h-full overflow-y-auto custom-scrollbar bg-[#FAF8F6] dark:bg-[#0B0F17] transition-all duration-300 ease-out shrink-0 ${
+          className={`relative h-full overflow-y-auto custom-scrollbar bg-[#FAF8F6] dark:bg-[#0B0F17] transition-all duration-300 ease-out shrink-0 ${
             isDetailPanelOpen
               ? 'w-[430px] xl:w-[480px] 2xl:w-[520px] opacity-100 translate-x-0 px-5 xl:px-6 py-5 pb-16'
               : 'w-0 opacity-0 -translate-x-4 pointer-events-none overflow-hidden px-0 py-0'
           }`}
         >
+          {/* Barre fine de chargement live D1 lorsqu'un produit est cliqué */}
+          {isLoadingLiveProduct && (
+            <div className="sticky top-0 left-0 right-0 -mx-5 xl:-mx-6 -mt-5 mb-4 h-[3px] overflow-hidden bg-orange-100 dark:bg-slate-800 z-20">
+              <div className="h-full w-1/2 bg-[#EA580C] animate-pulse" />
+            </div>
+          )}
+
           {renderFlatProductShowcase('desktop')}
 
-          {/* Produits similaires en bas de la colonne gauche (comme sur téléphone) */}
-          {similarProducts.length > 0 && (
+          {/* Produits similaires en bas de la colonne gauche (chargés en direct depuis D1) */}
+          {(similarProducts.length > 0 || isLoadingSimilar) && (
             <section className="pt-6 mt-6 border-t border-stone-200/80 dark:border-slate-800 space-y-3.5">
-              <h3 className="text-sm font-black text-stone-950 dark:text-white tracking-tight">
-                Produits similaires
-              </h3>
-              <div className="grid grid-cols-2 gap-3">
-                {similarProducts.map((item, idx) =>
-                  renderCleanProductTile(item, idx, handleDesktopCardClick, false)
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-stone-950 dark:text-white tracking-tight">
+                  Produits similaires
+                </h3>
+                {isLoadingSimilar && (
+                  <span className="text-[11px] font-semibold text-stone-400">Chargement…</span>
                 )}
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                {similarProducts.map((item, idx) =>
+                  renderCleanProductTile(item, idx, (it) => handleDesktopCardClick(it, true), false)
+                )}
+              </div>
+              {similarHasMore && (
+                <button
+                  type="button"
+                  onClick={loadMoreSimilarProducts}
+                  disabled={isLoadingSimilar}
+                  className="w-full py-2 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-stone-400 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
+                >
+                  {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits similaires'}
+                </button>
+              )}
             </section>
           )}
         </aside>
 
-        {/* Colonne Droite : Boutique fond très doucement orangé — défile indépendamment de la gauche */}
+        {/* Colonne Droite : Vitrine Boutique en forme réduite (style Facebook épuré, zéro cadre autour) */}
         <main
-          className={`flex-1 min-w-0 h-full overflow-y-auto custom-scrollbar px-5 xl:px-7 py-5 pb-16 space-y-6 bg-[#FCF3E9] dark:bg-[#10141F] transition-all duration-300 ${
-            isDetailPanelOpen ? 'border-l border-orange-200/50 dark:border-slate-800/80' : ''
+          ref={desktopRightScrollRef}
+          className={`flex-1 min-w-0 h-full overflow-y-auto custom-scrollbar bg-[#FAF8F6] dark:bg-[#10141F] transition-all duration-300 ${
+            isDetailPanelOpen ? 'border-l border-stone-200/80 dark:border-slate-800/80' : ''
           }`}
         >
-          {/* En-tête Boutique plat dans le fond (sans encadrement en bloc) */}
-          <section className="pb-4 border-b border-orange-200/45 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-13 h-13 rounded-xl bg-stone-900 dark:bg-slate-800 text-white font-black text-base overflow-hidden shrink-0 flex items-center justify-center">
-                {currentSellerAvatar ? (
-                  <img src={currentSellerAvatar} alt={currentSellerName} className="w-full h-full object-cover" />
-                ) : (
-                  currentSellerName.substring(0, 2).toUpperCase()
-                )}
-              </div>
-
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="font-black text-lg text-stone-950 dark:text-white truncate">
-                    {currentSellerName}
-                  </h2>
-                  <BadgeCheck className="w-4 h-4 text-stone-900 dark:text-white shrink-0" />
-                </div>
-                <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-xs text-stone-600 dark:text-slate-400 font-medium">
-                  {currentSellerPhone && (
-                    <span className="inline-flex items-center gap-1">
-                      <Phone className="w-3 h-3 shrink-0" />
-                      {currentSellerPhone}
-                    </span>
-                  )}
-                  {(currentSellerSchool || currentSellerFiliere) && (
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <GraduationCap className="w-3.5 h-3.5 shrink-0" />
-                      {[currentSellerSchool, currentSellerFiliere].filter(Boolean).join(' • ')}
-                    </span>
-                  )}
-                </div>
-              </div>
+          {/* Bannière de couverture continue bord à bord (zéro bordure autour, compacte) */}
+          {currentShopBanner && (
+            <div className="relative w-full h-[120px] xl:h-[140px] overflow-hidden bg-stone-200 dark:bg-slate-900">
+              <img
+                src={currentShopBanner}
+                alt={currentSellerName}
+                className="w-full h-full object-cover block"
+                style={{ objectPosition: `center ${currentShopBannerPosY}%` }}
+              />
+              <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/35 to-transparent pointer-events-none" />
             </div>
+          )}
 
-            {/* Boutons Boutique rectangulaires sobres */}
-            <div className="flex items-center gap-2 shrink-0">
-              {onOpenClipTok && currentSellerId && (
-                <button
-                  type="button"
-                  onClick={openClipTokForSeller}
-                  className="h-9 px-3.5 rounded-lg border border-stone-300/90 dark:border-slate-700 bg-[#FFFFFF]/80 dark:bg-transparent hover:border-stone-900 dark:hover:border-slate-400 text-stone-950 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>ClipTok</span>
-                </button>
+          {/* Contenu Boutique directement sur le fond de la page (sans carte/encadrement) */}
+          <div className="px-5 xl:px-7 pb-16 space-y-5">
+            {/* Identité Boutique style Facebook (logo chevauchant si bannière présente) */}
+            <section
+              className={`${currentShopBanner ? '-mt-8 relative z-10' : 'pt-5'} pb-4 border-b border-stone-200/80 dark:border-slate-800 space-y-3`}
+            >
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex items-end gap-3.5 min-w-0">
+                  <div
+                    className={`w-16 h-16 rounded-2xl font-black text-base overflow-hidden shrink-0 flex items-center justify-center shadow-md ${
+                      currentShopBanner
+                        ? 'ring-4 ring-[#FAF8F6] dark:ring-[#10141F] bg-white dark:bg-slate-900'
+                        : 'bg-stone-900 dark:bg-slate-800'
+                    }`}
+                    style={{ color: currentSellerAvatar ? undefined : '#ffffff', backgroundColor: currentSellerAvatar ? undefined : currentShopAccent }}
+                  >
+                    {currentSellerAvatar ? (
+                      <img src={currentSellerAvatar} alt={currentSellerName} className="w-full h-full object-cover" />
+                    ) : (
+                      currentSellerName.substring(0, 2).toUpperCase()
+                    )}
+                  </div>
+
+                  <div className="min-w-0 pb-0.5 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2 className="font-black text-lg text-stone-950 dark:text-white truncate">
+                        {currentSellerName}
+                      </h2>
+                      {currentShopVerified && (
+                        <BadgeCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      )}
+                      {currentShopCategory && (
+                        <span className="px-2 py-0.5 rounded-md bg-stone-200/70 dark:bg-slate-800 text-stone-700 dark:text-slate-300 text-[10.5px] font-bold">
+                          {currentShopCategory}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-xs text-stone-500 dark:text-slate-400 font-medium">
+                      {(currentShopCity || currentShopCountry) && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3 h-3 shrink-0" />
+                          {[currentShopCity, currentShopCountry].filter(Boolean).join(', ')}
+                        </span>
+                      )}
+                      {currentSellerPhone && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="w-3 h-3 shrink-0" />
+                          {currentSellerPhone}
+                        </span>
+                      )}
+                      {currentShopSubscribers > 0 && (
+                        <span>{currentShopSubscribers} abonné{currentShopSubscribers > 1 ? 's' : ''}</span>
+                      )}
+                      {(currentSellerSchool || currentSellerFiliere) && (
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                          {[currentSellerSchool, currentSellerFiliere].filter(Boolean).join(' • ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions Boutique sobres et professionnelles */}
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {onOpenClipTok && currentSellerId && (
+                    <button
+                      type="button"
+                      onClick={openClipTokForSeller}
+                      className="h-9 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-stone-900 dark:hover:border-slate-400 text-stone-950 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>ClipTok</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleToggleFollow}
+                    className={`h-9 px-4 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
+                      isCurrentSellerSubscribed
+                        ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
+                        : 'bg-stone-950 dark:bg-white text-white dark:text-stone-950 hover:opacity-90'
+                    }`}
+                  >
+                    {isCurrentSellerSubscribed ? 'Abonné' : "S'abonner"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleShareShop}
+                    className="h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-stone-900 dark:hover:border-slate-400 text-stone-900 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                  >
+                    {justCopiedShare ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                    <span>{justCopiedShare ? 'Copié' : 'Partager'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {currentShopDescription && (
+                <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed max-w-3xl line-clamp-2">
+                  {currentShopDescription}
+                </p>
               )}
 
-              <button
-                type="button"
-                onClick={handleToggleFollow}
-                className={`h-9 px-4 rounded-lg font-bold text-xs transition cursor-pointer active:scale-95 ${
-                  isCurrentSellerSubscribed
-                    ? 'bg-stone-200 dark:bg-slate-800 text-stone-900 dark:text-white'
-                    : 'bg-[#FE2C55] hover:bg-[#E62248] text-white'
-                }`}
-              >
-                {isCurrentSellerSubscribed ? 'Abonné ✓' : "S'abonner"}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleShareShop}
-                className="h-9 px-3.5 rounded-lg border border-stone-300/90 dark:border-slate-700 bg-[#FFFFFF]/80 dark:bg-transparent hover:border-stone-900 dark:hover:border-slate-400 text-stone-900 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
-              >
-                {justCopiedShare ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-                <span>{justCopiedShare ? 'Copié' : 'Partager'}</span>
-              </button>
-            </div>
-          </section>
-
-          {/* Sélecteur d'onglets plat : Boutique / Produits similaires */}
-          <div className="flex items-center gap-5 border-b border-orange-200/45 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setDesktopRightTab('shop')}
-              className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px ${
-                desktopRightTab === 'shop'
-                  ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
-                  : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
-              }`}
-            >
-              Produits de la boutique
-            </button>
-            {similarProducts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setDesktopRightTab('similar')}
-                className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px ${
-                  desktopRightTab === 'similar'
-                    ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
-                    : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
-                }`}
-              >
-                Produits similaires
-              </button>
-            )}
-          </div>
-
-          {/* Grille principale 3 produits / ligne (jusqu'à 6 en plein écran quand la fiche gauche est masquée) */}
-          <div
-            className={`grid gap-3.5 transition-all duration-300 ${
-              isDetailPanelOpen
-                ? 'grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
-                : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
-            }`}
-          >
-            {(desktopRightTab === 'shop' ? sameShopProducts : similarProducts).map((item, idx) =>
-              renderCleanProductTile(item, idx, handleDesktopCardClick, desktopRightTab === 'shop')
-            )}
-          </div>
-
-          {/* Produits similaires affichés automatiquement sous la boutique si on est sur l'onglet boutique */}
-          {desktopRightTab === 'shop' && similarProducts.length > 0 && (
-            <section className="pt-5 border-t border-orange-200/45 dark:border-slate-800 space-y-3.5">
-              <h3 className="text-sm font-black text-stone-950 dark:text-white tracking-tight">
-                Produits similaires sur StudyMarket
-              </h3>
-              <div
-                className={`grid gap-3.5 ${
-                  isDetailPanelOpen
-                    ? 'grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
-                    : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
-                }`}
-              >
-                {similarProducts.slice(0, 8).map((item, idx) =>
-                  renderCleanProductTile(item, idx, handleDesktopCardClick, false)
-                )}
-              </div>
+              {(currentShopReturnPolicy || currentShopTerms) && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-500 dark:text-slate-400">
+                  {currentShopReturnPolicy && (
+                    <span className="inline-flex items-center gap-1">
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                      <span>{currentShopReturnPolicy}</span>
+                    </span>
+                  )}
+                  {currentShopTerms && (
+                    <span className="inline-flex items-center gap-1">
+                      <FileText className="w-3 h-3 shrink-0" />
+                      <span>{currentShopTerms}</span>
+                    </span>
+                  )}
+                </div>
+              )}
             </section>
-          )}
+
+            {/* Barre d'onglets Boutique + Recherche dans la boutique */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 dark:border-slate-800">
+              <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setDesktopRightTab('shop')}
+                  className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px shrink-0 ${
+                    desktopRightTab === 'shop'
+                      ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
+                      : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                  }`}
+                >
+                  Produits de la boutique ({sameShopProducts.length})
+                </button>
+                {liveShopVideos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('videos')}
+                    className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px shrink-0 ${
+                      desktopRightTab === 'videos'
+                        ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
+                        : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Vidéos ({liveShopVideos.length})
+                  </button>
+                )}
+                {liveShopAnnouncements.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('announcements')}
+                    className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px shrink-0 ${
+                      desktopRightTab === 'announcements'
+                        ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
+                        : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Actualités ({liveShopAnnouncements.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDesktopRightTab('similar')}
+                  className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px shrink-0 ${
+                    desktopRightTab === 'similar'
+                      ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
+                      : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
+                  }`}
+                >
+                  Produits similaires
+                </button>
+              </div>
+
+              {desktopRightTab === 'shop' && (
+                <div className="mb-2 flex items-center w-52 xl:w-60 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-2.5 py-1.5">
+                  <Search className="w-3.5 h-3.5 text-stone-400 shrink-0 mr-1.5" />
+                  <input
+                    type="text"
+                    value={rightShopSearch}
+                    onChange={(e) => setRightShopSearch(e.target.value)}
+                    placeholder="Rechercher dans la boutique..."
+                    className="flex-1 bg-transparent text-xs outline-none min-w-0 text-stone-900 dark:text-white placeholder-stone-400"
+                  />
+                  {rightShopSearch && (
+                    <button type="button" onClick={() => setRightShopSearch('')} className="text-stone-400 hover:text-stone-900 cursor-pointer">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Rayons personnalisés de la boutique (si créés par le vendeur) */}
+            {desktopRightTab === 'shop' && liveShopCategories.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                <button
+                  type="button"
+                  onClick={() => setRightShopCategoryId('all')}
+                  className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 cursor-pointer transition ${
+                    rightShopCategoryId === 'all'
+                      ? 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
+                      : 'bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-300'
+                  }`}
+                >
+                  Tous les articles
+                </button>
+                {liveShopCategories.map((rc) => (
+                  <button
+                    key={rc.id}
+                    type="button"
+                    onClick={() => setRightShopCategoryId(rc.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 cursor-pointer transition ${
+                      rightShopCategoryId === rc.id
+                        ? 'bg-stone-950 dark:bg-white text-white dark:text-stone-950'
+                        : 'bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 text-stone-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {rc.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Contenu de l'onglet actif côté Boutique Droite */}
+            {desktopRightTab === 'videos' ? (
+              <div className="grid grid-cols-2 xl:grid-cols-3 gap-3.5">
+                {liveShopVideos.map((vid) => (
+                  <div key={vid.id} className="rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-stone-200/80 dark:border-slate-800">
+                    <video src={vid.video_url} poster={vid.thumbnail_url || undefined} controls className="w-full aspect-video object-cover bg-black" />
+                    <div className="p-2.5">
+                      <div className="text-xs font-bold text-stone-900 dark:text-white line-clamp-1">{vid.title}</div>
+                      {vid.product_title && <div className="text-[11px] text-stone-500 truncate">{vid.product_title}</div>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : desktopRightTab === 'announcements' ? (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                {liveShopAnnouncements.map((ann) => (
+                  <div key={ann.id} className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-stone-200/80 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-400">
+                      <span className="font-bold text-stone-700 dark:text-slate-200">{ann.title}</span>
+                      <span>{new Date(ann.created_at).toLocaleDateString('fr-FR')}</span>
+                    </div>
+                    <p className="text-xs text-stone-600 dark:text-slate-300 leading-relaxed">{ann.body}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <>
+                {desktopRightTab === 'shop' && isLoadingShopProducts && sameShopProducts.length === 0 ? (
+                  <div className="grid grid-cols-2 xl:grid-cols-3 gap-3.5">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div key={i} className="h-56 rounded-xl bg-stone-200/60 dark:bg-slate-800/60 animate-pulse" />
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    className={`grid gap-3.5 transition-all duration-300 ${
+                      isDetailPanelOpen
+                        ? 'grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+                        : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
+                    }`}
+                  >
+                    {(desktopRightTab === 'shop' ? sameShopProducts : similarProducts).map((item, idx) =>
+                      renderCleanProductTile(item, idx, (it) => handleDesktopCardClick(it, false), desktopRightTab === 'shop')
+                    )}
+                  </div>
+                )}
+
+                {desktopRightTab === 'shop' && (
+                  <div ref={shopSentinelRef} className="py-3 text-center">
+                    {isLoadingMoreShopProducts && (
+                      <span className="text-xs font-semibold text-stone-400">Chargement des articles suivants…</span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </main>
       </div>
 

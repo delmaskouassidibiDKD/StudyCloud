@@ -16461,6 +16461,180 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, categories, shopCategories, recentSellerCategories }, 200, origin);
       }
 
+      // ----------------------------------------------------------------------
+      // Liste paginée en direct des boutiques actives (Menu Boutiques D1)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/shops' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const search = (url.searchParams.get('search') || '').trim();
+        const specialty = (url.searchParams.get('specialty') || '').trim();
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.max(1, Math.min(48, parseInt(url.searchParams.get('limit') || '16', 10) || 16));
+
+        let sql = `
+          SELECT
+            sp.user_id AS id,
+            sp.shop_name,
+            sp.shop_category,
+            sp.shop_avatar_url,
+            sp.shop_banner_url,
+            sp.shop_description,
+            sp.shop_phone,
+            sp.shop_whatsapp,
+            sp.city,
+            sp.country,
+            sp.hours_json,
+            sp.terms_of_sale,
+            sp.return_policy,
+            sp.theme_accent,
+            sp.promo_banner_text,
+            sp.display_order_mode,
+            sp.banner_fit_mode,
+            sp.banner_pos_y,
+            COALESCE(sp.is_verified, 0) AS is_verified,
+            COALESCE(u.school, '') AS school,
+            (SELECT COUNT(*) FROM products p
+             WHERE p.seller_id = sp.user_id
+               AND COALESCE(p.moderation_status, 'active') = 'active'
+               AND COALESCE(p.status, 'published') = 'published'
+               AND COALESCE(p.visibility, 'public') = 'public') AS product_count,
+            (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+          FROM shop_profiles sp
+          LEFT JOIN users u ON u.id = sp.user_id
+          LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+          WHERE COALESCE(sp.is_blocked, 0) = 0
+            AND COALESCE(umr.shop_blocked, 0) = 0
+            AND COALESCE(TRIM(sp.shop_name), '') != ''`;
+        const bindParams: any[] = [];
+        if (search) {
+          sql += ` AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.shop_description, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)`;
+          const s = `%${search}%`;
+          bindParams.push(s, s, s, s);
+        }
+        if (specialty && specialty !== 'all') {
+          sql += ` AND LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?)`;
+          bindParams.push(`%${specialty}%`);
+        }
+        sql += ` ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC, datetime(sp.updated_at) DESC`;
+
+        const { results } = await env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] }));
+        const allShops = (results || []).filter((s: any) => Number(s.product_count || 0) > 0 || search);
+        const total = allShops.length;
+        const offset = (page - 1) * limit;
+        const pageShops = allShops.slice(offset, offset + limit);
+
+        // Charger un aperçu de 4 produits par boutique de cette page uniquement
+        const enriched = await Promise.all(
+          pageShops.map(async (sh: any) => {
+            const pRes = await env.DB.prepare(
+              `SELECT id, title, price, currency, image_urls_json, category, created_at
+               FROM products
+               WHERE seller_id = ?
+                 AND COALESCE(moderation_status, 'active') = 'active'
+                 AND COALESCE(status, 'published') = 'published'
+                 AND COALESCE(visibility, 'public') = 'public'
+               ORDER BY created_at DESC LIMIT 4`
+            ).bind(sh.id).all().catch(() => ({ results: [] }));
+            return { ...sh, preview_products: pRes.results || [] };
+          })
+        );
+
+        return jsonResponse(
+          {
+            success: true,
+            shops: enriched,
+            pagination: { page, limit, total, hasMore: offset + limit < total },
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
+      // Détail d'un produit unique chargé EN DIRECT depuis D1 (GET /api/products/:id)
+      // ----------------------------------------------------------------------
+      const singleProductMatch = path.match(/^\/api\/products\/([^/]+)$/);
+      if (singleProductMatch && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const prodId = decodeURIComponent(singleProductMatch[1]);
+        const row: any = await env.DB.prepare(
+          `SELECT
+              products.id, products.seller_id, products.seller_name, products.seller_school,
+              products.seller_filiere, products.seller_country, products.seller_phone,
+              products.seller_whatsapp, products.seller_avatar_url, products.title,
+              products.description, products.price, products.currency, products.category,
+              products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
+              products.image_urls_json, products.views, products.sales, products.is_boosted,
+              products.boost_formula, products.boost_views_target, products.boost_end_date,
+              products.created_at, products.updated_at, products.sku, products.brand,
+              products.origin_country, products.condition_state, products.warranty,
+              products.prep_delay, products.origin_type, products.promo_price,
+              products.compare_at_price, products.original_price, products.was_published,
+              products.wholesale_price, products.min_order_qty, products.stock_qty,
+              products.low_stock_threshold, products.video_url, products.favorites_count,
+              products.variants_json, products.tiered_pricing_json, products.dimensions_json,
+              products.custom_specs_json, products.sale_mode, products.unit,
+              products.units_json, products.unit_pricing_json, products.wholesale_params_json,
+              products.product_label, products.diff_prices,
+              COALESCE(NULLIF(shop_profiles.shop_name, ''), products.seller_name) AS shop_name,
+              COALESCE(shop_profiles.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(shop_profiles.shop_avatar_url, ''), products.seller_avatar_url) AS shop_avatar_url,
+              COALESCE(shop_profiles.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(shop_profiles.shop_description, '') AS shop_description,
+              COALESCE(shop_profiles.city, '') AS shop_city,
+              COALESCE(shop_profiles.country, '') AS shop_country,
+              COALESCE(shop_profiles.hours_json, '{}') AS shop_hours_json,
+              COALESCE(shop_profiles.terms_of_sale, '') AS shop_terms_of_sale,
+              COALESCE(shop_profiles.return_policy, '') AS shop_return_policy,
+              COALESCE(shop_profiles.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(shop_profiles.promo_banner_text, '') AS shop_promo_banner_text,
+              COALESCE(shop_profiles.display_order_mode, 'newest') AS shop_display_order_mode,
+              COALESCE(shop_profiles.banner_fit_mode, 'full') AS shop_banner_fit_mode,
+              COALESCE(shop_profiles.banner_pos_y, 50) AS shop_banner_pos_y,
+              COALESCE(shop_profiles.is_verified, 0) AS shop_is_verified,
+              COALESCE(NULLIF(ssc.name, ''), products.shop_category_name, '') AS resolved_shop_category_name
+            FROM products
+            LEFT JOIN shop_profiles ON shop_profiles.user_id = products.seller_id
+            LEFT JOIN user_moderation_restrictions ON user_moderation_restrictions.user_id = products.seller_id
+            LEFT JOIN seller_shop_categories ssc ON ssc.id = products.shop_category_id AND ssc.seller_id = products.seller_id
+            WHERE products.id = ?
+              AND COALESCE(products.moderation_status, 'active') = 'active'
+              AND COALESCE(shop_profiles.is_blocked, 0) = 0
+              AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0
+            LIMIT 1`
+        ).bind(prodId).first().catch(() => null);
+
+        if (!row) return errorResponse('Produit introuvable.', 404, origin);
+
+        const [revStats, subStats]: any = await Promise.all([
+          env.DB.prepare(
+            `SELECT COUNT(DISTINCT user_id) AS cnt, AVG(rating) AS avg_r
+             FROM product_reviews
+             WHERE product_id = ? AND COALESCE(user_id, '') != '' AND user_id != ?`
+          ).bind(prodId, String(row.seller_id || '')).first().catch(() => null),
+          env.DB.prepare('SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?')
+            .bind(String(row.seller_id || '')).first().catch(() => null),
+        ]);
+
+        return jsonResponse(
+          {
+            success: true,
+            data: {
+              ...row,
+              avg_rating: revStats && Number(revStats.cnt || 0) > 0 ? Number(Number(revStats.avg_r || 0).toFixed(1)) : 0,
+              reviews_count: Number(revStats?.cnt || 0),
+              shop_subscriber_count: Number(subStats?.cnt || 0),
+            },
+          },
+          200,
+          origin
+        );
+      }
+
       if (path === '/api/products') {
         if (method === 'GET') {
           await ensureShopAndProductTables(env.DB);
@@ -16468,6 +16642,9 @@ a:hover{transform:translateY(-2px)}
           const search = url.searchParams.get('search');
           const userId = url.searchParams.get('userId');
           const sellerId = url.searchParams.get('sellerId');
+          const onlyOffers = url.searchParams.get('onlyOffers') === '1' || url.searchParams.get('onlyOffers') === 'true';
+          const excludeId = (url.searchParams.get('excludeId') || '').trim();
+          const idsParam = (url.searchParams.get('ids') || '').trim();
           const pageParam = url.searchParams.get('page');
           const limitParam = url.searchParams.get('limit');
           const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : null;
@@ -16563,6 +16740,22 @@ a:hover{transform:translateY(-2px)}
           if (sellerId) {
             query += ' AND products.seller_id = ?';
             params.push(sellerId);
+          }
+          if (excludeId) {
+            query += ' AND products.id != ?';
+            params.push(excludeId);
+          }
+          if (onlyOffers) {
+            query += ' AND (COALESCE(products.compare_at_price, 0) > 0 OR COALESCE(products.promo_price, 0) > 0)';
+          }
+          if (idsParam) {
+            const idList = idsParam.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 80);
+            if (idList.length > 0) {
+              query += ` AND products.id IN (${idList.map(() => '?').join(',')})`;
+              params.push(...idList);
+            } else {
+              return jsonResponse({ success: true, data: [], pagination: { page: page || 1, limit, total: 0, hasMore: false } }, 200, origin);
+            }
           }
           if (search) {
             query += ` AND (

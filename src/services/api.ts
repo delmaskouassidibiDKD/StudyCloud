@@ -2315,7 +2315,21 @@ export const StudyCloudAPI = {
     }>(`/api/shop/analytics?userId=${encodeURIComponent(userId)}`);
   },
 
-  async getProducts(params?: string | { category?: string; search?: string; userId?: string; sellerId?: string; page?: number; limit?: number }) {
+  async getProducts(
+    params?:
+      | string
+      | {
+          category?: string;
+          search?: string;
+          userId?: string;
+          sellerId?: string;
+          onlyOffers?: boolean;
+          excludeId?: string;
+          ids?: string[];
+          page?: number;
+          limit?: number;
+        }
+  ) {
     let endpoint = '/api/products';
     if (typeof params === 'string') {
       if (params) endpoint += `?category=${encodeURIComponent(params)}`;
@@ -2325,6 +2339,9 @@ export const StudyCloudAPI = {
       if (params.search && params.search.trim()) q.set('search', params.search.trim());
       if (params.userId) q.set('userId', params.userId);
       if (params.sellerId) q.set('sellerId', params.sellerId);
+      if (params.onlyOffers) q.set('onlyOffers', '1');
+      if (params.excludeId) q.set('excludeId', params.excludeId);
+      if (Array.isArray(params.ids) && params.ids.length > 0) q.set('ids', params.ids.join(','));
       if (params.page !== undefined && params.page !== null) q.set('page', String(params.page));
       if (params.limit !== undefined && params.limit !== null) q.set('limit', String(params.limit));
       q.set('_t', String(Date.now()));
@@ -2334,6 +2351,24 @@ export const StudyCloudAPI = {
       endpoint += `?_t=${Date.now()}`;
     }
     return request<{ success: boolean; data: any[]; pagination?: { page: number; limit: number; total: number; hasMore: boolean } }>(endpoint);
+  },
+
+  async getProductById(id: string) {
+    return request<{ success: boolean; data: any }>(`/api/products/${encodeURIComponent(id)}?_t=${Date.now()}`);
+  },
+
+  async getMarketplaceShops(params?: { search?: string; specialty?: string; page?: number; limit?: number }) {
+    const q = new URLSearchParams();
+    if (params?.search?.trim()) q.set('search', params.search.trim());
+    if (params?.specialty && params.specialty !== 'all') q.set('specialty', params.specialty);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    q.set('_t', String(Date.now()));
+    return request<{
+      success: boolean;
+      shops: any[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/api/marketplace/shops?${q.toString()}`);
   },
 
   async createProduct(product: any) {
