@@ -9206,14 +9206,20 @@ function renderDashboardHtml(data) {
           </div>
         </div>
 
-        <!-- Ligne 3 : Cartes Pub Visa des Boutiques & Attribution de Crédit Cadeau Individuel -->
+        <!-- Ligne 3 : Cartes Pub Visa des Boutiques, Privilège Pubs Gratuites & Crédits Cadeaux -->
         <div class="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-black text-white">Cartes Pub Visa par boutique (Cadeaux &amp; Soldes)</h3>
-              <p class="text-[11px] text-slate-400">Consultez le solde de chaque boutique et offrez un crédit cadeau personnalisé sur sa Carte Pub à tout moment.</p>
+              <h3 class="text-sm font-black text-white">Cartes Pub Visa par boutique · Privilège Pubs Gratuites &amp; Crédits Cadeaux</h3>
+              <p class="text-[11px] text-slate-400">Cochez un compte vendeur pour l’autoriser à lancer toutes les publicités gratuitement (priorité basse derrière les campagnes payantes), ou créditez sa Carte Pub.</p>
             </div>
-            <input type="text" id="gb-ads-wallet-search" data-no-autofill="1" oninput="renderGbAdsWallets()" placeholder="Rechercher une boutique ou un vendeur..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
+            <div class="flex flex-wrap items-center gap-1.5">
+              <select id="gb-ads-wallet-filter" onchange="renderGbAdsWallets()" class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none">
+                <option value="all">Toutes les boutiques</option>
+                <option value="free_ads">Pubs gratuites cochées uniquement</option>
+              </select>
+              <input type="text" id="gb-ads-wallet-search" data-no-autofill="1" oninput="renderGbAdsWallets()" placeholder="Rechercher une boutique ou un vendeur..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
+            </div>
           </div>
           <div id="gb-ads-wallets-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
         </div>
@@ -26625,6 +26631,7 @@ function formatBytes(bytes, decimals = 2) {
           + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ' + pillCls + '">' + escapeHtml(appr) + '</span>'
           + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(formatMap[c.ad_format] || c.ad_format) + '</span>'
           + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(scopeMap[c.target_scope] || c.target_scope) + (c.target_category ? ' (' + escapeHtml(c.target_category) + ')' : '') + '</span>'
+          + (Number(c.is_free_privileged_ad || 0) === 1 ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black border bg-amber-500/15 text-amber-300 border-amber-500/35">PRIVILÈGE GRATUIT · PRIORITÉ BASSE</span>' : '')
           + '</div>'
           + '<div class="text-[11px] text-slate-300 mt-1">Boutique : <strong>' + escapeHtml(c.shop_name || 'Boutique') + '</strong> · Vendeur : ' + escapeHtml(c.owner_email || c.seller_id) + '</div>'
           + '<div class="text-[11px] text-slate-400 mt-0.5">Titre annonce : <span class="text-white">' + escapeHtml(c.creative_headline || c.name) + '</span>' + (c.creative_subtitle ? ' — ' + escapeHtml(c.creative_subtitle) : '') + '</div>'
@@ -26662,16 +26669,23 @@ function formatBytes(bytes, decimals = 2) {
       var el = document.getElementById('gb-ads-wallets-list');
       if (!el) return;
       var q = String((document.getElementById('gb-ads-wallet-search') || {}).value || '').trim().toLowerCase();
+      var filt = String((document.getElementById('gb-ads-wallet-filter') || {}).value || 'all');
       var rows = gbAdsState.wallets.filter(function(w) {
+        if (filt === 'free_ads' && Number(w.is_free_ads_enabled || 0) !== 1) return false;
         if (!q) return true;
         return (String(w.shop_name || '') + ' ' + String(w.owner_name || '') + ' ' + String(w.owner_email || '')).toLowerCase().indexOf(q) !== -1;
+      });
+      rows.sort(function(a, b) {
+        return Number(b.is_free_ads_enabled || 0) - Number(a.is_free_ads_enabled || 0);
       });
       if (rows.length === 0) {
         el.innerHTML = '<div class="col-span-full py-6 text-center text-xs text-slate-400">Aucune boutique trouvée.</div>';
         return;
       }
       el.innerHTML = rows.map(function(w) {
-        return '<div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs">'
+        var freeOn = Number(w.is_free_ads_enabled || 0) === 1;
+        var safeShop = escapeHtml(w.shop_name || 'Boutique').replace(/'/g, '');
+        return '<div class="p-3 rounded-xl bg-slate-900 border ' + (freeOn ? 'border-emerald-500/45' : 'border-slate-800') + ' space-y-2.5 text-xs">'
           + '<div class="flex items-center justify-between gap-2">'
           + '<div class="min-w-0"><div class="font-black text-white truncate">' + escapeHtml(w.shop_name || 'Boutique') + '</div><div class="text-[10px] text-slate-400 truncate">' + escapeHtml(w.owner_email || w.user_id) + '</div></div>'
           + '<span class="text-[10px] font-mono text-slate-400 shrink-0">•••• ' + escapeHtml(w.card_number_last4 || '0000') + '</span>'
@@ -26681,12 +26695,33 @@ function formatBytes(bytes, decimals = 2) {
           + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-sky-400 font-bold">Payé</div><div class="font-black text-white">' + Math.round(Number(w.paid_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
           + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-orange-400 font-bold">Engagé</div><div class="font-black text-white">' + Math.round(Number(w.reserved_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
           + '</div>'
-          + '<div class="flex items-center gap-1.5 pt-1">'
-          + '<button type="button" onclick="creditGbShopWallet(\'' + escapeHtml(w.user_id) + '\', \'' + escapeHtml(w.shop_name || 'Boutique').replace(/'/g, '') + '\')" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
+          + '<label class="flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ' + (freeOn ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200' : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700') + '">'
+          + '<input type="checkbox" ' + (freeOn ? 'checked ' : '') + 'onchange="toggleGbShopFreeAds(\'' + escapeHtml(w.user_id) + '\', this.checked, \'' + safeShop + '\')" class="mt-0.5 accent-emerald-500 w-3.5 h-3.5 shrink-0 cursor-pointer" />'
+          + '<span class="min-w-0 leading-tight"><span class="block text-[11px] font-black ' + (freeOn ? 'text-emerald-300' : 'text-slate-200') + '">Autoriser publicités gratuites (priorité basse)</span><span class="block text-[10px] text-slate-400 mt-0.5">Toutes les pubs à 0 FCFA en diffusion directe, toujours classées après les campagnes payantes.</span></span>'
+          + '</label>'
+          + '<div class="flex items-center gap-1.5 pt-0.5">'
+          + '<button type="button" onclick="creditGbShopWallet(\'' + escapeHtml(w.user_id) + '\', \'' + safeShop + '\')" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
           + '</div></div>';
       }).join('');
     }
     window.renderGbAdsWallets = renderGbAdsWallets;
+
+    async function toggleGbShopFreeAds(userId, enabled, shopName) {
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/toggle-free-ads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: userId, enabled: Boolean(enabled) }),
+        });
+        var json = await res.json();
+        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur mise à jour privilège');
+        loadGbAds();
+      } catch (err) {
+        alert('Erreur pour ' + (shopName || 'cette boutique') + ' : ' + (err.message || String(err)));
+        loadGbAds();
+      }
+    }
+    window.toggleGbShopFreeAds = toggleGbShopFreeAds;
 
     async function creditGbShopWallet(userId, shopName) {
       var rawAmt = prompt('Montant cadeau en FCFA à créditer sur la Carte Pub Visa de ' + shopName + ' :', '2000');
@@ -33798,7 +33833,10 @@ self.addEventListener('fetch', (event) => {
             "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_subtitle TEXT DEFAULT ''",
             "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_image_url TEXT DEFAULT ''",
             "ALTER TABLE seller_ad_campaigns ADD COLUMN refunded_remaining_at TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN is_free_privileged_ad INTEGER DEFAULT 0",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN flash_end_at TEXT DEFAULT ''",
             "ALTER TABLE seller_ad_campaigns ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP",
+            "ALTER TABLE seller_ad_wallets ADD COLUMN is_free_ads_enabled INTEGER DEFAULT 0",
           ];
           for (const al of adColAdds) {
             try { await db.prepare(al).run(); } catch (_) {}
@@ -33829,12 +33867,13 @@ self.addEventListener('fetch', (event) => {
                       COALESCE(w.total_gifted_fcfa, 0) AS total_gifted_fcfa,
                       COALESCE(w.total_recharged_fcfa, 0) AS total_recharged_fcfa,
                       COALESCE(w.total_spent_fcfa, 0) AS total_spent_fcfa,
-                      COALESCE(w.welcome_credit_granted, 0) AS welcome_credit_granted
+                      COALESCE(w.welcome_credit_granted, 0) AS welcome_credit_granted,
+                      COALESCE(w.is_free_ads_enabled, 0) AS is_free_ads_enabled
                FROM shop_profiles sp
                LEFT JOIN users u ON u.id = sp.user_id
                LEFT JOIN seller_ad_wallets w ON w.user_id = sp.user_id
                WHERE COALESCE(TRIM(sp.shop_name), '') != ''
-               ORDER BY sp.updated_at DESC
+               ORDER BY COALESCE(w.is_free_ads_enabled, 0) DESC, sp.updated_at DESC
                LIMIT 250`,
               [],
               { results: [] }
@@ -34043,6 +34082,46 @@ self.addEventListener('fetch', (event) => {
             ).bind('ntf_adgift_' + Date.now(), targetUserId, 'Crédit cadeau publicitaire reçu', '+' + amt.toLocaleString('fr-FR') + ' FCFA ont été crédités sur votre Carte Pub Visa StudyMarket. ' + note).run().catch(() => {});
 
             return new Response(JSON.stringify({ success: true, userId: targetUserId, amount_fcfa: amt }), { status: 200, headers: gbSecHeaders });
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/toggle-free-ads' && request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const targetUserId = cleanAdminStr(b.userId, 120);
+            const enabledInt = b.enabled ? 1 : 0;
+            if (!targetUserId) {
+              return new Response(JSON.stringify({ success: false, error: 'Identifiant utilisateur vendeur manquant.' }), { status: 400, headers: gbSecHeaders });
+            }
+            let h = 2166136261;
+            for (let i = 0; i < targetUserId.length; i++) { h ^= targetUserId.charCodeAt(i); h = Math.imul(h, 16777619); }
+            const last4 = String((Math.abs(h) % 9000) + 1000);
+            await db.prepare(
+              "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa, is_free_ads_enabled) VALUES (?, '4532', ?, 0, 0, 0, ?)"
+            ).bind(targetUserId, last4, enabledInt).run().catch(() => {});
+            await db.prepare(
+              "UPDATE seller_ad_wallets SET is_free_ads_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+            ).bind(enabledInt, targetUserId).run();
+            await db.prepare(
+              "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'admin_adjust', 0, 'gift', ?)"
+            ).bind(
+              'adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+              targetUserId,
+              targetUserId,
+              enabledInt
+                ? 'Privilège Publicités Gratuites (priorité basse) activé par l’administrateur.'
+                : 'Privilège Publicités Gratuites (priorité basse) désactivé par l’administrateur.'
+            ).run().catch(() => {});
+            await db.prepare(
+              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
+            ).bind(
+              'ntf_freead_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+              targetUserId,
+              enabledInt ? 'Privilège Publicités Gratuites activé' : 'Privilège Publicités Gratuites désactivé',
+              enabledInt
+                ? 'Votre boutique est autorisée à publier gratuitement toutes les campagnes StudyMarket (diffusion directe, priorité basse derrière les publicités payantes).'
+                : 'Le privilège de publicités gratuites a été retiré de votre boutique par l’administrateur.'
+            ).run().catch(() => {});
+
+            return new Response(JSON.stringify({ success: true, userId: targetUserId, is_free_ads_enabled: enabledInt }), { status: 200, headers: gbSecHeaders });
           }
         }
       }

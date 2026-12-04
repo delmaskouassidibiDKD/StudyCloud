@@ -320,6 +320,7 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
       welcome_credit_granted INTEGER DEFAULT 0,
       welcome_credit_granted_at TEXT DEFAULT '',
       preferred_currency TEXT DEFAULT 'XOF',
+      is_free_ads_enabled INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
@@ -426,6 +427,8 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
     ['flash_discount_pct', 'REAL DEFAULT 0'],
     ['flash_original_price', 'REAL DEFAULT 0'],
     ['flash_promo_price', 'REAL DEFAULT 0'],
+    ['flash_end_at', "TEXT DEFAULT ''"],
+    ['is_free_privileged_ad', 'INTEGER DEFAULT 0'],
     ['keywords_json', "TEXT DEFAULT '[]'"],
     ['cliptok_leads', 'INTEGER DEFAULT 0'],
     ['refunded_remaining_at', "TEXT DEFAULT ''"],
@@ -436,6 +439,12 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
     if (!existingCols.has(col)) {
       await safeExec(db, `ALTER TABLE seller_ad_campaigns ADD COLUMN ${col} ${def}`);
     }
+  }
+
+  const walPragma = await safeAll(db, 'PRAGMA table_info(seller_ad_wallets)');
+  const walCols = new Set(walPragma.map((r: any) => String(r?.name || '').toLowerCase()));
+  if (!walCols.has('is_free_ads_enabled')) {
+    await safeExec(db, 'ALTER TABLE seller_ad_wallets ADD COLUMN is_free_ads_enabled INTEGER DEFAULT 0');
   }
 
   await safeExec(
@@ -1031,17 +1040,28 @@ export async function reconcileAndSyncAdCampaigns(db: any, sellerId?: string): P
   for (const camp of rows) {
     const cid = String(camp.id);
     const sid = String(camp.seller_id);
+    const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
     const totalBudget = Math.max(0, Number(camp.total_budget || 0));
     const billingModel = String(camp.billing_model || 'pack_duration');
     const startMs = Date.parse(String(camp.start_date || camp.created_at || nowIso));
-    const endMs = camp.end_date ? Date.parse(String(camp.end_date).length <= 10 ? `${camp.end_date}T23:59:59Z` : String(camp.end_date)) : NaN;
+    const rawEnd = String(camp.flash_end_at || camp.end_date || '').trim();
+    const endMs = rawEnd ? Date.parse(rawEnd.length <= 10 ? `${rawEnd}T23:59:59Z` : rawEnd) : NaN;
     const isExpiredByDate = Number.isFinite(endMs) && nowMs >= endMs;
 
     let nextSpent = Math.max(0, Number(camp.spent || 0));
     let nextRemaining = Math.max(0, Number(camp.remaining_budget_fcfa ?? Math.max(0, totalBudget - nextSpent)));
     let shouldComplete = false;
 
-    if (billingModel === 'pack_duration') {
+    if (isFreePriv) {
+      // Compte privilège pubs gratuites (0 FCFA) : expire uniquement par la date/heure de fin (ou plafond vues)
+      nextSpent = 0;
+      nextRemaining = 0;
+      const reachedFreeViews =
+        billingModel === 'pack_views' && Number(camp.target_impressions || 0) > 0 && Number(camp.impressions || 0) >= Number(camp.target_impressions);
+      if (isExpiredByDate || reachedFreeViews) {
+        shouldComplete = true;
+      }
+    } else if (billingModel === 'pack_duration') {
       if (isExpiredByDate) {
         nextSpent = totalBudget;
         nextRemaining = 0;
@@ -1148,6 +1168,101 @@ export async function reconcileAndSyncAdCampaigns(db: any, sellerId?: string): P
     await syncWalletReservedBalance(db, sid);
     await syncProductBoostFlagsForSeller(db, sid);
   }
+
+  // Expirer automatiquement les Offres Flash gratuites (seller_promotions) arrivées à échéance
+  const expiredFlashRows = await safeAll(
+    db,
+    `SELECT id, seller_id FROM seller_promotions
+     WHERE promo_type = 'flash_sale' AND status = 'active' AND COALESCE(end_date, '') != ''${whereSeller}`,
+    params
+  );
+  const expiredFlashSellers = new Set<string>();
+  for (const fp of expiredFlashRows) {
+    const rawEnd = String(fp.end_date || '').trim();
+    const fpEndMs = Date.parse(rawEnd.length <= 10 ? `${rawEnd}T23:59:59Z` : rawEnd);
+    if (Number.isFinite(fpEndMs) && nowMs >= fpEndMs) {
+      await safeExec(db, `UPDATE seller_promotions SET status = 'ended' WHERE id = ?`, [fp.id]);
+      expiredFlashSellers.add(String(fp.seller_id));
+    }
+  }
+  for (const sid of expiredFlashSellers) {
+    await syncSellerFlashSaleProducts(db, sid);
+  }
+}
+
+/**
+ * Applique ou rétablit les vrais prix promo sur `products` à partir des Offres Flash actives (`seller_promotions`).
+ */
+export async function syncSellerFlashSaleProducts(db: any, sellerId: string): Promise<void> {
+  const sid = String(sellerId || '').trim();
+  if (!sid) return;
+  const nowMs = Date.now();
+  const flashPromos = await safeAll(
+    db,
+    `SELECT * FROM seller_promotions WHERE seller_id = ? AND promo_type = 'flash_sale' ORDER BY created_at DESC`,
+    [sid]
+  );
+
+  // Trouver les produits concernés par au moins une offre flash de ce vendeur
+  const allAffectedPids = new Set<string>();
+  const activeByPid = new Map<string, { promo: any; startIso: string; endIso: string }>();
+
+  for (const fp of flashPromos) {
+    const pids = parseJsonSafe<string[]>(fp.product_ids_json, []).filter(Boolean);
+    pids.forEach((id) => allAffectedPids.add(id));
+    if (String(fp.status || '') !== 'active') continue;
+    const rawStart = String(fp.start_date || '').trim();
+    const rawEnd = String(fp.end_date || '').trim();
+    const startMs = rawStart ? Date.parse(rawStart.length <= 10 ? `${rawStart}T00:00:00Z` : rawStart) : 0;
+    const endMs = rawEnd ? Date.parse(rawEnd.length <= 10 ? `${rawEnd}T23:59:59Z` : rawEnd) : NaN;
+    if (Number.isFinite(startMs) && nowMs < startMs) continue;
+    if (Number.isFinite(endMs) && nowMs >= endMs) continue;
+    const startIso = Number.isFinite(startMs) && startMs > 0 ? new Date(startMs).toISOString() : new Date().toISOString();
+    const endIso = Number.isFinite(endMs) ? new Date(endMs).toISOString() : '';
+    for (const pid of pids) {
+      if (!activeByPid.has(pid)) {
+        activeByPid.set(pid, { promo: fp, startIso, endIso });
+      }
+    }
+  }
+
+  for (const pid of allAffectedPids) {
+    const prod = await safeFirst(db, `SELECT id, price, compare_at_price, promo_price FROM products WHERE id = ? AND seller_id = ? LIMIT 1`, [pid, sid]);
+    if (!prod) continue;
+    const baseNum = (() => {
+      const cleaned = String(prod.price || '0').replace(/[^0-9.,]/g, '').replace(',', '.');
+      const n = parseFloat(cleaned);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    })();
+    const active = activeByPid.get(pid);
+    if (active && baseNum > 0) {
+      const dType = String(active.promo.discount_type || 'percent');
+      const dVal = Math.max(0, Number(active.promo.discount_value || 0));
+      const promoNum =
+        dType === 'fixed'
+          ? Math.max(100, Math.round(baseNum - dVal))
+          : Math.max(100, Math.round(baseNum * (1 - Math.min(90, dVal) / 100)));
+      if (promoNum > 0 && promoNum < baseNum) {
+        const pct = Math.max(1, Math.min(95, Math.round(((baseNum - promoNum) / baseNum) * 100)));
+        await safeExec(
+          db,
+          `UPDATE products
+           SET promo_price = ?, promo_start = ?, promo_end = ?, compare_at_price = ?, discount_pct = ?
+           WHERE id = ? AND seller_id = ?`,
+          [promoNum, active.startIso, active.endIso, baseNum, pct, pid, sid]
+        );
+      }
+    } else {
+      // Fin d'offre flash : rétablir proprement le prix normal
+      await safeExec(
+        db,
+        `UPDATE products
+         SET promo_price = 0, promo_start = '', promo_end = '', discount_pct = 0
+         WHERE id = ? AND seller_id = ?`,
+        [pid, sid]
+      );
+    }
+  }
 }
 
 /**
@@ -1163,6 +1278,8 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
       badge: string;
       keywords: string[];
       targetCategory: string;
+      priorityRank: number;
+      isFreePrivileged: boolean;
     }
   >;
   carouselBanners: Array<{
@@ -1181,9 +1298,11 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
     image: string;
     theme: string;
     endDate: string;
+    endAt: string;
     flashDiscountPct: number;
     flashOriginalPrice: number;
     flashPromoPrice: number;
+    isFreePrivileged: boolean;
   }>;
   featuredShops: Array<{
     campaignId: string;
@@ -1202,22 +1321,44 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
     image: string;
     theme: string;
     keywords: string[];
+    isFreePrivileged: boolean;
+  }>;
+  flashDealsHero: Array<{
+    campaignId: string;
+    sellerId: string;
+    shopName: string;
+    targetScope: string;
+    targetCategory: string;
+    productId: string;
+    badge: string;
+    title: string;
+    subtitle: string;
+    cta: string;
+    image: string;
+    endAt: string;
+    discountPct: number;
+    originalPrice: number;
+    promoPrice: number;
+    isFreePrivileged: boolean;
   }>;
   flashDealProductIds: Record<
     string,
     {
       campaignId: string;
+      promotionId?: string;
       discountPct: number;
       originalPrice: number;
       promoPrice: number;
       endDate: string;
+      endAt: string;
       badge: string;
     }
   >;
-  featuredShopIds: Record<string, { campaignId: string; badge: string }>;
+  featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank: number; isFreePrivileged: boolean }>;
 }> {
   await reconcileAndSyncAdCampaigns(db);
 
+  // PRIORITÉ STRICTE : Les campagnes PAYANTES (is_free_privileged_ad = 0) passent TOUJOURS avant les comptes pubs gratuites (1)
   const activeRows = await safeAll(
     db,
     `SELECT c.*,
@@ -1238,13 +1379,14 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
        AND COALESCE(c.payment_status, 'paid') = 'paid'
        AND COALESCE(sp.is_blocked, 0) = 0
        AND COALESCE(umr.shop_blocked, 0) = 0
-     ORDER BY c.daily_budget DESC, c.created_at DESC
+     ORDER BY COALESCE(c.is_free_privileged_ad, 0) ASC, c.daily_budget DESC, c.created_at DESC
      LIMIT 80`
   );
 
   const sponsoredProducts: Record<string, any> = {};
   const carouselBanners: any[] = [];
   const featuredShops: any[] = [];
+  const flashDealsHero: any[] = [];
   const flashDealProductIds: Record<string, any> = {};
   const featuredShopIds: Record<string, any> = {};
 
@@ -1253,9 +1395,17 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
     const sid = String(camp.seller_id);
     const adFormat = String(camp.ad_format || 'sponsored_product');
     const scope = String(camp.target_scope || 'selected_products');
+    const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
+    const priorityRank = isFreePriv ? 1 : 0;
     const keywords = parseJsonSafe<string[]>(camp.keywords_json, []);
     const targetCategory = String(camp.target_category || '');
     const productIds = await resolveCampaignProductIds(db, camp);
+    const rawEndAt = String(camp.flash_end_at || camp.end_date || '').trim();
+    const endAtIso = rawEndAt
+      ? rawEndAt.length <= 10
+        ? `${rawEndAt}T23:59:59Z`
+        : rawEndAt
+      : '';
 
     // Résoudre une image par défaut si le vendeur n'a pas téléversé de bannière personnalisée
     let fallbackImage = sanitizeAdImageUrl(camp.creative_image_url);
@@ -1285,6 +1435,8 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
             badge: cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé'),
             keywords,
             targetCategory,
+            priorityRank,
+            isFreePrivileged: isFreePriv,
           };
         }
         if (adFormat === 'flash_deal' && !flashDealProductIds[pid]) {
@@ -1294,6 +1446,7 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
             originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
             promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
             endDate: String(camp.end_date || ''),
+            endAt: endAtIso,
             badge: cleanAdText(camp.creative_badge, 32) || 'OFFRE FLASH',
           };
         }
@@ -1302,6 +1455,19 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
 
     if (adFormat === 'carousel_banner' || adFormat === 'flash_deal') {
       const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
+      const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
+      const bannerSub =
+        cleanAdText(camp.creative_subtitle, 140) ||
+        (adFormat === 'flash_deal' && Number(camp.flash_promo_price || 0) > 0
+          ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
+          : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`);
+      const bannerCta =
+        cleanAdText(camp.creative_cta, 32) ||
+        (scope === 'shop' ? 'Voir la boutique' : scope === 'category' ? 'Voir le rayon' : 'Découvrir');
+      const bannerBadge =
+        cleanAdText(camp.creative_badge, 32) ||
+        (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
+
       carouselBanners.push({
         campaignId: cid,
         sellerId: sid,
@@ -1311,32 +1477,51 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
         targetCategory,
         productId: productIds[0] || '',
         productIds,
-        badge:
-          cleanAdText(camp.creative_badge, 32) ||
-          (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ'),
-        title: cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90),
-        subtitle:
-          cleanAdText(camp.creative_subtitle, 140) ||
-          (adFormat === 'flash_deal' && Number(camp.flash_promo_price || 0) > 0
-            ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
-            : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`),
-        cta:
-          cleanAdText(camp.creative_cta, 32) ||
-          (scope === 'shop' ? 'Voir la boutique' : scope === 'category' ? 'Voir le rayon' : 'Découvrir'),
+        badge: bannerBadge,
+        title: bannerTitle,
+        subtitle: bannerSub,
+        cta: bannerCta,
         image: fallbackImage,
         theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
         endDate: String(camp.end_date || ''),
+        endAt: endAtIso,
         flashDiscountPct: pct,
         flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
         flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+        isFreePrivileged: isFreePriv,
       });
+
+      if (adFormat === 'flash_deal') {
+        flashDealsHero.push({
+          campaignId: cid,
+          sellerId: sid,
+          shopName: String(camp.shop_name || 'Boutique'),
+          targetScope: scope,
+          targetCategory,
+          productId: productIds[0] || '',
+          badge: bannerBadge,
+          title: bannerTitle,
+          subtitle: bannerSub,
+          cta: bannerCta,
+          image: fallbackImage,
+          endAt: endAtIso,
+          discountPct: pct,
+          originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+          promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+          isFreePrivileged: isFreePriv,
+        });
+      }
     }
 
     if (adFormat === 'featured_shop') {
-      featuredShopIds[sid] = {
-        campaignId: cid,
-        badge: cleanAdText(camp.creative_badge, 32) || 'Boutique Sponsorisée',
-      };
+      if (!featuredShopIds[sid]) {
+        featuredShopIds[sid] = {
+          campaignId: cid,
+          badge: cleanAdText(camp.creative_badge, 32) || 'Boutique Sponsorisée',
+          priorityRank,
+          isFreePrivileged: isFreePriv,
+        };
+      }
       featuredShops.push({
         campaignId: cid,
         sellerId: sid,
@@ -1356,7 +1541,47 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
         image: fallbackImage,
         theme: String(camp.creative_theme || 'dark'),
         keywords,
+        isFreePrivileged: isFreePriv,
       });
+    }
+  }
+
+  // Fusionner les vraies Offres Flash gratuites (créées par les vendeurs dans Promotions & Coupons)
+  const nowMs = Date.now();
+  const sellerFlashRows = await safeAll(
+    db,
+    `SELECT pr.*, COALESCE(sp.is_blocked, 0) AS shop_blocked
+     FROM seller_promotions pr
+     LEFT JOIN shop_profiles sp ON sp.user_id = pr.seller_id
+     WHERE pr.promo_type = 'flash_sale'
+       AND pr.status = 'active'
+       AND COALESCE(sp.is_blocked, 0) = 0
+     ORDER BY pr.created_at DESC
+     LIMIT 60`
+  );
+  for (const fp of sellerFlashRows) {
+    const rawStart = String(fp.start_date || '').trim();
+    const rawEnd = String(fp.end_date || '').trim();
+    const startMs = rawStart ? Date.parse(rawStart.length <= 10 ? `${rawStart}T00:00:00Z` : rawStart) : 0;
+    const endMs = rawEnd ? Date.parse(rawEnd.length <= 10 ? `${rawEnd}T23:59:59Z` : rawEnd) : NaN;
+    if (Number.isFinite(startMs) && nowMs < startMs) continue;
+    if (Number.isFinite(endMs) && nowMs >= endMs) continue;
+    const endAtIso = Number.isFinite(endMs) ? new Date(endMs).toISOString() : '';
+    const pids = parseJsonSafe<string[]>(fp.product_ids_json, []).filter(Boolean);
+    const pct = fp.discount_type === 'percent' ? Math.max(0, Math.round(Number(fp.discount_value || 0))) : 0;
+    for (const pid of pids) {
+      if (!flashDealProductIds[pid]) {
+        flashDealProductIds[pid] = {
+          campaignId: '',
+          promotionId: String(fp.id),
+          discountPct: pct,
+          originalPrice: 0,
+          promoPrice: 0,
+          endDate: rawEnd.slice(0, 10),
+          endAt: endAtIso,
+          badge: pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH',
+        };
+      }
     }
   }
 
@@ -1364,6 +1589,7 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
     sponsoredProducts,
     carouselBanners,
     featuredShops,
+    flashDealsHero,
     flashDealProductIds,
     featuredShopIds,
   };
@@ -1419,13 +1645,14 @@ export async function trackStudyMarketAdEvent(
   const hourBucket = now.toISOString().slice(0, 13); // Déduplication par fenêtre d'1 heure !
   const timeBucket = eventType === 'add_to_cart' || eventType === 'cliptok' ? `${dayKey}` : hourBucket;
 
-  // Coût à appliquer selon le modèle économique (CPC ou CPM uniquement ; les packs durée/vues sont prépayés)
+  // Coût à appliquer selon le modèle économique (CPC ou CPM uniquement ; 0 FCFA pour un compte privilège pubs gratuites)
+  const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
   const billingModel = String(camp.billing_model || 'pack_duration');
   const remaining = Math.max(0, Number(camp.remaining_budget_fcfa ?? Math.max(0, Number(camp.total_budget || 0) - Number(camp.spent || 0))));
   let costFcfa = 0;
-  if (billingModel === 'cpc' && eventType === 'click' && remaining > 0) {
+  if (!isFreePriv && billingModel === 'cpc' && eventType === 'click' && remaining > 0) {
     costFcfa = Math.min(remaining, Math.max(1, Number(camp.cpc_rate_fcfa || 25)));
-  } else if (billingModel === 'cpm' && eventType === 'impression' && remaining > 0) {
+  } else if (!isFreePriv && billingModel === 'cpm' && eventType === 'impression' && remaining > 0) {
     const perImp = Math.max(0.05, Number(camp.cpm_rate_fcfa || 500) / 1000);
     costFcfa = Math.min(remaining, Math.round(perImp * 1000) / 1000);
   }
@@ -1477,7 +1704,7 @@ export async function trackStudyMarketAdEvent(
   const nextImp = Number(camp.impressions || 0) + colDelta.imp;
   const reachedViewsCap =
     billingModel === 'pack_views' && Number(camp.target_impressions || 0) > 0 && nextImp >= Number(camp.target_impressions);
-  const exhaustedBudget = (billingModel === 'cpc' || billingModel === 'cpm') && nextRemaining <= 0;
+  const exhaustedBudget = !isFreePriv && (billingModel === 'cpc' || billingModel === 'cpm') && nextRemaining <= 0;
   const nextStatus = reachedViewsCap || exhaustedBudget ? 'completed' : 'active';
 
   await safeExec(
@@ -1707,6 +1934,8 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       flash_discount_pct: Number(c.flash_discount_pct || 0),
       flash_original_price: Number(c.flash_original_price || 0),
       flash_promo_price: Number(c.flash_promo_price || 0),
+      flash_end_at: String(c.flash_end_at || ''),
+      is_free_privileged_ad: Number(c.is_free_privileged_ad || 0) === 1,
       impressions,
       reach: Number(c.reach || 0),
       clicks,
@@ -1765,6 +1994,7 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       welcome_credit_granted: Number(wallet?.welcome_credit_granted || 0) === 1,
       welcome_credit_granted_at: String(wallet?.welcome_credit_granted_at || ''),
       preferred_currency: String(wallet?.preferred_currency || 'XOF'),
+      is_free_ads_enabled: Number(wallet?.is_free_ads_enabled || 0) === 1,
       active_allocations: activeCardAllocations,
     },
     campaigns: formattedCampaigns,

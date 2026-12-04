@@ -193,6 +193,7 @@ export const SellerCenterAPI = {
         welcome_credit_granted: boolean;
         welcome_credit_granted_at: string;
         preferred_currency: string;
+        is_free_ads_enabled?: boolean;
         active_allocations: Array<{
           id: string;
           name: string;
@@ -258,6 +259,7 @@ export const SellerCenterAPI = {
       walletBalanceFcfa?: number;
       amountDueFcfa?: number;
       useWalletBalance?: boolean;
+      is_free_privileged_ad?: boolean;
     }>('/api/seller/ads', 'POST', payload),
 
   setAdStatus: (id: string, status: string) =>

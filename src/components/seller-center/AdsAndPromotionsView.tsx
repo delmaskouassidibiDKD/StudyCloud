@@ -4,11 +4,9 @@
  */
 import React, { useState, useMemo } from 'react';
 import {
-  Megaphone,
   Plus,
   Pause,
   Play,
-  Square,
   TicketPercent,
   ShoppingCart,
   Send,
@@ -17,9 +15,12 @@ import {
   Check,
   Edit3,
   Clock,
-  Sparkles,
   Loader2,
   Wand2,
+  Zap,
+  Search,
+  Package,
+  TrendingUp,
 } from 'lucide-react';
 import { EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
 import type { SellerBootstrapData, SellerPromotion } from './types';
@@ -35,26 +36,60 @@ interface Props {
   notify: (msg: string) => void;
 }
 
+function toDatetimeLocalValue(iso?: string): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso.length <= 10 ? `${iso}T00:00:00` : iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatDateTimeDisplay(iso?: string): string {
+  if (!iso) return 'Sans limite';
+  const ms = Date.parse(iso.length <= 10 ? `${iso}T23:59:59` : iso);
+  if (!Number.isFinite(ms)) return iso.slice(0, 10);
+  const d = new Date(ms);
+  if (iso.length <= 10) return d.toLocaleDateString('fr-FR');
+  return d.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function getPromoVisualStatus(pr: SellerPromotion): { label: string; cls: string; isActiveNow: boolean } {
+  const nowMs = Date.now();
   const today = new Date().toISOString().slice(0, 10);
   if (pr.status === 'paused') {
     return { label: 'En pause', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30', isActiveNow: false };
   }
-  if (pr.end_date && today > pr.end_date.slice(0, 10)) {
-    return { label: 'Expiré', cls: 'bg-slate-500/15 text-slate-400 border-slate-500/30', isActiveNow: false };
+  if (pr.status === 'ended') {
+    return { label: 'Expirée', cls: 'bg-slate-500/15 text-slate-400 border-slate-500/30', isActiveNow: false };
+  }
+  if (pr.end_date) {
+    const endMs = pr.end_date.length > 10 ? Date.parse(pr.end_date) : Date.parse(`${pr.end_date.slice(0, 10)}T23:59:59Z`);
+    if (Number.isFinite(endMs) ? nowMs > endMs : today > pr.end_date.slice(0, 10)) {
+      return { label: 'Expirée', cls: 'bg-slate-500/15 text-slate-400 border-slate-500/30', isActiveNow: false };
+    }
   }
   if (pr.usage_limit > 0 && pr.usage_count >= pr.usage_limit) {
     return { label: 'Limite atteinte', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30', isActiveNow: false };
   }
-  if (pr.start_date && today < pr.start_date.slice(0, 10)) {
-    return { label: 'Programmé', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30', isActiveNow: false };
+  if (pr.start_date) {
+    const startMs = pr.start_date.length > 10 ? Date.parse(pr.start_date) : Date.parse(`${pr.start_date.slice(0, 10)}T00:00:00Z`);
+    if (Number.isFinite(startMs) ? nowMs < startMs : today < pr.start_date.slice(0, 10)) {
+      return { label: 'Programmée', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/30', isActiveNow: false };
+    }
   }
-  return { label: 'Actif', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30', isActiveNow: true };
+  return { label: 'Active', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30', isActiveNow: true };
 }
 
 export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRefresh, notify }) => {
-  // === PROMOTIONS & CODES PROMO STATE ===
-  const [promoSubTab, setPromoSubTab] = useState<'offers' | 'carts'>('offers');
+  // === PROMOTIONS, OFFRES FLASH & CODES PROMO STATE ===
+  const [promoSubTab, setPromoSubTab] = useState<'offers' | 'flash' | 'carts'>('offers');
   const [promoModal, setPromoModal] = useState(false);
   const [savingPromo, setSavingPromo] = useState(false);
   const [copiedId, setCopiedId] = useState<string>('');
@@ -72,16 +107,144 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
     status: 'active' as 'active' | 'paused',
   });
 
-  const promoMetrics = useMemo(() => {
-    const activeCount = data.promotions.filter((p) => getPromoVisualStatus(p).isActiveNow).length;
-    const totalUses = data.promotions.reduce((s, p) => s + Math.max(0, Number(p.usage_count || 0)), 0);
-    return { activeCount, totalUses };
-  }, [data.promotions]);
+  // === OFFRES FLASH GRATUITES (COMPTE À REBOURS SUR PRODUITS) ===
+  const [flashModal, setFlashModal] = useState(false);
+  const [savingFlash, setSavingFlash] = useState(false);
+  const [flashProductSearch, setFlashProductSearch] = useState('');
+  const [flashForm, setFlashForm] = useState({
+    id: '',
+    title: '',
+    discount_type: 'percent' as 'percent' | 'fixed',
+    discount_value: 20,
+    product_ids: [] as string[],
+    start_date: '',
+    end_date: '',
+    status: 'active' as 'active' | 'paused',
+  });
 
-  const activePromoCodes = useMemo(
-    () => data.promotions.filter((p) => p.code && getPromoVisualStatus(p).isActiveNow),
+  const promoCodesList = useMemo(
+    () => data.promotions.filter((p) => p.promo_type !== 'flash_sale'),
     [data.promotions]
   );
+
+  const flashSalesList = useMemo(
+    () => data.promotions.filter((p) => p.promo_type === 'flash_sale'),
+    [data.promotions]
+  );
+
+  const publishedProducts = useMemo(
+    () => (data.products || []).filter((p) => p.status !== 'archived'),
+    [data.products]
+  );
+
+  const filteredFlashProducts = useMemo(() => {
+    const q = flashProductSearch.trim().toLowerCase();
+    if (!q) return publishedProducts;
+    return publishedProducts.filter(
+      (p) =>
+        String(p.title || '').toLowerCase().includes(q) ||
+        String(p.category || '').toLowerCase().includes(q)
+    );
+  }, [publishedProducts, flashProductSearch]);
+
+  const promoMetrics = useMemo(() => {
+    const activeCodesCount = promoCodesList.filter((p) => getPromoVisualStatus(p).isActiveNow).length;
+    const activeFlashCount = flashSalesList.filter((p) => getPromoVisualStatus(p).isActiveNow).length;
+    const totalUses = promoCodesList.reduce((s, p) => s + Math.max(0, Number(p.usage_count || 0)), 0);
+    return { activeCodesCount, activeFlashCount, totalUses };
+  }, [promoCodesList, flashSalesList]);
+
+  const activePromoCodes = useMemo(
+    () => promoCodesList.filter((p) => p.code && getPromoVisualStatus(p).isActiveNow),
+    [promoCodesList]
+  );
+
+  const openCreateFlashModal = () => {
+    const now = new Date();
+    const in24h = new Date(now.getTime() + 24 * 3600 * 1000);
+    setFlashForm({
+      id: '',
+      title: '',
+      discount_type: 'percent',
+      discount_value: 20,
+      product_ids: publishedProducts[0] ? [publishedProducts[0].id] : [],
+      start_date: toDatetimeLocalValue(now.toISOString()),
+      end_date: toDatetimeLocalValue(in24h.toISOString()),
+      status: 'active',
+    });
+    setFlashProductSearch('');
+    setFlashModal(true);
+  };
+
+  const openEditFlashModal = (pr: SellerPromotion) => {
+    setFlashForm({
+      id: pr.id,
+      title: pr.title || '',
+      discount_type: pr.discount_type === 'fixed' ? 'fixed' : 'percent',
+      discount_value: Number(pr.discount_value || 20),
+      product_ids: Array.isArray(pr.product_ids) ? pr.product_ids : [],
+      start_date: toDatetimeLocalValue(pr.start_date),
+      end_date: toDatetimeLocalValue(pr.end_date),
+      status: pr.status === 'paused' ? 'paused' : 'active',
+    });
+    setFlashProductSearch('');
+    setFlashModal(true);
+  };
+
+  const toggleFlashProductId = (prodId: string) => {
+    setFlashForm((prev) => {
+      const exists = prev.product_ids.includes(prodId);
+      return {
+        ...prev,
+        product_ids: exists
+          ? prev.product_ids.filter((id) => id !== prodId)
+          : [...prev.product_ids, prodId],
+      };
+    });
+  };
+
+  const handleSaveFlashSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (flashForm.product_ids.length === 0) {
+      notify('Sélectionnez au moins un produit pour votre Offre Flash.');
+      return;
+    }
+    const endMs = Date.parse(flashForm.end_date);
+    if (!Number.isFinite(endMs) || endMs <= Date.now()) {
+      notify('Indiquez une date et une heure de fin ultérieures à maintenant.');
+      return;
+    }
+    const startMs = Date.parse(flashForm.start_date);
+    const startIso = Number.isFinite(startMs) ? new Date(startMs).toISOString() : new Date().toISOString();
+    const endIso = new Date(endMs).toISOString();
+
+    setSavingFlash(true);
+    try {
+      await SellerCenterAPI.savePromotion({
+        id: flashForm.id || undefined,
+        promo_type: 'flash_sale',
+        title: flashForm.title.trim() || `Offre Flash -${flashForm.discount_value}${flashForm.discount_type === 'percent' ? '%' : ' FCFA'}`,
+        discount_type: flashForm.discount_type,
+        discount_value: Number(flashForm.discount_value || 0),
+        product_ids: flashForm.product_ids,
+        start_date: startIso,
+        end_date: endIso,
+        status: flashForm.status,
+      });
+      setFlashModal(false);
+      notify(
+        flashForm.id
+          ? 'Offre Flash mise à jour. Les prix promo et le compte à rebours sont synchronisés sur StudyMarket.'
+          : 'Offre Flash activée sur StudyMarket avec prix barré et compte à rebours en direct.'
+      );
+      window.dispatchEvent(new CustomEvent('studycloud_marketplace_ads_updated'));
+      onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Impossible d’enregistrer cette Offre Flash.');
+    } finally {
+      setSavingFlash(false);
+    }
+  };
 
   const openCreatePromoModal = () => {
     const prefix = (data.shopProfile?.shop_name || 'PROMO')
@@ -177,7 +340,11 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
     const nextStatus = pr.status === 'paused' ? 'active' : 'paused';
     try {
       await SellerCenterAPI.togglePromotionStatus(pr.id, nextStatus);
-      notify(nextStatus === 'active' ? `Code « ${pr.code} » réactivé.` : `Code « ${pr.code} » mis en pause.`);
+      const label = pr.promo_type === 'flash_sale' ? `Offre Flash « ${pr.title} »` : `Code « ${pr.code} »`;
+      notify(nextStatus === 'active' ? `${label} réactivée.` : `${label} mise en pause.`);
+      if (pr.promo_type === 'flash_sale') {
+        window.dispatchEvent(new CustomEvent('studycloud_marketplace_ads_updated'));
+      }
       onRefresh();
     } catch (err: any) {
       notify(err?.message || 'Impossible de modifier le statut.');
@@ -237,40 +404,69 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
   }
 
   // ============================================================================
-  // MODE PROMOTIONS & CODES PROMO (100 % RÉEL + PANIERS ABANDONNÉS)
+  // MODE PROMOTIONS, OFFRES FLASH & CODES PROMO (100 % RÉEL + PANIERS ABANDONNÉS)
   // ============================================================================
+  const firstSelectedFlashProduct = publishedProducts.find((p) => flashForm.product_ids.includes(p.id)) || null;
+  const flashPreviewOrigPrice = Number(firstSelectedFlashProduct?.price || 0);
+  const flashPreviewPromoPrice =
+    flashPreviewOrigPrice > 0
+      ? flashForm.discount_type === 'fixed'
+        ? Math.max(1, Math.round(flashPreviewOrigPrice - Number(flashForm.discount_value || 0)))
+        : Math.max(1, Math.round(flashPreviewOrigPrice * (1 - Math.min(90, Math.max(1, Number(flashForm.discount_value || 0))) / 100)))
+      : 0;
+
   return (
     <div className="space-y-4 animate-fadeIn">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h2 className="text-base sm:text-lg font-black">Promotions & codes promo</h2>
+          <h2 className="text-base sm:text-lg font-black">Promotions, Offres Flash &amp; Codes promo</h2>
           <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Créez de vrais codes de réduction applicables directement par vos acheteurs lors de la commande, et relancez les paniers abandonnés
+            Programmez des réductions avec compte à rebours sur vos produits, créez des codes promo vérifiés et relancez vos paniers abandonnés.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreatePromoModal}
-          className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm shadow-orange-500/20 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Créer un code promo</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateFlashModal}
+            className={`px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+              isDark
+                ? 'bg-orange-500/15 border-orange-500/40 text-orange-300 hover:bg-orange-500/25'
+                : 'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'
+            }`}
+          >
+            <Zap className="w-4 h-4" />
+            <span>Créer une Offre Flash</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreatePromoModal}
+            className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm shadow-orange-500/20 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Créer un code promo</span>
+          </button>
+        </div>
       </div>
 
-      {/* 3 KPIs 100 % réels */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* 4 KPIs 100 % réels */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <SellerCard isDark={isDark} className="p-4">
           <div className="text-[11px] opacity-65 flex items-center gap-1.5">
             <TicketPercent className="w-3.5 h-3.5 text-emerald-400" /> Codes promo actifs
           </div>
-          <div className="text-2xl font-black text-emerald-400 mt-1">{promoMetrics.activeCount}</div>
+          <div className="text-2xl font-black text-emerald-400 mt-1">{promoMetrics.activeCodesCount}</div>
         </SellerCard>
         <SellerCard isDark={isDark} className="p-4">
           <div className="text-[11px] opacity-65 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-orange-400" /> Utilisations réelles
+            <Zap className="w-3.5 h-3.5 text-orange-400" /> Offres Flash actives
           </div>
-          <div className="text-2xl font-black text-orange-400 mt-1">{promoMetrics.totalUses}</div>
+          <div className="text-2xl font-black text-orange-400 mt-1">{promoMetrics.activeFlashCount}</div>
+        </SellerCard>
+        <SellerCard isDark={isDark} className="p-4">
+          <div className="text-[11px] opacity-65 flex items-center gap-1.5">
+            <TrendingUp className="w-3.5 h-3.5 text-indigo-400" /> Utilisations réelles
+          </div>
+          <div className="text-2xl font-black text-indigo-400 mt-1">{promoMetrics.totalUses}</div>
         </SellerCard>
         <SellerCard isDark={isDark} className="p-4">
           <div className="text-[11px] opacity-65 flex items-center gap-1.5">
@@ -294,7 +490,21 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
           }`}
         >
           <TicketPercent className="w-4 h-4" />
-          <span>Codes promo boutique ({data.promotions.length})</span>
+          <span>Codes promo boutique ({promoCodesList.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPromoSubTab('flash')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
+            promoSubTab === 'flash'
+              ? 'bg-orange-500 text-white'
+              : isDark
+              ? 'bg-[#161b29] text-slate-300 border border-white/10'
+              : 'bg-white border border-slate-200 text-slate-700'
+          }`}
+        >
+          <Zap className="w-4 h-4" />
+          <span>Offres Flash · Compte à rebours ({flashSalesList.length})</span>
         </button>
         <button
           type="button"
@@ -313,7 +523,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
       </div>
 
       {promoSubTab === 'offers' ? (
-        data.promotions.length === 0 ? (
+        promoCodesList.length === 0 ? (
           <EmptySellerState
             icon={<TicketPercent className="w-6 h-6" />}
             title="Aucun code promo créé"
@@ -324,7 +534,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {data.promotions.map((pr) => {
+            {promoCodesList.map((pr) => {
               const st = getPromoVisualStatus(pr);
               const discText = pr.discount_type === 'fixed' ? `-${formatFcfa(pr.discount_value)}` : `-${pr.discount_value}%`;
               return (
@@ -418,6 +628,134 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
             })}
           </div>
         )
+      ) : promoSubTab === 'flash' ? (
+        flashSalesList.length === 0 ? (
+          <EmptySellerState
+            icon={<Zap className="w-6 h-6" />}
+            title="Aucune Offre Flash programmée"
+            description="Sélectionnez un ou plusieurs produits de votre boutique, définissez une réduction et une heure de fin : StudyMarket affichera automatiquement le prix barré, le pourcentage de réduction et le compte à rebours en direct, puis rétablira le prix normal à l’expiration."
+            actionLabel="Créer ma première Offre Flash"
+            onAction={openCreateFlashModal}
+            isDark={isDark}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {flashSalesList.map((pr) => {
+              const st = getPromoVisualStatus(pr);
+              const discText =
+                pr.discount_type === 'fixed' ? `-${formatFcfa(pr.discount_value)}` : `-${pr.discount_value}%`;
+              const linkedProds = publishedProducts.filter((p) => (pr.product_ids || []).includes(p.id));
+              return (
+                <SellerCard key={pr.id} isDark={isDark} className="p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2.5 py-1 rounded-lg bg-orange-500/15 border border-orange-500/30 text-orange-400 font-black text-xs inline-flex items-center gap-1">
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>OFFRE FLASH</span>
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 font-black text-xs">
+                          {discText}
+                        </span>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black shrink-0 ${st.cls}`}>
+                        {st.label}
+                      </span>
+                    </div>
+
+                    <div className="text-sm font-black">{pr.title}</div>
+
+                    <div className={`text-[11px] space-y-1 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                        <span>
+                          {formatDateTimeDisplay(pr.start_date)} → <strong>{formatDateTimeDisplay(pr.end_date)}</strong>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Package className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span>
+                          <strong>{(pr.product_ids || []).length}</strong> produit{(pr.product_ids || []).length > 1 ? 's' : ''} inclus
+                        </span>
+                      </div>
+                    </div>
+
+                    {linkedProds.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {linkedProds.slice(0, 4).map((lp) => (
+                          <span
+                            key={lp.id}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-semibold max-w-[180px] ${
+                              isDark ? 'bg-white/5 text-slate-300 border border-white/10' : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {lp.images?.[0] && (
+                              <img src={lp.images[0]} alt="" className="w-4 h-4 rounded object-cover shrink-0" />
+                            )}
+                            <span className="truncate">{lp.title}</span>
+                          </span>
+                        ))}
+                        {linkedProds.length > 4 && (
+                          <span className="text-[10.5px] font-bold opacity-65 self-center">
+                            +{linkedProds.length - 4} autres
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePromoStatus(pr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        pr.status === 'paused'
+                          ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                          : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                      }`}
+                    >
+                      {pr.status === 'paused' ? (
+                        <>
+                          <Play className="w-3 h-3" /> Activer
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-3 h-3" /> Pause
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditFlashModal(pr)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                        isDark ? 'bg-white/10 hover:bg-white/15 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <Edit3 className="w-3 h-3" /> Modifier
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await SellerCenterAPI.deletePromotion(pr.id);
+                          notify('Offre Flash supprimée. Les prix normaux ont été rétablis.');
+                          window.dispatchEvent(new CustomEvent('studycloud_marketplace_ads_updated'));
+                          onRefresh();
+                        } catch (err: any) {
+                          notify(err?.message || 'Erreur lors de la suppression.');
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                      title="Supprimer cette Offre Flash"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </SellerCard>
+              );
+            })}
+          </div>
+        )
       ) : (
         <div className="space-y-3">
           {data.abandonedCarts.length > 0 && activePromoCodes.length > 0 && (
@@ -453,7 +791,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
                   <div className="min-w-0">
                     <div className="text-xs font-black truncate">{c.product_title} × {c.quantity}</div>
                     <div className="text-[11px] opacity-70">
-                      👤 {c.buyer_name || 'Client StudyCloud'} • Valeur : <strong className="text-orange-400">{formatFcfa(c.unit_price * c.quantity)}</strong> • {new Date(c.added_at).toLocaleDateString('fr-FR')}
+                      Client : {c.buyer_name || 'Client StudyCloud'} • Valeur : <strong className="text-orange-400">{formatFcfa(c.unit_price * c.quantity)}</strong> • {new Date(c.added_at).toLocaleDateString('fr-FR')}
                     </div>
                   </div>
                 </div>
@@ -621,6 +959,206 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
             >
               {savingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{promoForm.id ? 'Enregistrer' : 'Activer ce code promo'}</span>
+            </button>
+          </div>
+        </form>
+      </SellerModal>
+
+      {/* Modale Créer / Modifier une Offre Flash (Compte à rebours gratuit sur produits) */}
+      <SellerModal
+        open={flashModal}
+        onClose={() => setFlashModal(false)}
+        title={flashForm.id ? 'Modifier l’Offre Flash' : 'Nouvelle Offre Flash (Compte à rebours)'}
+        subtitle="Applique automatiquement le prix promotionnel, le prix barré et le compte à rebours en direct sur StudyMarket"
+        isDark={isDark}
+        maxWidthClass="max-w-xl"
+      >
+        <form onSubmit={handleSaveFlashSale} className="space-y-3.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block font-bold mb-1">Titre de l’Offre Flash *</label>
+              <input
+                required
+                value={flashForm.title}
+                onChange={(e) => setFlashForm({ ...flashForm, title: e.target.value })}
+                placeholder="Ex : Vente Flash Rentrée -25% (24 heures)"
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Type de réduction</label>
+              <select
+                value={flashForm.discount_type}
+                onChange={(e) => {
+                  const nextType = e.target.value === 'fixed' ? 'fixed' : 'percent';
+                  setFlashForm({
+                    ...flashForm,
+                    discount_type: nextType,
+                    discount_value:
+                      nextType === 'percent'
+                        ? Math.min(90, Math.max(1, flashForm.discount_value || 20))
+                        : Math.max(500, flashForm.discount_value || 1000),
+                  });
+                }}
+                className={sellerInputClass(isDark)}
+              >
+                <option value="percent">Pourcentage (%)</option>
+                <option value="fixed">Réduction fixe (FCFA)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">
+                {flashForm.discount_type === 'percent' ? 'Pourcentage (1 à 90 %)' : 'Montant déduit (FCFA)'}
+              </label>
+              <input
+                type="number"
+                required
+                min={flashForm.discount_type === 'percent' ? 1 : 50}
+                max={flashForm.discount_type === 'percent' ? 90 : 50000000}
+                value={flashForm.discount_value}
+                onChange={(e) => setFlashForm({ ...flashForm, discount_value: Number(e.target.value) })}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Date et heure de début *</label>
+              <input
+                type="datetime-local"
+                required
+                value={flashForm.start_date}
+                onChange={(e) => setFlashForm({ ...flashForm, start_date: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Date et heure de fin du compte à rebours *</label>
+              <input
+                type="datetime-local"
+                required
+                value={flashForm.end_date}
+                onChange={(e) => setFlashForm({ ...flashForm, end_date: e.target.value })}
+                className={sellerInputClass(isDark)}
+              />
+            </div>
+          </div>
+
+          {/* Sélection des produits */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-bold">
+                Produits concernés ({flashForm.product_ids.length} sélectionné{flashForm.product_ids.length > 1 ? 's' : ''}) *
+              </label>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setFlashForm((f) => ({ ...f, product_ids: publishedProducts.map((p) => p.id) }))}
+                  className="text-orange-400 hover:underline font-bold cursor-pointer"
+                >
+                  Tout sélectionner
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlashForm((f) => ({ ...f, product_ids: [] }))}
+                  className="opacity-70 hover:underline font-semibold cursor-pointer"
+                >
+                  Effacer
+                </button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 opacity-50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={flashProductSearch}
+                onChange={(e) => setFlashProductSearch(e.target.value)}
+                placeholder="Filtrer vos produits..."
+                className={`${sellerInputClass(isDark)} pl-8`}
+              />
+            </div>
+
+            <div
+              className={`max-h-48 overflow-y-auto rounded-xl border divide-y ${
+                isDark ? 'border-white/10 divide-white/5 bg-slate-950/60' : 'border-slate-200 divide-slate-100 bg-slate-50'
+              }`}
+            >
+              {filteredFlashProducts.length === 0 ? (
+                <div className="p-4 text-center opacity-60">Aucun produit trouvé dans votre catalogue.</div>
+              ) : (
+                filteredFlashProducts.map((prod) => {
+                  const checked = flashForm.product_ids.includes(prod.id);
+                  const baseP = Number(prod.price || 0);
+                  const previewP =
+                    flashForm.discount_type === 'fixed'
+                      ? Math.max(1, Math.round(baseP - Number(flashForm.discount_value || 0)))
+                      : Math.max(1, Math.round(baseP * (1 - Math.min(90, Math.max(1, Number(flashForm.discount_value || 0))) / 100)));
+                  return (
+                    <label
+                      key={prod.id}
+                      className={`flex items-center gap-2.5 p-2.5 cursor-pointer transition ${
+                        checked
+                          ? isDark
+                            ? 'bg-orange-500/15'
+                            : 'bg-orange-50'
+                          : isDark
+                          ? 'hover:bg-white/5'
+                          : 'hover:bg-white'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleFlashProductId(prod.id)}
+                        className="accent-orange-500 w-4 h-4 shrink-0"
+                      />
+                      {prod.images?.[0] && (
+                        <img src={prod.images[0]} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{prod.title}</div>
+                        <div className="text-[10.5px] opacity-75 flex items-center gap-2">
+                          <span className="line-through">{formatFcfa(baseP)}</span>
+                          <span className="font-black text-orange-400">{formatFcfa(previewP)}</span>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {firstSelectedFlashProduct && flashPreviewPromoPrice > 0 && (
+            <div className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/25 text-[11px] leading-relaxed">
+              <span className="font-black text-orange-400">Aperçu acheteur :</span> sur{' '}
+              <strong>{firstSelectedFlashProduct.title}</strong>, le prix passera automatiquement de{' '}
+              <span className="line-through opacity-75">{formatFcfa(flashPreviewOrigPrice)}</span> à{' '}
+              <strong className="text-orange-400">{formatFcfa(flashPreviewPromoPrice)}</strong> avec le compteur temps réel, puis reviendra à{' '}
+              <strong>{formatFcfa(flashPreviewOrigPrice)}</strong> dès la fin du compte à rebours.
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setFlashModal(false)}
+              className={`px-3.5 py-2 rounded-xl font-bold cursor-pointer ${
+                isDark ? 'bg-white/5 hover:bg-white/10' : 'bg-slate-100 hover:bg-slate-200'
+              }`}
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={savingFlash}
+              className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {savingFlash && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{flashForm.id ? 'Enregistrer l’Offre Flash' : 'Lancer l’Offre Flash'}</span>
             </button>
           </div>
         </form>

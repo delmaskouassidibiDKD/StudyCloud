@@ -23,6 +23,7 @@ import {
   refundUnusedCampaignBudget,
   sanitizeAdImageUrl,
   syncProductBoostFlagsForSeller,
+  syncSellerFlashSaleProducts,
   syncWalletReservedBalance,
 } from './adEngine';
 
@@ -4635,21 +4636,58 @@ export async function handleSellerCenterRoutes(
     const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
     const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
     const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
+    const rawFlashEnd = String(body.flash_end_at || '').trim();
+    let flashEndAt = '';
+    if (rawFlashEnd && Number.isFinite(Date.parse(rawFlashEnd))) {
+      const parsedEnd = new Date(rawFlashEnd);
+      if (parsedEnd.getTime() > Date.now() + 60_000) {
+        flashEndAt = parsedEnd.toISOString();
+      }
+    }
+    if (!flashEndAt && adFormat === 'flash_deal') {
+      flashEndAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
+    }
 
     const campaignId = `ad_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const wallet = await ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true });
+    // Privilège Pubs Gratuites (Priorité Basse) — lu STRICTEMENT côté serveur depuis D1 (coché par l'Admin uniquement !)
+    const isFreePrivilegedAccount = Number(wallet?.is_free_ads_enabled || 0) === 1;
     const availableWallet = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
     const requestedPaymentMode = String(body.payment_mode || 'auto').trim().toLowerCase();
     const shouldPayFromWallet =
-      requestedPaymentMode === 'wallet' || (requestedPaymentMode === 'auto' && availableWallet >= totalBudget);
+      !isFreePrivilegedAccount &&
+      (requestedPaymentMode === 'wallet' || (requestedPaymentMode === 'auto' && availableWallet >= totalBudget));
 
     let paymentStatus: 'paid' | 'pending_payment' = 'pending_payment';
     let giftUsed = 0;
     let paidUsed = 0;
     let approvalStatus: 'pending_review' | 'approved' = 'pending_review';
     let initialStatus: 'active' | 'paused' = 'paused';
+    let finalDailyBudget = dailyBudget;
+    let finalTotalBudget = totalBudget;
+    const isFreePrivilegedFlag = isFreePrivilegedAccount ? 1 : 0;
 
-    if (shouldPayFromWallet) {
+    if (isFreePrivilegedAccount) {
+      // Compte autorisé par l'Admin : 0 FCFA, diffusion immédiate, priorité STRICTEMENT derrière les pubs payantes
+      paymentStatus = 'paid';
+      approvalStatus = 'approved';
+      initialStatus = 'active';
+      finalDailyBudget = 0;
+      finalTotalBudget = 0;
+      await safeExec(
+        db,
+        `INSERT INTO seller_ad_wallet_ledger (
+          id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, note
+        ) VALUES (?, ?, ?, 'free_privileged_campaign', 0, 'gift', ?, ?)`,
+        [
+          `adled_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          sellerId,
+          sellerId,
+          campaignId,
+          cleanAdText(`Campagne privilège gratuite (priorité basse) « ${name} »`, 260),
+        ]
+      );
+    } else if (shouldPayFromWallet) {
       const debit = await debitSellerAdWalletForCampaign(db, {
         userId: sellerId,
         amountFcfa: totalBudget,
@@ -4682,8 +4720,8 @@ export async function handleSellerCenterRoutes(
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
         creative_cta, creative_image_url, creative_theme, flash_discount_pct, flash_original_price,
-        flash_promo_price, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
       [
         campaignId,
         sellerId,
@@ -4692,11 +4730,11 @@ export async function handleSellerCenterRoutes(
         JSON.stringify(verifiedProductIds),
         objective,
         JSON.stringify(targetingObj),
-        dailyBudget,
-        totalBudget,
+        finalDailyBudget,
+        finalTotalBudget,
         durationDays,
         startDate,
-        endDate,
+        flashEndAt ? flashEndAt.slice(0, 10) : endDate,
         initialStatus,
         adFormat,
         targetScope,
@@ -4706,7 +4744,7 @@ export async function handleSellerCenterRoutes(
         targetImpressions,
         cfg.default_cpc_fcfa,
         cfg.default_cpm_fcfa,
-        paymentStatus === 'paid' ? totalBudget : 0,
+        paymentStatus === 'paid' && !isFreePrivilegedAccount ? finalTotalBudget : 0,
         giftUsed,
         paidUsed,
         paymentStatus,
@@ -4720,6 +4758,8 @@ export async function handleSellerCenterRoutes(
         flashDiscountPct,
         flashOriginalPrice,
         flashPromoPrice,
+        flashEndAt,
+        isFreePrivilegedFlag,
         JSON.stringify(keywordsArr),
       ]
     );
@@ -4735,9 +4775,11 @@ export async function handleSellerCenterRoutes(
       db,
       sellerId,
       actorLabel,
-      paymentStatus === 'paid'
-        ? `Campagne pub créée et soumise à validation (${totalBudget.toLocaleString('fr-FR')} FCFA)`
-        : `Brouillon campagne pub en attente de paiement (${totalBudget.toLocaleString('fr-FR')} FCFA)`,
+      isFreePrivilegedAccount
+        ? `Campagne pub gratuite (priorité basse) lancée en direct`
+        : paymentStatus === 'paid'
+        ? `Campagne pub créée et soumise à validation (${finalTotalBudget.toLocaleString('fr-FR')} FCFA)`
+        : `Brouillon campagne pub en attente de paiement (${finalTotalBudget.toLocaleString('fr-FR')} FCFA)`,
       campaignId,
       actorUserId,
       'ads'
@@ -4747,8 +4789,8 @@ export async function handleSellerCenterRoutes(
       paymentStatus === 'paid'
         ? 0
         : requestedPaymentMode === 'paystack_full'
-        ? totalBudget
-        : Math.max(100, Math.round(totalBudget - availableWallet));
+        ? finalTotalBudget
+        : Math.max(100, Math.round(finalTotalBudget - availableWallet));
 
     return jsonResponse(
       {
@@ -4756,8 +4798,9 @@ export async function handleSellerCenterRoutes(
         id: campaignId,
         payment_status: paymentStatus,
         approval_status: approvalStatus,
+        is_free_privileged_ad: isFreePrivilegedAccount,
         requiresPayment: paymentStatus === 'pending_payment',
-        totalBudgetFcfa: totalBudget,
+        totalBudgetFcfa: finalTotalBudget,
         walletBalanceFcfa: Math.round(availableWallet),
         amountDueFcfa,
         useWalletBalance: requestedPaymentMode !== 'paystack_full',
@@ -4788,7 +4831,8 @@ export async function handleSellerCenterRoutes(
       if (String(existingAd.approval_status || '') !== 'approved') {
         return errorResponse('Cette campagne attend encore la validation de l’administrateur.', 403, origin);
       }
-      if (Number(existingAd.remaining_budget_fcfa || 0) <= 0) {
+      const isFreeAd = Number(existingAd.is_free_privileged_ad || 0) === 1;
+      if (!isFreeAd && Number(existingAd.remaining_budget_fcfa || 0) <= 0) {
         return errorResponse('Le budget de cette campagne est entièrement consommé.', 400, origin);
       }
     }
@@ -4844,11 +4888,92 @@ export async function handleSellerCenterRoutes(
 
   if (path === '/api/seller/promotions' && method === 'POST') {
     const id = cleanPlainText(body.id, 80) || `prm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const existing = await safeFirst(db, 'SELECT id, seller_id FROM seller_promotions WHERE id = ?', [id]);
+    const existing = await safeFirst(db, 'SELECT id, seller_id, promo_type FROM seller_promotions WHERE id = ?', [id]);
     if (existing && String(existing.seller_id) !== sellerId) {
-      return errorResponse('Accès refusé à ce code promo.', 403, origin);
+      return errorResponse('Accès refusé à cette promotion.', 403, origin);
     }
 
+    const promoType: 'promo_code' | 'flash_sale' =
+      String(body.promo_type || 'promo_code').trim().toLowerCase() === 'flash_sale' ? 'flash_sale' : 'promo_code';
+
+    const discountType: 'percent' | 'fixed' = String(body.discount_type || 'percent') === 'fixed' ? 'fixed' : 'percent';
+    const rawVal = Math.round(Number(body.discount_value || 0));
+    if (discountType === 'percent' && (rawVal < 1 || rawVal > 90)) {
+      return errorResponse('La remise en pourcentage doit être comprise entre 1 % et 90 %.', 400, origin);
+    }
+    if (discountType === 'fixed' && (rawVal < 50 || rawVal > 50_000_000)) {
+      return errorResponse('La remise fixe doit être au minimum de 50 FCFA.', 400, origin);
+    }
+
+    // CAS A : OFFRE FLASH GRATUITE À COMPTE À REBOURS SUR PRODUITS
+    if (promoType === 'flash_sale') {
+      const rawIds = Array.isArray(body.product_ids)
+        ? body.product_ids.map((x: any) => cleanPlainText(x, 80)).filter(Boolean).slice(0, 40)
+        : [];
+      if (rawIds.length === 0) {
+        return errorResponse('Sélectionnez au moins un produit pour votre Offre Flash.', 400, origin);
+      }
+      const placeholders = rawIds.map(() => '?').join(',');
+      const ownedRows = await safeAll(
+        db,
+        `SELECT id FROM products WHERE seller_id = ? AND id IN (${placeholders})`,
+        [sellerId, ...rawIds]
+      );
+      const verifiedPids = ownedRows.map((r: any) => String(r.id));
+      if (verifiedPids.length === 0) {
+        return errorResponse('Aucun des produits sélectionnés n’appartient à votre boutique.', 403, origin);
+      }
+      const startIsoRaw = cleanPlainText(body.start_date, 32) || new Date().toISOString();
+      const endIsoRaw = cleanPlainText(body.end_date, 32);
+      const startMs = Date.parse(startIsoRaw.length <= 10 ? `${startIsoRaw}T00:00:00Z` : startIsoRaw);
+      const endMs = endIsoRaw ? Date.parse(endIsoRaw.length <= 10 ? `${endIsoRaw}T23:59:59Z` : endIsoRaw) : NaN;
+      if (!Number.isFinite(endMs) || endMs <= Date.now() + 60_000) {
+        return errorResponse('Indiquez une date et heure de fin future pour le compte à rebours de l’Offre Flash.', 400, origin);
+      }
+      if (Number.isFinite(startMs) && endMs <= startMs) {
+        return errorResponse('La fin de l’Offre Flash doit être postérieure au début.', 400, origin);
+      }
+      const finalStart = Number.isFinite(startMs) ? new Date(startMs).toISOString() : new Date().toISOString();
+      const finalEnd = new Date(endMs).toISOString();
+      const title = cleanPlainText(body.title, 100) || `Offre Flash -${rawVal}${discountType === 'percent' ? '%' : ' FCFA'}`;
+      const status = String(body.status || 'active') === 'paused' ? 'paused' : 'active';
+
+      if (existing) {
+        await db
+          .prepare(
+            `UPDATE seller_promotions
+             SET promo_type = 'flash_sale', title = ?, code = '', discount_type = ?, discount_value = ?,
+                 product_ids_json = ?, start_date = ?, end_date = ?, status = ?
+             WHERE id = ? AND seller_id = ?`
+          )
+          .bind(title, discountType, rawVal, JSON.stringify(verifiedPids), finalStart, finalEnd, status, id, sellerId)
+          .run();
+      } else {
+        await db
+          .prepare(
+            `INSERT INTO seller_promotions (
+              id, seller_id, promo_type, title, code, discount_type, discount_value,
+              min_purchase, min_qty, tiers_json, product_ids_json, audience, start_date, end_date, usage_limit, status
+            ) VALUES (?, ?, 'flash_sale', ?, '', ?, ?, 0, 1, '[]', ?, 'all', ?, ?, 0, ?)`
+          )
+          .bind(id, sellerId, title, discountType, rawVal, JSON.stringify(verifiedPids), finalStart, finalEnd, status)
+          .run();
+      }
+
+      await syncSellerFlashSaleProducts(db, sellerId);
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        existing ? `Offre Flash modifiée : ${title}` : `Offre Flash créée : ${title}`,
+        `${verifiedPids.length} produit(s) · ${discountType === 'percent' ? `-${rawVal}%` : `-${rawVal} FCFA`} jusqu'au ${finalEnd.slice(0, 16).replace('T', ' ')}`,
+        actorUserId,
+        'promotions'
+      );
+      return jsonResponse({ success: true, id, promo_type: 'flash_sale' }, existing ? 200 : 201, origin);
+    }
+
+    // CAS B : CODE PROMO CLASSIQUE
     const cleanCode = String(body.code || '')
       .trim()
       .toUpperCase()
@@ -4865,15 +4990,6 @@ export async function handleSellerCenterRoutes(
     );
     if (dupCode) {
       return errorResponse(`Le code promo « ${cleanCode} » existe déjà dans votre boutique.`, 409, origin);
-    }
-
-    const discountType: 'percent' | 'fixed' = String(body.discount_type || 'percent') === 'fixed' ? 'fixed' : 'percent';
-    const rawVal = Math.round(Number(body.discount_value || 0));
-    if (discountType === 'percent' && (rawVal < 1 || rawVal > 90)) {
-      return errorResponse('La remise en pourcentage doit être comprise entre 1 % et 90 %.', 400, origin);
-    }
-    if (discountType === 'fixed' && (rawVal < 50 || rawVal > 50_000_000)) {
-      return errorResponse('La remise fixe doit être au minimum de 50 FCFA.', 400, origin);
     }
 
     const title = cleanPlainText(body.title, 100) || `Code ${cleanCode}`;
@@ -4923,19 +5039,22 @@ export async function handleSellerCenterRoutes(
   if (path === '/api/seller/promotions/status' && method === 'POST') {
     const id = cleanPlainText(body.id, 80);
     const nextStatus = String(body.status || '').trim().toLowerCase() === 'paused' ? 'paused' : 'active';
-    const existing = await safeFirst(db, 'SELECT id, code FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
-    if (!existing) return errorResponse('Code promo introuvable.', 404, origin);
+    const existing = await safeFirst(db, 'SELECT id, code, promo_type, title FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
+    if (!existing) return errorResponse('Promotion introuvable.', 404, origin);
     await safeExec(
       db,
       'UPDATE seller_promotions SET status = ? WHERE id = ? AND seller_id = ?',
       [nextStatus, id, sellerId]
     );
+    if (String(existing.promo_type || '') === 'flash_sale') {
+      await syncSellerFlashSaleProducts(db, sellerId);
+    }
     await logSellerAction(
       db,
       sellerId,
       actorLabel,
-      `Code promo ${nextStatus === 'active' ? 'activé' : 'mis en pause'}`,
-      String(existing.code || id),
+      `${String(existing.promo_type) === 'flash_sale' ? 'Offre Flash' : 'Code promo'} ${nextStatus === 'active' ? 'activé' : 'mis en pause'}`,
+      String(existing.code || existing.title || id),
       actorUserId,
       'promotions'
     );
@@ -4944,9 +5063,13 @@ export async function handleSellerCenterRoutes(
 
   if (path === '/api/seller/promotions/delete' && method === 'POST') {
     const id = cleanPlainText(body.id, 80);
-    if (!id) return errorResponse('Code promo introuvable.', 400, origin);
+    if (!id) return errorResponse('Promotion introuvable.', 400, origin);
+    const existing = await safeFirst(db, 'SELECT id, promo_type FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
     await safeExec(db, 'DELETE FROM seller_promotions WHERE id = ? AND seller_id = ?', [id, sellerId]);
-    await logSellerAction(db, sellerId, actorLabel, 'Code promo supprimé', id, actorUserId, 'promotions');
+    if (existing && String(existing.promo_type || '') === 'flash_sale') {
+      await syncSellerFlashSaleProducts(db, sellerId);
+    }
+    await logSellerAction(db, sellerId, actorLabel, 'Promotion supprimée', id, actorUserId, 'promotions');
     return jsonResponse({ success: true }, 200, origin);
   }
 

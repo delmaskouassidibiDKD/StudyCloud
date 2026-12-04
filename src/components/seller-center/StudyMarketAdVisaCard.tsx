@@ -89,6 +89,7 @@ export interface AdWalletState {
   welcome_credit_granted: boolean;
   welcome_credit_granted_at: string;
   preferred_currency: string;
+  is_free_ads_enabled?: boolean;
   active_allocations: AdWalletAllocation[];
 }
 
@@ -156,13 +157,18 @@ export const StudyMarketAdVisaCard: React.FC<Props> = ({
           {/* Ligne supérieure : Marque + Sécurité + Logo VISA SVG */}
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-black tracking-[0.22em] text-orange-400 uppercase">
                   StudyMarket Ads
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[9.5px] font-bold">
                   <ShieldCheck className="w-3 h-3" /> Compte lié
                 </span>
+                {wallet.is_free_ads_enabled && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[9.5px] font-bold">
+                    Pubs gratuites · Priorité basse
+                  </span>
+                )}
               </div>
               <p className="text-[10.5px] text-slate-400 mt-0.5">
                 Carte publicitaire virtuelle · Solde temps réel

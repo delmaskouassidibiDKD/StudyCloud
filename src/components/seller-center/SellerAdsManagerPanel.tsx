@@ -161,6 +161,7 @@ const LEDGER_LABELS: Record<string, string> = {
   campaign_spend: 'Consommation campagne',
   campaign_refund: 'Restitution budget non consommé',
   campaign_release: 'Libération solde campagne',
+  free_privileged_campaign: 'Campagne Privilège Gratuite (Priorité basse)',
 };
 
 function getCampaignBadgeInfo(c: any): { label: string; cls: string } {
@@ -236,6 +237,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     flash_discount_pct: 20,
     flash_original_price: 0,
     flash_promo_price: 0,
+    flash_end_at: '',
     payment_mode: 'auto' as 'auto' | 'wallet' | 'paystack_diff' | 'paystack_full',
   });
 
@@ -310,8 +312,10 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     welcome_credit_granted: false,
     welcome_credit_granted_at: '',
     preferred_currency: 'XOF',
+    is_free_ads_enabled: false,
     active_allocations: [],
   };
+  const isFreePrivilegedAccount = Boolean(wallet.is_free_ads_enabled);
 
   const campaigns = dashboard?.campaigns || [];
   const plans = dashboard?.plans || [];
@@ -524,14 +528,23 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
       return;
     }
 
-    const effectivePaymentMode =
-      form.payment_mode === 'paystack_full'
-        ? 'paystack_full'
-        : form.payment_mode === 'paystack_diff'
-        ? 'paystack'
-        : wallet.available_balance_fcfa >= estimatedCostFcfa
-        ? 'wallet'
-        : 'paystack';
+    const effectivePaymentMode = isFreePrivilegedAccount
+      ? 'wallet'
+      : form.payment_mode === 'paystack_full'
+      ? 'paystack_full'
+      : form.payment_mode === 'paystack_diff'
+      ? 'paystack'
+      : wallet.available_balance_fcfa >= estimatedCostFcfa
+      ? 'wallet'
+      : 'paystack';
+
+    const flashEndIso =
+      form.ad_format === 'flash_deal' && form.flash_end_at
+        ? (() => {
+            const parsed = Date.parse(form.flash_end_at);
+            return Number.isFinite(parsed) ? new Date(parsed).toISOString() : '';
+          })()
+        : '';
 
     setSubmittingCampaign(true);
     try {
@@ -564,6 +577,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
         flash_discount_pct: form.ad_format === 'flash_deal' ? form.flash_discount_pct : 0,
         flash_original_price: form.ad_format === 'flash_deal' ? form.flash_original_price : 0,
         flash_promo_price: form.ad_format === 'flash_deal' ? form.flash_promo_price : 0,
+        flash_end_at: flashEndIso,
         payment_mode: effectivePaymentMode,
       });
 
@@ -577,7 +591,9 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
         );
       } else {
         notify(
-          res.approval_status === 'approved'
+          res.is_free_privileged_ad
+            ? 'Campagne publiée gratuitement en direct (priorité basse derrière les publicités payantes).'
+            : res.approval_status === 'approved'
             ? 'Campagne réglée sur votre Carte Pub et diffusée en direct sur StudyMarket.'
             : 'Campagne réglée sur votre Carte Pub et transmise pour validation par l’administrateur.'
         );
@@ -703,6 +719,27 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
           </button>
         </div>
       </div>
+
+      {/* Bandeau Compte Privilège Publicités Gratuites (activé par l'Admin) */}
+      {isFreePrivilegedAccount && (
+        <div
+          className={`rounded-2xl border px-4 py-3 flex items-start gap-3 text-xs ${
+            isDark
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-black">
+              Compte Privilège Publicités Gratuites activé (Priorité Basse)
+            </div>
+            <p className="opacity-85 leading-relaxed">
+              Toutes les fonctionnalités publicitaires (4 formats, 4 cibles, Ventes Flash) sont accessibles gratuitement (0 FCFA) avec diffusion immédiate. Vos annonces passent automatiquement après toutes les campagnes payantes des vendeurs et s’affichent en tête lorsqu’aucune publicité payante n’est active.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Barre de navigation interne propre (zéro emoji) */}
       <div className={`flex flex-wrap gap-1.5 p-1.5 rounded-2xl border ${isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
@@ -977,6 +1014,11 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge.cls}`}>
                                     {badge.label}
                                   </span>
+                                  {Boolean(c.is_free_privileged_ad) && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/15 text-amber-400 border-amber-500/30">
+                                      Privilège Gratuit · Priorité Basse
+                                    </span>
+                                  )}
                                 </div>
                                 <div className={`text-[11px] mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
                                   <span className="font-semibold">{FORMAT_LABELS[c.ad_format] || c.ad_format}</span>
@@ -1051,7 +1093,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                                 </button>
                               )}
 
-                              {c.payment_status === 'paid' && c.approval_status === 'approved' && c.status === 'paused' && c.remaining_budget_fcfa > 0 && (
+                              {c.payment_status === 'paid' && c.approval_status === 'approved' && c.status === 'paused' && (c.remaining_budget_fcfa > 0 || Boolean(c.is_free_privileged_ad)) && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1479,7 +1521,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
 
                     {/* Paramètres spécifiques Vente Flash */}
                     {form.ad_format === 'flash_deal' && (
-                      <div className={`p-3 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-2.5 ${isDark ? 'bg-rose-500/10 border-rose-500/25' : 'bg-rose-50 border-rose-200'}`}>
+                      <div className={`p-3 rounded-xl border grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${isDark ? 'bg-rose-500/10 border-rose-500/25' : 'bg-rose-50 border-rose-200'}`}>
                         <div>
                           <label className="text-[10.5px] font-bold block mb-1">Réduction (%)</label>
                           <input
@@ -1488,6 +1530,15 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                             max={90}
                             value={form.flash_discount_pct}
                             onChange={(e) => setForm((f) => ({ ...f, flash_discount_pct: Number(e.target.value) || 0 }))}
+                            className={sellerInputClass(isDark)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-bold block mb-1">Fin exacte du compte à rebours (date &amp; heure)</label>
+                          <input
+                            type="datetime-local"
+                            value={form.flash_end_at}
+                            onChange={(e) => setForm((f) => ({ ...f, flash_end_at: e.target.value }))}
                             className={sellerInputClass(isDark)}
                           />
                         </div>
@@ -1778,62 +1829,74 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     )}
 
                     {/* Récapitulatif financier & Choix du règlement */}
-                    <div className={`rounded-2xl border p-4 space-y-3 ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="opacity-75">Coût total de la campagne</span>
-                        <span className="text-base font-black text-orange-500 tabular-nums">{fmt(estimatedCostFcfa)}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="opacity-75">Solde disponible sur votre Carte Pub Visa</span>
-                        <span className="font-bold text-emerald-500 tabular-nums">{fmt(wallet.available_balance_fcfa)}</span>
-                      </div>
-                      {wallet.gift_balance_fcfa > 0 && (
-                        <div className="text-[11px] text-emerald-400">
-                          Votre crédit cadeau ({fmt(wallet.gift_balance_fcfa)}) est utilisé en priorité automatiquement.
+                    {isFreePrivilegedAccount ? (
+                      <div className={`rounded-2xl border p-4 space-y-2 ${isDark ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'}`}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold">Montant à régler (Compte Privilège Gratuit)</span>
+                          <span className="text-base font-black text-emerald-500 tabular-nums">{fmt(0)}</span>
                         </div>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-500/15">
-                        <button
-                          type="button"
-                          disabled={wallet.available_balance_fcfa < estimatedCostFcfa}
-                          onClick={() => setForm((f) => ({ ...f, payment_mode: 'wallet' }))}
-                          className={`p-3 rounded-xl border text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                            form.payment_mode === 'wallet' || (form.payment_mode === 'auto' && missingWalletFcfa === 0)
-                              ? 'border-emerald-500 bg-emerald-500/10'
-                              : isDark
-                              ? 'border-slate-800 bg-slate-900'
-                              : 'border-slate-200 bg-white'
-                          }`}
-                        >
-                          <div className="text-xs font-black">Régler via Carte Pub Visa</div>
-                          <div className="text-[10.5px] opacity-70 mt-0.5">
-                            {missingWalletFcfa === 0 ? 'Solde suffisant · Débit sécurisé instantané' : `Manque ${fmt(missingWalletFcfa)}`}
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setForm((f) => ({ ...f, payment_mode: missingWalletFcfa > 0 ? 'paystack_diff' : 'paystack_full' }))}
-                          className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                            form.payment_mode === 'paystack_diff' ||
-                            form.payment_mode === 'paystack_full' ||
-                            (form.payment_mode === 'auto' && missingWalletFcfa > 0)
-                              ? 'border-orange-500 bg-orange-500/10'
-                              : isDark
-                              ? 'border-slate-800 bg-slate-900'
-                              : 'border-slate-200 bg-white'
-                          }`}
-                        >
-                          <div className="text-xs font-black">Payer par Paystack (Mobile Money / Carte)</div>
-                          <div className="text-[10.5px] opacity-70 mt-0.5">
-                            {missingWalletFcfa > 0
-                              ? `Complément à régler : ${fmt(missingWalletFcfa)}`
-                              : `Règlement direct : ${fmt(estimatedCostFcfa)}`}
-                          </div>
-                        </button>
+                        <p className={`text-[11px] leading-relaxed ${isDark ? 'text-emerald-200/90' : 'text-emerald-900'}`}>
+                          Diffusion immédiate sans paiement et sans débit sur votre Carte Pub Visa. Cette campagne est classée en <strong>priorité basse</strong> : toute campagne payante d’un vendeur s’affichera toujours avant elle.
+                        </p>
                       </div>
-                    </div>
+                    ) : (
+                      <div className={`rounded-2xl border p-4 space-y-3 ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="opacity-75">Coût total de la campagne</span>
+                          <span className="text-base font-black text-orange-500 tabular-nums">{fmt(estimatedCostFcfa)}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="opacity-75">Solde disponible sur votre Carte Pub Visa</span>
+                          <span className="font-bold text-emerald-500 tabular-nums">{fmt(wallet.available_balance_fcfa)}</span>
+                        </div>
+                        {wallet.gift_balance_fcfa > 0 && (
+                          <div className="text-[11px] text-emerald-400">
+                            Votre crédit cadeau ({fmt(wallet.gift_balance_fcfa)}) est utilisé en priorité automatiquement.
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-500/15">
+                          <button
+                            type="button"
+                            disabled={wallet.available_balance_fcfa < estimatedCostFcfa}
+                            onClick={() => setForm((f) => ({ ...f, payment_mode: 'wallet' }))}
+                            className={`p-3 rounded-xl border text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              form.payment_mode === 'wallet' || (form.payment_mode === 'auto' && missingWalletFcfa === 0)
+                                ? 'border-emerald-500 bg-emerald-500/10'
+                                : isDark
+                                ? 'border-slate-800 bg-slate-900'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="text-xs font-black">Régler via Carte Pub Visa</div>
+                            <div className="text-[10.5px] opacity-70 mt-0.5">
+                              {missingWalletFcfa === 0 ? 'Solde suffisant · Débit sécurisé instantané' : `Manque ${fmt(missingWalletFcfa)}`}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setForm((f) => ({ ...f, payment_mode: missingWalletFcfa > 0 ? 'paystack_diff' : 'paystack_full' }))}
+                            className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                              form.payment_mode === 'paystack_diff' ||
+                              form.payment_mode === 'paystack_full' ||
+                              (form.payment_mode === 'auto' && missingWalletFcfa > 0)
+                                ? 'border-orange-500 bg-orange-500/10'
+                                : isDark
+                                ? 'border-slate-800 bg-slate-900'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="text-xs font-black">Payer par Paystack (Mobile Money / Carte)</div>
+                            <div className="text-[10.5px] opacity-70 mt-0.5">
+                              {missingWalletFcfa > 0
+                                ? `Complément à régler : ${fmt(missingWalletFcfa)}`
+                                : `Règlement direct : ${fmt(estimatedCostFcfa)}`}
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1867,7 +1930,9 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     >
                       {submittingCampaign ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                       <span>
-                        {missingWalletFcfa > 0 || form.payment_mode === 'paystack_full' || form.payment_mode === 'paystack_diff'
+                        {isFreePrivilegedAccount
+                          ? 'Publier gratuitement en direct'
+                          : missingWalletFcfa > 0 || form.payment_mode === 'paystack_full' || form.payment_mode === 'paystack_diff'
                           ? 'Procéder au paiement sécurisé'
                           : 'Valider & soumettre la campagne'}
                       </span>
