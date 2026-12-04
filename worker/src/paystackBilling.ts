@@ -20,6 +20,11 @@ import {
   BillingEmailType,
 } from './billingEmailAndPolicy';
 import { runBillingCronCycle, BillingCronSummary } from './billingCron';
+import {
+  ensureStudyMarketAdTables,
+  ensureStudyMarketAppSeeded,
+  creditSellerAdWalletFromPaystack,
+} from './adEngine';
 
 export { evaluateUserBillingGuard, verifyResendSvixSignature, computeResendSvixSignature };
 
@@ -999,6 +1004,10 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
     'CREATE INDEX IF NOT EXISTS idx_app_plans_key ON app_subscription_plans(app_key, is_active, sort_order)'
   ).run().catch(() => {});
 
+  // Enregistrement officiel de StudyMarket + offres publicitaires dans Applications Monétisées
+  await ensureStudyMarketAdTables(db).catch(() => {});
+  await ensureStudyMarketAppSeeded(db).catch(() => {});
+
   // Synchronisation rétroactive douce des drapeaux allow_auto / allow_manual / is_infinite sur les anciens plans
   for (const tbl of ['storage_subscription_plans', 'ai_subscription_plans', 'app_subscription_plans']) {
     await db.prepare(
@@ -1097,6 +1106,7 @@ export async function ensurePaystackBillingTables(db: any): Promise<void> {
     'ALTER TABLE payment_transactions ADD COLUMN prorata_credit_amount REAL DEFAULT 0',
     "ALTER TABLE payment_transactions ADD COLUMN downgrade_request_id TEXT DEFAULT ''",
     'ALTER TABLE payment_transactions ADD COLUMN gateway_fee_amount REAL DEFAULT 0',
+    "ALTER TABLE payment_transactions ADD COLUMN ad_campaign_id TEXT DEFAULT ''",
   ]) {
     try {
       await db.prepare(sql).run();
@@ -3971,9 +3981,23 @@ async function fulfillPaidTransaction(
       .run()
       .catch(() => {});
 
-    deliverySummary = entitlementExpiresAt
-      ? `Accès activé pour ${appRow?.name || txRow.app_name || appKey} jusqu'au ${new Date(entitlementExpiresAt).toLocaleDateString('fr-FR')}.`
-      : `Accès illimité (à vie) activé pour ${appRow?.name || txRow.app_name || appKey}.`;
+    if (appKey === 'studymarket') {
+      const adCreditRes = await creditSellerAdWalletFromPaystack(db, {
+        userId,
+        amountFcfa: paidMajor,
+        reference: txRow.reference,
+        planId: String(txRow.product_id || ''),
+        planName: String(txRow.product_name || 'Crédit Pub StudyMarket'),
+        campaignId: String(txRow.ad_campaign_id || ''),
+      });
+      deliverySummary = adCreditRes.campaignActivated
+        ? `Paiement validé : ${paidMajor.toLocaleString('fr-FR')} FCFA crédités sur votre Carte Pub Visa et campagne soumise à validation.`
+        : `${paidMajor.toLocaleString('fr-FR')} FCFA crédités immédiatement sur votre Carte Pub Visa StudyMarket.`;
+    } else {
+      deliverySummary = entitlementExpiresAt
+        ? `Accès activé pour ${appRow?.name || txRow.app_name || appKey} jusqu'au ${new Date(entitlementExpiresAt).toLocaleDateString('fr-FR')}.`
+        : `Accès illimité (à vie) activé pour ${appRow?.name || txRow.app_name || appKey}.`;
+    }
   }
 
   // =========================================================================
@@ -4485,6 +4509,69 @@ export async function handlePaystackBillingRoutes(
       );
     }
 
+    if (productType === 'app' && (productId === 'studymarket_ad_custom_topup' || productId === 'studymarket_ad_campaign_pay')) {
+      await ensureStudyMarketAdTables(db);
+      if (productId === 'studymarket_ad_campaign_pay') {
+        const authUser = await getAuthUser(request).catch(() => null);
+        const uid = String(authUser?.userId || '').trim();
+        const campId = String(body.adCampaignId || body.ad_campaign_id || '').trim();
+        if (!uid || !campId) {
+          return jsonResponse({ success: true, isActive: false, unavailableReason: 'Campagne introuvable.', paymentConfig }, 200, origin);
+        }
+        const camp: any = await db
+          .prepare("SELECT id, name, total_budget, duration_days FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1")
+          .bind(campId, uid)
+          .first()
+          .catch(() => null);
+        if (!camp) {
+          return jsonResponse({ success: true, isActive: false, unavailableReason: 'Campagne déjà payée ou introuvable.', paymentConfig }, 200, origin);
+        }
+        const wallet: any = await db.prepare('SELECT gift_balance_fcfa, paid_balance_fcfa FROM seller_ad_wallets WHERE user_id = ? LIMIT 1').bind(uid).first().catch(() => null);
+        const avail = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
+        const total = Math.max(500, Math.round(Number(camp.total_budget || 0)));
+        const useWallet = body.useWalletBalance !== false;
+        const liveAmountFcfa = Math.max(100, useWallet ? Math.max(100, Math.round(total - avail)) : total);
+        return jsonResponse(
+          {
+            success: true,
+            isActive: true,
+            liveAmountFcfa,
+            displayedAmountFcfa,
+            priceChanged: displayedAmountFcfa > 0 && Math.abs(liveAmountFcfa - Math.round(displayedAmountFcfa)) >= 1,
+            liveProductName: `Campagne StudyMarket — ${String(camp.name || '')}`,
+            liveBillingMode: 'manual',
+            liveDurationDays: Math.max(1, Number(camp.duration_days || 7)),
+            paymentConfig,
+          },
+          200,
+          origin
+        );
+      }
+      const customAmt = Math.round(Number(body.customAmountFcfa || displayedAmountFcfa || 0));
+      if (!Number.isFinite(customAmt) || customAmt < 500 || customAmt > 2000000) {
+        return jsonResponse(
+          { success: true, isActive: false, unavailableReason: 'Montant de recharge invalide (entre 500 FCFA et 2 000 000 FCFA).', paymentConfig },
+          200,
+          origin
+        );
+      }
+      return jsonResponse(
+        {
+          success: true,
+          isActive: true,
+          liveAmountFcfa: customAmt,
+          displayedAmountFcfa,
+          priceChanged: false,
+          liveProductName: `Recharge Carte Pub StudyMarket (${customAmt.toLocaleString('fr-FR')} FCFA)`,
+          liveBillingMode: 'manual',
+          liveDurationDays: 30,
+          paymentConfig,
+        },
+        200,
+        origin
+      );
+    }
+
     let planRow: any = null;
     let appRow: any = null;
     if (productType === 'storage') {
@@ -4839,6 +4926,7 @@ export async function handlePaystackBillingRoutes(
     let masterPriceOverrideMajor: number | null = null;
     let masterDurationOverride: number | null = null;
     let masterBillingModeOverride: BillingMode | null = null;
+    let linkedAdCampaignId = '';
 
     if (productType === 'storage') {
       planTable = 'storage_subscription_plans';
@@ -4962,18 +5050,86 @@ export async function handlePaystackBillingRoutes(
       grantedAiCredits = Math.max(0, Number(planRow?.credits_count || 0));
     } else {
       planTable = 'app_subscription_plans';
-      planRow = await db
-        .prepare('SELECT * FROM app_subscription_plans WHERE id = ? AND is_active = 1 LIMIT 1')
-        .bind(productId)
-        .first();
-      if (planRow) {
-        appKey = sanitizeAppKey(planRow.app_key);
-        const appRow: any = await db
-          .prepare('SELECT * FROM monetized_apps WHERE app_key = ? LIMIT 1')
-          .bind(appKey)
-          .first()
-          .catch(() => null);
-        appName = String(appRow?.name || appKey);
+      if (productId === 'studymarket_ad_custom_topup' || productId === 'studymarket_ad_campaign_pay') {
+        await ensureStudyMarketAdTables(db);
+        appKey = 'studymarket';
+        appName = 'StudyMarket — Publicités & Boost';
+        if (productId === 'studymarket_ad_campaign_pay') {
+          const campId = String(body.adCampaignId || body.ad_campaign_id || '').trim();
+          const camp: any = campId
+            ? await db
+                .prepare("SELECT id, name, total_budget, duration_days FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1")
+                .bind(campId, userId)
+                .first()
+                .catch(() => null)
+            : null;
+          if (!camp) {
+            return errorResponse('Campagne publicitaire introuvable ou déjà réglée.', 404, origin);
+          }
+          const wallet: any = await db
+            .prepare('SELECT gift_balance_fcfa, paid_balance_fcfa FROM seller_ad_wallets WHERE user_id = ? LIMIT 1')
+            .bind(userId)
+            .first()
+            .catch(() => null);
+          const avail = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
+          const total = Math.max(500, Math.round(Number(camp.total_budget || 0)));
+          const useWallet = body.useWalletBalance !== false;
+          const dueFcfa = Math.max(100, useWallet ? Math.max(100, Math.round(total - avail)) : total);
+          linkedAdCampaignId = String(camp.id);
+          masterPriceOverrideMajor = dueFcfa;
+          masterDurationOverride = Math.max(1, Number(camp.duration_days || 7));
+          masterBillingModeOverride = 'manual';
+          planRow = {
+            id: productId,
+            app_key: 'studymarket',
+            name: `Campagne Pub — ${String(camp.name || '')}`,
+            price: dueFcfa,
+            primary_currency: 'XOF',
+            billing_mode: 'manual',
+            duration_days: masterDurationOverride,
+            is_auto_billing: 0,
+          };
+        } else {
+          const customAmt = Math.round(Number(body.customAmountFcfa || 0));
+          if (!Number.isFinite(customAmt) || customAmt < 500 || customAmt > 2000000) {
+            return errorResponse('Montant de recharge invalide (entre 500 FCFA et 2 000 000 FCFA).', 400, origin);
+          }
+          masterPriceOverrideMajor = customAmt;
+          masterDurationOverride = 30;
+          masterBillingModeOverride = 'manual';
+          planRow = {
+            id: productId,
+            app_key: 'studymarket',
+            name: `Recharge Carte Pub Visa (${customAmt.toLocaleString('fr-FR')} FCFA)`,
+            price: customAmt,
+            primary_currency: 'XOF',
+            billing_mode: 'manual',
+            duration_days: 30,
+            is_auto_billing: 0,
+          };
+        }
+      } else {
+        planRow = await db
+          .prepare('SELECT * FROM app_subscription_plans WHERE id = ? AND is_active = 1 LIMIT 1')
+          .bind(productId)
+          .first();
+        if (planRow) {
+          appKey = sanitizeAppKey(planRow.app_key);
+          const appRow: any = await db
+            .prepare('SELECT * FROM monetized_apps WHERE app_key = ? LIMIT 1')
+            .bind(appKey)
+            .first()
+            .catch(() => null);
+          appName = String(appRow?.name || appKey);
+          if (appKey === 'studymarket' && body.adCampaignId) {
+            const campCheck: any = await db
+              .prepare("SELECT id FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1")
+              .bind(String(body.adCampaignId).trim(), userId)
+              .first()
+              .catch(() => null);
+            if (campCheck?.id) linkedAdCampaignId = String(campCheck.id);
+          }
+        }
       }
     }
 
@@ -5123,9 +5279,9 @@ export async function handlePaystackBillingRoutes(
            billing_mode, billing_cycle, duration_days,
            expected_amount, expected_amount_minor, currency,
            provider, status, granted_storage_mb, granted_ai_credits,
-           target_storage_mb, recurring_price_amount, master_action, prorata_credit_amount, downgrade_request_id,
+           target_storage_mb, recurring_price_amount, master_action, prorata_credit_amount, downgrade_request_id, ad_campaign_id,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paystack', 'pending', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paystack', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       )
       .bind(
         txId,
@@ -5151,7 +5307,8 @@ export async function handlePaystackBillingRoutes(
         recurringPriceAmount,
         masterAction,
         prorataCreditAmount,
-        downgradeRequestId
+        downgradeRequestId,
+        linkedAdCampaignId
       )
       .run();
 
@@ -5842,6 +5999,7 @@ export async function handlePaystackBillingRoutes(
     let masterPriceOverrideMajor: number | null = null;
     let masterDurationOverride: number | null = null;
     let masterBillingModeOverride: BillingMode | null = null;
+    let linkedAdCampaignId = '';
 
     if (productType === 'storage') {
       appKey = 'storage';
@@ -5962,18 +6120,86 @@ export async function handlePaystackBillingRoutes(
       appName = 'Crédits IA StudyCloud';
       grantedAiCredits = Math.max(0, Number(planRow?.credits_count || 0));
     } else {
-      planRow = await db
-        .prepare('SELECT * FROM app_subscription_plans WHERE id = ? AND is_active = 1 LIMIT 1')
-        .bind(productId)
-        .first();
-      if (planRow) {
-        appKey = sanitizeAppKey(planRow.app_key);
-        const appRow: any = await db
-          .prepare('SELECT * FROM monetized_apps WHERE app_key = ? LIMIT 1')
-          .bind(appKey)
-          .first()
-          .catch(() => null);
-        appName = String(appRow?.name || appKey);
+      if (productId === 'studymarket_ad_custom_topup' || productId === 'studymarket_ad_campaign_pay') {
+        await ensureStudyMarketAdTables(db);
+        appKey = 'studymarket';
+        appName = 'StudyMarket — Publicités & Boost';
+        if (productId === 'studymarket_ad_campaign_pay') {
+          const campId = String(body.adCampaignId || body.ad_campaign_id || '').trim();
+          const camp: any = campId
+            ? await db
+                .prepare("SELECT id, name, total_budget, duration_days FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1")
+                .bind(campId, userId)
+                .first()
+                .catch(() => null)
+            : null;
+          if (!camp) {
+            return errorResponse('Campagne publicitaire introuvable ou déjà réglée.', 404, origin);
+          }
+          const wallet: any = await db
+            .prepare('SELECT gift_balance_fcfa, paid_balance_fcfa FROM seller_ad_wallets WHERE user_id = ? LIMIT 1')
+            .bind(userId)
+            .first()
+            .catch(() => null);
+          const avail = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
+          const total = Math.max(500, Math.round(Number(camp.total_budget || 0)));
+          const useWallet = body.useWalletBalance !== false;
+          const dueFcfa = Math.max(100, useWallet ? Math.max(100, Math.round(total - avail)) : total);
+          linkedAdCampaignId = String(camp.id);
+          masterPriceOverrideMajor = dueFcfa;
+          masterDurationOverride = Math.max(1, Number(camp.duration_days || 7));
+          masterBillingModeOverride = 'manual';
+          planRow = {
+            id: productId,
+            app_key: 'studymarket',
+            name: `Campagne Pub — ${String(camp.name || '')}`,
+            price: dueFcfa,
+            primary_currency: 'XOF',
+            billing_mode: 'manual',
+            duration_days: masterDurationOverride,
+            is_auto_billing: 0,
+          };
+        } else {
+          const customAmt = Math.round(Number(body.customAmountFcfa || 0));
+          if (!Number.isFinite(customAmt) || customAmt < 500 || customAmt > 2000000) {
+            return errorResponse('Montant de recharge invalide (entre 500 FCFA et 2 000 000 FCFA).', 400, origin);
+          }
+          masterPriceOverrideMajor = customAmt;
+          masterDurationOverride = 30;
+          masterBillingModeOverride = 'manual';
+          planRow = {
+            id: productId,
+            app_key: 'studymarket',
+            name: `Recharge Carte Pub Visa (${customAmt.toLocaleString('fr-FR')} FCFA)`,
+            price: customAmt,
+            primary_currency: 'XOF',
+            billing_mode: 'manual',
+            duration_days: 30,
+            is_auto_billing: 0,
+          };
+        }
+      } else {
+        planRow = await db
+          .prepare('SELECT * FROM app_subscription_plans WHERE id = ? AND is_active = 1 LIMIT 1')
+          .bind(productId)
+          .first();
+        if (planRow) {
+          appKey = sanitizeAppKey(planRow.app_key);
+          const appRow: any = await db
+            .prepare('SELECT * FROM monetized_apps WHERE app_key = ? LIMIT 1')
+            .bind(appKey)
+            .first()
+            .catch(() => null);
+          appName = String(appRow?.name || appKey);
+          if (appKey === 'studymarket' && body.adCampaignId) {
+            const campCheck: any = await db
+              .prepare("SELECT id FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1")
+              .bind(String(body.adCampaignId).trim(), userId)
+              .first()
+              .catch(() => null);
+            if (campCheck?.id) linkedAdCampaignId = String(campCheck.id);
+          }
+        }
       }
     }
 
@@ -6042,9 +6268,9 @@ export async function handlePaystackBillingRoutes(
            billing_mode, billing_cycle, duration_days,
            expected_amount, expected_amount_minor, currency,
            provider, channel, network_label, status, granted_storage_mb, granted_ai_credits,
-           target_storage_mb, recurring_price_amount, master_action, prorata_credit_amount, downgrade_request_id,
+           target_storage_mb, recurring_price_amount, master_action, prorata_credit_amount, downgrade_request_id, ad_campaign_id,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paystack', 'mobile_money', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paystack', 'mobile_money', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       )
       .bind(
         txId,
@@ -6071,7 +6297,8 @@ export async function handlePaystackBillingRoutes(
         recurringPriceAmount,
         masterAction,
         prorataCreditAmount,
-        downgradeRequestId
+        downgradeRequestId,
+        linkedAdCampaignId
       )
       .run();
 

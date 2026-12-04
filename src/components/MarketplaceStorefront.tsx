@@ -64,7 +64,7 @@ import {
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
-import { StudyCloudAPI } from '../services/api';
+import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
 import { getProductCardDkdSummary, getCurrencySymbol } from './seller-center/dkdMarketCatalog';
 
@@ -2920,13 +2920,144 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => obs.disconnect();
   }, [activeSection, selectedShop?.id, selectedShopHasMore, isLoadingSelectedShop, isLoadingMoreSelectedShop, loadMoreSelectedShopProducts]);
 
+  // =========================================================================
+  // PUBLICITÉS APPROUVÉES EN DIRECT DEPUIS D1 + SUIVI ANTI-FRAUDE
+  // =========================================================================
+  const [liveAds, setLiveAds] = useState<{
+    sponsoredProducts: Record<string, { campaignId: string; sellerId: string; adFormat: string; badge: string; keywords: string[]; targetCategory: string }>;
+    carouselBanners: Array<{
+      campaignId: string;
+      sellerId: string;
+      shopName: string;
+      adFormat: 'carousel_banner' | 'flash_deal';
+      targetScope: string;
+      targetCategory: string;
+      productId: string;
+      productIds: string[];
+      badge: string;
+      title: string;
+      subtitle: string;
+      cta: string;
+      image: string;
+      theme: string;
+      endDate: string;
+      flashDiscountPct: number;
+      flashOriginalPrice: number;
+      flashPromoPrice: number;
+    }>;
+    featuredShops: Array<{
+      campaignId: string;
+      sellerId: string;
+      shopName: string;
+      shopAvatar: string;
+      shopBanner: string;
+      shopCategory: string;
+      shopSpecialties: string[];
+      city: string;
+      country: string;
+      badge: string;
+      title: string;
+      subtitle: string;
+      cta: string;
+      image: string;
+      theme: string;
+      keywords: string[];
+    }>;
+    flashDealProductIds: Record<string, { campaignId: string; discountPct: number; originalPrice: number; promoPrice: number; endDate: string; badge: string }>;
+    featuredShopIds: Record<string, { campaignId: string; badge: string }>;
+  }>({
+    sponsoredProducts: {},
+    carouselBanners: [],
+    featuredShops: [],
+    flashDealProductIds: {},
+    featuredShopIds: {},
+  });
+
+  const trackedAdEventsRef = useRef<Set<string>>(new Set());
+  const trackAdEvent = useCallback(
+    (campaignId: string, eventType: 'impression' | 'click' | 'add_to_cart' | 'cliptok', productId = '', placement = 'accueil') => {
+      if (!campaignId) return;
+      const dedupeKey = `${campaignId}:${eventType}:${productId}`;
+      if (eventType === 'impression' && trackedAdEventsRef.current.has(dedupeKey)) return;
+      if (eventType === 'impression') trackedAdEventsRef.current.add(dedupeKey);
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_token') || '' : '';
+      const base = getWorkerApiUrl().replace(/\/+$/, '');
+      fetch(`${base}/api/marketplace/ads/track`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ campaignId, eventType, productId, placement }),
+      }).catch(() => {});
+    },
+    []
+  );
+
+  const fetchLiveMarketplaceAds = useCallback(async () => {
+    try {
+      const base = getWorkerApiUrl().replace(/\/+$/, '');
+      const res = await fetch(`${base}/api/marketplace/active-ads?_t=${Date.now()}`);
+      if (!res.ok) return;
+      const json = await res.json().catch(() => null);
+      if (json && json.success) {
+        setLiveAds({
+          sponsoredProducts: json.sponsoredProducts || {},
+          carouselBanners: Array.isArray(json.carouselBanners) ? json.carouselBanners : [],
+          featuredShops: Array.isArray(json.featuredShops) ? json.featuredShops : [],
+          flashDealProductIds: json.flashDealProductIds || {},
+          featuredShopIds: json.featuredShopIds || {},
+        });
+      }
+    } catch {
+      // Non-bloquant
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveMarketplaceAds();
+    const onAdsUpdated = () => fetchLiveMarketplaceAds();
+    window.addEventListener('studycloud_marketplace_ads_updated', onAdsUpdated);
+    return () => window.removeEventListener('studycloud_marketplace_ads_updated', onAdsUpdated);
+  }, [fetchLiveMarketplaceAds]);
+
+  // Enregistrer 1 impression unique pour les bannières et produits sponsorisés visibles dans la section active
+  useEffect(() => {
+    if (activeSection === 'accueil' || activeSection === 'categories') {
+      liveAds.carouselBanners.slice(0, 6).forEach((b) => {
+        trackAdEvent(b.campaignId, 'impression', b.productId || '', activeSection);
+      });
+    }
+    if (activeSection === 'boutiques') {
+      liveAds.featuredShops.slice(0, 6).forEach((sh) => {
+        trackAdEvent(sh.campaignId, 'impression', '', 'boutiques');
+      });
+    }
+    const visibleSponsored = productsList
+      .filter((p) => Boolean(liveAds.sponsoredProducts[p.id]))
+      .slice(0, 12);
+    visibleSponsored.forEach((p) => {
+      const sp = liveAds.sponsoredProducts[p.id];
+      if (sp?.campaignId) trackAdEvent(sp.campaignId, 'impression', p.id, activeSection);
+    });
+  }, [activeSection, liveAds, productsList, trackAdEvent]);
+
   // Boutiques réelles : source D1 directe dans le menu Boutiques (paginée au défilement) + repli produits chargés
   const shopsList = useMemo<NormalizedShopEntry[]>(() => {
+    const sortWithFeatured = (list: NormalizedShopEntry[]) =>
+      [...list].sort((a, b) => {
+        const aFeat = liveAds.featuredShopIds[a.id] ? 1 : 0;
+        const bFeat = liveAds.featuredShopIds[b.id] ? 1 : 0;
+        if (bFeat !== aFeat) return bFeat - aFeat;
+        return 0;
+      });
     if (liveDirectoryShops.length > 0) {
-      return liveDirectoryShops.map((sh) => ({
-        ...sh,
-        isFollowed: followedSellerIds.includes(sh.id),
-      }));
+      return sortWithFeatured(
+        liveDirectoryShops.map((sh) => ({
+          ...sh,
+          isFollowed: followedSellerIds.includes(sh.id),
+        }))
+      );
     }
     const map = new Map<string, NormalizedShopEntry>();
     productsList.forEach((p) => {
@@ -2984,8 +3115,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         });
       }
     });
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [liveDirectoryShops, productsList, followedSellerIds]);
+    return sortWithFeatured(Array.from(map.values()).sort((a, b) => b.count - a.count));
+  }, [liveDirectoryShops, productsList, followedSellerIds, liveAds.featuredShopIds]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -3155,12 +3286,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const currSym = getCurrencySymbol(item.currency);
     const showUnitSuffix = dkdInfo.saleMode === 'wholesale_only' || (dkdInfo.unitName && dkdInfo.unitName !== 'Pièce');
 
+    const activeSponsor = liveAds.sponsoredProducts[item.id];
+    const activeFlash = liveAds.flashDealProductIds[item.id];
+    const isSponsoredItem = Boolean(activeSponsor || item.isBoosted || item.is_boosted);
+
     return (
       <div
         key={item.id}
         onClick={() => {
           const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
           StudyCloudAPI.trackProductInteraction(uid, item.id, 'click').catch(() => {});
+          if (activeSponsor?.campaignId) {
+            trackAdEvent(activeSponsor.campaignId, 'click', item.id, activeSection);
+          }
           onSelectProduct(item);
         }}
         style={{ animationDelay: `${Math.min(idx % 12, 10) * 50}ms` }}
@@ -3170,7 +3308,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           {/* Zone image studio neutre avec badge promo RÉEL + étiquette + mode de vente DKD-MARKET */}
           <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 pt-6 pb-2 px-2.5 sm:pt-7 sm:pb-2.5 sm:px-3 flex items-center justify-center overflow-hidden">
             <div className="absolute top-1 left-1 z-10 flex flex-col items-start gap-1 max-w-[74%]">
-              {realPromo && (
+              {activeFlash ? (
+                <div className="inline-flex items-center px-1.5 py-[2px] rounded bg-gradient-to-r from-orange-600 to-rose-600 text-white text-[8px] sm:text-[8.5px] font-black uppercase tracking-wide shadow-2xs">
+                  {activeFlash.discountPct > 0 ? `FLASH -${activeFlash.discountPct}%` : activeFlash.badge || 'OFFRE FLASH'}
+                </div>
+              ) : isSponsoredItem ? (
+                <div className="inline-flex items-center px-1.5 py-[2px] rounded bg-slate-900/90 dark:bg-slate-800 text-white text-[8px] font-bold uppercase tracking-wider border border-white/15 shadow-2xs">
+                  Sponsorisé
+                </div>
+              ) : null}
+              {realPromo && !activeFlash && (
                 <div className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded bg-rose-600 text-white shadow-2xs">
                   <span className="text-[8.5px] sm:text-[9.5px] font-black leading-none">
                     -{realPromo.discountPct} %
@@ -3394,10 +3541,74 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
   };
 
-  // Liste partagée des cartes publicitaires (Accueil + Catégories Plein Écran + Produits du rayon + Mini-bannière 2s)
+  // Liste partagée des cartes publicitaires (Campagnes D1 approuvées en priorité + cartes éditoriales)
   const promoCards = useMemo(() => {
-    const boostedAds = productsList
-      .filter((p) => (p.isBoosted || p.is_boosted) && getProductImage(p))
+    type PromoCardEntry = {
+      id: string;
+      badge: string;
+      title: string;
+      subtitle: string;
+      cta: string;
+      image?: string;
+      variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
+      onClick: () => void;
+    };
+
+    const mapThemeToVariant = (theme: string, isFlash: boolean): PromoCardEntry['variant'] => {
+      if (isFlash || theme === 'flash') return 'flash';
+      if (theme === 'orange') return 'boosted';
+      if (theme === 'amber') return 'amber';
+      if (theme === 'slate') return 'terracotta';
+      return 'dark';
+    };
+
+    const realDbBanners: PromoCardEntry[] = liveAds.carouselBanners.map((b) => ({
+      id: `live-ad-banner-${b.campaignId}`,
+      badge:
+        b.adFormat === 'flash_deal'
+          ? `${b.badge || 'FLASH'} · ${pad2(countdown.hours)}h:${pad2(countdown.mins)}m`
+          : b.badge || 'SPONSORISÉ',
+      title: b.title,
+      subtitle: b.subtitle,
+      cta: b.cta || 'Découvrir',
+      image: b.image || undefined,
+      variant: mapThemeToVariant(b.theme, b.adFormat === 'flash_deal'),
+      onClick: async () => {
+        trackAdEvent(b.campaignId, 'click', b.productId || '', activeSection);
+        if (b.targetScope === 'category' && b.targetCategory) {
+          openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
+          return;
+        }
+        if (b.targetScope === 'shop' || b.targetScope === 'all_shop_products') {
+          setSelectedShop({ id: b.sellerId, name: b.shopName });
+          setShopInsideSearch('');
+          setIsShopInsideSearchOpen(false);
+          navigateSection('boutiques');
+          return;
+        }
+        if (b.productId) {
+          const foundLocal = productsList.find((p) => p.id === b.productId);
+          if (foundLocal) {
+            onSelectProduct(foundLocal);
+            return;
+          }
+          try {
+            const detailRes = await StudyCloudAPI.getProductById(b.productId);
+            const rawProd = detailRes?.data || (detailRes as any)?.product;
+            if (detailRes?.success && rawProd) {
+              onSelectProduct(mapApiRowToMarketplaceProduct(rawProd));
+              return;
+            }
+          } catch {}
+        }
+        setSelectedShop({ id: b.sellerId, name: b.shopName });
+        navigateSection('boutiques');
+      },
+    }));
+
+    const boostedAds: PromoCardEntry[] = productsList
+      .filter((p) => (p.isBoosted || p.is_boosted || liveAds.sponsoredProducts[p.id]) && getProductImage(p))
+      .filter((p) => !liveAds.carouselBanners.some((b) => b.productId === p.id))
       .slice(0, 3)
       .map((p) => ({
         id: `ad-boost-${p.id}`,
@@ -3407,19 +3618,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         cta: 'Voir le produit',
         image: getProductImage(p),
         variant: 'boosted' as const,
-        onClick: () => onSelectProduct(p),
+        onClick: () => {
+          const sp = liveAds.sponsoredProducts[p.id];
+          if (sp?.campaignId) trackAdEvent(sp.campaignId, 'click', p.id, activeSection);
+          onSelectProduct(p);
+        },
       }));
 
-    const cards: Array<{
-      id: string;
-      badge: string;
-      title: string;
-      subtitle: string;
-      cta: string;
-      image?: string;
-      variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
-      onClick: () => void;
-    }> = [
+    const cards: PromoCardEntry[] = [
+      ...realDbBanners,
       ...boostedAds,
       {
         id: 'ad-promo-60',
@@ -3471,7 +3678,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       },
     ];
     return cards;
-  }, [productsList, countdown.hours, countdown.mins, flashDealProduct]);
+  }, [productsList, countdown.hours, countdown.mins, flashDealProduct, liveAds.carouselBanners, liveAds.sponsoredProducts, activeSection, trackAdEvent]);
 
   // Helper de correspondance Boutique <-> Spécialité (supporte les 5 spécialités D1 d'une boutique !)
   const shopMatchesSpecialty = (shop: (typeof shopsList)[number], specId: ShopSpecialtyId): boolean => {
@@ -3518,10 +3725,31 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return spec.keywords.some((kw) => hay.includes(kw.toLowerCase()));
   };
 
-  // Cartes publicitaires dédiées aux Boutiques Vérifiées (pub en haut du menu Boutiques)
+  // Cartes publicitaires dédiées aux Boutiques (Campagnes D1 Boutique à la Une en priorité + Boutiques Vérifiées)
   const shopPromoCards = useMemo(() => {
     type PromoCardItem = (typeof promoCards)[number];
-    const dynamicShopAds: PromoCardItem[] = shopsList.slice(0, 4).map((shop, idx) => {
+    const realFeaturedShopAds: PromoCardItem[] = liveAds.featuredShops.map((sh, idx) => ({
+      id: `live-shop-ad-${sh.campaignId}`,
+      badge: sh.badge || 'BOUTIQUE SPONSORISÉE',
+      title: sh.title || sh.shopName,
+      subtitle: sh.subtitle || `${[sh.city, sh.country].filter(Boolean).join(', ') || 'Boutique officielle'} • Catalogue vérifié`,
+      cta: sh.cta || 'Visiter la boutique',
+      image: sh.image || sh.shopBanner || sh.shopAvatar || undefined,
+      variant: sh.theme === 'orange' ? 'boosted' : sh.theme === 'amber' ? 'amber' : idx % 2 === 0 ? 'boosted' : 'dark',
+      onClick: () => {
+        trackAdEvent(sh.campaignId, 'click', '', 'boutiques');
+        setSelectedShop({ id: sh.sellerId, name: sh.shopName });
+        setShopInsideSearch('');
+        setIsShopInsideSearchOpen(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      },
+    }));
+
+    const featuredSellerIdSet = new Set(liveAds.featuredShops.map((s) => s.sellerId));
+    const dynamicShopAds: PromoCardItem[] = shopsList
+      .filter((shop) => !featuredSellerIdSet.has(shop.id))
+      .slice(0, 4)
+      .map((shop, idx) => {
       const firstImg = shop.products.map((p) => getProductImage(p)).find(Boolean) || shop.avatar;
       const loc = [shop.school, shop.country].filter(Boolean).join(' • ') || 'Boutique vérifiée StudyCloud';
       return {
@@ -3589,8 +3817,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       },
     ];
 
-    return [...dynamicShopAds, ...staticShopAds];
-  }, [shopsList]);
+    return [...realFeaturedShopAds, ...dynamicShopAds, ...staticShopAds];
+  }, [shopsList, liveAds.featuredShops, trackAdEvent]);
 
   const isSplitAdActive =
     (activeSection === 'categories' && catViewMode === 'split') ||

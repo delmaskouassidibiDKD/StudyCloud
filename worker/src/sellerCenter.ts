@@ -11,6 +11,20 @@
  */
 
 import { FULL_MARKETPLACE_TAXONOMY } from './marketplaceTaxonomy';
+import {
+  AD_CURRENCY_RATES_FROM_XOF,
+  buildSellerAdsDashboardPayload,
+  cleanAdText,
+  debitSellerAdWalletForCampaign,
+  ensureSellerAdWallet,
+  ensureStudyMarketAdTables,
+  ensureStudyMarketAppSeeded,
+  readAdGlobalConfig,
+  refundUnusedCampaignBudget,
+  sanitizeAdImageUrl,
+  syncProductBoostFlagsForSeller,
+  syncWalletReservedBalance,
+} from './adEngine';
 
 export interface SellerCenterContext {
   db: any;
@@ -1072,6 +1086,8 @@ export async function ensureSellerCenterTables(db: any): Promise<void> {
   } catch {
     for (const sql of postSqls) await safeExec(db, sql);
   }
+  await ensureStudyMarketAdTables(db).catch(() => {});
+  await ensureStudyMarketAppSeeded(db).catch(() => {});
 }
 
 const ALL_SELLER_MENU_PERMISSIONS = [
@@ -4429,12 +4445,324 @@ export async function handleSellerCenterRoutes(
   }
 
   // ==========================================================================
-  // 5. PUBLICITÉS (EN PRÉPARATION / PAUSE SÉCURISÉE) & CODES PROMO BOUTIQUE
+  // 5. PUBLICITÉS ENTREPRISE STUDYMARKET (4 FORMATS + CARTE PUB VISA + PAYSTACK)
   // ==========================================================================
+  if (path === '/api/seller/ads/dashboard' && method === 'GET') {
+    const payload = await buildSellerAdsDashboardPayload(db, sellerId);
+    return jsonResponse({ success: true, ...payload }, 200, origin);
+  }
+
+  if (path === '/api/seller/ads/currency' && method === 'POST') {
+    const curr = String(body.currency || 'XOF').trim().toUpperCase();
+    if (!AD_CURRENCY_RATES_FROM_XOF[curr]) {
+      return errorResponse('Devise non supportée.', 400, origin);
+    }
+    await ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true });
+    await safeExec(
+      db,
+      `UPDATE seller_ad_wallets SET preferred_currency = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      [curr, sellerId]
+    );
+    return jsonResponse({ success: true, preferred_currency: curr }, 200, origin);
+  }
+
   if (path === '/api/seller/ads' && method === 'POST') {
-    return errorResponse(
-      'Le module Publicités & mise en avant (Boost) est momentanément en préparation et sera activé prochainement.',
-      403,
+    if (await isRateLimited(db, `ads_create:${actorUserId}:${clientIp}`, 25, 60_000)) {
+      return errorResponse('Trop de requêtes publicitaires en une minute. Veuillez patienter quelques instants.', 429, origin);
+    }
+
+    await ensureStudyMarketAdTables(db);
+    await ensureStudyMarketAppSeeded(db);
+    const shopRow = await safeFirst(
+      db,
+      'SELECT user_id, shop_name, is_verified, is_blocked FROM shop_profiles WHERE user_id = ? LIMIT 1',
+      [sellerId]
+    );
+    if (!shopRow) {
+      return errorResponse('Créez d’abord votre boutique avant de lancer une campagne publicitaire.', 400, origin);
+    }
+    if (Number(shopRow.is_blocked || 0) === 1) {
+      return errorResponse('Votre boutique est actuellement suspendue. Impossible de créer une publicité.', 403, origin);
+    }
+
+    const cfg = await readAdGlobalConfig(db);
+    const adFormat = ['sponsored_product', 'carousel_banner', 'featured_shop', 'flash_deal'].includes(
+      String(body.ad_format || '')
+    )
+      ? String(body.ad_format)
+      : 'sponsored_product';
+
+    const targetScope = ['selected_products', 'all_shop_products', 'category', 'shop'].includes(
+      String(body.target_scope || '')
+    )
+      ? String(body.target_scope)
+      : adFormat === 'featured_shop'
+      ? 'shop'
+      : 'selected_products';
+
+    const objective = ['views', 'clicks', 'sales', 'messages', 'followers'].includes(String(body.objective || ''))
+      ? String(body.objective)
+      : 'sales';
+
+    // Vérification stricte de la portée cible (anti-IDOR : un vendeur ne peut promouvoir QUE ses propres produits)
+    let verifiedProductIds: string[] = [];
+    let targetCategory = cleanAdText(body.target_category, 120);
+
+    if (targetScope === 'selected_products') {
+      const rawIds = Array.isArray(body.target_ids)
+        ? body.target_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 40)
+        : [];
+      if (rawIds.length === 0) {
+        return errorResponse('Sélectionnez au moins un produit de votre boutique pour cette campagne.', 400, origin);
+      }
+      const placeholders = rawIds.map(() => '?').join(',');
+      const ownedRows = await safeAll(
+        db,
+        `SELECT id FROM products WHERE seller_id = ? AND id IN (${placeholders})`,
+        [sellerId, ...rawIds]
+      );
+      verifiedProductIds = ownedRows.map((r: any) => String(r.id));
+      if (verifiedProductIds.length === 0) {
+        return errorResponse('Aucun des produits sélectionnés n’appartient à votre boutique.', 403, origin);
+      }
+    } else if (targetScope === 'category') {
+      if (!targetCategory) {
+        return errorResponse('Choisissez une catégorie à promouvoir.', 400, origin);
+      }
+    } else if (targetScope === 'all_shop_products') {
+      const cntRow = await safeFirst(
+        db,
+        `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published'`,
+        [sellerId]
+      );
+      if (Number(cntRow?.cnt || 0) === 0) {
+        return errorResponse('Publiez au moins un produit avant de promouvoir tous les produits de la boutique.', 400, origin);
+      }
+    }
+
+    // Calcul du modèle économique et du tarif 100 % côté serveur (ZÉRO confiance aux prix client !)
+    const rawBillingModel = String(body.billing_model || 'pack_duration').trim();
+    const billingModel = ['pack_duration', 'pack_views', 'cpc', 'cpm'].includes(rawBillingModel)
+      ? rawBillingModel
+      : 'pack_duration';
+    const planId = cleanAdText(body.plan_id, 80);
+
+    let durationDays = Math.max(1, Math.min(90, Math.round(Number(body.duration_days || 7) || 7)));
+    let dailyBudget = Math.max(cfg.min_daily_budget_fcfa, Math.round(Number(body.daily_budget || 1000) || 1000));
+    let totalBudget = 0;
+    let targetImpressions = 0;
+
+    if ((billingModel === 'pack_duration' || billingModel === 'pack_views') && planId) {
+      const planRow = await safeFirst(
+        db,
+        `SELECT * FROM app_subscription_plans WHERE id = ? AND app_key = 'studymarket' AND COALESCE(is_active, 1) = 1 LIMIT 1`,
+        [planId]
+      );
+      if (!planRow) {
+        return errorResponse('Le pack publicitaire sélectionné n’est plus disponible.', 404, origin);
+      }
+      totalBudget = Math.max(500, Math.round(Number(planRow.price || 0)));
+      durationDays = Math.max(1, Math.min(365, Number(planRow.duration_days || 7)));
+      dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
+      targetImpressions = billingModel === 'pack_views' ? Math.max(500, Math.round(totalBudget * 1.5)) : 0;
+    } else if (billingModel === 'pack_views') {
+      targetImpressions = Math.max(1000, Math.min(500000, Math.round(Number(body.target_impressions || 2000) || 2000)));
+      totalBudget = Math.max(500, Math.round((targetImpressions / 1000) * cfg.default_cpm_fcfa));
+      dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
+    } else if (billingModel === 'pack_duration') {
+      // Pack sur mesure par durée sans plan prédéfini
+      const baseRateByFormat: Record<string, number> = {
+        sponsored_product: 800,
+        flash_deal: 1500,
+        featured_shop: 1200,
+        carousel_banner: 1500,
+      };
+      const perDay = baseRateByFormat[adFormat] || 800;
+      totalBudget = Math.max(500, Math.round(perDay * durationDays));
+      dailyBudget = perDay;
+    } else {
+      // Mode Entreprise Performance (CPC ou CPM) : budget journalier contrôlé côté serveur
+      if (dailyBudget < cfg.min_daily_budget_fcfa || dailyBudget > cfg.max_daily_budget_fcfa) {
+        return errorResponse(
+          `Le budget journalier doit être compris entre ${cfg.min_daily_budget_fcfa.toLocaleString('fr-FR')} FCFA et ${cfg.max_daily_budget_fcfa.toLocaleString('fr-FR')} FCFA.`,
+          400,
+          origin
+        );
+      }
+      totalBudget = Math.round(dailyBudget * durationDays);
+      if (totalBudget < 500 || totalBudget > 5000000) {
+        return errorResponse('Budget total de campagne hors limites autorisées (500 à 5 000 000 FCFA).', 400, origin);
+      }
+    }
+
+    const name =
+      cleanAdText(body.name, 100) ||
+      `${adFormat === 'carousel_banner' ? 'Bannière' : adFormat === 'featured_shop' ? 'Boutique à la Une' : adFormat === 'flash_deal' ? 'Vente Flash' : 'Boost Produit'} — ${String(shopRow.shop_name || 'Campagne')}`;
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.start_date || ''))
+      ? String(body.start_date)
+      : new Date().toISOString().slice(0, 10);
+    const startMs = Date.parse(`${startDate}T00:00:00Z`) || Date.now();
+    const endDate = new Date(startMs + durationDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    const keywordsArr = Array.isArray(body.keywords)
+      ? body.keywords.map((k: any) => cleanAdText(k, 40)).filter(Boolean).slice(0, 20)
+      : String(body.keywords || '')
+          .split(',')
+          .map((k) => cleanAdText(k, 40))
+          .filter(Boolean)
+          .slice(0, 20);
+
+    const targetingObj = {
+      country: cleanAdText(body.targeting?.country || "Côte d'Ivoire", 60),
+      city: cleanAdText(body.targeting?.city || '', 60),
+      school: cleanAdText(body.targeting?.school || '', 80),
+      category: targetCategory || cleanAdText(body.targeting?.category || '', 80),
+      audienceSegment: ['all', 'new', 'returning'].includes(String(body.targeting?.audienceSegment || ''))
+        ? String(body.targeting.audienceSegment)
+        : 'all',
+    };
+
+    const creativeHeadline = cleanAdText(body.creative_headline || name, 90);
+    const creativeSubtitle = cleanAdText(body.creative_subtitle || '', 150);
+    const creativeBadge = cleanAdText(body.creative_badge || '', 32);
+    const creativeCta = cleanAdText(body.creative_cta || '', 32);
+    const creativeImageUrl = sanitizeAdImageUrl(body.creative_image_url);
+    const creativeTheme = ['dark', 'orange', 'amber', 'flash', 'slate'].includes(String(body.creative_theme || ''))
+      ? String(body.creative_theme)
+      : adFormat === 'flash_deal'
+      ? 'flash'
+      : 'dark';
+    const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
+    const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
+    const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
+
+    const campaignId = `ad_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const wallet = await ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true });
+    const availableWallet = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
+    const requestedPaymentMode = String(body.payment_mode || 'auto').trim().toLowerCase();
+    const shouldPayFromWallet =
+      requestedPaymentMode === 'wallet' || (requestedPaymentMode === 'auto' && availableWallet >= totalBudget);
+
+    let paymentStatus: 'paid' | 'pending_payment' = 'pending_payment';
+    let giftUsed = 0;
+    let paidUsed = 0;
+    let approvalStatus: 'pending_review' | 'approved' = 'pending_review';
+    let initialStatus: 'active' | 'paused' = 'paused';
+
+    if (shouldPayFromWallet) {
+      const debit = await debitSellerAdWalletForCampaign(db, {
+        userId: sellerId,
+        amountFcfa: totalBudget,
+        campaignId,
+        note: `Campagne « ${name} » (${totalBudget.toLocaleString('fr-FR')} FCFA)`,
+      });
+      if (!debit.ok) {
+        return errorResponse(debit.error || 'Solde insuffisant sur la Carte Pub.', 402, origin);
+      }
+      paymentStatus = 'paid';
+      giftUsed = debit.giftUsed;
+      paidUsed = debit.paidUsed;
+      const autoApprove =
+        cfg.moderation_mode === 'auto_verified' &&
+        cfg.auto_approve_verified_shops === 1 &&
+        Number(shopRow.is_verified || 0) === 1;
+      approvalStatus = autoApprove ? 'approved' : 'pending_review';
+      initialStatus = 'active';
+    }
+
+    const promoteTypeLegacy =
+      targetScope === 'shop' ? 'shop' : targetScope === 'selected_products' && verifiedProductIds.length > 1 ? 'multi_products' : 'product';
+
+    await safeExec(
+      db,
+      `INSERT INTO seller_ad_campaigns (
+        id, seller_id, name, promote_type, target_ids_json, objective, targeting_json,
+        daily_budget, total_budget, duration_days, start_date, end_date, status,
+        ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
+        cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
+        payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
+        creative_cta, creative_image_url, creative_theme, flash_discount_pct, flash_original_price,
+        flash_promo_price, keywords_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [
+        campaignId,
+        sellerId,
+        name,
+        promoteTypeLegacy,
+        JSON.stringify(verifiedProductIds),
+        objective,
+        JSON.stringify(targetingObj),
+        dailyBudget,
+        totalBudget,
+        durationDays,
+        startDate,
+        endDate,
+        initialStatus,
+        adFormat,
+        targetScope,
+        targetCategory,
+        billingModel,
+        planId,
+        targetImpressions,
+        cfg.default_cpc_fcfa,
+        cfg.default_cpm_fcfa,
+        paymentStatus === 'paid' ? totalBudget : 0,
+        giftUsed,
+        paidUsed,
+        paymentStatus,
+        approvalStatus,
+        creativeHeadline,
+        creativeSubtitle,
+        creativeBadge,
+        creativeCta,
+        creativeImageUrl,
+        creativeTheme,
+        flashDiscountPct,
+        flashOriginalPrice,
+        flashPromoPrice,
+        JSON.stringify(keywordsArr),
+      ]
+    );
+
+    if (paymentStatus === 'paid') {
+      await syncWalletReservedBalance(db, sellerId);
+      if (approvalStatus === 'approved') {
+        await syncProductBoostFlagsForSeller(db, sellerId);
+      }
+    }
+
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      paymentStatus === 'paid'
+        ? `Campagne pub créée et soumise à validation (${totalBudget.toLocaleString('fr-FR')} FCFA)`
+        : `Brouillon campagne pub en attente de paiement (${totalBudget.toLocaleString('fr-FR')} FCFA)`,
+      campaignId,
+      actorUserId,
+      'ads'
+    );
+
+    const amountDueFcfa =
+      paymentStatus === 'paid'
+        ? 0
+        : requestedPaymentMode === 'paystack_full'
+        ? totalBudget
+        : Math.max(100, Math.round(totalBudget - availableWallet));
+
+    return jsonResponse(
+      {
+        success: true,
+        id: campaignId,
+        payment_status: paymentStatus,
+        approval_status: approvalStatus,
+        requiresPayment: paymentStatus === 'pending_payment',
+        totalBudgetFcfa: totalBudget,
+        walletBalanceFcfa: Math.round(availableWallet),
+        amountDueFcfa,
+        useWalletBalance: requestedPaymentMode !== 'paystack_full',
+      },
+      200,
       origin
     );
   }
@@ -4442,36 +4770,76 @@ export async function handleSellerCenterRoutes(
   if (path === '/api/seller/ads/status' && method === 'POST') {
     const id = cleanPlainText(body.id, 80);
     const reqStatus = String(body.status || 'paused').trim().toLowerCase();
-    if (reqStatus === 'active') {
-      return errorResponse(
-        'Le module Publicités & mise en avant est momentanément en pause. Impossible de réactiver une campagne pour le moment.',
-        403,
-        origin
-      );
+    if (!['active', 'paused', 'stopped'].includes(reqStatus)) {
+      return errorResponse('Statut publicitaire invalide.', 400, origin);
     }
-    const safeStatus = reqStatus === 'stopped' ? 'stopped' : 'paused';
+
     const existingAd = await safeFirst(
       db,
-      'SELECT id, target_ids_json FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?',
+      'SELECT * FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?',
       [id, sellerId]
     );
     if (!existingAd) return errorResponse('Campagne introuvable.', 404, origin);
 
+    if (reqStatus === 'active') {
+      if (String(existingAd.payment_status || '') !== 'paid') {
+        return errorResponse('Réglez d’abord cette campagne avant de l’activer.', 402, origin);
+      }
+      if (String(existingAd.approval_status || '') !== 'approved') {
+        return errorResponse('Cette campagne attend encore la validation de l’administrateur.', 403, origin);
+      }
+      if (Number(existingAd.remaining_budget_fcfa || 0) <= 0) {
+        return errorResponse('Le budget de cette campagne est entièrement consommé.', 400, origin);
+      }
+    }
+
     await safeExec(
       db,
-      'UPDATE seller_ad_campaigns SET status = ? WHERE id = ? AND seller_id = ?',
-      [safeStatus, id, sellerId]
+      'UPDATE seller_ad_campaigns SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND seller_id = ?',
+      [reqStatus, id, sellerId]
     );
-    const targetIds = parseJsonSafe<string[]>(existingAd.target_ids_json, []);
-    for (const pid of targetIds) {
-      await safeExec(
-        db,
-        `UPDATE products SET is_boosted = 0, boost_formula = '', boost_end_date = '' WHERE id = ? AND seller_id = ?`,
-        [pid, sellerId]
-      );
+
+    let refunded = 0;
+    if (reqStatus === 'stopped') {
+      // Si la campagne n'a pas encore été validée OU est en mode CPC/CPM/vues, restituer le budget restant sur la Carte Pub !
+      const bm = String(existingAd.billing_model || 'pack_duration');
+      const appr = String(existingAd.approval_status || 'pending_review');
+      if (appr === 'pending_review' || bm === 'cpc' || bm === 'cpm' || bm === 'pack_views') {
+        const refRes = await refundUnusedCampaignBudget(
+          db,
+          id,
+          `Arrêt de la campagne « ${existingAd.name} » : restitution du budget non consommé sur votre Carte Pub.`
+        );
+        refunded = refRes.refunded;
+      }
     }
-    await logSellerAction(db, sellerId, actorLabel, `Campagne pub ${safeStatus === 'stopped' ? 'arrêtée' : 'en pause'}`, id, actorUserId, 'ads');
-    return jsonResponse({ success: true, id, status: safeStatus }, 200, origin);
+
+    await syncWalletReservedBalance(db, sellerId);
+    await syncProductBoostFlagsForSeller(db, sellerId);
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Campagne pub ${reqStatus === 'stopped' ? 'arrêtée' : reqStatus === 'active' ? 'reprise' : 'mise en pause'}`,
+      id,
+      actorUserId,
+      'ads'
+    );
+    return jsonResponse({ success: true, id, status: reqStatus, refunded_fcfa: refunded }, 200, origin);
+  }
+
+  if (path === '/api/seller/ads/delete-draft' && method === 'POST') {
+    const id = cleanPlainText(body.id, 80);
+    const draft = await safeFirst(
+      db,
+      `SELECT id FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1`,
+      [id, sellerId]
+    );
+    if (!draft) {
+      return errorResponse('Seul un brouillon non payé peut être supprimé.', 400, origin);
+    }
+    await safeExec(db, `DELETE FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?`, [id, sellerId]);
+    return jsonResponse({ success: true, id }, 200, origin);
   }
 
   if (path === '/api/seller/promotions' && method === 'POST') {
@@ -5027,6 +5395,9 @@ export async function handleSellerCenterRoutes(
         clearBannerFlag
       )
       .run();
+
+    // Initialiser la Carte Pub Visa de la boutique et créditer atomiquement le crédit cadeau de bienvenue défini par l'Admin
+    await ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true, sellerShopName: safeShopName }).catch(() => {});
 
     // Synchroniser immédiatement l'identité de la boutique sur tous les produits déjà publiés de ce compte
     await safeExec(

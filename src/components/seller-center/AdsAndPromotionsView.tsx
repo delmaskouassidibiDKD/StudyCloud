@@ -25,6 +25,7 @@ import { EmptySellerState, SellerCard, SellerModal, sellerInputClass } from './S
 import type { SellerBootstrapData, SellerPromotion } from './types';
 import { SellerCenterAPI, formatFcfa } from '../../services/sellerCenterApi';
 import { openClipTokConversation, sendClipTokMessage } from '../../services/api';
+import { SellerAdsManagerPanel } from './SellerAdsManagerPanel';
 
 interface Props {
   mode: 'ads' | 'promotions';
@@ -222,97 +223,16 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
   };
 
   // ============================================================================
-  // MODE PUBLICITÉS & MARKETING — CONSERVÉ EN PAUSE PROPRE (BIENTÔT DISPONIBLE)
+  // MODE PUBLICITÉS & MARKETING — MODULE ENTREPRISE COMPLET (4 FORMATS + VISA)
   // ============================================================================
   if (mode === 'ads') {
     return (
-      <div className="space-y-4 animate-fadeIn">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            <h2 className="text-base sm:text-lg font-black">Publicités & marketing</h2>
-            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Mise en avant de produits, campagnes ciblées et suivi des performances
-            </p>
-          </div>
-          <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[11px] font-black flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5" /> En préparation
-          </span>
-        </div>
-
-        <SellerCard isDark={isDark} className="p-6 sm:p-8 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-500/20 to-amber-500/20 border border-orange-500/30 text-orange-400 flex items-center justify-center mx-auto">
-            <Megaphone className="w-7 h-7" />
-          </div>
-          <div className="space-y-1.5 max-w-lg mx-auto">
-            <h3 className="text-base sm:text-lg font-black">Module Publicités & Boost bientôt disponible</h3>
-            <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-              Cet espace est conservé pour activer prochainement la mise en avant sponsorisée de vos produits et de votre boutique, avec suivi réel des vues et des clics. En attendant, utilisez vos{' '}
-              <strong>Codes promo</strong>, vos <strong>Annonces boutique</strong> et vos <strong>Vidéos produits</strong> pour booster vos ventes gratuitement.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto pt-2 text-left text-xs">
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
-              <div className="font-black text-orange-400 mb-1">1. Mise en avant ciblée</div>
-              <p className="text-[11px] opacity-75">Positionnement prioritaire de vos articles sur l’accueil StudyMarket.</p>
-            </div>
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
-              <div className="font-black text-sky-400 mb-1">2. Statistiques vérifiées</div>
-              <p className="text-[11px] opacity-75">Comptage réel des impressions, clics et commandes attribuées.</p>
-            </div>
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'}`}>
-              <div className="font-black text-emerald-400 mb-1">3. Maîtrise du budget</div>
-              <p className="text-[11px] opacity-75">Activation à la demande, durée contrôlée et arrêt en un clic.</p>
-            </div>
-          </div>
-        </SellerCard>
-
-        {/* Historique en lecture seule si d'anciennes campagnes existent */}
-        {data.adCampaigns.length > 0 && (
-          <SellerCard isDark={isDark} className="p-4 space-y-2.5">
-            <div className="text-xs font-black opacity-80">Historique des campagnes enregistrées ({data.adCampaigns.length})</div>
-            <div className="space-y-2">
-              {data.adCampaigns.map((c) => (
-                <div
-                  key={c.id}
-                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                    isDark ? 'bg-white/[0.03] border-white/10' : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-black">{c.name}</span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-500/20 text-slate-400 uppercase">
-                        {c.status}
-                      </span>
-                    </div>
-                    <div className="text-[11px] opacity-65 mt-0.5">
-                      {c.start_date} → {c.end_date} • Budget prévu : {formatFcfa(c.total_budget)}
-                    </div>
-                  </div>
-                  {c.status === 'active' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await SellerCenterAPI.setAdStatus(c.id, 'stopped');
-                          notify('Campagne arrêtée.');
-                          onRefresh();
-                        } catch (err: any) {
-                          notify(err?.message || 'Erreur lors de l’arrêt.');
-                        }
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Square className="w-3 h-3" /> Arrêter
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </SellerCard>
-        )}
-      </div>
+      <SellerAdsManagerPanel
+        data={data}
+        isDark={isDark}
+        onRefresh={onRefresh}
+        notify={notify}
+      />
     );
   }
 

@@ -196,6 +196,9 @@ export interface InitializePaystackPayload {
   returnOrigin?: string;
   targetPaidMb?: number;
   downgradeRequestId?: string;
+  adCampaignId?: string;
+  customAmountFcfa?: number;
+  useWalletBalance?: boolean;
 }
 
 export interface ChargeMobilePayload {
@@ -207,6 +210,9 @@ export interface ChargeMobilePayload {
   countryIso?: string;
   targetPaidMb?: number;
   downgradeRequestId?: string;
+  adCampaignId?: string;
+  customAmountFcfa?: number;
+  useWalletBalance?: boolean;
 }
 
 export interface StorageMasterCardConfig {
@@ -358,6 +364,9 @@ export interface VerifyLivePricePayload {
   displayedAmountFcfa?: number;
   billingCycle?: string;
   targetPaidMb?: number;
+  adCampaignId?: string;
+  customAmountFcfa?: number;
+  useWalletBalance?: boolean;
 }
 
 export interface VerifyLivePriceResponse {

@@ -14,6 +14,8 @@ import {
   Loader2,
   Clock,
   Infinity as InfinityIcon,
+  Store,
+  ShieldCheck,
 } from 'lucide-react';
 import { SubscriptionFormView, SelectedPlan } from './SubscriptionFormView';
 import { StudyCloudPaymentView, StudyCloudPaymentTarget } from './StudyCloudPaymentView';
@@ -1340,7 +1342,11 @@ export const PricingView: React.FC<PricingViewProps> = ({
                   />
                 )}
                 <div className={`flex items-center gap-2 min-w-0 flex-1 ${!isSelected ? 'pl-1' : ''}`}>
-                  <span className="text-sm leading-none shrink-0">{app.icon || '📱'}</span>
+                  {app.app_key === 'studymarket' ? (
+                    <Store className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <span className="text-sm leading-none shrink-0">{app.icon || '📱'}</span>
+                  )}
                   <span className="truncate">{app.name}</span>
                 </div>
                 {activeOffersCount > 0 ? (
@@ -1482,7 +1488,11 @@ export const PricingView: React.FC<PricingViewProps> = ({
               >
                 <Menu className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {selectedApp ? `${selectedApp.icon || '📱'} ${selectedApp.name}` : 'Choisir une application'}
+                  {selectedApp
+                    ? selectedApp.app_key === 'studymarket'
+                      ? selectedApp.name
+                      : `${selectedApp.icon || '📱'} ${selectedApp.name}`
+                    : 'Choisir une application'}
                 </span>
               </button>
               <span className="text-[11px] font-semibold text-[#BABABA] shrink-0">
@@ -1502,6 +1512,25 @@ export const PricingView: React.FC<PricingViewProps> = ({
                   </div>
                 ) : (
                   <>
+                    {/* Bannière d'information dédiée à StudyMarket Publicités & Carte Pub Visa */}
+                    {selectedApp.app_key === 'studymarket' && (
+                      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-[#161316]/85 backdrop-blur-md rounded-2xl border border-[#FF6D29]/35 px-4 py-3.5">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <div className="w-8 h-8 rounded-xl bg-[#FF6D29]/15 border border-[#FF6D29]/35 text-[#FF8D52] flex items-center justify-center shrink-0">
+                            <ShieldCheck className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-[13px] font-extrabold text-white">
+                              Offres Publicitaires StudyMarket liées à votre Carte Pub Visa
+                            </div>
+                            <p className="text-[11px] text-[#BABABA] mt-0.5 leading-relaxed">
+                              Tout pack ou recharge acheté ici est crédité instantanément sur votre Carte Pub Visa dans votre tableau de bord vendeur StudyMarket, utilisable pour les Produits Sponsorisés, Bannières Carrousel, Boutiques à la Une et Ventes Flash.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Bouton d'essai uniquement si configuré et disponible */}
                     {selectedAppAccess?.canStartTrial && Number(selectedApp.trial_days) > 0 && (
                       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-[#161316]/82 backdrop-blur-md rounded-2xl border border-[#FF6D29]/28 px-4 py-3">

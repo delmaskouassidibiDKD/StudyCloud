@@ -947,6 +947,18 @@ async function ensureStorageTables(db) {
     `).run().catch(() => {});
 
     await db.prepare(`
+      INSERT OR IGNORE INTO monetized_apps (
+        app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+      ) VALUES (
+        'studymarket',
+        'StudyMarket — Publicités & Boost',
+        'SM',
+        'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
+        0, 0, 0, 1, 2
+      )
+    `).run().catch(() => {});
+
+    await db.prepare(`
       CREATE TABLE IF NOT EXISTS app_subscription_plans (
         id TEXT PRIMARY KEY,
         app_key TEXT NOT NULL,
@@ -968,6 +980,82 @@ async function ensureStorageTables(db) {
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run().catch(() => {});
+
+    // Tables publicitaires StudyMarket (Carte Pub Visa, Crédit Cadeau Bienvenue, Validation Admin)
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS ad_global_config (
+        id TEXT PRIMARY KEY,
+        welcome_ad_credit_fcfa REAL DEFAULT 2000,
+        default_cpc_fcfa REAL DEFAULT 25,
+        default_cpm_fcfa REAL DEFAULT 500,
+        min_daily_budget_fcfa REAL DEFAULT 500,
+        max_daily_budget_fcfa REAL DEFAULT 500000,
+        moderation_mode TEXT DEFAULT 'manual',
+        auto_approve_verified_shops INTEGER DEFAULT 0,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run().catch(() => {});
+    await db.prepare(`
+      INSERT OR IGNORE INTO ad_global_config (
+        id, welcome_ad_credit_fcfa, default_cpc_fcfa, default_cpm_fcfa,
+        min_daily_budget_fcfa, max_daily_budget_fcfa, moderation_mode, auto_approve_verified_shops
+      ) VALUES ('default', 2000, 25, 500, 500, 500000, 'manual', 0)
+    `).run().catch(() => {});
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS seller_ad_wallets (
+        user_id TEXT PRIMARY KEY,
+        card_bin TEXT DEFAULT '4532',
+        card_number_last4 TEXT DEFAULT '',
+        gift_balance_fcfa REAL DEFAULT 0,
+        paid_balance_fcfa REAL DEFAULT 0,
+        reserved_balance_fcfa REAL DEFAULT 0,
+        total_gifted_fcfa REAL DEFAULT 0,
+        total_recharged_fcfa REAL DEFAULT 0,
+        total_spent_fcfa REAL DEFAULT 0,
+        welcome_credit_granted INTEGER DEFAULT 0,
+        welcome_credit_granted_at TEXT DEFAULT '',
+        preferred_currency TEXT DEFAULT 'XOF',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run().catch(() => {});
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS seller_ad_wallet_ledger (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        seller_id TEXT NOT NULL,
+        entry_type TEXT NOT NULL,
+        amount_fcfa REAL NOT NULL,
+        balance_type TEXT DEFAULT 'paid',
+        campaign_id TEXT DEFAULT '',
+        payment_reference TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run().catch(() => {});
+    const smPlansCnt = await safeFirst(db, "SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'");
+    if (!smPlansCnt || Number(smPlansCnt.cnt || 0) === 0) {
+      const defaultSmPlans = [
+        ['sm_ad_pack_24h', 'Boost Express 24h', '', 'Mise en avant immédiate de vos produits sur StudyMarket pendant 24 heures.', 1000, 1, 1, '[{"text":"Produit sponsorisé en tête Accueil & Catégories (24h)","enabled":true},{"text":"Ciblage produits sélectionnés, catégorie ou toute la boutique","enabled":true},{"text":"Crédité sur votre Carte Pub Visa liée au compte","enabled":true}]'],
+        ['sm_ad_pack_3d', 'Boost Croissance 3 Jours', '', 'Accélérez vos ventes sur 72 heures (Accueil, Recherche & Similaires).', 2500, 3, 2, '[{"text":"Diffusion continue 3 jours sur tous les emplacements produits","enabled":true},{"text":"Ciblage par mots-clés de recherche inclus","enabled":true},{"text":"Protection anti-fraude sur les clics et impressions","enabled":true}]'],
+        ['sm_ad_pack_7d', 'Boost Pro 7 Jours', 'Populaire', 'Visibilité maximale pendant une semaine complète sur StudyMarket.', 5000, 7, 3, '[{"text":"7 jours de diffusion prioritaire Accueil, Recherche & Rayons","enabled":true},{"text":"Compatible multi-produits, catégorie ou catalogue complet","enabled":true},{"text":"Suivi ROI / ROAS et commandes attribuées en direct","enabled":true}]'],
+        ['sm_ad_flash_48h', 'Vente Flash Sponsorisée 48h', 'Flash', 'Carte compte à rebours haute conversion dans le carrousel Accueil et Offres.', 3500, 2, 4, '[{"text":"Carte FLASH avec compte à rebours temps réel","enabled":true},{"text":"Placement prioritaire dans l’onglet Offres","enabled":true},{"text":"Prix barré et pourcentage de réduction mis en avant","enabled":true}]'],
+        ['sm_ad_shop_7d', 'Boutique à la Une 7 Jours', '', 'Faites connaître votre marque dans le carrousel Boutiques et vos spécialités.', 8000, 7, 5, '[{"text":"Carrousel principal du menu Boutiques StudyMarket","enabled":true},{"text":"Position prioritaire dans vos spécialités (jusqu’à 5)","enabled":true},{"text":"Suggestion prioritaire dans la barre de recherche","enabled":true}]'],
+        ['sm_ad_banner_7d', 'Bannière Carrousel Accueil 7 Jours', 'Premium', 'Emplacement visuel premium dans le grand carrousel défilant de l’Accueil.', 10000, 7, 6, '[{"text":"Grande bannière interactive Accueil & Catégories","enabled":true},{"text":"Visuel personnalisé, titre, accroche et bouton d’action","enabled":true},{"text":"Redirection directe vers produits, catégorie ou boutique","enabled":true}]'],
+        ['sm_ad_credit_10k', 'Recharge Carte Pub — 10 000 FCFA', '', 'Crédit flexible consommé progressivement au clic (CPC) ou aux 1 000 vues (CPM).', 10000, 30, 7, '[{"text":"10 000 FCFA crédités sur votre Carte Pub Visa StudyMarket","enabled":true},{"text":"Utilisable sur les 4 formats pub (Packs ou Budget CPC/CPM)","enabled":true},{"text":"Débit progressif uniquement sur clics ou vues réels","enabled":true}]'],
+        ['sm_ad_credit_25k', 'Recharge Carte Pub Entreprise — 25 000 FCFA', 'Entreprise', 'Budget publicitaire multi-campagnes conçu pour les marques et boutiques pro.', 25000, 60, 8, '[{"text":"25 000 FCFA crédités sur votre Carte Pub Visa","enabled":true},{"text":"Campagnes simultanées (Bannières + Produits + Flash)","enabled":true},{"text":"Contrôle strict du budget journalier et pause en un clic","enabled":true}]'],
+      ];
+      for (const sp of defaultSmPlans) {
+        const conv = JSON.stringify({ XOF: sp[4], EUR: Math.round((sp[4] / 655.957) * 100) / 100, USD: Math.round((sp[4] / 610) * 100) / 100 });
+        await db.prepare(`
+          INSERT OR IGNORE INTO app_subscription_plans (
+            id, app_key, name, badge, description, price, primary_currency,
+            currencies_enabled, currency_conversions, billing_mode, duration_days,
+            is_auto_billing, features, is_active, sort_order
+          ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', '["XOF","EUR","USD"]', ?, 'manual', ?, 0, ?, 1, ?)
+        `).bind(sp[0], sp[1], sp[2], sp[3], sp[4], conv, sp[5], sp[7], sp[6]).run().catch(() => {});
+      }
+    }
 
     await db.prepare(`
       CREATE TABLE IF NOT EXISTS user_app_entitlements (
@@ -8847,7 +8935,11 @@ function renderDashboardHtml(data) {
           <button type="button" onclick="switchGbTab('categories')" id="gb-tab-categories" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition">
             📂 Catégories Produits
           </button>
-          <button type="button" onclick="gbState.tab === 'categories' ? loadGbCategories() : loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
+          <button type="button" onclick="switchGbTab('ads')" id="gb-tab-ads" class="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition inline-flex items-center gap-1.5">
+            <span>Publicités &amp; Cartes Pub</span>
+            <span id="gb-ads-pending-badge" class="hidden px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[9.5px] font-black">0</span>
+          </button>
+          <button type="button" onclick="gbState.tab === 'categories' ? loadGbCategories() : gbState.tab === 'ads' ? loadGbAds() : loadGestionBoutiques()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer">
             🔄 Actualiser
           </button>
         </div>
@@ -9005,6 +9097,125 @@ function renderDashboardHtml(data) {
           <div id="gb-categories-list" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
             <div class="py-10 text-center text-xs text-slate-400">Chargement des catégories...</div>
           </div>
+        </div>
+      </div>
+
+      <!-- Onglet 4 : Publicités StudyMarket, Validation Campagnes & Crédit Cadeau Carte Pub -->
+      <div id="gb-ads-body" class="hidden flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-8">
+        <!-- Ligne 1 : Paramètres Globaux Pub & Crédit Cadeau de Bienvenue -->
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+          <div class="xl:col-span-7 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-black text-white">Configuration Globale Publicités &amp; Crédit Cadeau</h3>
+                <p class="text-[11px] text-slate-400">Définissez le montant cadeau crédité automatiquement sur la Carte Pub Visa à chaque nouvelle boutique créée, ainsi que les tarifs CPC / CPM et le mode de validation.</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">Synchronisé D1</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Crédit Cadeau Bienvenue (FCFA)</label>
+                <input type="number" id="gb-ads-cfg-welcome" min="0" step="100" value="2000" oninput="updateGbAdsWelcomePreview()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
+                <div id="gb-ads-cfg-welcome-conv" class="text-[10px] text-emerald-400 mt-1 font-mono">≈ 3,05 € · 3,28 $</div>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Tarif par Clic — CPC (FCFA)</label>
+                <input type="number" id="gb-ads-cfg-cpc" min="5" step="5" value="25" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Tarif / 1 000 vues — CPM (FCFA)</label>
+                <input type="number" id="gb-ads-cfg-cpm" min="50" step="50" value="500" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-bold outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Budget journalier min (FCFA)</label>
+                <input type="number" id="gb-ads-cfg-min" min="100" step="100" value="500" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Budget journalier max (FCFA)</label>
+                <input type="number" id="gb-ads-cfg-max" min="1000" step="1000" value="500000" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-300 mb-1">Mode de validation des pubs</label>
+                <select id="gb-ads-cfg-mod" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white outline-none focus:border-orange-500">
+                  <option value="manual">Validation manuelle Admin (Actif)</option>
+                  <option value="ai_assisted">Préparé pour future Modération IA (Admin requis)</option>
+                  <option value="auto_verified">Auto-approuver les boutiques vérifiées</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button type="button" onclick="grantGbAdsWelcomeToExisting()" class="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer transition">
+                Attribuer le cadeau aux boutiques déjà créées (sans cadeau)
+              </button>
+              <button type="button" onclick="saveGbAdsConfig()" id="gb-ads-cfg-save-btn" class="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black cursor-pointer transition">
+                Enregistrer la configuration
+              </button>
+            </div>
+            <div id="gb-ads-cfg-feedback" class="hidden text-[11px] p-2.5 rounded-xl"></div>
+          </div>
+
+          <!-- Résumé KPI Publicitaire Global -->
+          <div class="xl:col-span-5 bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
+            <h3 class="text-sm font-black text-white">Indicateurs Publicitaires StudyMarket</h3>
+            <div class="grid grid-cols-2 gap-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[10px] uppercase font-bold text-amber-400">En attente validation</div>
+                <div id="gb-ads-kpi-pending" class="text-xl font-black text-white mt-0.5">0</div>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[10px] uppercase font-bold text-emerald-400">Campagnes actives</div>
+                <div id="gb-ads-kpi-active" class="text-xl font-black text-white mt-0.5">0</div>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[10px] uppercase font-bold text-sky-400">Total rechargé Paystack</div>
+                <div id="gb-ads-kpi-recharged" class="text-base font-black text-white mt-0.5">0 FCFA</div>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                <div class="text-[10px] uppercase font-bold text-orange-400">Total crédits cadeaux</div>
+                <div id="gb-ads-kpi-gifted" class="text-base font-black text-white mt-0.5">0 FCFA</div>
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-400">
+              Pour modifier les prix ou créer de nouveaux packs publicitaires affichés dans StudyMarket et « Mes abonnements → Applications », utilisez aussi l’onglet <strong>Applications Monétisées → StudyMarket</strong>.
+            </p>
+          </div>
+        </div>
+
+        <!-- Ligne 2 : File de Validation des Campagnes Publicitaires -->
+        <div class="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <h3 class="text-sm font-black text-white">File de vérification &amp; validation des campagnes</h3>
+              <p class="text-[11px] text-slate-400">Inspectez chaque campagne (format, produits/catégorie/boutique, visuel, budget) avant diffusion. Tout refus recrédite 100 % du solde non consommé sur la Carte Pub du vendeur.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <select id="gb-ads-filter-status" onchange="renderGbAdsCampaigns()" class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none">
+                <option value="pending_review">En attente de validation</option>
+                <option value="approved">Approuvées / Actives</option>
+                <option value="rejected">Refusées</option>
+                <option value="suspended">Suspendues</option>
+                <option value="all">Toutes les campagnes</option>
+              </select>
+              <input type="text" id="gb-ads-search" data-no-autofill="1" oninput="renderGbAdsCampaigns()" placeholder="Filtrer par boutique, nom, format..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
+            </div>
+          </div>
+          <div id="gb-ads-campaigns-list" class="space-y-2.5">
+            <div class="py-8 text-center text-xs text-slate-400">Chargement des campagnes publicitaires...</div>
+          </div>
+        </div>
+
+        <!-- Ligne 3 : Cartes Pub Visa des Boutiques & Attribution de Crédit Cadeau Individuel -->
+        <div class="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-black text-white">Cartes Pub Visa par boutique (Cadeaux &amp; Soldes)</h3>
+              <p class="text-[11px] text-slate-400">Consultez le solde de chaque boutique et offrez un crédit cadeau personnalisé sur sa Carte Pub à tout moment.</p>
+            </div>
+            <input type="text" id="gb-ads-wallet-search" data-no-autofill="1" oninput="renderGbAdsWallets()" placeholder="Rechercher une boutique ou un vendeur..." class="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white outline-none focus:border-orange-500" />
+          </div>
+          <div id="gb-ads-wallets-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
         </div>
       </div>
     </div>
@@ -26227,22 +26438,32 @@ function formatBytes(bytes, decimals = 2) {
 
     function switchGbTab(tab) {
       gbState.tab = tab;
-      ['requests', 'all_shops', 'categories'].forEach(function(t) {
+      ['requests', 'all_shops', 'categories', 'ads'].forEach(function(t) {
         const btn = document.getElementById('gb-tab-' + t);
         if (!btn) return;
         btn.className = t === tab
-          ? 'px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition'
-          : 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition';
+          ? 'px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-black cursor-pointer transition inline-flex items-center gap-1.5'
+          : 'px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold cursor-pointer transition inline-flex items-center gap-1.5';
       });
       const splitBody = document.getElementById('gb-shops-split-body');
       const catBody = document.getElementById('gb-categories-body');
+      const adsBody = document.getElementById('gb-ads-body');
       if (tab === 'categories') {
         if (splitBody) splitBody.classList.add('hidden');
+        if (adsBody) adsBody.classList.add('hidden');
         if (catBody) catBody.classList.remove('hidden');
         loadGbCategories();
         return;
       }
+      if (tab === 'ads') {
+        if (splitBody) splitBody.classList.add('hidden');
+        if (catBody) catBody.classList.add('hidden');
+        if (adsBody) adsBody.classList.remove('hidden');
+        loadGbAds();
+        return;
+      }
       if (catBody) catBody.classList.add('hidden');
+      if (adsBody) adsBody.classList.add('hidden');
       if (splitBody) splitBody.classList.remove('hidden');
       if (tab === 'all_shops' && gbState.statusFilter === 'pending') {
         gbState.statusFilter = 'all';
@@ -26251,6 +26472,243 @@ function formatBytes(bytes, decimals = 2) {
       renderGbLeftList();
     }
     window.switchGbTab = switchGbTab;
+
+    var gbAdsState = { config: null, campaigns: [], wallets: [], pendingCount: 0 };
+
+    function updateGbAdsWelcomePreview() {
+      var val = Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0));
+      var el = document.getElementById('gb-ads-cfg-welcome-conv');
+      if (el) {
+        var eur = (val / 655.957).toFixed(2);
+        var usd = (val / 610).toFixed(2);
+        el.textContent = '≈ ' + eur + ' € · ' + usd + ' $';
+      }
+    }
+    window.updateGbAdsWelcomePreview = updateGbAdsWelcomePreview;
+
+    async function loadGbAds() {
+      var listEl = document.getElementById('gb-ads-campaigns-list');
+      if (listEl) listEl.innerHTML = '<div class="py-8 text-center text-xs text-slate-400">Chargement des campagnes &amp; cartes pub...</div>';
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/overview?_t=' + Date.now());
+        var data = await res.json();
+        if (!data || !data.success) throw new Error((data && data.error) || 'Erreur chargement publicités');
+        gbAdsState.config = data.config || {};
+        gbAdsState.campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
+        gbAdsState.wallets = Array.isArray(data.wallets) ? data.wallets : [];
+        gbAdsState.pendingCount = Number(data.pendingCount || 0);
+
+        var badge = document.getElementById('gb-ads-pending-badge');
+        if (badge) {
+          badge.textContent = String(gbAdsState.pendingCount);
+          if (gbAdsState.pendingCount > 0) badge.classList.remove('hidden');
+          else badge.classList.add('hidden');
+        }
+
+        if (document.getElementById('gb-ads-cfg-welcome')) document.getElementById('gb-ads-cfg-welcome').value = Number(gbAdsState.config.welcome_ad_credit_fcfa || 0);
+        if (document.getElementById('gb-ads-cfg-cpc')) document.getElementById('gb-ads-cfg-cpc').value = Number(gbAdsState.config.default_cpc_fcfa || 25);
+        if (document.getElementById('gb-ads-cfg-cpm')) document.getElementById('gb-ads-cfg-cpm').value = Number(gbAdsState.config.default_cpm_fcfa || 500);
+        if (document.getElementById('gb-ads-cfg-min')) document.getElementById('gb-ads-cfg-min').value = Number(gbAdsState.config.min_daily_budget_fcfa || 500);
+        if (document.getElementById('gb-ads-cfg-max')) document.getElementById('gb-ads-cfg-max').value = Number(gbAdsState.config.max_daily_budget_fcfa || 500000);
+        if (document.getElementById('gb-ads-cfg-mod')) document.getElementById('gb-ads-cfg-mod').value = String(gbAdsState.config.moderation_mode || 'manual');
+        updateGbAdsWelcomePreview();
+
+        var kpiP = document.getElementById('gb-ads-kpi-pending');
+        var kpiA = document.getElementById('gb-ads-kpi-active');
+        var kpiR = document.getElementById('gb-ads-kpi-recharged');
+        var kpiG = document.getElementById('gb-ads-kpi-gifted');
+        if (kpiP) kpiP.textContent = String(gbAdsState.pendingCount);
+        if (kpiA) kpiA.textContent = String(Number(data.activeCount || 0));
+        if (kpiR) kpiR.textContent = Math.round(Number(data.totalRechargedFcfa || 0)).toLocaleString('fr-FR') + ' FCFA';
+        if (kpiG) kpiG.textContent = Math.round(Number(data.totalGiftedFcfa || 0)).toLocaleString('fr-FR') + ' FCFA';
+
+        renderGbAdsCampaigns();
+        renderGbAdsWallets();
+      } catch (err) {
+        if (listEl) {
+          listEl.innerHTML = '<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">Erreur : ' + escapeHtml(err.message || String(err)) + '</div>';
+        }
+      }
+    }
+    window.loadGbAds = loadGbAds;
+
+    async function saveGbAdsConfig() {
+      var fb = document.getElementById('gb-ads-cfg-feedback');
+      var payload = {
+        welcome_ad_credit_fcfa: Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0)),
+        default_cpc_fcfa: Math.max(5, Number((document.getElementById('gb-ads-cfg-cpc') || {}).value || 25)),
+        default_cpm_fcfa: Math.max(50, Number((document.getElementById('gb-ads-cfg-cpm') || {}).value || 500)),
+        min_daily_budget_fcfa: Math.max(100, Number((document.getElementById('gb-ads-cfg-min') || {}).value || 500)),
+        max_daily_budget_fcfa: Math.max(1000, Number((document.getElementById('gb-ads-cfg-max') || {}).value || 500000)),
+        moderation_mode: String((document.getElementById('gb-ads-cfg-mod') || {}).value || 'manual'),
+      };
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        var json = await res.json();
+        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur sauvegarde');
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold';
+          fb.textContent = 'Configuration publicitaire enregistrée en base D1 avec succès.';
+        }
+        loadGbAds();
+      } catch (err) {
+        if (fb) {
+          fb.className = 'text-[11px] p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold';
+          fb.textContent = 'Erreur : ' + (err.message || String(err));
+        }
+      }
+    }
+    window.saveGbAdsConfig = saveGbAdsConfig;
+
+    async function grantGbAdsWelcomeToExisting() {
+      var amt = Math.max(0, Number((document.getElementById('gb-ads-cfg-welcome') || {}).value || 0));
+      if (amt <= 0) { alert('Définissez d’abord un montant cadeau supérieur à 0 FCFA.'); return; }
+      if (!confirm('Attribuer ' + amt.toLocaleString('fr-FR') + ' FCFA de crédit cadeau aux boutiques déjà créées qui n’ont pas encore reçu le cadeau de bienvenue ?')) return;
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/grant-welcome-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount_fcfa: amt }),
+        });
+        var json = await res.json();
+        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur attribution');
+        alert('Crédit cadeau attribué à ' + Number(json.grantedCount || 0) + ' boutique(s) éligible(s).');
+        loadGbAds();
+      } catch (err) {
+        alert('Erreur : ' + (err.message || String(err)));
+      }
+    }
+    window.grantGbAdsWelcomeToExisting = grantGbAdsWelcomeToExisting;
+
+    function renderGbAdsCampaigns() {
+      var listEl = document.getElementById('gb-ads-campaigns-list');
+      if (!listEl) return;
+      var st = String((document.getElementById('gb-ads-filter-status') || {}).value || 'pending_review');
+      var q = String((document.getElementById('gb-ads-search') || {}).value || '').trim().toLowerCase();
+      var rows = gbAdsState.campaigns.filter(function(c) {
+        if (st !== 'all' && String(c.approval_status || '') !== st) return false;
+        if (q) {
+          var hay = (String(c.name || '') + ' ' + String(c.shop_name || '') + ' ' + String(c.ad_format || '') + ' ' + String(c.owner_email || '')).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        return true;
+      });
+      if (rows.length === 0) {
+        listEl.innerHTML = '<div class="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-xl">Aucune campagne dans ce filtre.</div>';
+        return;
+      }
+      var formatMap = { sponsored_product: 'Produit Sponsorisé', carousel_banner: 'Bannière Carrousel', featured_shop: 'Boutique à la Une', flash_deal: 'Vente Flash' };
+      var scopeMap = { selected_products: 'Produits choisis', all_shop_products: 'Toute la boutique', category: 'Catégorie', shop: 'La boutique' };
+      listEl.innerHTML = rows.map(function(c) {
+        var appr = String(c.approval_status || 'pending_review');
+        var pillCls = appr === 'approved' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' : appr === 'rejected' || appr === 'suspended' ? 'bg-rose-500/15 text-rose-300 border-rose-500/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+        var imgHtml = safeGbImg(c.creative_image_url) ? '<img src="' + safeGbImg(c.creative_image_url) + '" class="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0 bg-slate-900" />' : '';
+        var actionsHtml = '';
+        if (appr === 'pending_review' && c.payment_status === 'paid') {
+          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'approve\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black cursor-pointer">Approuver &amp; Diffuser</button>';
+          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'reject\')" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer">Refuser (+ Rembourser)</button>';
+        } else if (appr === 'approved') {
+          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'suspend\')" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-[11px] font-bold cursor-pointer">Suspendre</button>';
+        } else if (appr === 'suspended') {
+          actionsHtml += '<button type="button" onclick="decideGbAd(\'' + escapeHtml(c.id) + '\', \'resume\')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer">Réactiver</button>';
+        }
+        return '<div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">'
+          + '<div class="flex flex-wrap items-start justify-between gap-3">'
+          + '<div class="flex items-start gap-3 min-w-0 flex-1">' + imgHtml
+          + '<div class="min-w-0 flex-1">'
+          + '<div class="flex flex-wrap items-center gap-2">'
+          + '<span class="text-xs font-black text-white">' + escapeHtml(c.name || 'Campagne') + '</span>'
+          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ' + pillCls + '">' + escapeHtml(appr) + '</span>'
+          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(formatMap[c.ad_format] || c.ad_format) + '</span>'
+          + '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">' + escapeHtml(scopeMap[c.target_scope] || c.target_scope) + (c.target_category ? ' (' + escapeHtml(c.target_category) + ')' : '') + '</span>'
+          + '</div>'
+          + '<div class="text-[11px] text-slate-300 mt-1">Boutique : <strong>' + escapeHtml(c.shop_name || 'Boutique') + '</strong> · Vendeur : ' + escapeHtml(c.owner_email || c.seller_id) + '</div>'
+          + '<div class="text-[11px] text-slate-400 mt-0.5">Titre annonce : <span class="text-white">' + escapeHtml(c.creative_headline || c.name) + '</span>' + (c.creative_subtitle ? ' — ' + escapeHtml(c.creative_subtitle) : '') + '</div>'
+          + '<div class="text-[10.5px] text-slate-400 mt-1">Budget : <strong class="text-orange-400">' + Math.round(Number(c.total_budget || 0)).toLocaleString('fr-FR') + ' FCFA</strong> (Cadeau : ' + Math.round(Number(c.gift_used_fcfa || 0)).toLocaleString('fr-FR') + ' F · Payé : ' + Math.round(Number(c.paid_used_fcfa || 0)).toLocaleString('fr-FR') + ' F · Restant : ' + Math.round(Number(c.remaining_budget_fcfa || 0)).toLocaleString('fr-FR') + ' F) · Paiement : ' + escapeHtml(c.payment_status) + ' · ' + escapeHtml(c.start_date) + ' → ' + escapeHtml(c.end_date) + '</div>'
+          + '<div class="text-[10.5px] text-slate-500 mt-0.5">Stats : ' + Number(c.impressions || 0) + ' vues · ' + Number(c.clicks || 0) + ' clics · ' + Number(c.orders_generated || 0) + ' cmd (' + Math.round(Number(c.revenue_generated || 0)).toLocaleString('fr-FR') + ' FCFA)</div>'
+          + '</div></div>'
+          + '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' + actionsHtml + '</div>'
+          + '</div></div>';
+      }).join('');
+    }
+    window.renderGbAdsCampaigns = renderGbAdsCampaigns;
+
+    async function decideGbAd(campaignId, decision) {
+      var reason = '';
+      if (decision === 'reject' || decision === 'suspend') {
+        reason = prompt(decision === 'reject' ? 'Motif du refus (le vendeur sera remboursé automatiquement sur sa Carte Pub) :' : 'Motif de la suspension :', '');
+        if (reason === null) return;
+      }
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ campaignId: campaignId, decision: decision, reason: reason }),
+        });
+        var json = await res.json();
+        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur action');
+        loadGbAds();
+      } catch (err) {
+        alert('Erreur : ' + (err.message || String(err)));
+      }
+    }
+    window.decideGbAd = decideGbAd;
+
+    function renderGbAdsWallets() {
+      var el = document.getElementById('gb-ads-wallets-list');
+      if (!el) return;
+      var q = String((document.getElementById('gb-ads-wallet-search') || {}).value || '').trim().toLowerCase();
+      var rows = gbAdsState.wallets.filter(function(w) {
+        if (!q) return true;
+        return (String(w.shop_name || '') + ' ' + String(w.owner_name || '') + ' ' + String(w.owner_email || '')).toLowerCase().indexOf(q) !== -1;
+      });
+      if (rows.length === 0) {
+        el.innerHTML = '<div class="col-span-full py-6 text-center text-xs text-slate-400">Aucune boutique trouvée.</div>';
+        return;
+      }
+      el.innerHTML = rows.map(function(w) {
+        return '<div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs">'
+          + '<div class="flex items-center justify-between gap-2">'
+          + '<div class="min-w-0"><div class="font-black text-white truncate">' + escapeHtml(w.shop_name || 'Boutique') + '</div><div class="text-[10px] text-slate-400 truncate">' + escapeHtml(w.owner_email || w.user_id) + '</div></div>'
+          + '<span class="text-[10px] font-mono text-slate-400 shrink-0">•••• ' + escapeHtml(w.card_number_last4 || '0000') + '</span>'
+          + '</div>'
+          + '<div class="grid grid-cols-3 gap-1.5 text-[10.5px]">'
+          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-emerald-400 font-bold">Cadeau</div><div class="font-black text-white">' + Math.round(Number(w.gift_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
+          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-sky-400 font-bold">Payé</div><div class="font-black text-white">' + Math.round(Number(w.paid_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
+          + '<div class="p-1.5 rounded-lg bg-slate-950 border border-slate-800"><div class="text-orange-400 font-bold">Engagé</div><div class="font-black text-white">' + Math.round(Number(w.reserved_balance_fcfa || 0)).toLocaleString('fr-FR') + ' F</div></div>'
+          + '</div>'
+          + '<div class="flex items-center gap-1.5 pt-1">'
+          + '<button type="button" onclick="creditGbShopWallet(\'' + escapeHtml(w.user_id) + '\', \'' + escapeHtml(w.shop_name || 'Boutique').replace(/'/g, '') + '\')" class="w-full py-1.5 px-2.5 rounded-lg bg-orange-600/20 hover:bg-orange-600/35 border border-orange-500/35 text-orange-300 text-[11px] font-bold cursor-pointer">Offrir crédit cadeau sur sa carte</button>'
+          + '</div></div>';
+      }).join('');
+    }
+    window.renderGbAdsWallets = renderGbAdsWallets;
+
+    async function creditGbShopWallet(userId, shopName) {
+      var rawAmt = prompt('Montant cadeau en FCFA à créditer sur la Carte Pub Visa de ' + shopName + ' :', '2000');
+      if (rawAmt === null) return;
+      var amt = Math.round(Number(rawAmt || 0));
+      if (!amt || amt <= 0) { alert('Montant invalide.'); return; }
+      var note = prompt('Motif / Message affiché au vendeur :', 'Crédit cadeau publicitaire offert par l’équipe StudyCloud') || '';
+      try {
+        var res = await fetch('/api/admin/gestion-boutiques/ads/wallet-credit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: userId, amount_fcfa: amt, note: note }),
+        });
+        var json = await res.json();
+        if (!json || !json.success) throw new Error((json && json.error) || 'Erreur crédit');
+        alert('+' + amt.toLocaleString('fr-FR') + ' FCFA crédités sur la Carte Pub de ' + shopName + '.');
+        loadGbAds();
+      } catch (err) {
+        alert('Erreur : ' + (err.message || String(err)));
+      }
+    }
+    window.creditGbShopWallet = creditGbShopWallet;
 
     async function loadGbCategories() {
       const listEl = document.getElementById('gb-categories-list');
@@ -31404,8 +31862,8 @@ self.addEventListener('fetch', (event) => {
         await ensureStorageTables(db);
         const body = await request.json().catch(() => ({}));
         const appKey = String(body.app_key || '').trim();
-        if (!appKey || appKey === 'moyennes') {
-          return new Response(JSON.stringify({ success: false, error: "L'application système Moyennes ne peut pas être supprimée (passez-la simplement en Gratuit)." }), {
+        if (!appKey || appKey === 'moyennes' || appKey === 'studymarket') {
+          return new Response(JSON.stringify({ success: false, error: "Les applications système Moyennes et StudyMarket ne peuvent pas être supprimées." }), {
             status: 400,
             headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
           });
@@ -33314,6 +33772,277 @@ self.addEventListener('fetch', (event) => {
             }
             await db.prepare('DELETE FROM marketplace_categories WHERE id = ?').bind(id).run();
             return new Response(JSON.stringify({ success: true }), { status: 200, headers: gbSecHeaders });
+          }
+        }
+
+        // ------------------------------------------------------------------
+        // PUBLICITÉS STUDYMARKET : CONFIG, VALIDATION ADMIN & CARTES PUB VISA
+        // ------------------------------------------------------------------
+        if (path.startsWith('/api/admin/gestion-boutiques/ads/')) {
+          await ensureStorageTables(db);
+          // Garantir les colonnes avancées sur seller_ad_campaigns si créées avant
+          const adColAdds = [
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN ad_format TEXT DEFAULT 'sponsored_product'",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN target_scope TEXT DEFAULT 'selected_products'",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN target_category TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN billing_model TEXT DEFAULT 'pack_duration'",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN remaining_budget_fcfa REAL DEFAULT 0",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN gift_used_fcfa REAL DEFAULT 0",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN paid_used_fcfa REAL DEFAULT 0",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN payment_status TEXT DEFAULT 'paid'",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN approval_status TEXT DEFAULT 'pending_review'",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN rejection_reason TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN reviewed_by TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN reviewed_at TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_headline TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_subtitle TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN creative_image_url TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN refunded_remaining_at TEXT DEFAULT ''",
+            "ALTER TABLE seller_ad_campaigns ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP",
+          ];
+          for (const al of adColAdds) {
+            try { await db.prepare(al).run(); } catch (_) {}
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/overview' && request.method === 'GET') {
+            const cfgRow = await safeFirst(db, "SELECT * FROM ad_global_config WHERE id = 'default' LIMIT 1");
+            const campRes = await safeQuery(
+              db,
+              `SELECT c.*,
+                      COALESCE(sp.shop_name, u.name, 'Boutique') AS shop_name,
+                      COALESCE(u.email, '') AS owner_email
+               FROM seller_ad_campaigns c
+               LEFT JOIN shop_profiles sp ON sp.user_id = c.seller_id
+               LEFT JOIN users u ON u.id = c.seller_id
+               ORDER BY CASE WHEN COALESCE(c.approval_status, 'pending_review') = 'pending_review' AND COALESCE(c.payment_status, 'paid') = 'paid' THEN 0 ELSE 1 END ASC, c.created_at DESC
+               LIMIT 150`,
+              [],
+              { results: [] }
+            );
+            const walRes = await safeQuery(
+              db,
+              `SELECT sp.user_id, sp.shop_name, COALESCE(u.name, '') AS owner_name, COALESCE(u.email, '') AS owner_email,
+                      COALESCE(w.card_number_last4, '0000') AS card_number_last4,
+                      COALESCE(w.gift_balance_fcfa, 0) AS gift_balance_fcfa,
+                      COALESCE(w.paid_balance_fcfa, 0) AS paid_balance_fcfa,
+                      COALESCE(w.reserved_balance_fcfa, 0) AS reserved_balance_fcfa,
+                      COALESCE(w.total_gifted_fcfa, 0) AS total_gifted_fcfa,
+                      COALESCE(w.total_recharged_fcfa, 0) AS total_recharged_fcfa,
+                      COALESCE(w.total_spent_fcfa, 0) AS total_spent_fcfa,
+                      COALESCE(w.welcome_credit_granted, 0) AS welcome_credit_granted
+               FROM shop_profiles sp
+               LEFT JOIN users u ON u.id = sp.user_id
+               LEFT JOIN seller_ad_wallets w ON w.user_id = sp.user_id
+               WHERE COALESCE(TRIM(sp.shop_name), '') != ''
+               ORDER BY sp.updated_at DESC
+               LIMIT 250`,
+              [],
+              { results: [] }
+            );
+            const campaigns = campRes.results || [];
+            const wallets = walRes.results || [];
+            const pendingCount = campaigns.filter(function(c) { return String(c.approval_status || '') === 'pending_review' && String(c.payment_status || '') === 'paid'; }).length;
+            const activeCount = campaigns.filter(function(c) { return String(c.approval_status || '') === 'approved' && String(c.status || '') === 'active'; }).length;
+            const totalRechargedFcfa = wallets.reduce(function(s, w) { return s + Number(w.total_recharged_fcfa || 0); }, 0);
+            const totalGiftedFcfa = wallets.reduce(function(s, w) { return s + Number(w.total_gifted_fcfa || 0); }, 0);
+
+            return new Response(
+              JSON.stringify({
+                success: true,
+                config: cfgRow || { welcome_ad_credit_fcfa: 2000, default_cpc_fcfa: 25, default_cpm_fcfa: 500, min_daily_budget_fcfa: 500, max_daily_budget_fcfa: 500000, moderation_mode: 'manual', auto_approve_verified_shops: 0 },
+                campaigns,
+                wallets,
+                pendingCount,
+                activeCount,
+                totalRechargedFcfa,
+                totalGiftedFcfa,
+              }),
+              { status: 200, headers: gbSecHeaders }
+            );
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/config' && request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const welcomeCredit = Math.max(0, Math.min(5000000, Math.round(Number(b.welcome_ad_credit_fcfa ?? 2000))));
+            const defaultCpc = Math.max(5, Math.min(5000, Math.round(Number(b.default_cpc_fcfa ?? 25))));
+            const defaultCpm = Math.max(50, Math.min(50000, Math.round(Number(b.default_cpm_fcfa ?? 500))));
+            const minDaily = Math.max(100, Math.min(100000, Math.round(Number(b.min_daily_budget_fcfa ?? 500))));
+            const maxDaily = Math.max(minDaily, Math.min(10000000, Math.round(Number(b.max_daily_budget_fcfa ?? 500000))));
+            const modMode = ['manual', 'ai_assisted', 'auto_verified'].includes(String(b.moderation_mode || '')) ? String(b.moderation_mode) : 'manual';
+            const autoVer = modMode === 'auto_verified' ? 1 : 0;
+
+            await db.prepare(`
+              INSERT INTO ad_global_config (
+                id, welcome_ad_credit_fcfa, default_cpc_fcfa, default_cpm_fcfa,
+                min_daily_budget_fcfa, max_daily_budget_fcfa, moderation_mode, auto_approve_verified_shops, updated_at
+              ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(id) DO UPDATE SET
+                welcome_ad_credit_fcfa = excluded.welcome_ad_credit_fcfa,
+                default_cpc_fcfa = excluded.default_cpc_fcfa,
+                default_cpm_fcfa = excluded.default_cpm_fcfa,
+                min_daily_budget_fcfa = excluded.min_daily_budget_fcfa,
+                max_daily_budget_fcfa = excluded.max_daily_budget_fcfa,
+                moderation_mode = excluded.moderation_mode,
+                auto_approve_verified_shops = excluded.auto_approve_verified_shops,
+                updated_at = CURRENT_TIMESTAMP
+            `).bind(welcomeCredit, defaultCpc, defaultCpm, minDaily, maxDaily, modMode, autoVer).run();
+
+            return new Response(JSON.stringify({ success: true }), { status: 200, headers: gbSecHeaders });
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/grant-welcome-all' && request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const cfgRow = await safeFirst(db, "SELECT welcome_ad_credit_fcfa FROM ad_global_config WHERE id = 'default' LIMIT 1");
+            const amt = Math.max(0, Math.round(Number(b.amount_fcfa ?? cfgRow?.welcome_ad_credit_fcfa ?? 2000)));
+            if (amt <= 0) {
+              return new Response(JSON.stringify({ success: false, error: 'Montant cadeau invalide.' }), { status: 400, headers: gbSecHeaders });
+            }
+            const shopsRes = await safeQuery(db, "SELECT user_id, shop_name FROM shop_profiles WHERE COALESCE(TRIM(shop_name), '') != ''", [], { results: [] });
+            const nowIso = new Date().toISOString();
+            let grantedCount = 0;
+            for (const sh of (shopsRes.results || [])) {
+              const uid = String(sh.user_id || '').trim();
+              if (!uid) continue;
+              let h = 2166136261;
+              for (let i = 0; i < uid.length; i++) { h ^= uid.charCodeAt(i); h = Math.imul(h, 16777619); }
+              const last4 = String((Math.abs(h) % 9000) + 1000);
+              await db.prepare(
+                "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa, welcome_credit_granted) VALUES (?, '4532', ?, 0, 0, 0, 0)"
+              ).bind(uid, last4).run().catch(() => {});
+              const upd = await db.prepare(
+                "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, total_gifted_fcfa = total_gifted_fcfa + ?, welcome_credit_granted = 1, welcome_credit_granted_at = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND COALESCE(welcome_credit_granted, 0) = 0"
+              ).bind(amt, amt, nowIso, uid).run().catch(() => null);
+              if (Number(upd?.meta?.changes || 0) === 1) {
+                grantedCount++;
+                await db.prepare(
+                  "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'welcome_gift', ?, 'gift', ?)"
+                ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), uid, uid, amt, 'Crédit cadeau de bienvenue StudyMarket (' + amt.toLocaleString('fr-FR') + ' FCFA).').run().catch(() => {});
+              }
+            }
+            return new Response(JSON.stringify({ success: true, grantedCount }), { status: 200, headers: gbSecHeaders });
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/decision' && request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const campId = cleanAdminStr(b.campaignId, 80);
+            const decision = String(b.decision || '').trim().toLowerCase();
+            const reason = cleanAdminStr(b.reason || '', 300);
+            if (!campId || !['approve', 'reject', 'suspend', 'resume'].includes(decision)) {
+              return new Response(JSON.stringify({ success: false, error: 'Paramètres de décision invalides.' }), { status: 400, headers: gbSecHeaders });
+            }
+            const camp = await safeFirst(db, 'SELECT * FROM seller_ad_campaigns WHERE id = ? LIMIT 1', [campId]);
+            if (!camp) {
+              return new Response(JSON.stringify({ success: false, error: 'Campagne introuvable.' }), { status: 404, headers: gbSecHeaders });
+            }
+            const sid = String(camp.seller_id);
+            const nowIso = new Date().toISOString();
+
+            if (decision === 'approve' || decision === 'resume') {
+              await db.prepare(
+                "UPDATE seller_ad_campaigns SET approval_status = 'approved', status = 'active', rejection_reason = '', reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              ).bind(nowIso, campId).run();
+            } else if (decision === 'suspend') {
+              await db.prepare(
+                "UPDATE seller_ad_campaigns SET approval_status = 'suspended', status = 'paused', rejection_reason = ?, reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              ).bind(reason || 'Suspendue par l’administrateur', nowIso, campId).run();
+            } else if (decision === 'reject') {
+              await db.prepare(
+                "UPDATE seller_ad_campaigns SET approval_status = 'rejected', status = 'stopped', rejection_reason = ?, reviewed_by = 'admin', reviewed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              ).bind(reason || 'Campagne non conforme aux règles StudyMarket', nowIso, campId).run();
+
+              // Remboursement atomique 100 % du solde non consommé sur la Carte Pub Visa du vendeur
+              const remaining = Math.max(0, Math.round(Number(camp.remaining_budget_fcfa ?? Math.max(0, Number(camp.total_budget || 0) - Number(camp.spent || 0)))));
+              if (remaining > 0 && String(camp.payment_status || '') === 'paid' && String(camp.refunded_remaining_at || '').trim() === '') {
+                const lockRef = await db.prepare(
+                  "UPDATE seller_ad_campaigns SET remaining_budget_fcfa = 0, refunded_remaining_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(refunded_remaining_at, '') = ''"
+                ).bind(nowIso, campId).run().catch(() => null);
+                if (Number(lockRef?.meta?.changes || 0) === 1) {
+                  const giftOrig = Math.max(0, Number(camp.gift_used_fcfa || 0));
+                  const paidOrig = Math.max(0, Number(camp.paid_used_fcfa || 0));
+                  const paidRefund = Math.min(paidOrig, remaining);
+                  const giftRefund = Math.min(giftOrig, Math.max(0, remaining - paidRefund));
+                  await db.prepare(
+                    "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, paid_balance_fcfa = paid_balance_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+                  ).bind(giftRefund, paidRefund, sid).run().catch(() => {});
+                  await db.prepare(
+                    "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, note) VALUES (?, ?, ?, 'campaign_refund', ?, 'mixed', ?, ?)"
+                  ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), sid, sid, remaining, campId, 'Refus campagne « ' + String(camp.name || '') + ' » : remboursement intégral (' + remaining.toLocaleString('fr-FR') + ' FCFA).').run().catch(() => {});
+                }
+              }
+            }
+
+            // Resynchroniser products.is_boosted et le solde engagé de la carte du vendeur
+            const activeCampsRes = await safeQuery(
+              db,
+              "SELECT * FROM seller_ad_campaigns WHERE seller_id = ? AND status = 'active' AND COALESCE(approval_status, 'pending_review') = 'approved' AND COALESCE(payment_status, 'paid') = 'paid'",
+              [sid],
+              { results: [] }
+            );
+            await db.prepare("UPDATE products SET is_boosted = 0, boost_formula = '', boost_end_date = '' WHERE seller_id = ?").bind(sid).run().catch(() => {});
+            for (const ac of (activeCampsRes.results || [])) {
+              const scope = String(ac.target_scope || 'selected_products');
+              if (scope === 'shop') continue;
+              if (scope === 'all_shop_products') {
+                await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE seller_id = ? AND COALESCE(status, 'published') = 'published'").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), sid).run().catch(() => {});
+              } else if (scope === 'category' && ac.target_category) {
+                const catLike = '%' + String(ac.target_category).toLowerCase() + '%';
+                await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE seller_id = ? AND (LOWER(COALESCE(category, '')) LIKE ? OR LOWER(COALESCE(categories_json, '')) LIKE ?)").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), sid, catLike, catLike).run().catch(() => {});
+              } else {
+                let ids = [];
+                try { ids = JSON.parse(ac.target_ids_json || '[]'); } catch (_) {}
+                for (const pid of ids) {
+                  await db.prepare("UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE id = ? AND seller_id = ?").bind(String(ac.ad_format || 'sponsored_product'), String(ac.end_date || ''), String(pid), sid).run().catch(() => {});
+                }
+              }
+            }
+            const resSum = await safeFirst(
+              db,
+              "SELECT COALESCE(SUM(CASE WHEN remaining_budget_fcfa > 0 THEN remaining_budget_fcfa ELSE 0 END), 0) AS s FROM seller_ad_campaigns WHERE seller_id = ? AND COALESCE(payment_status, 'paid') = 'paid' AND status IN ('active','paused') AND COALESCE(approval_status, 'pending_review') IN ('pending_review','approved')",
+              [sid]
+            );
+            await db.prepare('UPDATE seller_ad_wallets SET reserved_balance_fcfa = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?').bind(Math.max(0, Number(resSum?.s || 0)), sid).run().catch(() => {});
+
+            // Notifier le vendeur dans l'application
+            const notifTitle = decision === 'approve' || decision === 'resume'
+              ? 'Publicité StudyMarket approuvée et en diffusion'
+              : decision === 'reject'
+              ? 'Publicité StudyMarket refusée (montant remboursé)'
+              : 'Publicité StudyMarket suspendue';
+            const notifBody = decision === 'approve' || decision === 'resume'
+              ? 'Votre campagne « ' + String(camp.name || '') + ' » a été validée et est désormais diffusée sur StudyMarket.'
+              : 'Votre campagne « ' + String(camp.name || '') + ' » a été ' + (decision === 'reject' ? 'refusée (solde recrédité sur votre Carte Pub Visa)' : 'suspendue') + (reason ? ' — Motif : ' + reason : '.');
+            await db.prepare(
+              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
+            ).bind('ntf_ad_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), sid, notifTitle, notifBody).run().catch(() => {});
+
+            return new Response(JSON.stringify({ success: true, campaignId: campId, decision }), { status: 200, headers: gbSecHeaders });
+          }
+
+          if (path === '/api/admin/gestion-boutiques/ads/wallet-credit' && request.method === 'POST') {
+            const b = await request.json().catch(() => ({}));
+            const targetUserId = cleanAdminStr(b.userId, 120);
+            const amt = Math.round(Number(b.amount_fcfa || 0));
+            const note = cleanAdminStr(b.note || 'Crédit cadeau publicitaire offert par l’administrateur', 240);
+            if (!targetUserId || !amt || amt <= 0 || amt > 5000000) {
+              return new Response(JSON.stringify({ success: false, error: 'Boutique ou montant invalide.' }), { status: 400, headers: gbSecHeaders });
+            }
+            let h = 2166136261;
+            for (let i = 0; i < targetUserId.length; i++) { h ^= targetUserId.charCodeAt(i); h = Math.imul(h, 16777619); }
+            const last4 = String((Math.abs(h) % 9000) + 1000);
+            await db.prepare(
+              "INSERT OR IGNORE INTO seller_ad_wallets (user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa, reserved_balance_fcfa) VALUES (?, '4532', ?, 0, 0, 0)"
+            ).bind(targetUserId, last4).run().catch(() => {});
+            await db.prepare(
+              "UPDATE seller_ad_wallets SET gift_balance_fcfa = gift_balance_fcfa + ?, total_gifted_fcfa = total_gifted_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+            ).bind(amt, amt, targetUserId).run();
+            await db.prepare(
+              "INSERT INTO seller_ad_wallet_ledger (id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note) VALUES (?, ?, ?, 'admin_gift', ?, 'gift', ?)"
+            ).bind('adled_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7), targetUserId, targetUserId, amt, note).run().catch(() => {});
+            await db.prepare(
+              "INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 'marketplace_ad', 0, CURRENT_TIMESTAMP)"
+            ).bind('ntf_adgift_' + Date.now(), targetUserId, 'Crédit cadeau publicitaire reçu', '+' + amt.toLocaleString('fr-FR') + ' FCFA ont été crédités sur votre Carte Pub Visa StudyMarket. ' + note).run().catch(() => {});
+
+            return new Response(JSON.stringify({ success: true, userId: targetUserId, amount_fcfa: amt }), { status: 200, headers: gbSecHeaders });
           }
         }
       }

@@ -165,11 +165,106 @@ export const SellerCenterAPI = {
   }) =>
     sellerFetch<{ success: boolean; variant: any; total_stock: number }>('/api/seller/inventory/variant-adjust', 'POST', payload),
 
+  getAdsDashboard: () =>
+    sellerFetch<{
+      success: boolean;
+      config: {
+        welcome_ad_credit_fcfa: number;
+        default_cpc_fcfa: number;
+        default_cpm_fcfa: number;
+        min_daily_budget_fcfa: number;
+        max_daily_budget_fcfa: number;
+        moderation_mode: string;
+        auto_approve_verified_shops: number;
+      };
+      currencies: Record<string, { code: string; symbol: string; name: string; rateFromXof: number; decimals: number }>;
+      wallet: {
+        user_id: string;
+        card_bin: string;
+        card_number_last4: string;
+        gift_balance_fcfa: number;
+        paid_balance_fcfa: number;
+        available_balance_fcfa: number;
+        reserved_balance_fcfa: number;
+        total_card_value_fcfa: number;
+        total_gifted_fcfa: number;
+        total_recharged_fcfa: number;
+        total_spent_fcfa: number;
+        welcome_credit_granted: boolean;
+        welcome_credit_granted_at: string;
+        preferred_currency: string;
+        active_allocations: Array<{
+          id: string;
+          name: string;
+          ad_format: string;
+          billing_model: string;
+          approval_status: string;
+          status: string;
+          total_budget: number;
+          spent: number;
+          remaining_budget_fcfa: number;
+          end_date: string;
+        }>;
+      };
+      campaigns: any[];
+      ledger: Array<{
+        id: string;
+        entry_type: string;
+        amount_fcfa: number;
+        balance_type: string;
+        campaign_id: string;
+        payment_reference: string;
+        note: string;
+        created_at: string;
+      }>;
+      plans: Array<{
+        id: string;
+        app_key: string;
+        name: string;
+        badge: string;
+        description: string;
+        price: number;
+        primary_currency: string;
+        duration_days: number;
+        billing_mode: string;
+        features: Array<{ text: string; enabled?: boolean }>;
+        ad_format: string;
+        ad_billing_model: string;
+        target_impressions: number;
+      }>;
+      dailyStats: Array<{
+        day: string;
+        impressions: number;
+        clicks: number;
+        add_to_cart: number;
+        cliptok_leads: number;
+        orders: number;
+        revenue: number;
+        spent: number;
+      }>;
+    }>(`/api/seller/ads/dashboard?_t=${Date.now()}`, 'GET'),
+
+  setAdCardCurrency: (currency: string) =>
+    sellerFetch<{ success: boolean; preferred_currency: string }>('/api/seller/ads/currency', 'POST', { currency }),
+
   saveAdCampaign: (payload: Record<string, any>) =>
-    sellerFetch<{ success: boolean; id: string }>('/api/seller/ads', 'POST', payload),
+    sellerFetch<{
+      success: boolean;
+      id: string;
+      payment_status?: string;
+      approval_status?: string;
+      requiresPayment?: boolean;
+      totalBudgetFcfa?: number;
+      walletBalanceFcfa?: number;
+      amountDueFcfa?: number;
+      useWalletBalance?: boolean;
+    }>('/api/seller/ads', 'POST', payload),
 
   setAdStatus: (id: string, status: string) =>
-    sellerFetch<{ success: boolean }>('/api/seller/ads/status', 'POST', { id, status }),
+    sellerFetch<{ success: boolean; id: string; status: string; refunded_fcfa?: number }>('/api/seller/ads/status', 'POST', { id, status }),
+
+  deleteAdDraft: (id: string) =>
+    sellerFetch<{ success: boolean; id: string }>('/api/seller/ads/delete-draft', 'POST', { id }),
 
   savePromotion: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string; code?: string }>('/api/seller/promotions', 'POST', payload),

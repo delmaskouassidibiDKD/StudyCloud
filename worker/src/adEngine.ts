@@ -1,0 +1,1793 @@
+/**
+ * ============================================================================
+ * STUDYMARKET — MOTEUR PUBLICITAIRE ENTREPRISE, CARTE PUB VISA & ANTI-FRAUDE
+ * ============================================================================
+ * - 4 formats réels : Produit Sponsorisé, Bannière Carrousel, Boutique à la Une, Vente Flash
+ * - 4 portées de ciblage : Produits sélectionnés, Toute la boutique, Catégorie, La boutique
+ * - 2 modèles économiques : Packs Forfaitaires (durée / vues garanties) + Budget Performance (CPC / CPM)
+ * - Carte Pub Virtuelle Visa liée 1-to-1 au compte StudyCloud (`seller_ad_wallets`)
+ * - Crédit Cadeau de Bienvenue configurable par l'Admin à la création de boutique
+ * - Validation manuelle Admin (prête pour future modération IA) + remboursement auto atomique si refus
+ * - Anti-fraude : déduplication stricte SQL (UNIQUE), blocage auto-clics vendeur, verrous atomiques
+ * ============================================================================
+ */
+
+export const AD_CURRENCY_RATES_FROM_XOF: Record<
+  string,
+  { code: string; symbol: string; name: string; rateFromXof: number; decimals: number }
+> = {
+  XOF: { code: 'XOF', symbol: 'FCFA', name: 'Franc CFA (UEMOA)', rateFromXof: 1, decimals: 0 },
+  XAF: { code: 'XAF', symbol: 'FCFA', name: 'Franc CFA (CEMAC)', rateFromXof: 1, decimals: 0 },
+  EUR: { code: 'EUR', symbol: '€', name: 'Euro', rateFromXof: 1 / 655.957, decimals: 2 },
+  USD: { code: 'USD', symbol: '$', name: 'Dollar US', rateFromXof: 1 / 610, decimals: 2 },
+  GBP: { code: 'GBP', symbol: '£', name: 'Livre Sterling', rateFromXof: 1 / 775, decimals: 2 },
+  CAD: { code: 'CAD', symbol: 'CA$', name: 'Dollar Canadien', rateFromXof: 1 / 445, decimals: 2 },
+  CHF: { code: 'CHF', symbol: 'CHF', name: 'Franc Suisse', rateFromXof: 1 / 695, decimals: 2 },
+  MAD: { code: 'MAD', symbol: 'MAD', name: 'Dirham Marocain', rateFromXof: 1 / 61, decimals: 2 },
+  NGN: { code: 'NGN', symbol: '₦', name: 'Naira Nigérian', rateFromXof: 2.55, decimals: 0 },
+  GHS: { code: 'GHS', symbol: 'GH₵', name: 'Cedi Ghanéen', rateFromXof: 1 / 40, decimals: 2 },
+};
+
+export interface AdGlobalConfig {
+  welcome_ad_credit_fcfa: number;
+  default_cpc_fcfa: number;
+  default_cpm_fcfa: number;
+  min_daily_budget_fcfa: number;
+  max_daily_budget_fcfa: number;
+  moderation_mode: 'manual' | 'ai_assisted' | 'auto_verified';
+  auto_approve_verified_shops: number;
+  updated_at?: string;
+}
+
+export interface StudyMarketAdPlanPreset {
+  id: string;
+  name: string;
+  badge: string;
+  description: string;
+  price: number;
+  duration_days: number;
+  billing_mode: 'manual' | 'auto' | 'infinite';
+  sort_order: number;
+  ad_format: 'sponsored_product' | 'carousel_banner' | 'featured_shop' | 'flash_deal' | 'wallet_credit';
+  ad_billing_model: 'pack_duration' | 'pack_views' | 'cpc' | 'cpm';
+  target_impressions: number;
+  features: { text: string; enabled: boolean }[];
+}
+
+export const DEFAULT_STUDYMARKET_AD_PLANS: StudyMarketAdPlanPreset[] = [
+  {
+    id: 'sm_ad_pack_24h',
+    name: 'Boost Express 24h',
+    badge: '',
+    description: 'Mise en avant immédiate de vos produits sur StudyMarket pendant 24 heures.',
+    price: 1000,
+    duration_days: 1,
+    billing_mode: 'manual',
+    sort_order: 1,
+    ad_format: 'sponsored_product',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 1200,
+    features: [
+      { text: 'Produit sponsorisé en tête Accueil & Catégories (24h)', enabled: true },
+      { text: 'Ciblage produits sélectionnés, catégorie ou toute la boutique', enabled: true },
+      { text: 'Statistiques temps réel (vues, clics, CTR, ventes)', enabled: true },
+      { text: 'Crédité sur votre Carte Pub StudyMarket liée au compte', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_pack_3d',
+    name: 'Boost Croissance 3 Jours',
+    badge: '',
+    description: 'Idéal pour lancer un article ou accélérer vos ventes sur 72 heures.',
+    price: 2500,
+    duration_days: 3,
+    billing_mode: 'manual',
+    sort_order: 2,
+    ad_format: 'sponsored_product',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 3500,
+    features: [
+      { text: 'Diffusion continue 3 jours (Accueil, Recherche & Similaires)', enabled: true },
+      { text: 'Ciblage par mots-clés de recherche inclus', enabled: true },
+      { text: 'Pause automatique en cas de rupture de stock', enabled: true },
+      { text: 'Protection anti-fraude sur les clics et impressions', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_pack_7d',
+    name: 'Boost Pro 7 Jours',
+    badge: 'Populaire',
+    description: 'Visibilité maximale pendant une semaine complète sur tous les emplacements produits.',
+    price: 5000,
+    duration_days: 7,
+    billing_mode: 'manual',
+    sort_order: 3,
+    ad_format: 'sponsored_product',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 10000,
+    features: [
+      { text: '7 jours de diffusion prioritaire sur Accueil, Recherche & Rayons', enabled: true },
+      { text: 'Compatible multi-produits, catégorie ou catalogue complet', enabled: true },
+      { text: 'Suivi ROI / ROAS et commandes attribuées en direct', enabled: true },
+      { text: 'Arrêt et libération du solde non consommé à tout moment', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_flash_48h',
+    name: 'Vente Flash Sponsorisée 48h',
+    badge: 'Flash',
+    description: 'Carte compte à rebours haute conversion dans le carrousel Accueil et l’onglet Offres.',
+    price: 3500,
+    duration_days: 2,
+    billing_mode: 'manual',
+    sort_order: 4,
+    ad_format: 'flash_deal',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 5000,
+    features: [
+      { text: 'Carte FLASH avec compte à rebours temps réel sur l’Accueil', enabled: true },
+      { text: 'Placement prioritaire dans le menu Offres StudyMarket', enabled: true },
+      { text: 'Affichage du prix barré et du pourcentage de réduction', enabled: true },
+      { text: 'Idéal pour écouler un stock rapidement', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_shop_7d',
+    name: 'Boutique à la Une 7 Jours',
+    badge: '',
+    description: 'Faites connaître votre marque dans le carrousel Boutiques et en tête de vos spécialités.',
+    price: 8000,
+    duration_days: 7,
+    billing_mode: 'manual',
+    sort_order: 5,
+    ad_format: 'featured_shop',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 12000,
+    features: [
+      { text: 'Carrousel principal du menu Boutiques StudyMarket', enabled: true },
+      { text: 'Position prioritaire dans vos spécialités (jusqu’à 5)', enabled: true },
+      { text: 'Suggestion prioritaire dans la barre de recherche', enabled: true },
+      { text: 'Développe vos abonnés boutique et contacts ClipTok', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_banner_7d',
+    name: 'Bannière Carrousel Accueil 7 Jours',
+    badge: 'Premium',
+    description: 'Emplacement visuel premium dans le grand carrousel défilant de l’Accueil et des Catégories.',
+    price: 10000,
+    duration_days: 7,
+    billing_mode: 'manual',
+    sort_order: 6,
+    ad_format: 'carousel_banner',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 18000,
+    features: [
+      { text: 'Grande bannière interactive sur l’Accueil & les Catégories', enabled: true },
+      { text: 'Visuel personnalisé, titre, accroche et bouton d’action', enabled: true },
+      { text: 'Redirection directe vers vos produits, catégorie ou boutique', enabled: true },
+      { text: 'Validation qualité et statistiques détaillées par jour', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_credit_10k',
+    name: 'Recharge Carte Pub — 10 000 FCFA',
+    badge: '',
+    description: 'Crédit publicitaire flexible consommé progressivement au clic (CPC) ou aux 1 000 vues (CPM).',
+    price: 10000,
+    duration_days: 30,
+    billing_mode: 'manual',
+    sort_order: 7,
+    ad_format: 'wallet_credit',
+    ad_billing_model: 'cpc',
+    target_impressions: 20000,
+    features: [
+      { text: '10 000 FCFA crédités immédiatement sur votre Carte Pub Visa', enabled: true },
+      { text: 'Utilisable sur les 4 formats pub (Packs ou Budget CPC/CPM)', enabled: true },
+      { text: 'Débit progressif uniquement sur clics ou vues réels vérifiés', enabled: true },
+      { text: 'Remboursement automatique sur la carte si une pub est refusée', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_credit_25k',
+    name: 'Recharge Carte Pub Entreprise — 25 000 FCFA',
+    badge: 'Entreprise',
+    description: 'Budget publicitaire multi-campagnes conçu pour les marques, boutiques pro et grossistes.',
+    price: 25000,
+    duration_days: 60,
+    billing_mode: 'manual',
+    sort_order: 8,
+    ad_format: 'wallet_credit',
+    ad_billing_model: 'cpc',
+    target_impressions: 50000,
+    features: [
+      { text: '25 000 FCFA crédités sur votre Carte Pub StudyMarket', enabled: true },
+      { text: 'Lancez plusieurs campagnes simultanées (Bannières + Produits + Flash)', enabled: true },
+      { text: 'Contrôle strict du budget journalier et pause en un clic', enabled: true },
+      { text: 'Convertisseur multi-devises intégré (FCFA, EUR, USD, GBP...)', enabled: true },
+    ],
+  },
+];
+
+let _adTablesEnsured = false;
+
+async function safeExec(db: any, sql: string, params: any[] = []): Promise<any> {
+  try {
+    const stmt = db.prepare(sql);
+    return params.length ? await stmt.bind(...params).run() : await stmt.run();
+  } catch {
+    return null;
+  }
+}
+
+async function safeAll(db: any, sql: string, params: any[] = []): Promise<any[]> {
+  try {
+    const stmt = db.prepare(sql);
+    const res = params.length ? await stmt.bind(...params).all() : await stmt.all();
+    return Array.isArray(res?.results) ? res.results : [];
+  } catch {
+    return [];
+  }
+}
+
+async function safeFirst(db: any, sql: string, params: any[] = []): Promise<any | null> {
+  try {
+    const stmt = db.prepare(sql);
+    return params.length ? await stmt.bind(...params).first() : await stmt.first();
+  } catch {
+    return null;
+  }
+}
+
+export function cleanAdText(val: any, maxLen = 200): string {
+  return String(val ?? '')
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function sanitizeAdImageUrl(raw: any): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') || s.startsWith('https://') || s.startsWith('http://')) {
+    if (/javascript:|data:text\/html/i.test(s)) return '';
+    return s.slice(0, 600);
+  }
+  return '';
+}
+
+function parseJsonSafe<T>(raw: any, fallback: T): T {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function computeCardLast4ForUser(userId: string): string {
+  const src = String(userId || 'studycloud');
+  let hash = 2166136261;
+  for (let i = 0; i < src.length; i++) {
+    hash ^= src.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const num = Math.abs(hash) % 9000 + 1000;
+  return String(num);
+}
+
+export async function sha256HexShort(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 12)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function ensureStudyMarketAdTables(db: any): Promise<void> {
+  if (!db || _adTablesEnsured) return;
+  _adTablesEnsured = true;
+
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS ad_global_config (
+      id TEXT PRIMARY KEY,
+      welcome_ad_credit_fcfa REAL DEFAULT 2000,
+      default_cpc_fcfa REAL DEFAULT 25,
+      default_cpm_fcfa REAL DEFAULT 500,
+      min_daily_budget_fcfa REAL DEFAULT 500,
+      max_daily_budget_fcfa REAL DEFAULT 500000,
+      moderation_mode TEXT DEFAULT 'manual',
+      auto_approve_verified_shops INTEGER DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `INSERT OR IGNORE INTO ad_global_config (
+      id, welcome_ad_credit_fcfa, default_cpc_fcfa, default_cpm_fcfa,
+      min_daily_budget_fcfa, max_daily_budget_fcfa, moderation_mode, auto_approve_verified_shops
+    ) VALUES ('default', 2000, 25, 500, 500, 500000, 'manual', 0)`,
+    `CREATE TABLE IF NOT EXISTS seller_ad_wallets (
+      user_id TEXT PRIMARY KEY,
+      card_bin TEXT DEFAULT '4532',
+      card_number_last4 TEXT DEFAULT '',
+      gift_balance_fcfa REAL DEFAULT 0,
+      paid_balance_fcfa REAL DEFAULT 0,
+      reserved_balance_fcfa REAL DEFAULT 0,
+      total_gifted_fcfa REAL DEFAULT 0,
+      total_recharged_fcfa REAL DEFAULT 0,
+      total_spent_fcfa REAL DEFAULT 0,
+      welcome_credit_granted INTEGER DEFAULT 0,
+      welcome_credit_granted_at TEXT DEFAULT '',
+      preferred_currency TEXT DEFAULT 'XOF',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS seller_ad_wallet_ledger (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      entry_type TEXT NOT NULL,
+      amount_fcfa REAL NOT NULL,
+      balance_type TEXT DEFAULT 'paid',
+      campaign_id TEXT DEFAULT '',
+      payment_reference TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ad_ledger_user ON seller_ad_wallet_ledger(user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_ad_ledger_ref ON seller_ad_wallet_ledger(payment_reference)`,
+    `CREATE TABLE IF NOT EXISTS seller_ad_campaigns (
+      id TEXT PRIMARY KEY,
+      seller_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      promote_type TEXT DEFAULT 'product',
+      target_ids_json TEXT DEFAULT '[]',
+      objective TEXT DEFAULT 'sales',
+      targeting_json TEXT DEFAULT '{}',
+      daily_budget REAL DEFAULT 1000,
+      total_budget REAL DEFAULT 7000,
+      duration_days INTEGER DEFAULT 7,
+      start_date TEXT DEFAULT '',
+      end_date TEXT DEFAULT '',
+      status TEXT DEFAULT 'active',
+      impressions INTEGER DEFAULT 0,
+      reach INTEGER DEFAULT 0,
+      clicks INTEGER DEFAULT 0,
+      video_views INTEGER DEFAULT 0,
+      add_to_cart INTEGER DEFAULT 0,
+      orders_generated INTEGER DEFAULT 0,
+      revenue_generated REAL DEFAULT 0,
+      spent REAL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS ad_tracking_events (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL,
+      seller_id TEXT NOT NULL,
+      product_id TEXT DEFAULT '',
+      event_type TEXT NOT NULL,
+      placement TEXT DEFAULT 'accueil',
+      viewer_key TEXT NOT NULL,
+      time_bucket TEXT NOT NULL,
+      cost_fcfa REAL DEFAULT 0,
+      revenue_fcfa REAL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(campaign_id, event_type, viewer_key, time_bucket)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ad_events_campaign ON ad_tracking_events(campaign_id, event_type, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS ad_daily_stats (
+      campaign_id TEXT NOT NULL,
+      day_key TEXT NOT NULL,
+      impressions INTEGER DEFAULT 0,
+      clicks INTEGER DEFAULT 0,
+      add_to_cart INTEGER DEFAULT 0,
+      cliptok_leads INTEGER DEFAULT 0,
+      orders_count INTEGER DEFAULT 0,
+      revenue_fcfa REAL DEFAULT 0,
+      spent_fcfa REAL DEFAULT 0,
+      PRIMARY KEY(campaign_id, day_key)
+    )`,
+  ];
+
+  for (const sql of stmts) {
+    await safeExec(db, sql);
+  }
+
+  // Colonnes avancées sur seller_ad_campaigns (vérifiées via PRAGMA pour zéro lenteur inutile)
+  const pragmaRows = await safeAll(db, 'PRAGMA table_info(seller_ad_campaigns)');
+  const existingCols = new Set(pragmaRows.map((r: any) => String(r?.name || '').toLowerCase()));
+  const alterCols: Array<[string, string]> = [
+    ['ad_format', "TEXT DEFAULT 'sponsored_product'"],
+    ['target_scope', "TEXT DEFAULT 'selected_products'"],
+    ['target_category', "TEXT DEFAULT ''"],
+    ['billing_model', "TEXT DEFAULT 'pack_duration'"],
+    ['plan_id', "TEXT DEFAULT ''"],
+    ['target_impressions', 'INTEGER DEFAULT 0'],
+    ['cpc_rate_fcfa', 'REAL DEFAULT 25'],
+    ['cpm_rate_fcfa', 'REAL DEFAULT 500'],
+    ['remaining_budget_fcfa', 'REAL DEFAULT 0'],
+    ['gift_used_fcfa', 'REAL DEFAULT 0'],
+    ['paid_used_fcfa', 'REAL DEFAULT 0'],
+    ['payment_status', "TEXT DEFAULT 'paid'"],
+    ['payment_reference', "TEXT DEFAULT ''"],
+    ['approval_status', "TEXT DEFAULT 'pending_review'"],
+    ['rejection_reason', "TEXT DEFAULT ''"],
+    ['reviewed_by', "TEXT DEFAULT ''"],
+    ['reviewed_at', "TEXT DEFAULT ''"],
+    ['ai_review_score', 'REAL DEFAULT 0'],
+    ['ai_review_notes', "TEXT DEFAULT ''"],
+    ['creative_headline', "TEXT DEFAULT ''"],
+    ['creative_subtitle', "TEXT DEFAULT ''"],
+    ['creative_badge', "TEXT DEFAULT ''"],
+    ['creative_cta', "TEXT DEFAULT ''"],
+    ['creative_image_url', "TEXT DEFAULT ''"],
+    ['creative_theme', "TEXT DEFAULT 'dark'"],
+    ['flash_discount_pct', 'REAL DEFAULT 0'],
+    ['flash_original_price', 'REAL DEFAULT 0'],
+    ['flash_promo_price', 'REAL DEFAULT 0'],
+    ['keywords_json', "TEXT DEFAULT '[]'"],
+    ['cliptok_leads', 'INTEGER DEFAULT 0'],
+    ['refunded_remaining_at', "TEXT DEFAULT ''"],
+    ['updated_at', "TEXT DEFAULT CURRENT_TIMESTAMP"],
+  ];
+
+  for (const [col, def] of alterCols) {
+    if (!existingCols.has(col)) {
+      await safeExec(db, `ALTER TABLE seller_ad_campaigns ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  await safeExec(
+    db,
+    `CREATE INDEX IF NOT EXISTS idx_ad_campaigns_live ON seller_ad_campaigns(approval_status, status, ad_format)`
+  );
+  await safeExec(
+    db,
+    `CREATE INDEX IF NOT EXISTS idx_ad_campaigns_seller ON seller_ad_campaigns(seller_id, created_at DESC)`
+  );
+}
+
+/**
+ * Enregistre officiellement l'application StudyMarket dans `monetized_apps`
+ * et crée les offres publicitaires par défaut dans `app_subscription_plans`
+ * (sans jamais écraser les modifications personnalisées de l'Admin).
+ */
+export async function ensureStudyMarketAppSeeded(db: any): Promise<void> {
+  if (!db) return;
+
+  await safeExec(
+    db,
+    `INSERT OR IGNORE INTO monetized_apps (
+      app_key, name, icon, description, is_paid, trial_days, grace_period_days, is_active, sort_order
+    ) VALUES (
+      'studymarket',
+      'StudyMarket — Publicités & Boost',
+      'SM',
+      'Offres publicitaires et crédits Carte Pub Visa pour promouvoir vos produits, bannières carrousel, ventes flash et boutiques sur StudyMarket.',
+      0,
+      0,
+      0,
+      1,
+      2
+    )`
+  );
+
+  // Ne semer les offres par défaut que si aucun plan `studymarket` n'existe encore
+  const existingCount = await safeFirst(
+    db,
+    `SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'`
+  );
+  if (Number(existingCount?.cnt || 0) === 0) {
+    for (const p of DEFAULT_STUDYMARKET_AD_PLANS) {
+      const conversions = {
+        XOF: p.price,
+        EUR: Math.round((p.price / 655.957) * 100) / 100,
+        USD: Math.round((p.price / 610) * 100) / 100,
+      };
+      await safeExec(
+        db,
+        `INSERT OR IGNORE INTO app_subscription_plans (
+          id, app_key, name, badge, description, price, primary_currency,
+          currencies_enabled, currency_conversions, billing_mode, duration_days,
+          is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
+        ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
+        [
+          p.id,
+          p.name,
+          p.badge,
+          p.description,
+          p.price,
+          JSON.stringify(['XOF', 'EUR', 'USD']),
+          JSON.stringify(conversions),
+          p.billing_mode,
+          p.duration_days,
+          JSON.stringify(p.features),
+          p.sort_order,
+        ]
+      );
+    }
+  }
+}
+
+export async function readAdGlobalConfig(db: any): Promise<AdGlobalConfig> {
+  await ensureStudyMarketAdTables(db);
+  const row = await safeFirst(db, `SELECT * FROM ad_global_config WHERE id = 'default' LIMIT 1`);
+  return {
+    welcome_ad_credit_fcfa: Math.max(0, Number(row?.welcome_ad_credit_fcfa ?? 2000)),
+    default_cpc_fcfa: Math.max(5, Number(row?.default_cpc_fcfa ?? 25)),
+    default_cpm_fcfa: Math.max(50, Number(row?.default_cpm_fcfa ?? 500)),
+    min_daily_budget_fcfa: Math.max(100, Number(row?.min_daily_budget_fcfa ?? 500)),
+    max_daily_budget_fcfa: Math.max(1000, Number(row?.max_daily_budget_fcfa ?? 500000)),
+    moderation_mode:
+      row?.moderation_mode === 'ai_assisted'
+        ? 'ai_assisted'
+        : row?.moderation_mode === 'auto_verified'
+        ? 'auto_verified'
+        : 'manual',
+    auto_approve_verified_shops: Number(row?.auto_approve_verified_shops ?? 0) === 1 ? 1 : 0,
+    updated_at: String(row?.updated_at || ''),
+  };
+}
+
+/**
+ * Initialise la Carte Pub Visa d'un compte vendeur (strictement lié à `user_id`)
+ * et attribue de façon atomique (1 seule fois à vie) le crédit cadeau de bienvenue défini par l'Admin
+ * dès que le compte possède une boutique.
+ */
+export async function ensureSellerAdWallet(
+  db: any,
+  userId: string,
+  options?: { grantWelcomeIfEligible?: boolean; sellerShopName?: string }
+): Promise<any> {
+  await ensureStudyMarketAdTables(db);
+  const uid = String(userId || '').trim();
+  if (!uid) return null;
+
+  const last4 = computeCardLast4ForUser(uid);
+  await safeExec(
+    db,
+    `INSERT OR IGNORE INTO seller_ad_wallets (
+      user_id, card_bin, card_number_last4, gift_balance_fcfa, paid_balance_fcfa,
+      reserved_balance_fcfa, total_gifted_fcfa, total_recharged_fcfa, total_spent_fcfa,
+      welcome_credit_granted, preferred_currency
+    ) VALUES (?, '4532', ?, 0, 0, 0, 0, 0, 0, 0, 'XOF')`,
+    [uid, last4]
+  );
+
+  let wallet = await safeFirst(db, `SELECT * FROM seller_ad_wallets WHERE user_id = ? LIMIT 1`, [uid]);
+
+  // Vérifier l'attribution atomique du crédit cadeau de bienvenue pour toute boutique créée
+  if (options?.grantWelcomeIfEligible && wallet && Number(wallet.welcome_credit_granted || 0) === 0) {
+    const shopRow = await safeFirst(db, `SELECT user_id, shop_name FROM shop_profiles WHERE user_id = ? LIMIT 1`, [uid]);
+    if (shopRow || options?.sellerShopName) {
+      const cfg = await readAdGlobalConfig(db);
+      const giftAmount = Math.max(0, Math.round(cfg.welcome_ad_credit_fcfa));
+      const nowIso = new Date().toISOString();
+      if (giftAmount > 0) {
+        // Verrou SQL atomique : impossible d'attribuer le cadeau deux fois même en requêtes concurrentes
+        const grantRes = await safeExec(
+          db,
+          `UPDATE seller_ad_wallets
+           SET gift_balance_fcfa = gift_balance_fcfa + ?,
+               total_gifted_fcfa = total_gifted_fcfa + ?,
+               welcome_credit_granted = 1,
+               welcome_credit_granted_at = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND COALESCE(welcome_credit_granted, 0) = 0`,
+          [giftAmount, giftAmount, nowIso, uid]
+        );
+        if (Number(grantRes?.meta?.changes || 0) === 1) {
+          await safeExec(
+            db,
+            `INSERT INTO seller_ad_wallet_ledger (
+              id, user_id, seller_id, entry_type, amount_fcfa, balance_type, note
+            ) VALUES (?, ?, ?, 'welcome_gift', ?, 'gift', ?)`,
+            [
+              `adled_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              uid,
+              uid,
+              giftAmount,
+              `Crédit publicitaire de bienvenue offert à l’ouverture de votre boutique (${giftAmount.toLocaleString('fr-FR')} FCFA).`,
+            ]
+          );
+          wallet = await safeFirst(db, `SELECT * FROM seller_ad_wallets WHERE user_id = ? LIMIT 1`, [uid]);
+        }
+      }
+    }
+  }
+
+  return wallet;
+}
+
+/**
+ * Recalcule exactement le solde engagé (`reserved_balance_fcfa`) d'une Carte Pub Visa
+ * à partir des campagnes actives / en attente réelles en base.
+ */
+export async function syncWalletReservedBalance(db: any, userId: string): Promise<void> {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const row = await safeFirst(
+    db,
+    `SELECT COALESCE(SUM(CASE WHEN remaining_budget_fcfa > 0 THEN remaining_budget_fcfa ELSE 0 END), 0) AS active_reserved
+     FROM seller_ad_campaigns
+     WHERE seller_id = ?
+       AND COALESCE(payment_status, 'paid') = 'paid'
+       AND status IN ('active', 'paused')
+       AND COALESCE(approval_status, 'pending_review') IN ('pending_review', 'approved')`,
+    [uid]
+  );
+  const reserved = Math.max(0, Math.round((Number(row?.active_reserved || 0) + Number.EPSILON) * 100) / 100);
+  await safeExec(
+    db,
+    `UPDATE seller_ad_wallets SET reserved_balance_fcfa = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+    [reserved, uid]
+  );
+}
+
+/**
+ * Débite atomiquement la Carte Pub Visa (Crédit Cadeau d'abord, puis Crédit Payé).
+ * Retourne `ok: false` si le solde est insuffisant (anti-double-dépense garanti au niveau SQL).
+ */
+export async function debitSellerAdWalletForCampaign(
+  db: any,
+  params: { userId: string; amountFcfa: number; campaignId: string; note: string }
+): Promise<{ ok: boolean; giftUsed: number; paidUsed: number; error?: string }> {
+  const uid = String(params.userId || '').trim();
+  const amount = Math.max(0, Math.round(Number(params.amountFcfa || 0)));
+  if (!uid || amount <= 0) {
+    return { ok: false, giftUsed: 0, paidUsed: 0, error: 'Montant publicitaire invalide.' };
+  }
+
+  const wallet = await ensureSellerAdWallet(db, uid, { grantWelcomeIfEligible: true });
+  const availGift = Math.max(0, Number(wallet?.gift_balance_fcfa || 0));
+  const availPaid = Math.max(0, Number(wallet?.paid_balance_fcfa || 0));
+  if (availGift + availPaid < amount) {
+    return {
+      ok: false,
+      giftUsed: 0,
+      paidUsed: 0,
+      error: `Solde insuffisant sur votre Carte Pub (${Math.floor(availGift + availPaid).toLocaleString('fr-FR')} FCFA disponibles pour ${amount.toLocaleString('fr-FR')} FCFA requis).`,
+    };
+  }
+
+  const giftUsed = Math.min(availGift, amount);
+  const paidUsed = Math.max(0, amount - giftUsed);
+
+  const debitRes = await safeExec(
+    db,
+    `UPDATE seller_ad_wallets
+     SET gift_balance_fcfa = gift_balance_fcfa - ?,
+         paid_balance_fcfa = paid_balance_fcfa - ?,
+         reserved_balance_fcfa = reserved_balance_fcfa + ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = ?
+       AND gift_balance_fcfa >= ?
+       AND paid_balance_fcfa >= ?`,
+    [giftUsed, paidUsed, amount, uid, giftUsed, paidUsed]
+  );
+
+  if (Number(debitRes?.meta?.changes || 0) !== 1) {
+    return {
+      ok: false,
+      giftUsed: 0,
+      paidUsed: 0,
+      error: 'Opération interrompue (solde modifié simultanément). Veuillez actualiser et réessayer.',
+    };
+  }
+
+  const balanceType = giftUsed > 0 && paidUsed > 0 ? 'mixed' : giftUsed > 0 ? 'gift' : 'paid';
+  await safeExec(
+    db,
+    `INSERT INTO seller_ad_wallet_ledger (
+      id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, note
+    ) VALUES (?, ?, ?, 'campaign_lock', ?, ?, ?, ?)`,
+    [
+      `adled_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      uid,
+      uid,
+      -amount,
+      balanceType,
+      params.campaignId,
+      cleanAdText(params.note, 260),
+    ]
+  );
+
+  return { ok: true, giftUsed, paidUsed };
+}
+
+/**
+ * Rembourse de façon strictement atomique (1 seule fois maximum) le budget non consommé
+ * d'une campagne (refus Admin, arrêt manuel, ou fin de période CPC/CPM avec reliquat).
+ */
+export async function refundUnusedCampaignBudget(
+  db: any,
+  campaignId: string,
+  reason: string
+): Promise<{ refunded: number; giftRefunded: number; paidRefunded: number }> {
+  const cid = String(campaignId || '').trim();
+  if (!cid) return { refunded: 0, giftRefunded: 0, paidRefunded: 0 };
+
+  const camp = await safeFirst(db, `SELECT * FROM seller_ad_campaigns WHERE id = ? LIMIT 1`, [cid]);
+  if (!camp || String(camp.refunded_remaining_at || '').trim() !== '') {
+    return { refunded: 0, giftRefunded: 0, paidRefunded: 0 };
+  }
+  if (String(camp.payment_status || '') !== 'paid') {
+    return { refunded: 0, giftRefunded: 0, paidRefunded: 0 };
+  }
+
+  const totalBudget = Math.max(0, Number(camp.total_budget || 0));
+  const spent = Math.max(0, Number(camp.spent || 0));
+  const remaining = Math.max(
+    0,
+    Math.min(totalBudget, Math.round(Number(camp.remaining_budget_fcfa ?? Math.max(0, totalBudget - spent))))
+  );
+  if (remaining <= 0) {
+    await safeExec(
+      db,
+      `UPDATE seller_ad_campaigns SET remaining_budget_fcfa = 0, refunded_remaining_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [new Date().toISOString(), cid]
+    );
+    await syncWalletReservedBalance(db, String(camp.seller_id));
+    return { refunded: 0, giftRefunded: 0, paidRefunded: 0 };
+  }
+
+  const nowIso = new Date().toISOString();
+  // Verrou atomique anti-double-remboursement
+  const lockRes = await safeExec(
+    db,
+    `UPDATE seller_ad_campaigns
+     SET remaining_budget_fcfa = 0,
+         refunded_remaining_at = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND COALESCE(refunded_remaining_at, '') = ''`,
+    [nowIso, cid]
+  );
+  if (Number(lockRes?.meta?.changes || 0) !== 1) {
+    return { refunded: 0, giftRefunded: 0, paidRefunded: 0 };
+  }
+
+  // Répartition proportionnelle exacte entre crédit cadeau et crédit payé
+  const giftOrig = Math.max(0, Number(camp.gift_used_fcfa || 0));
+  const paidOrig = Math.max(0, Number(camp.paid_used_fcfa || 0));
+  const sumOrig = giftOrig + paidOrig;
+  let giftRefunded = 0;
+  let paidRefunded = remaining;
+  if (sumOrig > 0) {
+    // Rembourser d'abord la part payée réelle puis la part cadeau (favorable au vendeur, sans jamais dépasser l'apport initial)
+    paidRefunded = Math.min(paidOrig, remaining);
+    giftRefunded = Math.min(giftOrig, Math.max(0, remaining - paidRefunded));
+  }
+
+  const uid = String(camp.seller_id);
+  await ensureSellerAdWallet(db, uid);
+  await safeExec(
+    db,
+    `UPDATE seller_ad_wallets
+     SET gift_balance_fcfa = gift_balance_fcfa + ?,
+         paid_balance_fcfa = paid_balance_fcfa + ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = ?`,
+    [giftRefunded, paidRefunded, uid]
+  );
+
+  await safeExec(
+    db,
+    `INSERT INTO seller_ad_wallet_ledger (
+      id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, note
+    ) VALUES (?, ?, ?, 'campaign_refund', ?, ?, ?, ?)`,
+    [
+      `adled_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      uid,
+      uid,
+      remaining,
+      giftRefunded > 0 && paidRefunded > 0 ? 'mixed' : giftRefunded > 0 ? 'gift' : 'paid',
+      cid,
+      cleanAdText(reason || `Retour du solde non consommé (${remaining.toLocaleString('fr-FR')} FCFA) sur la Carte Pub.`, 260),
+    ]
+  );
+
+  await syncWalletReservedBalance(db, uid);
+  return { refunded: remaining, giftRefunded, paidRefunded };
+}
+
+/**
+ * Crédite la Carte Pub Visa d'un utilisateur suite à un paiement Paystack vérifié côté serveur
+ * (idempotent via `payment_reference`), et active automatiquement la campagne en attente si `campaignId` est lié.
+ */
+export async function creditSellerAdWalletFromPaystack(
+  db: any,
+  params: {
+    userId: string;
+    amountFcfa: number;
+    reference: string;
+    planId?: string;
+    planName?: string;
+    campaignId?: string;
+  }
+): Promise<{ credited: number; campaignActivated: boolean; alreadyProcessed: boolean }> {
+  await ensureStudyMarketAdTables(db);
+  const uid = String(params.userId || '').trim();
+  const ref = String(params.reference || '').trim();
+  const amount = Math.max(0, Math.round(Number(params.amountFcfa || 0)));
+  if (!uid || !ref || amount <= 0) {
+    return { credited: 0, campaignActivated: false, alreadyProcessed: false };
+  }
+
+  // Idempotence stricte sur la référence Paystack
+  const existingLedger = await safeFirst(
+    db,
+    `SELECT id FROM seller_ad_wallet_ledger WHERE payment_reference = ? AND entry_type = 'paystack_topup' LIMIT 1`,
+    [ref]
+  );
+  if (existingLedger) {
+    return { credited: 0, campaignActivated: false, alreadyProcessed: true };
+  }
+
+  await ensureSellerAdWallet(db, uid, { grantWelcomeIfEligible: true });
+
+  await safeExec(
+    db,
+    `UPDATE seller_ad_wallets
+     SET paid_balance_fcfa = paid_balance_fcfa + ?,
+         total_recharged_fcfa = total_recharged_fcfa + ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = ?`,
+    [amount, amount, uid]
+  );
+
+  await safeExec(
+    db,
+    `INSERT INTO seller_ad_wallet_ledger (
+      id, user_id, seller_id, entry_type, amount_fcfa, balance_type, campaign_id, payment_reference, note
+    ) VALUES (?, ?, ?, 'paystack_topup', ?, 'paid', ?, ?, ?)`,
+    [
+      `adled_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      uid,
+      uid,
+      amount,
+      String(params.campaignId || ''),
+      ref,
+      cleanAdText(
+        params.planName
+          ? `Paiement Paystack vérifié — ${params.planName} (+${amount.toLocaleString('fr-FR')} FCFA)`
+          : `Recharge Carte Pub Visa via Paystack (+${amount.toLocaleString('fr-FR')} FCFA)`,
+        260
+      ),
+    ]
+  );
+
+  let campaignActivated = false;
+  const linkedCampId = String(params.campaignId || '').trim();
+  if (linkedCampId) {
+    const camp = await safeFirst(
+      db,
+      `SELECT * FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1`,
+      [linkedCampId, uid]
+    );
+    if (camp) {
+      const needed = Math.max(0, Math.round(Number(camp.total_budget || amount)));
+      const debit = await debitSellerAdWalletForCampaign(db, {
+        userId: uid,
+        amountFcfa: needed,
+        campaignId: linkedCampId,
+        note: `Financement campagne « ${camp.name} » (${needed.toLocaleString('fr-FR')} FCFA)`,
+      });
+      if (debit.ok) {
+        const cfg = await readAdGlobalConfig(db);
+        const shopRow = await safeFirst(db, `SELECT is_verified FROM shop_profiles WHERE user_id = ? LIMIT 1`, [uid]);
+        const autoApprove =
+          cfg.moderation_mode === 'auto_verified' &&
+          cfg.auto_approve_verified_shops === 1 &&
+          Number(shopRow?.is_verified || 0) === 1;
+        const nextApproval = autoApprove ? 'approved' : 'pending_review';
+        await safeExec(
+          db,
+          `UPDATE seller_ad_campaigns
+           SET payment_status = 'paid',
+               payment_reference = ?,
+               approval_status = ?,
+               status = 'active',
+               remaining_budget_fcfa = ?,
+               gift_used_fcfa = ?,
+               paid_used_fcfa = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND seller_id = ?`,
+          [ref, nextApproval, needed, debit.giftUsed, debit.paidUsed, linkedCampId, uid]
+        );
+        await syncWalletReservedBalance(db, uid);
+        if (autoApprove) {
+          await syncProductBoostFlagsForSeller(db, uid);
+        }
+        campaignActivated = true;
+      }
+    }
+  }
+
+  return { credited: amount, campaignActivated, alreadyProcessed: false };
+}
+
+/**
+ * Résout tous les IDs produits ciblés par une campagne (selon sa portée :
+ * `selected_products`, `all_shop_products`, `category`, ou `shop`).
+ */
+export async function resolveCampaignProductIds(db: any, camp: any): Promise<string[]> {
+  const scope = String(camp.target_scope || 'selected_products');
+  const sellerId = String(camp.seller_id || '');
+  if (!sellerId) return [];
+
+  if (scope === 'selected_products') {
+    return parseJsonSafe<string[]>(camp.target_ids_json, []).filter(Boolean);
+  }
+  if (scope === 'all_shop_products') {
+    const rows = await safeAll(
+      db,
+      `SELECT id FROM products
+       WHERE seller_id = ?
+         AND COALESCE(status, 'published') = 'published'
+         AND COALESCE(visibility, 'public') = 'public'
+         AND COALESCE(moderation_status, 'active') = 'active'
+         AND COALESCE(stock_qty, 1) > 0
+       ORDER BY created_at DESC LIMIT 120`,
+      [sellerId]
+    );
+    return rows.map((r: any) => String(r.id));
+  }
+  if (scope === 'category') {
+    const cat = String(camp.target_category || '').trim().toLowerCase();
+    if (!cat) return [];
+    const rows = await safeAll(
+      db,
+      `SELECT id FROM products
+       WHERE seller_id = ?
+         AND COALESCE(status, 'published') = 'published'
+         AND COALESCE(visibility, 'public') = 'public'
+         AND COALESCE(moderation_status, 'active') = 'active'
+         AND COALESCE(stock_qty, 1) > 0
+         AND (
+           LOWER(COALESCE(category, '')) LIKE ?
+           OR LOWER(COALESCE(subcategory, '')) LIKE ?
+           OR LOWER(COALESCE(categories_json, '')) LIKE ?
+         )
+       ORDER BY created_at DESC LIMIT 120`,
+      [sellerId, `%${cat}%`, `%${cat}%`, `%${cat}%`]
+    );
+    return rows.map((r: any) => String(r.id));
+  }
+  // scope === 'shop'
+  return [];
+}
+
+/**
+ * Synchronise le drapeau `products.is_boosted` pour tous les produits d'un vendeur
+ * en fonction uniquement de ses campagnes approuvées et actives en cours.
+ */
+export async function syncProductBoostFlagsForSeller(db: any, sellerId: string): Promise<void> {
+  const sid = String(sellerId || '').trim();
+  if (!sid) return;
+
+  const activeCamps = await safeAll(
+    db,
+    `SELECT * FROM seller_ad_campaigns
+     WHERE seller_id = ?
+       AND status = 'active'
+       AND COALESCE(approval_status, 'pending_review') = 'approved'
+       AND COALESCE(payment_status, 'paid') = 'paid'`,
+    [sid]
+  );
+
+  // Remettre à 0 tous les produits du vendeur avant d'appliquer les campagnes réellement actives
+  await safeExec(
+    db,
+    `UPDATE products SET is_boosted = 0, boost_formula = '', boost_end_date = '' WHERE seller_id = ?`,
+    [sid]
+  );
+
+  const boostedMap = new Map<string, { formula: string; endDate: string }>();
+  for (const camp of activeCamps) {
+    if (String(camp.ad_format || '') === 'featured_shop' && String(camp.target_scope || '') === 'shop') {
+      continue;
+    }
+    const pids = await resolveCampaignProductIds(db, camp);
+    const formula = String(camp.ad_format || 'sponsored_product');
+    const endDate = String(camp.end_date || '');
+    for (const pid of pids) {
+      boostedMap.set(pid, { formula, endDate });
+    }
+  }
+
+  for (const [pid, meta] of boostedMap.entries()) {
+    await safeExec(
+      db,
+      `UPDATE products SET is_boosted = 1, boost_formula = ?, boost_end_date = ? WHERE id = ? AND seller_id = ?`,
+      [meta.formula, meta.endDate, pid, sid]
+    );
+  }
+}
+
+/**
+ * Réconcilie les consommations progressives (durée, vues, CPC/CPM),
+ * termine automatiquement les campagnes expirées ou épuisées, met en pause si rupture de stock,
+ * et met à jour le solde engagé sur la Carte Pub Visa.
+ */
+export async function reconcileAndSyncAdCampaigns(db: any, sellerId?: string): Promise<void> {
+  await ensureStudyMarketAdTables(db);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const whereSeller = sellerId ? ` AND seller_id = ?` : '';
+  const params = sellerId ? [sellerId] : [];
+  const rows = await safeAll(
+    db,
+    `SELECT * FROM seller_ad_campaigns
+     WHERE status = 'active'
+       AND COALESCE(approval_status, 'pending_review') = 'approved'
+       AND COALESCE(payment_status, 'paid') = 'paid'${whereSeller}`,
+    params
+  );
+
+  const touchedSellers = new Set<string>();
+
+  for (const camp of rows) {
+    const cid = String(camp.id);
+    const sid = String(camp.seller_id);
+    const totalBudget = Math.max(0, Number(camp.total_budget || 0));
+    const billingModel = String(camp.billing_model || 'pack_duration');
+    const startMs = Date.parse(String(camp.start_date || camp.created_at || nowIso));
+    const endMs = camp.end_date ? Date.parse(String(camp.end_date).length <= 10 ? `${camp.end_date}T23:59:59Z` : String(camp.end_date)) : NaN;
+    const isExpiredByDate = Number.isFinite(endMs) && nowMs >= endMs;
+
+    let nextSpent = Math.max(0, Number(camp.spent || 0));
+    let nextRemaining = Math.max(0, Number(camp.remaining_budget_fcfa ?? Math.max(0, totalBudget - nextSpent)));
+    let shouldComplete = false;
+
+    if (billingModel === 'pack_duration') {
+      if (isExpiredByDate) {
+        nextSpent = totalBudget;
+        nextRemaining = 0;
+        shouldComplete = true;
+      } else if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        const elapsedRatio = Math.max(0, Math.min(1, (nowMs - startMs) / (endMs - startMs)));
+        nextSpent = Math.round(totalBudget * elapsedRatio);
+        nextRemaining = Math.max(0, totalBudget - nextSpent);
+      }
+    } else if (billingModel === 'pack_views') {
+      const targetImp = Math.max(1, Number(camp.target_impressions || 1000));
+      const curImp = Math.max(0, Number(camp.impressions || 0));
+      const ratio = Math.min(1, curImp / targetImp);
+      nextSpent = Math.round(totalBudget * ratio);
+      nextRemaining = Math.max(0, totalBudget - nextSpent);
+      if (curImp >= targetImp || isExpiredByDate) {
+        if (curImp >= targetImp) {
+          nextSpent = totalBudget;
+          nextRemaining = 0;
+        }
+        shouldComplete = true;
+      }
+    } else {
+      // CPC / CPM : le coût est déduit à chaque clic/impression réel
+      nextRemaining = Math.max(0, Math.round((totalBudget - nextSpent) * 100) / 100);
+      if (nextRemaining <= 0 || isExpiredByDate) {
+        shouldComplete = true;
+      }
+    }
+
+    const prevSpent = Number(camp.spent || 0);
+    const spentDelta = Math.max(0, nextSpent - prevSpent);
+
+    if (shouldComplete) {
+      await safeExec(
+        db,
+        `UPDATE seller_ad_campaigns
+         SET status = 'completed',
+             spent = ?,
+             remaining_budget_fcfa = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [nextSpent, nextRemaining, cid]
+      );
+      if (spentDelta > 0) {
+        await safeExec(
+          db,
+          `UPDATE seller_ad_wallets SET total_spent_fcfa = total_spent_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+          [spentDelta, sid]
+        );
+      }
+      // Si c'était du CPC/CPM ou pack vues expiré avec reliquat non dépensé, restituer le reliquat sur la Carte Pub !
+      if (nextRemaining > 0 && (billingModel === 'cpc' || billingModel === 'cpm' || billingModel === 'pack_views')) {
+        await refundUnusedCampaignBudget(
+          db,
+          cid,
+          `Fin de campagne « ${camp.name} » : restitution du budget non consommé (${Math.round(nextRemaining).toLocaleString('fr-FR')} FCFA).`
+        );
+      }
+      touchedSellers.add(sid);
+    } else if (Math.abs(nextSpent - prevSpent) >= 1 || Math.abs(nextRemaining - Number(camp.remaining_budget_fcfa || 0)) >= 1) {
+      await safeExec(
+        db,
+        `UPDATE seller_ad_campaigns
+         SET spent = ?,
+             remaining_budget_fcfa = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [nextSpent, nextRemaining, cid]
+      );
+      if (spentDelta > 0) {
+        await safeExec(
+          db,
+          `UPDATE seller_ad_wallets SET total_spent_fcfa = total_spent_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+          [spentDelta, sid]
+        );
+      }
+      touchedSellers.add(sid);
+    }
+
+    // Pause automatique si tous les produits ciblés sont en rupture de stock
+    if (!shouldComplete && String(camp.target_scope || '') === 'selected_products') {
+      const pids = parseJsonSafe<string[]>(camp.target_ids_json, []).filter(Boolean);
+      if (pids.length > 0) {
+        const placeholders = pids.map(() => '?').join(',');
+        const inStockRow = await safeFirst(
+          db,
+          `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND id IN (${placeholders}) AND COALESCE(stock_qty, 0) > 0`,
+          [sid, ...pids]
+        );
+        if (Number(inStockRow?.cnt || 0) === 0) {
+          await safeExec(
+            db,
+            `UPDATE seller_ad_campaigns SET status = 'paused', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+            [cid]
+          );
+          touchedSellers.add(sid);
+        }
+      }
+    }
+  }
+
+  for (const sid of touchedSellers) {
+    await syncWalletReservedBalance(db, sid);
+    await syncProductBoostFlagsForSeller(db, sid);
+  }
+}
+
+/**
+ * Retourne toutes les publicités approuvées & actives prêtes à être diffusées en direct sur StudyMarket.
+ */
+export async function getActiveStudyMarketAds(db: any): Promise<{
+  sponsoredProducts: Record<
+    string,
+    {
+      campaignId: string;
+      sellerId: string;
+      adFormat: string;
+      badge: string;
+      keywords: string[];
+      targetCategory: string;
+    }
+  >;
+  carouselBanners: Array<{
+    campaignId: string;
+    sellerId: string;
+    shopName: string;
+    adFormat: 'carousel_banner' | 'flash_deal';
+    targetScope: string;
+    targetCategory: string;
+    productId: string;
+    productIds: string[];
+    badge: string;
+    title: string;
+    subtitle: string;
+    cta: string;
+    image: string;
+    theme: string;
+    endDate: string;
+    flashDiscountPct: number;
+    flashOriginalPrice: number;
+    flashPromoPrice: number;
+  }>;
+  featuredShops: Array<{
+    campaignId: string;
+    sellerId: string;
+    shopName: string;
+    shopAvatar: string;
+    shopBanner: string;
+    shopCategory: string;
+    shopSpecialties: string[];
+    city: string;
+    country: string;
+    badge: string;
+    title: string;
+    subtitle: string;
+    cta: string;
+    image: string;
+    theme: string;
+    keywords: string[];
+  }>;
+  flashDealProductIds: Record<
+    string,
+    {
+      campaignId: string;
+      discountPct: number;
+      originalPrice: number;
+      promoPrice: number;
+      endDate: string;
+      badge: string;
+    }
+  >;
+  featuredShopIds: Record<string, { campaignId: string; badge: string }>;
+}> {
+  await reconcileAndSyncAdCampaigns(db);
+
+  const activeRows = await safeAll(
+    db,
+    `SELECT c.*,
+            COALESCE(sp.shop_name, u.name, 'Boutique StudyMarket') AS shop_name,
+            COALESCE(sp.shop_avatar_url, '') AS shop_avatar_url,
+            COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
+            COALESCE(sp.shop_category, '') AS shop_category,
+            COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
+            COALESCE(sp.city, '') AS shop_city,
+            COALESCE(sp.country, '') AS shop_country,
+            COALESCE(sp.is_blocked, 0) AS shop_is_blocked
+     FROM seller_ad_campaigns c
+     LEFT JOIN shop_profiles sp ON sp.user_id = c.seller_id
+     LEFT JOIN users u ON u.id = c.seller_id
+     LEFT JOIN user_moderation_restrictions umr ON umr.user_id = c.seller_id
+     WHERE c.status = 'active'
+       AND COALESCE(c.approval_status, 'pending_review') = 'approved'
+       AND COALESCE(c.payment_status, 'paid') = 'paid'
+       AND COALESCE(sp.is_blocked, 0) = 0
+       AND COALESCE(umr.shop_blocked, 0) = 0
+     ORDER BY c.daily_budget DESC, c.created_at DESC
+     LIMIT 80`
+  );
+
+  const sponsoredProducts: Record<string, any> = {};
+  const carouselBanners: any[] = [];
+  const featuredShops: any[] = [];
+  const flashDealProductIds: Record<string, any> = {};
+  const featuredShopIds: Record<string, any> = {};
+
+  for (const camp of activeRows) {
+    const cid = String(camp.id);
+    const sid = String(camp.seller_id);
+    const adFormat = String(camp.ad_format || 'sponsored_product');
+    const scope = String(camp.target_scope || 'selected_products');
+    const keywords = parseJsonSafe<string[]>(camp.keywords_json, []);
+    const targetCategory = String(camp.target_category || '');
+    const productIds = await resolveCampaignProductIds(db, camp);
+
+    // Résoudre une image par défaut si le vendeur n'a pas téléversé de bannière personnalisée
+    let fallbackImage = sanitizeAdImageUrl(camp.creative_image_url);
+    let primaryProduct: any = null;
+    if (productIds.length > 0) {
+      primaryProduct = await safeFirst(
+        db,
+        `SELECT id, title, price, image_urls_json FROM products WHERE id = ? LIMIT 1`,
+        [productIds[0]]
+      );
+      if (!fallbackImage && primaryProduct?.image_urls_json) {
+        const imgs = parseJsonSafe<string[]>(primaryProduct.image_urls_json, []);
+        fallbackImage = sanitizeAdImageUrl(imgs[0] || '');
+      }
+    }
+    if (!fallbackImage) {
+      fallbackImage = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
+    }
+
+    if (adFormat === 'sponsored_product' || adFormat === 'flash_deal') {
+      for (const pid of productIds) {
+        if (!sponsoredProducts[pid]) {
+          sponsoredProducts[pid] = {
+            campaignId: cid,
+            sellerId: sid,
+            adFormat,
+            badge: cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé'),
+            keywords,
+            targetCategory,
+          };
+        }
+        if (adFormat === 'flash_deal' && !flashDealProductIds[pid]) {
+          flashDealProductIds[pid] = {
+            campaignId: cid,
+            discountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
+            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+            endDate: String(camp.end_date || ''),
+            badge: cleanAdText(camp.creative_badge, 32) || 'OFFRE FLASH',
+          };
+        }
+      }
+    }
+
+    if (adFormat === 'carousel_banner' || adFormat === 'flash_deal') {
+      const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
+      carouselBanners.push({
+        campaignId: cid,
+        sellerId: sid,
+        shopName: String(camp.shop_name || 'Boutique'),
+        adFormat: adFormat === 'flash_deal' ? 'flash_deal' : 'carousel_banner',
+        targetScope: scope,
+        targetCategory,
+        productId: productIds[0] || '',
+        productIds,
+        badge:
+          cleanAdText(camp.creative_badge, 32) ||
+          (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ'),
+        title: cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90),
+        subtitle:
+          cleanAdText(camp.creative_subtitle, 140) ||
+          (adFormat === 'flash_deal' && Number(camp.flash_promo_price || 0) > 0
+            ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
+            : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`),
+        cta:
+          cleanAdText(camp.creative_cta, 32) ||
+          (scope === 'shop' ? 'Voir la boutique' : scope === 'category' ? 'Voir le rayon' : 'Découvrir'),
+        image: fallbackImage,
+        theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
+        endDate: String(camp.end_date || ''),
+        flashDiscountPct: pct,
+        flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+        flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+      });
+    }
+
+    if (adFormat === 'featured_shop') {
+      featuredShopIds[sid] = {
+        campaignId: cid,
+        badge: cleanAdText(camp.creative_badge, 32) || 'Boutique Sponsorisée',
+      };
+      featuredShops.push({
+        campaignId: cid,
+        sellerId: sid,
+        shopName: String(camp.shop_name || 'Boutique'),
+        shopAvatar: sanitizeAdImageUrl(camp.shop_avatar_url),
+        shopBanner: sanitizeAdImageUrl(camp.shop_banner_url),
+        shopCategory: String(camp.shop_category || ''),
+        shopSpecialties: parseJsonSafe<string[]>(camp.shop_specialties_json, []),
+        city: String(camp.shop_city || ''),
+        country: String(camp.shop_country || ''),
+        badge: cleanAdText(camp.creative_badge, 32) || 'BOUTIQUE À LA UNE',
+        title: cleanAdText(camp.creative_headline, 90) || String(camp.shop_name || camp.name),
+        subtitle:
+          cleanAdText(camp.creative_subtitle, 140) ||
+          `${[camp.shop_city, camp.shop_country].filter(Boolean).join(', ') || 'Boutique vérifiée'} • Catalogue officiel`,
+        cta: cleanAdText(camp.creative_cta, 32) || 'Visiter la boutique',
+        image: fallbackImage,
+        theme: String(camp.creative_theme || 'dark'),
+        keywords,
+      });
+    }
+  }
+
+  return {
+    sponsoredProducts,
+    carouselBanners,
+    featuredShops,
+    flashDealProductIds,
+    featuredShopIds,
+  };
+}
+
+/**
+ * Enregistre un événement publicitaire réel (impression, clic, ajout panier, contact ClipTok)
+ * avec déduplication anti-fraude stricte et débit progressif en temps réel pour les campagnes CPC / CPM.
+ */
+export async function trackStudyMarketAdEvent(
+  db: any,
+  request: Request,
+  body: any,
+  viewerUserId?: string | null
+): Promise<{ tracked: boolean; deduplicated?: boolean; costCharged?: number }> {
+  await ensureStudyMarketAdTables(db);
+  const campaignId = cleanAdText(body?.campaignId || body?.campaign_id, 80);
+  const eventType = String(body?.eventType || body?.event_type || 'impression').trim().toLowerCase();
+  const productId = cleanAdText(body?.productId || body?.product_id, 80);
+  const placement = cleanAdText(body?.placement || 'accueil', 40);
+
+  if (!campaignId || !['impression', 'click', 'add_to_cart', 'cliptok'].includes(eventType)) {
+    return { tracked: false };
+  }
+
+  const camp = await safeFirst(
+    db,
+    `SELECT * FROM seller_ad_campaigns
+     WHERE id = ?
+       AND status = 'active'
+       AND COALESCE(approval_status, 'pending_review') = 'approved'
+       AND COALESCE(payment_status, 'paid') = 'paid'
+     LIMIT 1`,
+    [campaignId]
+  );
+  if (!camp) return { tracked: false };
+
+  const sellerId = String(camp.seller_id);
+  // Anti-fraude : ignorer les propres vues / clics du propriétaire de la boutique
+  if (viewerUserId && String(viewerUserId) === sellerId) {
+    return { tracked: false, deduplicated: true };
+  }
+
+  // Empreinte anonyme sécurisée (compte utilisateur ou IP + User-Agent)
+  const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'anon';
+  const ua = (request.headers.get('User-Agent') || '').slice(0, 120);
+  const viewerKey = viewerUserId
+    ? `u_${String(viewerUserId)}`
+    : `g_${await sha256HexShort(`${ip}|${ua}`)}`;
+
+  const now = new Date();
+  const dayKey = now.toISOString().slice(0, 10);
+  const hourBucket = now.toISOString().slice(0, 13); // Déduplication par fenêtre d'1 heure !
+  const timeBucket = eventType === 'add_to_cart' || eventType === 'cliptok' ? `${dayKey}` : hourBucket;
+
+  // Coût à appliquer selon le modèle économique (CPC ou CPM uniquement ; les packs durée/vues sont prépayés)
+  const billingModel = String(camp.billing_model || 'pack_duration');
+  const remaining = Math.max(0, Number(camp.remaining_budget_fcfa ?? Math.max(0, Number(camp.total_budget || 0) - Number(camp.spent || 0))));
+  let costFcfa = 0;
+  if (billingModel === 'cpc' && eventType === 'click' && remaining > 0) {
+    costFcfa = Math.min(remaining, Math.max(1, Number(camp.cpc_rate_fcfa || 25)));
+  } else if (billingModel === 'cpm' && eventType === 'impression' && remaining > 0) {
+    const perImp = Math.max(0.05, Number(camp.cpm_rate_fcfa || 500) / 1000);
+    costFcfa = Math.min(remaining, Math.round(perImp * 1000) / 1000);
+  }
+
+  // Insertion avec contrainte UNIQUE anti-fraude
+  const insertRes = await safeExec(
+    db,
+    `INSERT OR IGNORE INTO ad_tracking_events (
+      id, campaign_id, seller_id, product_id, event_type, placement, viewer_key, time_bucket, cost_fcfa, revenue_fcfa
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+    [
+      `adev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      campaignId,
+      sellerId,
+      productId,
+      eventType,
+      placement,
+      viewerKey,
+      timeBucket,
+      costFcfa,
+    ]
+  );
+
+  if (Number(insertRes?.meta?.changes || 0) !== 1) {
+    return { tracked: false, deduplicated: true };
+  }
+
+  // Incrémenter les compteurs réels de la campagne et déduire le coût CPC/CPM si applicable
+  const colDelta = {
+    imp: eventType === 'impression' ? 1 : 0,
+    clk: eventType === 'click' ? 1 : 0,
+    atc: eventType === 'add_to_cart' ? 1 : 0,
+    clip: eventType === 'cliptok' ? 1 : 0,
+  };
+
+  // Vérifier si c'est un visiteur unique (reach)
+  let reachDelta = 0;
+  if (eventType === 'impression') {
+    const prevViewer = await safeFirst(
+      db,
+      `SELECT COUNT(*) AS cnt FROM ad_tracking_events WHERE campaign_id = ? AND event_type = 'impression' AND viewer_key = ?`,
+      [campaignId, viewerKey]
+    );
+    if (Number(prevViewer?.cnt || 0) <= 1) reachDelta = 1;
+  }
+
+  const nextSpent = Math.min(Number(camp.total_budget || 0), Math.round((Number(camp.spent || 0) + costFcfa) * 100) / 100);
+  const nextRemaining = Math.max(0, Math.round((Number(camp.total_budget || 0) - nextSpent) * 100) / 100);
+  const nextImp = Number(camp.impressions || 0) + colDelta.imp;
+  const reachedViewsCap =
+    billingModel === 'pack_views' && Number(camp.target_impressions || 0) > 0 && nextImp >= Number(camp.target_impressions);
+  const exhaustedBudget = (billingModel === 'cpc' || billingModel === 'cpm') && nextRemaining <= 0;
+  const nextStatus = reachedViewsCap || exhaustedBudget ? 'completed' : 'active';
+
+  await safeExec(
+    db,
+    `UPDATE seller_ad_campaigns
+     SET impressions = impressions + ?,
+         reach = reach + ?,
+         clicks = clicks + ?,
+         add_to_cart = add_to_cart + ?,
+         cliptok_leads = COALESCE(cliptok_leads, 0) + ?,
+         spent = CASE WHEN billing_model IN ('cpc', 'cpm') THEN ? ELSE spent END,
+         remaining_budget_fcfa = CASE WHEN billing_model IN ('cpc', 'cpm') THEN ? ELSE remaining_budget_fcfa END,
+         status = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [
+      colDelta.imp,
+      reachDelta,
+      colDelta.clk,
+      colDelta.atc,
+      colDelta.clip,
+      nextSpent,
+      nextRemaining,
+      nextStatus,
+      campaignId,
+    ]
+  );
+
+  // Statistiques journalières (graphique Seller Center)
+  await safeExec(
+    db,
+    `INSERT INTO ad_daily_stats (campaign_id, day_key, impressions, clicks, add_to_cart, cliptok_leads, orders_count, revenue_fcfa, spent_fcfa)
+     VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+     ON CONFLICT(campaign_id, day_key) DO UPDATE SET
+       impressions = impressions + excluded.impressions,
+       clicks = clicks + excluded.clicks,
+       add_to_cart = add_to_cart + excluded.add_to_cart,
+       cliptok_leads = cliptok_leads + excluded.cliptok_leads,
+       spent_fcfa = spent_fcfa + excluded.spent_fcfa`,
+    [campaignId, dayKey, colDelta.imp, colDelta.clk, colDelta.atc, colDelta.clip, costFcfa]
+  );
+
+  if (costFcfa > 0) {
+    await safeExec(
+      db,
+      `UPDATE seller_ad_wallets SET total_spent_fcfa = total_spent_fcfa + ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+      [costFcfa, sellerId]
+    );
+    await syncWalletReservedBalance(db, sellerId);
+  }
+  if (nextStatus === 'completed') {
+    await syncWalletReservedBalance(db, sellerId);
+    await syncProductBoostFlagsForSeller(db, sellerId);
+  }
+
+  return { tracked: true, costCharged: costFcfa };
+}
+
+/**
+ * Attribue automatiquement une commande réelle à la campagne publicitaire active correspondante
+ * (pour calculer un vrai ROI / ROAS vérifié dans le tableau de bord vendeur).
+ */
+export async function attributeOrderToActiveAds(
+  db: any,
+  params: { sellerId: string; productId: string; buyerId: string; orderAmountFcfa: number }
+): Promise<void> {
+  try {
+    await ensureStudyMarketAdTables(db);
+    const sid = String(params.sellerId || '');
+    const pid = String(params.productId || '');
+    const amount = Math.max(0, Number(params.orderAmountFcfa || 0));
+    if (!sid || !pid || amount <= 0) return;
+
+    const activeCamps = await safeAll(
+      db,
+      `SELECT * FROM seller_ad_campaigns
+       WHERE seller_id = ?
+         AND status = 'active'
+         AND COALESCE(approval_status, 'pending_review') = 'approved'
+         AND COALESCE(payment_status, 'paid') = 'paid'
+       ORDER BY created_at DESC LIMIT 10`,
+      [sid]
+    );
+
+    let matchedCampId = '';
+    for (const c of activeCamps) {
+      const scope = String(c.target_scope || 'selected_products');
+      if (scope === 'shop' || scope === 'all_shop_products') {
+        matchedCampId = String(c.id);
+        break;
+      }
+      const pids = await resolveCampaignProductIds(db, c);
+      if (pids.includes(pid)) {
+        matchedCampId = String(c.id);
+        break;
+      }
+    }
+    if (!matchedCampId) return;
+
+    const dayKey = new Date().toISOString().slice(0, 10);
+    await safeExec(
+      db,
+      `UPDATE seller_ad_campaigns
+       SET orders_generated = orders_generated + 1,
+           revenue_generated = revenue_generated + ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [amount, matchedCampId]
+    );
+    await safeExec(
+      db,
+      `INSERT INTO ad_daily_stats (campaign_id, day_key, impressions, clicks, add_to_cart, cliptok_leads, orders_count, revenue_fcfa, spent_fcfa)
+       VALUES (?, ?, 0, 0, 0, 0, 1, ?, 0)
+       ON CONFLICT(campaign_id, day_key) DO UPDATE SET
+         orders_count = orders_count + 1,
+         revenue_fcfa = revenue_fcfa + excluded.revenue_fcfa`,
+      [matchedCampId, dayKey, amount]
+    );
+  } catch {
+    // Non-bloquant sur le passage de commande
+  }
+}
+
+/**
+ * Construit le payload complet pour la section Publicités & Carte Pub Visa du Seller Center.
+ */
+export async function buildSellerAdsDashboardPayload(db: any, sellerId: string): Promise<any> {
+  await ensureStudyMarketAdTables(db);
+  await ensureStudyMarketAppSeeded(db);
+  await reconcileAndSyncAdCampaigns(db, sellerId);
+
+  const [config, wallet, campaigns, ledger, plans, dailyStatsRows] = await Promise.all([
+    readAdGlobalConfig(db),
+    ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true }),
+    safeAll(db, `SELECT * FROM seller_ad_campaigns WHERE seller_id = ? ORDER BY created_at DESC LIMIT 80`, [sellerId]),
+    safeAll(db, `SELECT * FROM seller_ad_wallet_ledger WHERE user_id = ? ORDER BY created_at DESC LIMIT 60`, [sellerId]),
+    safeAll(
+      db,
+      `SELECT * FROM app_subscription_plans WHERE app_key = 'studymarket' AND COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC, price ASC`
+    ),
+    safeAll(
+      db,
+      `SELECT d.day_key,
+              SUM(d.impressions) AS impressions,
+              SUM(d.clicks) AS clicks,
+              SUM(d.add_to_cart) AS add_to_cart,
+              SUM(d.cliptok_leads) AS cliptok_leads,
+              SUM(d.orders_count) AS orders_count,
+              SUM(d.revenue_fcfa) AS revenue_fcfa,
+              SUM(d.spent_fcfa) AS spent_fcfa
+       FROM ad_daily_stats d
+       INNER JOIN seller_ad_campaigns c ON c.id = d.campaign_id
+       WHERE c.seller_id = ?
+       GROUP BY d.day_key
+       ORDER BY d.day_key DESC
+       LIMIT 30`,
+      [sellerId]
+    ),
+  ]);
+
+  const presetMetaMap = new Map(DEFAULT_STUDYMARKET_AD_PLANS.map((p) => [p.id, p]));
+  const formattedPlans = plans.map((p: any) => {
+    const preset = presetMetaMap.get(String(p.id));
+    return {
+      id: String(p.id),
+      app_key: String(p.app_key || 'studymarket'),
+      name: String(p.name || ''),
+      badge: String(p.badge || ''),
+      description: String(p.description || ''),
+      price: Number(p.price || 0),
+      primary_currency: String(p.primary_currency || 'XOF'),
+      duration_days: Number(p.duration_days || 7),
+      billing_mode: String(p.billing_mode || 'manual'),
+      features: parseJsonSafe<any[]>(p.features, []),
+      ad_format: preset?.ad_format || 'sponsored_product',
+      ad_billing_model: preset?.ad_billing_model || 'pack_duration',
+      target_impressions: preset?.target_impressions || Math.max(1000, Math.round(Number(p.price || 1000) * 1.5)),
+    };
+  });
+
+  const formattedCampaigns = campaigns.map((c: any) => {
+    const totalBudget = Math.max(0, Number(c.total_budget || 0));
+    const spent = Math.max(0, Number(c.spent || 0));
+    const remaining = Math.max(0, Number(c.remaining_budget_fcfa ?? Math.max(0, totalBudget - spent)));
+    const impressions = Math.max(0, Number(c.impressions || 0));
+    const clicks = Math.max(0, Number(c.clicks || 0));
+    const revenue = Math.max(0, Number(c.revenue_generated || 0));
+    return {
+      id: String(c.id),
+      name: String(c.name || ''),
+      promote_type: String(c.promote_type || 'product'),
+      ad_format: String(c.ad_format || 'sponsored_product'),
+      target_scope: String(c.target_scope || 'selected_products'),
+      target_category: String(c.target_category || ''),
+      target_ids: parseJsonSafe<string[]>(c.target_ids_json, []),
+      objective: String(c.objective || 'sales'),
+      billing_model: String(c.billing_model || 'pack_duration'),
+      plan_id: String(c.plan_id || ''),
+      target_impressions: Number(c.target_impressions || 0),
+      cpc_rate_fcfa: Number(c.cpc_rate_fcfa || config.default_cpc_fcfa),
+      cpm_rate_fcfa: Number(c.cpm_rate_fcfa || config.default_cpm_fcfa),
+      targeting: parseJsonSafe<Record<string, any>>(c.targeting_json, {}),
+      keywords: parseJsonSafe<string[]>(c.keywords_json, []),
+      daily_budget: Number(c.daily_budget || 0),
+      total_budget: totalBudget,
+      spent,
+      remaining_budget_fcfa: remaining,
+      gift_used_fcfa: Number(c.gift_used_fcfa || 0),
+      paid_used_fcfa: Number(c.paid_used_fcfa || 0),
+      duration_days: Number(c.duration_days || 7),
+      start_date: String(c.start_date || ''),
+      end_date: String(c.end_date || ''),
+      status: String(c.status || 'active'),
+      payment_status: String(c.payment_status || 'paid'),
+      payment_reference: String(c.payment_reference || ''),
+      approval_status: String(c.approval_status || 'pending_review'),
+      rejection_reason: String(c.rejection_reason || ''),
+      reviewed_at: String(c.reviewed_at || ''),
+      ai_review_score: Number(c.ai_review_score || 0),
+      ai_review_notes: String(c.ai_review_notes || ''),
+      creative_headline: String(c.creative_headline || ''),
+      creative_subtitle: String(c.creative_subtitle || ''),
+      creative_badge: String(c.creative_badge || ''),
+      creative_cta: String(c.creative_cta || ''),
+      creative_image_url: String(c.creative_image_url || ''),
+      creative_theme: String(c.creative_theme || 'dark'),
+      flash_discount_pct: Number(c.flash_discount_pct || 0),
+      flash_original_price: Number(c.flash_original_price || 0),
+      flash_promo_price: Number(c.flash_promo_price || 0),
+      impressions,
+      reach: Number(c.reach || 0),
+      clicks,
+      ctr: impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
+      add_to_cart: Number(c.add_to_cart || 0),
+      cliptok_leads: Number(c.cliptok_leads || 0),
+      orders_generated: Number(c.orders_generated || 0),
+      revenue_generated: revenue,
+      roas: spent > 0 ? Math.round((revenue / spent) * 100) / 100 : 0,
+      created_at: String(c.created_at || ''),
+      updated_at: String(c.updated_at || ''),
+    };
+  });
+
+  // Campagnes en cours affichées dynamiquement sur la Carte Pub Visa (disparaissent dès qu'elles sont terminées)
+  const activeCardAllocations = formattedCampaigns
+    .filter(
+      (c) =>
+        c.payment_status === 'paid' &&
+        (c.status === 'active' || c.status === 'paused') &&
+        (c.approval_status === 'approved' || c.approval_status === 'pending_review') &&
+        c.remaining_budget_fcfa > 0
+    )
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      ad_format: c.ad_format,
+      billing_model: c.billing_model,
+      approval_status: c.approval_status,
+      status: c.status,
+      total_budget: c.total_budget,
+      spent: c.spent,
+      remaining_budget_fcfa: c.remaining_budget_fcfa,
+      end_date: c.end_date,
+    }));
+
+  const giftBalance = Math.max(0, Number(wallet?.gift_balance_fcfa || 0));
+  const paidBalance = Math.max(0, Number(wallet?.paid_balance_fcfa || 0));
+  const reservedBalance = activeCardAllocations.reduce((s, a) => s + a.remaining_budget_fcfa, 0);
+
+  return {
+    config,
+    currencies: AD_CURRENCY_RATES_FROM_XOF,
+    wallet: {
+      user_id: String(wallet?.user_id || sellerId),
+      card_bin: String(wallet?.card_bin || '4532'),
+      card_number_last4: String(wallet?.card_number_last4 || computeCardLast4ForUser(sellerId)),
+      gift_balance_fcfa: Math.round(giftBalance),
+      paid_balance_fcfa: Math.round(paidBalance),
+      available_balance_fcfa: Math.round(giftBalance + paidBalance),
+      reserved_balance_fcfa: Math.round(reservedBalance),
+      total_card_value_fcfa: Math.round(giftBalance + paidBalance + reservedBalance),
+      total_gifted_fcfa: Math.round(Number(wallet?.total_gifted_fcfa || 0)),
+      total_recharged_fcfa: Math.round(Number(wallet?.total_recharged_fcfa || 0)),
+      total_spent_fcfa: Math.round(Number(wallet?.total_spent_fcfa || 0)),
+      welcome_credit_granted: Number(wallet?.welcome_credit_granted || 0) === 1,
+      welcome_credit_granted_at: String(wallet?.welcome_credit_granted_at || ''),
+      preferred_currency: String(wallet?.preferred_currency || 'XOF'),
+      active_allocations: activeCardAllocations,
+    },
+    campaigns: formattedCampaigns,
+    ledger: ledger.map((l: any) => ({
+      id: String(l.id),
+      entry_type: String(l.entry_type || ''),
+      amount_fcfa: Number(l.amount_fcfa || 0),
+      balance_type: String(l.balance_type || 'paid'),
+      campaign_id: String(l.campaign_id || ''),
+      payment_reference: String(l.payment_reference || ''),
+      note: String(l.note || ''),
+      created_at: String(l.created_at || ''),
+    })),
+    plans: formattedPlans,
+    dailyStats: dailyStatsRows.reverse().map((r: any) => ({
+      day: String(r.day_key || ''),
+      impressions: Number(r.impressions || 0),
+      clicks: Number(r.clicks || 0),
+      add_to_cart: Number(r.add_to_cart || 0),
+      cliptok_leads: Number(r.cliptok_leads || 0),
+      orders: Number(r.orders_count || 0),
+      revenue: Number(r.revenue_fcfa || 0),
+      spent: Number(r.spent_fcfa || 0),
+    })),
+  };
+}

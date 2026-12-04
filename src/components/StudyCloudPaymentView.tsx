@@ -57,6 +57,9 @@ export interface StudyCloudPaymentTarget {
   billingMode: ClientBillingMode;
   durationDays: number;
   targetPaidMb?: number;
+  adCampaignId?: string;
+  customAmountFcfa?: number;
+  useWalletBalance?: boolean;
 }
 
 interface StudyCloudPaymentViewProps {
@@ -400,6 +403,9 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
       displayedAmountFcfa: liveTarget.amountFcfa,
       billingCycle: liveTarget.billingCycle,
       targetPaidMb: liveTarget.targetPaidMb,
+      adCampaignId: liveTarget.adCampaignId,
+      customAmountFcfa: liveTarget.customAmountFcfa,
+      useWalletBalance: liveTarget.useWalletBalance,
     });
     if (check.success && check.isActive === false) {
       setErrorMsg(
@@ -469,6 +475,9 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
         phone: validation.paystackPhone,
         countryIso: selectedCountry.iso,
         targetPaidMb: liveTarget.targetPaidMb,
+        adCampaignId: liveTarget.adCampaignId,
+        customAmountFcfa: liveTarget.customAmountFcfa,
+        useWalletBalance: liveTarget.useWalletBalance,
       });
 
       if (!res.success) {
@@ -615,6 +624,9 @@ export const StudyCloudPaymentView: React.FC<StudyCloudPaymentViewProps> = ({
         channelOnly,
         preferAutoCard: false,
         targetPaidMb: liveTarget.targetPaidMb,
+        adCampaignId: liveTarget.adCampaignId,
+        customAmountFcfa: liveTarget.customAmountFcfa,
+        useWalletBalance: liveTarget.useWalletBalance,
       });
 
       if (!initRes.success || !initRes.accessCode) {

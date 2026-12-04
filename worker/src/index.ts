@@ -38,6 +38,12 @@ import {
   applyOrderStockTransition,
   evaluateSellerPromoCode,
 } from './sellerCenter';
+import {
+  ensureSellerAdWallet,
+  getActiveStudyMarketAds,
+  trackStudyMarketAdEvent,
+  attributeOrderToActiveAds,
+} from './adEngine';
 
 interface D1PreparedStatement {
   bind(...values: any[]): D1PreparedStatement;
@@ -16199,6 +16205,7 @@ a:hover{transform:translateY(-2px)}
               shop_specialties_json = excluded.shop_specialties_json,
               updated_at = CURRENT_TIMESTAMP
           `).bind(verifiedUserId, safeName, safePhone, safeWhatsapp, safeAvatar, safeCategory, safeSpecialtiesJson).run();
+          await ensureSellerAdWallet(env.DB, verifiedUserId, { grantWelcomeIfEligible: true, sellerShopName: safeName }).catch(() => {});
           return jsonResponse({ success: true, message: 'Profil boutique mis à jour', shop_specialties: safeSpecialties }, 200, origin);
         }
       }
@@ -16484,6 +16491,28 @@ a:hover{transform:translateY(-2px)}
         await ensureSellerCenterTables(env.DB);
         const specialties = await ensureShopSpecialtiesSeeded(env.DB);
         return jsonResponse({ success: true, specialties }, 200, origin);
+      }
+
+      // ----------------------------------------------------------------------
+      // Publicités approuvées & actives EN DIRECT depuis D1 (GET /api/marketplace/active-ads)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/active-ads' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const activeAds = await getActiveStudyMarketAds(env.DB);
+        return jsonResponse({ success: true, ...activeAds }, 200, origin);
+      }
+
+      // ----------------------------------------------------------------------
+      // Suivi temps réel anti-fraude (impressions, clics, panier, ClipTok)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/ads/track' && method === 'POST') {
+        await ensureSellerCenterTables(env.DB);
+        const trackBody: any = await request.json().catch(() => ({}));
+        const viewerAuth = await getAuthUser(request).catch(() => null);
+        const viewerUserId = viewerAuth?.userId ? String(viewerAuth.userId) : null;
+        const result = await trackStudyMarketAdEvent(env.DB, request, trackBody, viewerUserId);
+        return jsonResponse({ success: true, ...result }, 200, origin);
       }
 
       // ----------------------------------------------------------------------
@@ -18765,6 +18794,14 @@ a:hover{transform:translateY(-2px)}
               variantLabel,
               buyerId: reqUserId,
               buyerName,
+            });
+
+            // Attribuer la commande réelle à la campagne publicitaire active correspondante (calcul ROAS réel)
+            await attributeOrderToActiveAds(env.DB, {
+              sellerId,
+              productId: String(prod.id),
+              buyerId: reqUserId,
+              orderAmountFcfa: totalAmount,
             });
 
             if (clearCart) {
