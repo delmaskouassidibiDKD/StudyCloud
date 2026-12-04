@@ -379,6 +379,7 @@ const ShopSpecialtyMiniIcon: React.FC<{ id: ShopSpecialtyId; className?: string 
 
 interface MarketCategoryConfig {
   id: Exclude<MarketCategoryId, 'all'>;
+  slug: string;
   label: string;
   shortLabel: string;
   subtitle: string;
@@ -386,136 +387,93 @@ interface MarketCategoryConfig {
   logoUrl?: string;
   subcategories?: string[];
   featuredHome?: boolean;
+  displayOrder?: number;
 }
 
-const MARKET_CATEGORIES: MarketCategoryConfig[] = [
-  {
-    id: 'fournitures',
-    label: 'Fournitures & Scolaire',
-    shortLabel: 'Fournitures',
-    subtitle: 'Calculatrices, règles, géométrie, cahiers',
-    keywords: ['matériel scolaire', 'calculatrice', 'règle', 'géométr', 'cahier', 'stylo', 'trousse', 'compas', 'équerre', 'fourniture', 'scolaire'],
-  },
-  {
-    id: 'electronique',
-    label: 'Électronique & Tech',
-    shortLabel: 'Électronique',
-    subtitle: 'Casques, écouteurs, gadgets, accessoires tech',
-    keywords: ['électronique', 'electronique', 'calculatrice', 'ordinateur', 'pc', 'laptop', 'téléphone', 'phone', 'casque', 'écouteur', 'montre', 'tablette', 'chargeur', 'clé usb', 'tech'],
-  },
-  {
-    id: 'livres',
-    label: 'Livres & Documents PDF',
-    shortLabel: 'Livres & PDF',
-    subtitle: 'Cours, annales, fascicules, e-books',
-    keywords: ['vente digital', 'pdf', 'livre', 'document', 'cours', 'annale', 'fascicule', 'manuel', 'ebook', 'e-book', 'sujet', 'corrigé'],
-  },
-  {
-    id: 'formations',
-    label: 'Formations & Cours',
-    shortLabel: 'Formations',
-    subtitle: 'Cours particuliers, coaching, ateliers',
-    keywords: ['formation', 'cours particuliers', 'coaching', 'bootcamp', 'vidéo', 'atelier', 'certification'],
-  },
-  {
-    id: 'services',
-    label: 'Services & Tutorat',
-    shortLabel: 'Services',
-    subtitle: 'Impression, reliure, rédaction, tutorat',
-    keywords: ['service', 'tutorat', 'impression', 'reliure', 'saisie', 'rédaction', 'traduction', 'aide', 'mémoire'],
-  },
-  {
-    id: 'accessoires',
-    label: 'Accessoires & Campus',
-    shortLabel: 'Accessoires',
-    subtitle: 'Blouses, gadgets, essentiels étudiants',
-    keywords: ['autre', 'blouse', 'accessoire', 'beauté', 'campus', 'gadget', 'porte-clé', 'gourde'],
-  },
-  {
-    id: 'informatique',
-    label: 'Informatique & PC',
-    shortLabel: 'Informatique',
-    subtitle: 'Ordinateurs portables, souris, claviers, SSD',
-    keywords: ['ordinateur', 'pc', 'laptop', 'macbook', 'souris', 'clavier', 'disque', 'ssd', 'ram', 'imprimante', 'écran', 'informatique'],
-  },
-  {
-    id: 'telephones',
-    label: 'Téléphones & Audio',
-    shortLabel: 'Téléphones',
-    subtitle: 'Smartphones, écouteurs Bluetooth, chargeurs',
-    keywords: ['téléphone', 'smartphone', 'iphone', 'samsung', 'tecno', 'infinix', 'airpods', 'écouteur', 'chargeur', 'powerbank', 'coque', 'audio'],
-  },
-  {
-    id: 'bagages',
-    label: 'Sacs, Bagages & Étuis',
-    shortLabel: 'Sacs & Étuis',
-    subtitle: 'Sacs à dos, sacoches PC, trousses, pochettes',
-    keywords: ['sac', 'bagage', 'étui', 'sacoche', 'valise', 'pochette', 'cartable', 'trousse'],
-  },
-  {
-    id: 'mode',
-    label: 'Mode & Chaussures',
-    shortLabel: 'Mode',
-    subtitle: 'Vêtements, baskets, chemises, tenues campus',
-    keywords: ['mode', 'vêtement', 'chaussure', 'basket', 'sneaker', 't-shirt', 'chemise', 'robe', 'pantalon', 'veste', 'tenue'],
-  },
-  {
-    id: 'maison',
-    label: 'Maison & Bureau',
-    shortLabel: 'Maison & Bureau',
-    subtitle: 'Lampes de bureau, chaises, rangement, cuisine',
-    keywords: ['maison', 'bureau', 'lampe', 'chaise', 'table', 'rangement', 'ventilateur', 'cuisine', 'électroménager'],
-  },
-  {
-    id: 'sport',
-    label: 'Sport & Bien-être',
-    shortLabel: 'Sport & Santé',
-    subtitle: 'Équipements sport, fitness, soins, hygiène',
-    keywords: ['sport', 'fitness', 'football', 'maillot', 'santé', 'hygiène', 'soin', 'parfum', 'crème'],
-  },
+const CATEGORY_FALLBACK_GRADIENTS = [
+  'from-orange-500 to-amber-600',
+  'from-rose-500 to-pink-600',
+  'from-indigo-500 to-violet-600',
+  'from-emerald-500 to-teal-600',
+  'from-sky-500 to-blue-600',
+  'from-amber-500 to-red-500',
+  'from-fuchsia-500 to-purple-600',
+  'from-cyan-500 to-sky-600',
+  'from-lime-600 to-emerald-600',
+  'from-stone-700 to-stone-900',
+  'from-red-500 to-orange-600',
+  'from-teal-500 to-cyan-600',
 ];
 
-/**
- * Petite icône vectorielle compacte devant chaque nom de catégorie (sidebar gauche)
- */
-const CategoryMiniIcon: React.FC<{ id: MarketCategoryId; className?: string }> = ({ id, className = 'w-3.5 h-3.5' }) => {
-  switch (id) {
-    case 'all':
-      return <Sparkles className={className} />;
-    case 'fournitures':
-      return <Calculator className={className} />;
-    case 'electronique':
-      return <Headphones className={className} />;
-    case 'livres':
-      return <BookOpen className={className} />;
-    case 'formations':
-      return <GraduationCap className={className} />;
-    case 'services':
-      return <Briefcase className={className} />;
-    case 'informatique':
-      return <Laptop className={className} />;
-    case 'telephones':
-      return <Smartphone className={className} />;
-    case 'bagages':
-      return <ShoppingBag className={className} />;
-    case 'mode':
-      return <Shirt className={className} />;
-    case 'maison':
-      return <Armchair className={className} />;
-    case 'sport':
-      return <Dumbbell className={className} />;
-    case 'accessoires':
-    default:
-      return <Package className={className} />;
-  }
+const getCategoryMonogram = (label: string): string => {
+  const words = String(label || '')
+    .replace(/&/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+  return String(label || 'SM').trim().slice(0, 2).toUpperCase();
 };
 
-const matchesCategory = (item: MarketplaceProductItem, catId: MarketCategoryId): boolean => {
-  if (catId === 'all') return true;
-  const cfg = MARKET_CATEGORIES.find((c) => c.id === catId);
-  if (!cfg) return true;
-  const haystack = `${item.category || ''} ${item.title || ''} ${item.description || ''}`.toLowerCase();
-  return cfg.keywords.some((kw) => haystack.includes(kw));
+const getCategoryFallbackGradient = (seed: string): string => {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return CATEGORY_FALLBACK_GRADIENTS[hash % CATEGORY_FALLBACK_GRADIENTS.length];
+};
+
+/**
+ * Affiche le logo 3D officiel de la catégorie depuis la base de données D1 / R2.
+ * Fallback monogramme coloré unique par catégorie uniquement si aucune image R2 n'est encore définie.
+ */
+const CategoryLogoTile: React.FC<{
+  logoUrl?: string;
+  label: string;
+  seed?: string;
+  className?: string;
+  imgClassName?: string;
+  textClassName?: string;
+}> = ({
+  logoUrl,
+  label,
+  seed = '',
+  className = 'w-14 h-14 rounded-2xl',
+  imgClassName = '',
+  textClassName = 'text-xs font-black',
+}) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [logoUrl]);
+
+  const cleanUrl = String(logoUrl || '').trim();
+  if (cleanUrl && !failed) {
+    return (
+      <div className={`${className} overflow-hidden bg-stone-100 dark:bg-slate-800 flex items-center justify-center shrink-0`}>
+        <img
+          src={cleanUrl}
+          alt={label}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+          className={`w-full h-full object-cover block pointer-events-none select-none ${imgClassName}`}
+        />
+      </div>
+    );
+  }
+
+  const grad = getCategoryFallbackGradient(seed || label);
+  return (
+    <div
+      className={`${className} overflow-hidden bg-gradient-to-br ${grad} text-white flex items-center justify-center shrink-0 select-none`}
+      aria-label={label}
+    >
+      <span className={textClassName}>{getCategoryMonogram(label)}</span>
+    </div>
+  );
 };
 
 const parseNumericPrice = (priceStr?: string): number | null => {
@@ -539,174 +497,6 @@ const getRealProductPromo = (
     oldPriceText: `${compareAt.toLocaleString('fr-FR')} ${currency}`,
     discountPct,
   };
-};
-
-/**
- * Icônes studio 3D palette chaude (100 % sans bleu)
- */
-const CategoryStudioArt: React.FC<{ id: Exclude<MarketCategoryId, 'all'>; className?: string }> = ({ id, className = 'w-11 h-11' }) => {
-  switch (id) {
-    case 'fournitures':
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="calcBodyWarm" x1="12" y1="8" x2="44" y2="54" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#44403C" />
-              <stop offset="1" stopColor="#1C1917" />
-            </linearGradient>
-            <linearGradient id="rulerWarm" x1="36" y1="10" x2="54" y2="56" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#FDE047" />
-              <stop offset="1" stopColor="#F97316" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="56" rx="22" ry="4" fill="#431407" fillOpacity="0.12" />
-          <rect x="38" y="10" width="13" height="44" rx="3" fill="url(#rulerWarm)" />
-          <path d="M38 18h5M38 24h3M38 30h5M38 36h3M38 42h5M38 48h3" stroke="#7C2D12" strokeWidth="1.5" strokeLinecap="round" />
-          <rect x="13" y="12" width="28" height="42" rx="6" fill="url(#calcBodyWarm)" />
-          <rect x="17" y="16" width="20" height="10" rx="2.5" fill="#FFEDD5" />
-          <path d="M22 21h10" stroke="#C2410C" strokeWidth="2" strokeLinecap="round" />
-          <circle cx="20" cy="32" r="2.2" fill="#E7E5E4" />
-          <circle cx="27" cy="32" r="2.2" fill="#E7E5E4" />
-          <circle cx="34" cy="32" r="2.2" fill="#FB923C" />
-          <circle cx="20" cy="39" r="2.2" fill="#E7E5E4" />
-          <circle cx="27" cy="39" r="2.2" fill="#E7E5E4" />
-          <circle cx="34" cy="39" r="2.2" fill="#FB923C" />
-          <rect x="18" y="45" width="11" height="4.5" rx="2" fill="#F97316" />
-          <circle cx="34" cy="47.2" r="2.2" fill="#F59E0B" />
-        </svg>
-      );
-    case 'electronique':
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="hpBandWarm" x1="12" y1="8" x2="52" y2="48" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#F5F5F4" />
-              <stop offset="0.5" stopColor="#D6D3D1" />
-              <stop offset="1" stopColor="#A8A29E" />
-            </linearGradient>
-            <linearGradient id="hpCupWarm" x1="0" y1="28" x2="0" y2="52" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#FAFAF9" />
-              <stop offset="1" stopColor="#D6D3D1" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="56" rx="20" ry="4" fill="#431407" fillOpacity="0.12" />
-          <path d="M14 34C14 20.5 22 12 32 12C42 12 50 20.5 50 34" stroke="url(#hpBandWarm)" strokeWidth="6" strokeLinecap="round" />
-          <path d="M18 33C18 22 24 16 32 16C40 16 46 22 46 33" stroke="#FFFFFF" strokeWidth="1.5" strokeOpacity="0.85" strokeLinecap="round" />
-          <rect x="10" y="30" width="11" height="20" rx="5.5" fill="url(#hpCupWarm)" stroke="#A8A29E" strokeWidth="1.2" />
-          <rect x="19" y="32" width="4" height="16" rx="2" fill="#EA580C" />
-          <rect x="43" y="30" width="11" height="20" rx="5.5" fill="url(#hpCupWarm)" stroke="#A8A29E" strokeWidth="1.2" />
-          <rect x="41" y="32" width="4" height="16" rx="2" fill="#EA580C" />
-        </svg>
-      );
-    case 'livres':
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="bkAmber" x1="10" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#FB923C" />
-              <stop offset="1" stopColor="#C2410C" />
-            </linearGradient>
-            <linearGradient id="bkCrimson" x1="16" y1="8" x2="54" y2="44" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#F43F5E" />
-              <stop offset="1" stopColor="#BE123C" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="56" rx="22" ry="4" fill="#431407" fillOpacity="0.12" />
-          <rect x="12" y="28" width="38" height="22" rx="4" fill="url(#bkAmber)" />
-          <rect x="16" y="32" width="30" height="4" rx="2" fill="#FFFFFF" fillOpacity="0.85" />
-          <rect x="16" y="13" width="34" height="20" rx="4" fill="url(#bkCrimson)" />
-          <rect x="20" y="17" width="18" height="3.5" rx="1.75" fill="#FFFFFF" fillOpacity="0.92" />
-          <rect x="20" y="23" width="12" height="2.5" rx="1.25" fill="#FFE4E6" />
-          <rect x="40" y="16" width="6" height="14" rx="1.5" fill="#FFFFFF" fillOpacity="0.25" />
-        </svg>
-      );
-    case 'formations':
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="capWarm" x1="8" y1="12" x2="56" y2="42" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#44403C" />
-              <stop offset="1" stopColor="#1C1917" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="55" rx="20" ry="4" fill="#431407" fillOpacity="0.12" />
-          <path d="M32 14L8 25L32 36L56 25L32 14Z" fill="url(#capWarm)" />
-          <path d="M18 30V43C18 46.5 24.3 49 32 49C39.7 49 46 46.5 46 43V30L32 36.5L18 30Z" fill="#292524" />
-          <path d="M51 27.5V41" stroke="#F97316" strokeWidth="2.5" strokeLinecap="round" />
-          <circle cx="51" cy="43" r="3" fill="#FB923C" />
-          <circle cx="32" cy="25" r="2.2" fill="#FBBF24" />
-        </svg>
-      );
-    case 'services':
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="bagWarm" x1="12" y1="18" x2="52" y2="52" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#F59E0B" />
-              <stop offset="1" stopColor="#B45309" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="56" rx="21" ry="4" fill="#431407" fillOpacity="0.12" />
-          <path d="M24 22V17C24 14.8 25.8 13 28 13H36C38.2 13 40 14.8 40 17V22" stroke="#78350F" strokeWidth="3.5" strokeLinecap="round" />
-          <rect x="11" y="21" width="42" height="30" rx="6" fill="url(#bagWarm)" />
-          <path d="M11 31H53" stroke="#92400E" strokeWidth="2" />
-          <rect x="27" y="28" width="10" height="7" rx="2" fill="#FEF3C7" stroke="#92400E" strokeWidth="1.5" />
-        </svg>
-      );
-    case 'informatique':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-stone-800 to-stone-950 text-orange-400 flex items-center justify-center shadow-xs`}>
-          <Laptop className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'telephones':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-amber-100 to-orange-200 text-stone-900 flex items-center justify-center shadow-xs`}>
-          <Smartphone className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'bagages':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-orange-100 to-amber-200 text-amber-900 flex items-center justify-center shadow-xs`}>
-          <ShoppingBag className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'mode':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-rose-100 to-orange-100 text-stone-900 flex items-center justify-center shadow-xs`}>
-          <Shirt className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'maison':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-stone-100 to-amber-100 text-amber-900 flex items-center justify-center shadow-xs`}>
-          <Armchair className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'sport':
-      return (
-        <div className={`${className} rounded-xl bg-gradient-to-br from-emerald-100 to-teal-100 text-emerald-800 flex items-center justify-center shadow-xs`}>
-          <Dumbbell className="w-[56%] h-[56%] stroke-[2]" />
-        </div>
-      );
-    case 'accessoires':
-    default:
-      return (
-        <svg viewBox="0 0 64 64" className={className} fill="none">
-          <defs>
-            <linearGradient id="packWarm" x1="14" y1="12" x2="50" y2="54" gradientUnits="userSpaceOnUse">
-              <stop stopColor="#FDBA74" />
-              <stop offset="1" stopColor="#C2410C" />
-            </linearGradient>
-          </defs>
-          <ellipse cx="32" cy="56" rx="20" ry="4" fill="#431407" fillOpacity="0.12" />
-          <path d="M24 19V15C24 12.2 26.2 10 29 10H35C37.8 10 40 12.2 40 15V19" stroke="#7C2D12" strokeWidth="3.5" strokeLinecap="round" />
-          <rect x="16" y="18" width="32" height="35" rx="10" fill="url(#packWarm)" />
-          <rect x="21" y="32" width="22" height="15" rx="5" fill="#FFEDD5" stroke="#EA580C" strokeWidth="1.2" />
-          <path d="M26 36H38" stroke="#9A3412" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      );
-  }
 };
 
 /**
@@ -879,6 +669,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [activeCategory, setActiveCategory] = useState<MarketCategoryId>('all');
   // Modes du menu Catégories : 'split' (Alibaba gauche/droite), 'expanded_categories' (plein écran catégories), 'category_feed' (produits du rayon style accueil)
   const [catViewMode, setCatViewMode] = useState<CategoryViewMode>('split');
+  const [expandedCatOrigin, setExpandedCatOrigin] = useState<'accueil' | 'split'>('split');
   const [catFeedOrigin, setCatFeedOrigin] = useState<'accueil' | 'split' | 'expanded_categories'>('expanded_categories');
   const [isCatSearchOpen, setIsCatSearchOpen] = useState(false);
   const [catSearchQuery, setCatSearchQuery] = useState('');
@@ -888,6 +679,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const catFeedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
   const [selectedShopCategoryId, setSelectedShopCategoryId] = useState<string>('all');
+  const [isLoadingOfficialCategories, setIsLoadingOfficialCategories] = useState<boolean>(true);
   const [remoteOfficialCategories, setRemoteOfficialCategories] = useState<
     {
       id: string;
@@ -932,7 +724,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             }))
           );
         }
-      } catch {}
+      } catch {
+      } finally {
+        if (active) setIsLoadingOfficialCategories(false);
+      }
     };
     loadCats();
     window.addEventListener('studycloud_products_updated', loadCats);
@@ -1023,51 +818,47 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     };
   }, [selectedShop?.id]);
 
-  // Source de vérité unique depuis D1 + Tableau de bord Admin (logos 3D plein carré + 850+ sous-catégories)
+  // Source de vérité 100 % dynamique depuis D1 + R2 (aucune catégorie ni logo codé en dur)
   const effectiveMarketCategories = useMemo<MarketCategoryConfig[]>(() => {
-    if (remoteOfficialCategories.length === 0) {
-      return [...MARKET_CATEGORIES];
-    }
-    const sorted = [...remoteOfficialCategories].sort(
-      (a, b) => Number(a.display_order || 999) - Number(b.display_order || 999)
-    );
-    const seen = new Set<string>();
+    if (remoteOfficialCategories.length === 0) return [];
+    const sorted = [...remoteOfficialCategories].sort((a, b) => {
+      const orderDiff = Number(a.display_order ?? 999) - Number(b.display_order ?? 999);
+      if (orderDiff !== 0) return orderDiff;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'fr');
+    });
+    const seenIds = new Set<string>();
     const built: MarketCategoryConfig[] = [];
     for (const rc of sorted) {
       const n = String(rc.name || '').trim();
-      if (!n) continue;
-      const nLow = n.toLowerCase();
-      if (seen.has(nLow)) continue;
-      seen.add(nLow);
+      const rawId = String(rc.id || rc.slug || '').trim();
+      if (!n || !rawId || seenIds.has(rawId)) continue;
+      seenIds.add(rawId);
+      const slug = String(rc.slug || rawId).trim();
       const subs = Array.isArray(rc.subcategories)
         ? rc.subcategories.map((s) => String(s || '').trim()).filter(Boolean)
         : [];
-      const shortLbl = String(rc.short_label || '').trim() || (n.length > 16 ? `${n.slice(0, 14)}…` : n);
-      const legacyMatch = MARKET_CATEGORIES.find(
-        (m) =>
-          m.label.toLowerCase() === nLow ||
-          m.shortLabel.toLowerCase() === shortLbl.toLowerCase() ||
-          rc.slug?.includes(String(m.id))
-      );
+      const shortLbl = String(rc.short_label || '').trim() || n;
       built.push({
-        id: (legacyMatch ? legacyMatch.id : `adm_${rc.slug || rc.id}`) as any,
+        id: rawId,
+        slug,
         label: n,
         shortLabel: shortLbl,
-        subtitle: rc.description || subs.slice(0, 3).join(', ') || 'Rayon officiel StudyMarket',
+        subtitle: String(rc.description || '').trim() || subs.slice(0, 3).join(', '),
         keywords: Array.from(
           new Set([
-            nLow,
+            n.toLowerCase(),
             shortLbl.toLowerCase(),
+            slug.toLowerCase(),
             ...subs.map((s) => s.toLowerCase()),
-            ...(legacyMatch ? legacyMatch.keywords : []),
           ])
         ),
         logoUrl: String(rc.logo_url || '').trim() || undefined,
         subcategories: subs,
         featuredHome: Number(rc.featured_home ?? 1) === 1,
+        displayOrder: Number(rc.display_order ?? 0),
       });
     }
-    return built.length > 0 ? built : [...MARKET_CATEGORIES];
+    return built;
   }, [remoteOfficialCategories]);
 
   const homeFeaturedCategories = useMemo(
@@ -1077,8 +868,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   const matchesEffectiveCategory = (item: MarketplaceProductItem, catId: MarketCategoryId): boolean => {
     if (catId === 'all') return true;
-    const cfg = effectiveMarketCategories.find((c) => c.id === catId);
-    if (!cfg) return matchesCategory(item, catId);
+    const catIdLow = String(catId || '').trim().toLowerCase();
+    const cfg = effectiveMarketCategories.find(
+      (c) =>
+        c.id === catId ||
+        c.slug.toLowerCase() === catIdLow ||
+        c.label.toLowerCase() === catIdLow ||
+        c.shortLabel.toLowerCase() === catIdLow
+    );
     let itemCats: string[] = [];
     try {
       const rawJson = (item as any).categories_json;
@@ -1093,6 +890,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const itemSub = String(item.subcategory || '').toLowerCase().trim();
     if (itemCat) itemCats.push(itemCat);
     if (itemSub) itemCats.push(itemSub);
+
+    if (!cfg) {
+      return itemCats.some((c) => c === catIdLow) || `${itemCats.join(' ')} ${item.title || ''}`.toLowerCase().includes(catIdLow);
+    }
 
     const labelLow = cfg.label.toLowerCase();
     const shortLow = cfg.shortLabel.toLowerCase();
@@ -1443,6 +1244,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       parent_id?: string;
       parent_name?: string;
       is_subcategory?: boolean;
+      logo_url?: string;
     }[]
   >([]);
   const [searchPage, setSearchPage] = useState<number>(1);
@@ -1874,7 +1676,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         setIsCatFeedSearchOpen(false);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (catViewMode === 'expanded_categories') {
-        setCatViewMode('split');
+        if (expandedCatOrigin === 'accueil') {
+          setActiveSection('accueil');
+          setCatViewMode('split');
+        } else {
+          setCatViewMode('split');
+        }
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
@@ -2197,6 +2004,41 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     }
   }, [isCartViewOpen]);
 
+  const resolveCategoryId = useCallback(
+    (target: MarketCategoryId): MarketCategoryId => {
+      const clean = String(target || '').trim();
+      if (!clean || clean === 'all') return 'all';
+      const low = clean.toLowerCase();
+      const found = effectiveMarketCategories.find(
+        (c) =>
+          c.id === clean ||
+          c.id.toLowerCase() === low ||
+          c.slug.toLowerCase() === low ||
+          c.label.toLowerCase() === low ||
+          c.shortLabel.toLowerCase() === low
+      );
+      return found ? found.id : clean;
+    },
+    [effectiveMarketCategories]
+  );
+
+  // Ouvrir directement l'écran plein écran "Toutes les catégories" (depuis le bouton "... Tout" de l'accueil ou "Tout voir" du split)
+  const openAllCategoriesView = (origin: 'accueil' | 'split' = 'accueil') => {
+    setExpandedCatOrigin(origin);
+    setActiveSection('categories');
+    setIsCartViewOpen(false);
+    setIsUtilityDrawerOpen(false);
+    setIsSuggestOpen(false);
+    setSelectedShop(null);
+    setActiveSubcategoryFilter('');
+    setCatSearchQuery('');
+    setIsCatSearchOpen(false);
+    setCatFeedSearchQuery('');
+    setIsCatFeedSearchOpen(false);
+    setCatViewMode('expanded_categories');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const openCategoryFeedDirect = (
     catId: MarketCategoryId,
     origin: 'accueil' | 'split' | 'expanded_categories' = 'accueil',
@@ -2207,7 +2049,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     setIsUtilityDrawerOpen(false);
     setIsSuggestOpen(false);
     setSelectedShop(null);
-    setActiveCategory(catId);
+    setActiveCategory(resolveCategoryId(catId));
     setActiveSubcategoryFilter(presetSubcategory);
     setCatFeedOrigin(origin);
     setCatViewMode('category_feed');
@@ -2265,12 +2107,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   }) => {
     setIsSuggestOpen(false);
     searchInputRef.current?.blur();
-    const targetId = cat.is_subcategory ? cat.parent_id || cat.slug || cat.id : cat.slug || cat.id;
+    const targetId = cat.is_subcategory ? cat.parent_id || cat.slug || cat.id : cat.id || cat.slug;
     const matched = effectiveMarketCategories.find(
       (c) =>
         c.id === targetId ||
         c.id === cat.id ||
-        c.id === cat.slug ||
+        c.slug === cat.slug ||
+        c.slug === targetId ||
         c.label.toLowerCase() === (cat.parent_name || cat.name).toLowerCase() ||
         c.shortLabel.toLowerCase() === (cat.parent_name || cat.name).toLowerCase()
     );
@@ -2373,8 +2216,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const activeCategoryQueryLabel = useMemo(() => {
     if (activeSubcategoryFilter.trim()) return activeSubcategoryFilter.trim();
     if (activeCategory === 'all') return '';
-    const cfg = effectiveMarketCategories.find((c) => c.id === activeCategory);
-    return cfg?.label || '';
+    const cfg = effectiveMarketCategories.find(
+      (c) => c.id === activeCategory || c.slug === activeCategory
+    );
+    return cfg?.label || activeCategory;
   }, [activeCategory, activeSubcategoryFilter, effectiveMarketCategories]);
 
   useEffect(() => {
@@ -4635,9 +4480,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 onClick={() => handlePickSuggestedCategory(cat)}
                                 className="w-full px-3.5 py-2 hover:bg-stone-50 dark:hover:bg-slate-800/80 flex items-center gap-3 text-left transition cursor-pointer group"
                               >
-                                <div className="w-8 h-8 rounded-lg bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/25 flex items-center justify-center shrink-0">
-                                  <LayoutGrid className="w-3.5 h-3.5 text-[#EA580C] dark:text-orange-400" />
-                                </div>
+                                {cat.logo_url ? (
+                                  <CategoryLogoTile
+                                    logoUrl={cat.logo_url}
+                                    label={cat.parent_name || cat.name}
+                                    seed={cat.parent_id || cat.id}
+                                    className="w-8 h-8 rounded-lg shadow-xs shrink-0"
+                                    textClassName="text-[10px] font-black"
+                                  />
+                                ) : (
+                                  <div className="w-8 h-8 rounded-lg bg-orange-50 dark:bg-orange-500/15 border border-orange-200/70 dark:border-orange-500/25 flex items-center justify-center shrink-0">
+                                    <LayoutGrid className="w-3.5 h-3.5 text-[#EA580C] dark:text-orange-400" />
+                                  </div>
+                                )}
                                 <div className="flex-1 min-w-0">
                                   <div className="text-xs sm:text-[13px] font-bold text-stone-900 dark:text-white truncate group-hover:text-[#EA580C] dark:group-hover:text-orange-400">
                                     {cat.name}
@@ -4711,76 +4566,88 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn min-w-0 w-full max-w-full">
-            {/* Bandeau catégories 3D plein carré à défilement continu lent & manuel (boucle infinie sans coupure) + bouton "Tout" épinglé à droite */}
-            <div className="relative w-full max-w-full min-w-0 overflow-hidden">
-              <div
-                ref={catMarqueeViewportRef}
-                onTouchStart={handleCatMarqueeTouchStart}
-                onTouchEnd={handleCatMarqueeTouchEnd}
-                onTouchCancel={handleCatMarqueeTouchEnd}
-                onMouseDown={handleCatMarqueeMouseDown}
-                onMouseMove={handleCatMarqueeMouseMove}
-                onMouseUp={handleCatMarqueeMouseUpOrLeave}
-                onMouseLeave={handleCatMarqueeMouseUpOrLeave}
-                onWheel={handleCatMarqueeWheel}
-                onScroll={handleCatMarqueeScroll}
-                className="flex items-center justify-start overflow-x-auto no-scrollbar pt-1 pb-1.5 w-full max-w-full select-none cursor-grab active:cursor-grabbing"
-              >
-                {[0, 1].map((dupIdx) => (
-                  <div
-                    key={`cat-track-${dupIdx}`}
-                    aria-hidden={dupIdx === 1 ? true : undefined}
-                    className="flex items-center gap-2.5 sm:gap-3.5 md:gap-4 pr-2.5 sm:pr-3.5 md:pr-4 shrink-0"
-                  >
-                    {homeFeaturedCategories.map((cat) => (
-                      <button
-                        key={`${dupIdx}-${cat.id}`}
-                        type="button"
-                        onClick={() => {
-                          if (catMarqueeDragStateRef.current.didDrag) return;
-                          openCategoryFeedDirect(cat.id, 'accueil');
-                        }}
-                        className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
-                      >
-                        <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] flex items-center justify-center transition-all duration-200 bg-stone-100 dark:bg-slate-800">
-                          {cat.logoUrl ? (
-                            <img
-                              src={cat.logoUrl}
-                              alt={cat.shortLabel}
-                              loading="lazy"
-                              draggable={false}
-                              className="w-full h-full object-cover block pointer-events-none select-none group-hover:scale-105 transition-transform duration-200"
-                            />
-                          ) : (
-                            <CategoryStudioArt id={cat.id} className="w-11 h-11 sm:w-12 sm:h-12 group-hover:scale-105 transition-transform" />
-                          )}
+            {/* Bandeau catégories 3D plein carré à défilement continu lent & manuel (100 % D1) + bouton "Tout" épinglé à droite */}
+            {(isLoadingOfficialCategories || homeFeaturedCategories.length > 0) && (
+              <div className="relative w-full max-w-full min-w-0 overflow-hidden">
+                {isLoadingOfficialCategories && homeFeaturedCategories.length === 0 ? (
+                  <div className="flex items-center gap-2.5 sm:gap-3.5 md:gap-4 pt-1 pb-1.5 pr-24 overflow-hidden">
+                    {Array.from({ length: 10 }).map((_, sIdx) => (
+                      <div key={`cat-home-skel-${sIdx}`} className="flex flex-col items-center gap-1.5 w-[68px] sm:w-[82px] md:w-[88px] shrink-0">
+                        <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
                         </div>
-                        <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
-                          {cat.shortLabel}
-                        </span>
-                      </button>
+                        <div className="h-2.5 w-12 rounded skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                      </div>
                     ))}
                   </div>
-                ))}
-              </div>
-
-              {/* Bouton Tout (...) épinglé au bord droit — ne bouge jamais */}
-              <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center pl-5 sm:pl-7 bg-gradient-to-l from-[#FAF8F6] via-[#FAF8F6] via-80% to-transparent dark:from-[#0b0f19] dark:via-[#0b0f19]">
-                <button
-                  type="button"
-                  onClick={() => navigateSection('categories', 'all')}
-                  className="pointer-events-auto group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0 pt-1 pb-1.5"
-                  title="Toutes les catégories"
-                >
-                  <div className="w-[62px] h-[62px] sm:w-[70px] sm:h-[70px] rounded-xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/90 dark:border-slate-700/90 shadow-[0_4px_14px_-4px_rgba(0,0,0,0.10)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
-                    <MoreHorizontal className="w-6 h-6 text-stone-800 dark:text-slate-100" />
+                ) : (
+                  <div
+                    ref={catMarqueeViewportRef}
+                    onTouchStart={handleCatMarqueeTouchStart}
+                    onTouchEnd={handleCatMarqueeTouchEnd}
+                    onTouchCancel={handleCatMarqueeTouchEnd}
+                    onMouseDown={handleCatMarqueeMouseDown}
+                    onMouseMove={handleCatMarqueeMouseMove}
+                    onMouseUp={handleCatMarqueeMouseUpOrLeave}
+                    onMouseLeave={handleCatMarqueeMouseUpOrLeave}
+                    onWheel={handleCatMarqueeWheel}
+                    onScroll={handleCatMarqueeScroll}
+                    className="flex items-center justify-start overflow-x-auto no-scrollbar pt-1 pb-1.5 w-full max-w-full select-none cursor-grab active:cursor-grabbing"
+                  >
+                    {[0, 1].map((dupIdx) => (
+                      <div
+                        key={`cat-track-${dupIdx}`}
+                        aria-hidden={dupIdx === 1 ? true : undefined}
+                        className="flex items-center gap-2.5 sm:gap-3.5 md:gap-4 pr-2.5 sm:pr-3.5 md:pr-4 shrink-0"
+                      >
+                        {homeFeaturedCategories.map((cat) => (
+                          <button
+                            key={`${dupIdx}-${cat.id}`}
+                            type="button"
+                            onClick={() => {
+                              if (catMarqueeDragStateRef.current.didDrag) return;
+                              openCategoryFeedDirect(cat.id, 'accueil');
+                            }}
+                            className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
+                          >
+                            <CategoryLogoTile
+                              logoUrl={cat.logoUrl}
+                              label={cat.shortLabel}
+                              seed={cat.id}
+                              className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] transition-all duration-200"
+                              imgClassName="group-hover:scale-105 transition-transform duration-200"
+                              textClassName="text-sm font-black"
+                            />
+                            <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
+                              {cat.shortLabel}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
                   </div>
-                  <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white">
-                    Tout
-                  </span>
-                </button>
+                )}
+
+                {/* Bouton Tout (...) épinglé au bord droit — ouvre directement le menu plein écran "Toutes les catégories" */}
+                <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center pl-5 sm:pl-7 bg-gradient-to-l from-[#FAF8F6] via-[#FAF8F6] via-80% to-transparent dark:from-[#0b0f19] dark:via-[#0b0f19]">
+                  <button
+                    type="button"
+                    onClick={() => openAllCategoriesView('accueil')}
+                    className="pointer-events-auto group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0 pt-1 pb-1.5"
+                    title="Toutes les catégories"
+                  >
+                    <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200/90 dark:border-slate-700/90 shadow-[0_4px_14px_-4px_rgba(0,0,0,0.10)] group-hover:border-stone-400 dark:group-hover:border-slate-500 group-hover:-translate-y-0.5 flex items-center justify-center p-2 transition-all duration-200">
+                      <MoreHorizontal className="w-6 h-6 text-stone-800 dark:text-slate-100" />
+                    </div>
+                    <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white">
+                      Tout
+                    </span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Carrousel publicitaire interactif partagé (3 cartes PC / 2 cartes mobile) */}
             {!searchQuery.trim() && renderInteractivePromoCarousel()}
@@ -4937,10 +4804,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     <div className="shrink-0 p-1.5 sm:p-2 border-b border-stone-200/75 dark:border-slate-800">
                       <button
                         type="button"
-                        onClick={() => {
-                          setCatViewMode('expanded_categories');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
+                        onClick={() => openAllCategoriesView('split')}
                         className="w-full py-1.5 px-2 sm:px-2.5 rounded-lg bg-[#FFFFFF] dark:bg-[#161E2E] hover:bg-stone-100 dark:hover:bg-slate-800 border border-stone-200/90 dark:border-slate-700 text-stone-900 dark:text-white text-[10px] sm:text-xs font-extrabold flex items-center justify-between gap-1 transition cursor-pointer active:scale-95 shadow-2xs"
                         title="Afficher toutes les catégories sur tout l'écran"
                       >
@@ -4949,14 +4813,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       </button>
                     </div>
 
-                    {/* Liste défilable indépendamment à gauche */}
+                    {/* Liste défilable indépendamment à gauche (logos 3D officiels D1) */}
                     <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar py-1">
                       {/* Recommandés (par défaut quand aucune catégorie précise n'est sélectionnée) */}
                       {!normalizedCatQ && (
                         <button
                           type="button"
                           onClick={() => setActiveCategory('all')}
-                          className={`relative w-full px-2 sm:px-3 py-2.5 sm:py-3 text-left flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
+                          className={`relative w-full px-2 sm:px-3 py-2 sm:py-2.5 text-left flex items-center gap-2 transition-colors cursor-pointer ${
                             activeCategory === 'all'
                               ? 'bg-[#FCF3E9] dark:bg-[#141A29] text-stone-950 dark:text-white font-black'
                               : 'text-stone-600 dark:text-slate-400 hover:bg-stone-200/45 dark:hover:bg-white/5 font-semibold'
@@ -4965,19 +4829,35 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           {activeCategory === 'all' && (
                             <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EA580C]" />
                           )}
-                          <CategoryMiniIcon
-                            id="all"
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              activeCategory === 'all' ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
+                          <div
+                            className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                              activeCategory === 'all'
+                                ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950'
+                                : 'bg-stone-200/75 dark:bg-slate-800 text-stone-600 dark:text-slate-300'
                             }`}
-                          />
+                          >
+                            <LayoutGrid className="w-3.5 h-3.5" />
+                          </div>
                           <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
                             Recommandés
                           </span>
                         </button>
                       )}
 
-                      {filteredCategories.length === 0 ? (
+                      {isLoadingOfficialCategories && filteredCategories.length === 0 ? (
+                        <div className="px-2 sm:px-3 py-2 space-y-2.5">
+                          {Array.from({ length: 10 }).map((_, skIdx) => (
+                            <div key={`side-cat-skel-${skIdx}`} className="flex items-center gap-2">
+                              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg skeleton-wave-box shrink-0">
+                                <div className="skeleton-wave-shimmer" />
+                              </div>
+                              <div className="h-3 flex-1 rounded skeleton-wave-box">
+                                <div className="skeleton-wave-shimmer" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : filteredCategories.length === 0 ? (
                         <div className="px-2.5 py-6 text-center text-[11px] text-stone-400 font-medium">
                           Aucune catégorie trouvée
                         </div>
@@ -4992,7 +4872,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 setActiveCategory(cat.id);
                                 setActiveSubcategoryFilter('');
                               }}
-                              className={`relative w-full px-2 sm:px-3 py-2.5 sm:py-3 text-left flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer ${
+                              className={`relative w-full px-2 sm:px-3 py-2 sm:py-2.5 text-left flex items-center gap-2 transition-colors cursor-pointer ${
                                 isSelected
                                   ? 'bg-[#FCF3E9] dark:bg-[#141A29] text-stone-950 dark:text-white font-black'
                                   : 'text-stone-600 dark:text-slate-400 hover:bg-stone-200/45 dark:hover:bg-white/5 font-semibold'
@@ -5001,11 +4881,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               {isSelected && (
                                 <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EA580C]" />
                               )}
-                              <CategoryMiniIcon
-                                id={cat.id}
-                                className={`w-3.5 h-3.5 shrink-0 ${
-                                  isSelected ? 'text-[#EA580C]' : 'text-stone-400 dark:text-slate-500'
+                              <CategoryLogoTile
+                                logoUrl={cat.logoUrl}
+                                label={cat.shortLabel}
+                                seed={cat.id}
+                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg shadow-2xs shrink-0 transition-transform ${
+                                  isSelected ? 'ring-2 ring-[#EA580C]/75 scale-105' : ''
                                 }`}
+                                textClassName="text-[9px] font-black"
                               />
                               <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
                                 {cat.shortLabel}
@@ -5180,7 +5063,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setCatViewMode('split');
+                        if (expandedCatOrigin === 'accueil') {
+                          setActiveSection('accueil');
+                          setCatViewMode('split');
+                        } else {
+                          setCatViewMode('split');
+                        }
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                       className="px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#1e2638] hover:bg-stone-100 dark:hover:bg-slate-800 text-stone-900 dark:text-white border border-stone-300 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95"
@@ -5218,20 +5106,43 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 {/* Carrousel publicitaire défilant en haut (identique à l'accueil) */}
                 {renderInteractivePromoCarousel()}
 
-                {/* Grille plein écran des CATÉGORIES SEULEMENT */}
-                {filteredCategories.length === 0 ? (
+                {/* Grille plein écran des CATÉGORIES 100 % D1 avec leurs vrais logos 3D R2 */}
+                {isLoadingOfficialCategories && effectiveMarketCategories.length === 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    {Array.from({ length: 12 }).map((_, skIdx) => (
+                      <div
+                        key={`full-cat-skel-${skIdx}`}
+                        className="p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 flex flex-col items-center justify-center gap-2.5"
+                      >
+                        <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                        <div className="w-3/4 h-3.5 rounded skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                        <div className="w-1/2 h-2.5 rounded skeleton-wave-box">
+                          <div className="skeleton-wave-shimmer" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredCategories.length === 0 ? (
                   <div className="py-14 text-center space-y-2">
                     <LayoutGrid className="w-9 h-9 text-stone-300 mx-auto" />
                     <h3 className="text-sm font-extrabold text-stone-950 dark:text-white">
-                      Aucune catégorie pour « {catSearchQuery} »
+                      {catSearchQuery
+                        ? `Aucune catégorie pour « ${catSearchQuery} »`
+                        : 'Aucune catégorie active disponible'}
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() => setCatSearchQuery('')}
-                      className="px-4 py-1.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
-                    >
-                      Afficher toutes les catégories
-                    </button>
+                    {catSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setCatSearchQuery('')}
+                        className="px-4 py-1.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold cursor-pointer"
+                      >
+                        Afficher toutes les catégories
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
@@ -5249,8 +5160,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         }}
                         className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
                       >
-                        <div className="w-14 h-14 rounded-xl bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center group-hover:scale-105 transition-transform">
-                          <LayoutGrid className="w-6 h-6" />
+                        <div className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:scale-105 transition-transform">
+                          <LayoutGrid className="w-7 h-7" />
                         </div>
                         <div className="text-center space-y-0.5 w-full">
                           <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">
@@ -5275,19 +5186,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           setCatViewMode('category_feed');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        style={{ animationDelay: `${Math.min(idx, 12) * 35}ms` }}
-                        className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-stone-400 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
+                        style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
+                        className="market-card-reveal group p-3.5 rounded-xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 hover:border-orange-300 dark:hover:border-orange-500/50 hover:-translate-y-0.5 transition-all text-left flex flex-col items-center justify-center gap-2.5 cursor-pointer shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)]"
                       >
-                        <div className="w-14 h-14 rounded-xl bg-[#F5F4F2] dark:bg-[#1c2436] flex items-center justify-center p-2 group-hover:scale-105 transition-transform">
-                          <CategoryStudioArt id={cat.id} className="w-10 h-10" />
-                        </div>
+                        <CategoryLogoTile
+                          logoUrl={cat.logoUrl}
+                          label={cat.shortLabel}
+                          seed={cat.id}
+                          className="w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-2xl shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] transition-all duration-200"
+                          imgClassName="group-hover:scale-105 transition-transform duration-200"
+                          textClassName="text-base font-black"
+                        />
                         <div className="text-center space-y-0.5 w-full">
                           <div className="text-xs sm:text-sm font-black text-stone-950 dark:text-white truncate">
                             {cat.shortLabel}
                           </div>
-                          <div className="text-[10.5px] text-stone-500 dark:text-slate-400 line-clamp-1">
-                            {cat.subtitle}
-                          </div>
+                          {cat.subtitle && (
+                            <div className="text-[10.5px] text-stone-500 dark:text-slate-400 line-clamp-1">
+                              {cat.subtitle}
+                            </div>
+                          )}
                         </div>
                       </button>
                     ))}
@@ -5329,7 +5247,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </button>
 
                   <div className="flex items-center gap-2 min-w-0">
-                    <CategoryMiniIcon id={activeCategory} className="w-4 h-4 text-[#EA580C] shrink-0" />
+                    {activeCatObj ? (
+                      <CategoryLogoTile
+                        logoUrl={activeCatObj.logoUrl}
+                        label={activeCatObj.shortLabel}
+                        seed={activeCatObj.id}
+                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-xs shrink-0"
+                        textClassName="text-[10px] font-black"
+                      />
+                    ) : (
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 flex items-center justify-center shrink-0">
+                        <LayoutGrid className="w-4 h-4" />
+                      </div>
+                    )}
                     <h1 className="text-base sm:text-xl font-black text-stone-950 dark:text-white tracking-tight truncate">
                       {activeCatObj ? activeCatObj.label : 'Recommandations StudyMarket'}
                     </h1>
@@ -8338,7 +8268,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     onClick={() => handlePickSuggestedCategory(cat)}
                     className="shrink-0 px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/90 dark:border-slate-700 hover:border-[#EA580C] dark:hover:border-orange-400 text-xs font-bold text-stone-800 dark:text-slate-200 hover:text-[#EA580C] dark:hover:text-orange-400 inline-flex items-center gap-1.5 transition cursor-pointer"
                   >
-                    <LayoutGrid className="w-3 h-3 text-[#EA580C]" />
+                    {cat.logo_url ? (
+                      <CategoryLogoTile
+                        logoUrl={cat.logo_url}
+                        label={cat.parent_name || cat.name}
+                        seed={cat.parent_id || cat.id}
+                        className="w-4 h-4 rounded shrink-0"
+                        textClassName="text-[8px] font-black"
+                      />
+                    ) : (
+                      <LayoutGrid className="w-3 h-3 text-[#EA580C]" />
+                    )}
                     <span>{cat.name}</span>
                   </button>
                 ))}

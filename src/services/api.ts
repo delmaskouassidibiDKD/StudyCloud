@@ -2444,6 +2444,7 @@ export const StudyCloudAPI = {
         parent_id?: string;
         parent_name?: string;
         is_subcategory?: boolean;
+        logo_url?: string;
       }[];
       pagination?: { page: number; limit: number; total: number; hasMore: boolean };
     }>(`/api/marketplace/search?${q.toString()}`);
@@ -2514,7 +2515,9 @@ export const StudyCloudAPI = {
   },
 
   async getMarketplaceCategories(sellerId?: string) {
-    const q = sellerId ? `?sellerId=${encodeURIComponent(sellerId)}` : '';
+    const params = new URLSearchParams();
+    if (sellerId) params.set('sellerId', sellerId);
+    params.set('_t', String(Date.now()));
     return request<{
       success: boolean;
       categories: {
@@ -2538,7 +2541,7 @@ export const StudyCloudAPI = {
         display_order?: number;
       }[];
       recentSellerCategories?: string[];
-    }>(`/api/marketplace/categories${q}`, { method: 'GET' });
+    }>(`/api/marketplace/categories?${params.toString()}`, { method: 'GET' });
   },
 
   async getShopSpecialties() {

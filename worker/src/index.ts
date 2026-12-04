@@ -17196,6 +17196,7 @@ a:hover{transform:translateY(-2px)}
                 slug: String(c.slug || c.id || ''),
                 name: String(c.short_label || c.name || ''),
                 is_subcategory: false,
+                logo_url: c.logo_url || undefined,
               });
             }
             if (Array.isArray(c.subcategories)) {
@@ -17210,6 +17211,7 @@ a:hover{transform:translateY(-2px)}
                     parent_id: String(c.id || c.slug || ''),
                     parent_name: String(c.short_label || c.name || ''),
                     is_subcategory: true,
+                    logo_url: c.logo_url || undefined,
                   });
                 }
               }
