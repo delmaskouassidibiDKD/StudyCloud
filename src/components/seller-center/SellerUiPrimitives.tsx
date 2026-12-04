@@ -20,23 +20,57 @@ export const ActionOverflowMenu: React.FC<{
   align?: 'right' | 'left';
 }> = ({ actions, isDark, buttonLabel, align = 'right' }) => {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number } | null>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const computePosition = () => {
+    if (!triggerRef.current || typeof window === 'undefined') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.visualViewport?.height || window.innerHeight;
+    const menuW = Math.min(224, vw - 20);
+    const estH = Math.min(340, actions.length * 40 + 18);
+
+    const rawLeft = align === 'right' ? rect.right - menuW : rect.left;
+    const left = Math.max(10, Math.min(rawLeft, vw - menuW - 10));
+
+    let top = rect.bottom + 6;
+    if (top + estH > vh - 12 && rect.top > estH + 14) {
+      top = Math.max(12, rect.top - estH - 6);
+    } else {
+      top = Math.max(12, Math.min(top, vh - estH - 12));
+    }
+    setCoords({ top, left, width: menuW });
+  };
 
   useEffect(() => {
     if (!open) return;
+    computePosition();
     const onDoc = (e: MouseEvent | PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
+    const onScrollOrResize = () => setOpen(false);
     document.addEventListener('pointerdown', onDoc);
-    return () => document.removeEventListener('pointerdown', onDoc);
-  }, [open]);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [open, actions.length, align]);
 
   return (
-    <div className="relative inline-block" ref={ref}>
+    <div className="relative inline-block" ref={triggerRef}>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          if (!open) computePosition();
           setOpen((v) => !v);
         }}
         className={`inline-flex items-center justify-center gap-1 rounded-xl border transition-colors cursor-pointer ${
@@ -52,38 +86,51 @@ export const ActionOverflowMenu: React.FC<{
         {buttonLabel && <span>{buttonLabel}</span>}
       </button>
 
-      {open && (
-        <div
-          className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} mt-1.5 min-w-[205px] max-w-[85vw] rounded-2xl border shadow-2xl py-1.5 z-[90] animate-fadeIn ${
-            isDark
-              ? 'bg-[#141824] border-[#262d40] text-slate-100'
-              : 'bg-white border-slate-200 text-slate-800'
-          }`}
-        >
-          {actions.map((act, idx) => (
-            <button
-              key={idx}
-              type="button"
-              disabled={act.disabled}
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpen(false);
-                act.onClick();
-              }}
-              className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-40 ${
-                act.danger
-                  ? 'text-rose-400 hover:bg-rose-500/10'
-                  : isDark
-                  ? 'text-slate-200 hover:bg-white/5'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {act.icon && <span className="shrink-0 opacity-85">{act.icon}</span>}
-              <span className="truncate">{act.label}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {open &&
+        coords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: `${coords.top}px`,
+              left: `${coords.left}px`,
+              width: `${coords.width}px`,
+              maxHeight: 'min(340px, calc(var(--sc-vv-h, 100dvh) - 24px))',
+            }}
+            className={`overflow-y-auto rounded-2xl border shadow-2xl py-1.5 z-[100060] animate-fadeIn ${
+              isDark
+                ? 'bg-[#141824] border-[#262d40] text-slate-100'
+                : 'bg-white border-slate-200 text-slate-800'
+            }`}
+          >
+            {actions.map((act, idx) => (
+              <button
+                key={idx}
+                type="button"
+                disabled={act.disabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  act.onClick();
+                }}
+                className={`w-full px-3.5 py-2.5 text-left text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-40 ${
+                  act.danger
+                    ? 'text-rose-400 hover:bg-rose-500/10'
+                    : isDark
+                    ? 'text-slate-200 hover:bg-white/5'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {act.icon && <span className="shrink-0 opacity-85">{act.icon}</span>}
+                <span className="truncate">{act.label}</span>
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -117,11 +164,18 @@ export const SellerModal: React.FC<{
   return createPortal(
     <div
       className="fixed inset-0 z-[100040] flex items-center justify-center p-2.5 sm:p-4 bg-black/70 backdrop-blur-xs"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+        paddingBottom: 'calc(0.75rem + var(--sc-kb-h, 0px))',
+      }}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full ${maxWidthClass} max-h-[92vh] flex flex-col rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden ${
+        style={{
+          maxHeight: 'calc(var(--sc-vv-h, 92dvh) - 1.5rem)',
+        }}
+        className={`w-full ${maxWidthClass} max-h-[92dvh] flex flex-col rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden ${
           isDark
             ? 'bg-[#10141e] border-[#252d40] text-slate-100'
             : 'bg-white border-slate-200 text-slate-900'
@@ -150,7 +204,12 @@ export const SellerModal: React.FC<{
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6">{children}</div>
+        <div
+          className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          {children}
+        </div>
       </div>
     </div>,
     document.body

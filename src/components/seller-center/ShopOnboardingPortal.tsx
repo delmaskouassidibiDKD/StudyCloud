@@ -306,7 +306,7 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
       {/* BARRE SUPÉRIEURE DE NAVIGATION (SANS LOGO NI DESSIN) */}
       <div
         role="banner"
-        className={`px-4 sm:px-8 h-14 sm:h-16 border-b flex items-center justify-between gap-3 shrink-0 ${topBarBg}`}
+        className={`px-4 sm:px-8 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 min-h-14 sm:min-h-16 border-b flex items-center justify-between gap-3 shrink-0 ${topBarBg}`}
       >
         <div className="flex items-center gap-3 sm:gap-5 min-w-0">
           <button
@@ -436,7 +436,10 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
       <div
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-8 py-6 sm:py-10"
-        style={{ WebkitOverflowScrolling: 'touch' }}
+        style={{
+          WebkitOverflowScrolling: 'touch',
+          paddingBottom: 'calc(3.5rem + var(--sc-kb-h, 0px))',
+        }}
       >
         <div className="max-w-5xl mx-auto">
           {/* ═══════════════════════════════════════════════════════════════════
@@ -772,7 +775,7 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                       )}
                     </div>
 
-                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-3">
+                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                       <button type="button" onClick={handleTopBack} className={secondaryBtnClass}>
                         Annuler
                       </button>
@@ -896,7 +899,7 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                       </div>
                     )}
 
-                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-3">
+                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                       <button type="button" onClick={() => setCreateStep(1)} className={secondaryBtnClass}>
                         Étape précédente
                       </button>
@@ -968,7 +971,7 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                       StudyMarket transmet les commandes directement à votre tableau de bord vendeur. Les modalités d&apos;expédition et de règlement s&apos;effectuent directement entre votre boutique et vos clients.
                     </div>
 
-                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-3">
+                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                       <button type="button" onClick={() => setCreateStep(2)} className={secondaryBtnClass}>
                         Étape précédente
                       </button>
@@ -1269,7 +1272,7 @@ export const ShopOnboardingPortal: React.FC<ShopOnboardingPortalProps> = ({
                       />
                     </div>
 
-                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex items-center justify-between gap-3">
+                    <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                       <button
                         type="button"
                         onClick={() => onChangeMode('choose')}

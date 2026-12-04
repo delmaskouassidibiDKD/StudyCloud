@@ -498,7 +498,10 @@ export const MessagesAndCrmView: React.FC<Props> = ({ data, isDark, onRefresh, n
       {/* ONGLET 1 : MESSAGERIE IDENTIQUE À CLIPTOK ACHETEUR (VIOLET/FUCHSIA)  */}
       {/* ==================================================================== */}
       {mainTab === 'inbox' && (
-        <div className="rounded-2xl overflow-hidden border border-[#A855F7]/30 bg-[#120D1E] text-white shadow-2xl grid grid-cols-1 lg:grid-cols-12 min-h-[560px] max-h-[76vh]">
+        <div
+          className="rounded-2xl overflow-hidden border border-[#A855F7]/30 bg-[#120D1E] text-white shadow-2xl grid grid-cols-1 lg:grid-cols-12 min-h-[380px] sm:min-h-[560px]"
+          style={{ maxHeight: 'calc(var(--sc-vv-h, 88dvh) - 8.5rem)' }}
+        >
           {/* Colonne Gauche : Liste des discussions style ClipTok */}
           <div
             className={`lg:col-span-4 border-r border-[#A855F7]/20 bg-[#140F22] flex flex-col min-h-0 ${
@@ -832,7 +835,7 @@ export const MessagesAndCrmView: React.FC<Props> = ({ data, isDark, onRefresh, n
                 {/* Barre de saisie style ClipTok */}
                 <form
                   onSubmit={handleSendMessage}
-                  className="px-3 sm:px-4 py-2.5 bg-[#130E20]/95 border-t border-[#A855F7]/20 flex items-center gap-2"
+                  className="px-3 sm:px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-[#130E20]/95 border-t border-[#A855F7]/20 flex items-center gap-2"
                 >
                   <button
                     type="button"

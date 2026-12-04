@@ -229,6 +229,8 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
   );
   const [drawerWidth, setDrawerWidth] = useState<number>(470);
   const [isResizing, setIsResizing] = useState(false);
+  const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
 
   // Discussions & fichiers persistés en base
   const [conversations, setConversations] = useState<SellerAiConversationSummary[]>([]);
@@ -314,6 +316,85 @@ export const DkdAiAssistantDrawer: React.FC<Props> = ({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Gestion exacte du clavier virtuel mobile (identique à Assistant Delmas / Menu Moyenne)
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setKeyboardOffset(0);
+      setIsKeyboardOpen(false);
+      return;
+    }
+
+    const handleScrollLock = () => {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (document.body.scrollTop !== 0) document.body.scrollTop = 0;
+      if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    };
+
+    const readKeyboardHeight = (): number => {
+      let vkH = 0;
+      if ('virtualKeyboard' in navigator) {
+        try {
+          vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
+        } catch {}
+      }
+      let vvDiff = 0;
+      if (window.visualViewport) {
+        const layoutH = window.innerHeight;
+        const visualH = window.visualViewport.height;
+        const offsetTop = window.visualViewport.offsetTop || 0;
+        vvDiff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+      }
+      return Math.max(vkH, vvDiff);
+    };
+
+    const updateKeyboardMetrics = () => {
+      const h = readKeyboardHeight();
+      if (h > 60) {
+        setKeyboardOffset(h);
+        setIsKeyboardOpen(true);
+      } else {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
+      }
+      handleScrollLock();
+    };
+
+    const onVirtualKeyboardGeometry = (e: any) => {
+      const h = Math.round(e?.target?.boundingRect?.height || readKeyboardHeight());
+      if (h > 60) {
+        setKeyboardOffset(h);
+        setIsKeyboardOpen(true);
+      } else {
+        setKeyboardOffset(0);
+        setIsKeyboardOpen(false);
+      }
+      handleScrollLock();
+    };
+
+    if ('virtualKeyboard' in navigator) {
+      try {
+        (navigator as any).virtualKeyboard.overlaysContent = true;
+        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVirtualKeyboardGeometry);
+      } catch {}
+    }
+
+    updateKeyboardMetrics();
+    window.addEventListener('scroll', handleScrollLock, { passive: true });
+    window.visualViewport?.addEventListener('resize', updateKeyboardMetrics);
+    window.visualViewport?.addEventListener('scroll', updateKeyboardMetrics);
+
+    return () => {
+      window.removeEventListener('scroll', handleScrollLock);
+      window.visualViewport?.removeEventListener('resize', updateKeyboardMetrics);
+      window.visualViewport?.removeEventListener('scroll', updateKeyboardMetrics);
+      if ('virtualKeyboard' in navigator) {
+        try {
+          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVirtualKeyboardGeometry);
+        } catch {}
+      }
+    };
+  }, [open]);
 
   // Synchroniser initialQuestion à l'ouverture
   useEffect(() => {
@@ -1184,8 +1265,8 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
           title="Glisser pour ajuster la largeur du panneau Assistant IA"
         />
 
-        {/* 1. EN-TÊTE SUPÉRIEUR (Historique | + | Dossier | Langue | Fermer) */}
-        <div className="flex items-center justify-between px-2 sm:px-3.5 py-2 bg-[#23252a] border-b border-zinc-700/60 shrink-0 relative z-30 shadow-sm w-full flex-nowrap gap-1 sm:gap-1.5">
+        {/* 1. EN-TÊTE SUPÉRIEUR (Historique | + | Dossier | Langue | Fermer) + safe-area mobile */}
+        <div className="flex items-center justify-between px-2 sm:px-3.5 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] bg-[#23252a] border-b border-zinc-700/60 shrink-0 relative z-30 shadow-sm w-full flex-nowrap gap-1 sm:gap-1.5">
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-nowrap shrink">
             <button
               type="button"
@@ -1486,7 +1567,13 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
         )}
 
         {/* 2. CORPS PRINCIPAL : ACCUEIL OU MESSAGES */}
-        <div ref={messagesScrollRef} className="flex-1 overflow-y-auto px-3.5 py-4 space-y-4 select-text">
+        <div
+          ref={messagesScrollRef}
+          className="flex-1 overflow-y-auto px-3.5 py-4 space-y-4 select-text"
+          style={{
+            paddingBottom: keyboardOffset > 0 ? `${keyboardOffset + 24}px` : undefined,
+          }}
+        >
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-2 space-y-4">
               <div className="p-3 rounded-3xl bg-zinc-800/70 border border-zinc-700/70 shadow-lg">
@@ -1662,8 +1749,19 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
           )}
         </div>
 
-        {/* 3. ZONE DE SAISIE BASSE (IDENTIQUE À ASSISTANT DELMAS : + FICHIERS | MOYEN / PUISSANT ⚡ | ENVOYER) */}
-        <div className="p-2.5 sm:p-3 bg-[#1b1d22] border-t border-zinc-700/70 shrink-0">
+        {/* 3. ZONE DE SAISIE BASSE (MONTE AVEC LE CLAVIER MOBILE EXACTEMENT COMME MENU MOYENNE) */}
+        <div
+          data-kb-self-managed="true"
+          className={`px-2.5 sm:px-3 pt-2 bg-[#1b1d22] border-t border-zinc-700/70 shrink-0 relative z-30 ${
+            isKeyboardOpen
+              ? 'pb-2'
+              : 'pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3'
+          }`}
+          style={{
+            transform: keyboardOffset > 0 ? `translateY(-${keyboardOffset}px)` : undefined,
+            transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1), padding-bottom 0.15s ease-out',
+          }}
+        >
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1675,6 +1773,57 @@ Si le vendeur joint un document (PDF scanné ou texte, facture fournisseur, cata
               ref={textareaRef}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
+              onFocus={() => {
+                setIsKeyboardOpen(true);
+                window.scrollTo(0, 0);
+                document.body.scrollTop = 0;
+                document.documentElement.scrollTop = 0;
+                setTimeout(() => {
+                  window.scrollTo(0, 0);
+                  let h = 0;
+                  if ('virtualKeyboard' in navigator) {
+                    try {
+                      h = Math.max(h, Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0));
+                    } catch {}
+                  }
+                  if (window.visualViewport) {
+                    h = Math.max(
+                      h,
+                      Math.round(window.innerHeight - window.visualViewport.height - (window.visualViewport.offsetTop || 0))
+                    );
+                  }
+                  if (h > 60) {
+                    setKeyboardOffset(h);
+                    setIsKeyboardOpen(true);
+                  }
+                  if (messagesScrollRef.current) {
+                    messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+                  }
+                }, 120);
+              }}
+              onBlur={() => {
+                window.scrollTo(0, 0);
+                setTimeout(() => {
+                  if (document.activeElement !== textareaRef.current) {
+                    let h = 0;
+                    if ('virtualKeyboard' in navigator) {
+                      try {
+                        h = Math.max(h, Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0));
+                      } catch {}
+                    }
+                    if (window.visualViewport) {
+                      h = Math.max(
+                        h,
+                        Math.round(window.innerHeight - window.visualViewport.height - (window.visualViewport.offsetTop || 0))
+                      );
+                    }
+                    if (h <= 60) {
+                      setKeyboardOffset(0);
+                      setIsKeyboardOpen(false);
+                    }
+                  }
+                }, 120);
+              }}
               onPaste={handlePasteInTextarea}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

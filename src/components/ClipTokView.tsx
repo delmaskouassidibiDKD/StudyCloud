@@ -572,7 +572,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       id="cliptok-messenger-modal"
       className={`fixed inset-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[100005] bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left] duration-300`}
+      } z-[100005] bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left] duration-300 pt-[env(safe-area-inset-top)] md:pt-0`}
       style={{
         backgroundImage:
           'radial-gradient(circle at 12% 0%, rgba(168, 85, 247, 0.18) 0%, transparent 42%), radial-gradient(circle at 92% 95%, rgba(236, 72, 153, 0.14) 0%, transparent 40%)',
@@ -1383,7 +1383,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             )}
 
             {/* Fil des messages */}
-            <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5">
+            <div
+              className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5"
+              style={{ paddingBottom: 'calc(1rem + var(--sc-kb-h, 0px))' }}
+            >
               {isLoadingMsgs && messages.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-[#A79BC2] gap-2">
                   <Loader2 className="w-5 h-5 animate-spin text-[#C026D3]" />
@@ -1495,6 +1498,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
+            {/* Zone de saisie + aperçu pièce jointe (suit fidèlement le clavier mobile) */}
+            <div
+              data-kb-self-managed="true"
+              className="shrink-0 z-20 will-change-transform"
+              style={{
+                transform: 'translateY(calc(-1 * var(--sc-kb-h, 0px)))',
+                transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1)',
+              }}
+            >
             {/* Prévisualisation image ou produit avant envoi */}
             {(pendingImage || attachedProduct) && (
               <div className="px-4 py-2 bg-[#161026] border-t border-[#A855F7]/25 flex items-center gap-3 flex-wrap">
@@ -1564,6 +1576,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   type="text"
                   value={draftText}
                   onChange={(e) => setDraftText(e.target.value)}
+                  onFocus={() => {
+                    window.setTimeout(() => {
+                      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                    }, 220);
+                  }}
                   placeholder="Écrire un message sur ClipTok..."
                   className="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-[#8B7FA8] outline-none min-w-0"
                 />
@@ -1578,6 +1595,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               </button>
             </form>
+            </div>
           </>
         ) : (
           /* Écran d'accueil Desktop ClipTok lorsqu'aucune discussion n'est encore ouverte */

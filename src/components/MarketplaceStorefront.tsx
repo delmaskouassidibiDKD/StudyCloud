@@ -1358,6 +1358,153 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     didDrag: boolean;
   }>({ active: false, startX: 0, startScrollLeft: 0, didDrag: false });
 
+  // Carrousel infini lent & interactif des catégories 3D à l'accueil (même principe que les pubs, plus lent, reprise à l'endroit exact)
+  const catMarqueeViewportRef = useRef<HTMLDivElement | null>(null);
+  const catMarqueeUserActiveRef = useRef<boolean>(false);
+  const catMarqueeResumeAtRef = useRef<number>(0);
+  const catMarqueeSubPixelRef = useRef<number>(0);
+  const catMarqueeLastAutoLeftRef = useRef<number>(0);
+  const catMarqueeDragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    didDrag: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, didDrag: false });
+
+  useEffect(() => {
+    if (activeSection !== 'accueil' || homeFeaturedCategories.length <= 1) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const stepCatFrame = (now: number) => {
+      const dt = Math.min(48, Math.max(0, now - lastTime)) / 1000;
+      lastTime = now;
+
+      const el = catMarqueeViewportRef.current;
+      if (el) {
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > 10 && !catMarqueeUserActiveRef.current && now >= catMarqueeResumeAtRef.current) {
+          // Défilement doux et lent (~2x plus lent que la carte publicitaire)
+          const speedPxPerSec = window.innerWidth < 768 ? 16 : 20;
+          catMarqueeSubPixelRef.current += speedPxPerSec * dt;
+          if (catMarqueeSubPixelRef.current >= 1) {
+            const delta = Math.floor(catMarqueeSubPixelRef.current);
+            catMarqueeSubPixelRef.current -= delta;
+            let nextLeft = el.scrollLeft + delta;
+            if (nextLeft >= halfWidth) {
+              nextLeft -= halfWidth;
+            }
+            catMarqueeLastAutoLeftRef.current = nextLeft;
+            el.scrollLeft = nextLeft;
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(stepCatFrame);
+    };
+
+    rafId = window.requestAnimationFrame(stepCatFrame);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeSection, homeFeaturedCategories.length]);
+
+  const handleCatMarqueeTouchStart = () => {
+    catMarqueeUserActiveRef.current = true;
+    catMarqueeSubPixelRef.current = 0;
+    const el = catMarqueeViewportRef.current;
+    if (el) {
+      const halfWidth = el.scrollWidth / 2;
+      if (halfWidth > 10 && el.scrollLeft <= 2) {
+        el.scrollLeft = halfWidth;
+        catMarqueeLastAutoLeftRef.current = halfWidth;
+      }
+    }
+  };
+
+  const handleCatMarqueeTouchEnd = () => {
+    catMarqueeUserActiveRef.current = false;
+    catMarqueeResumeAtRef.current = performance.now() + 800;
+  };
+
+  const handleCatMarqueeMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = catMarqueeViewportRef.current;
+    if (!el) return;
+    catMarqueeUserActiveRef.current = true;
+    catMarqueeSubPixelRef.current = 0;
+    const halfWidth = el.scrollWidth / 2;
+    if (halfWidth > 10 && el.scrollLeft <= 2) {
+      el.scrollLeft = halfWidth;
+      catMarqueeLastAutoLeftRef.current = halfWidth;
+    }
+    catMarqueeDragStateRef.current = {
+      active: true,
+      startX: e.pageX,
+      startScrollLeft: el.scrollLeft,
+      didDrag: false,
+    };
+  };
+
+  const handleCatMarqueeMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = catMarqueeDragStateRef.current;
+    const el = catMarqueeViewportRef.current;
+    if (!drag.active || !el) return;
+    const dx = e.pageX - drag.startX;
+    if (Math.abs(dx) > 5) {
+      drag.didDrag = true;
+    }
+    const halfWidth = el.scrollWidth / 2;
+    let target = drag.startScrollLeft - dx;
+    if (halfWidth > 10) {
+      if (target < 0) {
+        target += halfWidth;
+        drag.startScrollLeft += halfWidth;
+      } else if (target >= halfWidth) {
+        target -= halfWidth;
+        drag.startScrollLeft -= halfWidth;
+      }
+    }
+    el.scrollLeft = target;
+    catMarqueeLastAutoLeftRef.current = target;
+  };
+
+  const handleCatMarqueeMouseUpOrLeave = () => {
+    if (catMarqueeDragStateRef.current.active) {
+      catMarqueeDragStateRef.current.active = false;
+      catMarqueeUserActiveRef.current = false;
+      catMarqueeResumeAtRef.current = performance.now() + 800;
+      window.setTimeout(() => {
+        catMarqueeDragStateRef.current.didDrag = false;
+      }, 60);
+    }
+  };
+
+  const handleCatMarqueeWheel = () => {
+    catMarqueeSubPixelRef.current = 0;
+    catMarqueeResumeAtRef.current = performance.now() + 850;
+  };
+
+  const handleCatMarqueeScroll = () => {
+    const el = catMarqueeViewportRef.current;
+    if (!el) return;
+    const diff = Math.abs(el.scrollLeft - catMarqueeLastAutoLeftRef.current);
+    if (diff > 3) {
+      const halfWidth = el.scrollWidth / 2;
+      if (halfWidth > 10) {
+        if (el.scrollLeft >= halfWidth) {
+          el.scrollLeft -= halfWidth;
+        } else if (el.scrollLeft <= 0) {
+          el.scrollLeft += halfWidth;
+        }
+      }
+      catMarqueeLastAutoLeftRef.current = el.scrollLeft;
+      catMarqueeSubPixelRef.current = 0;
+      if (!catMarqueeUserActiveRef.current) {
+        catMarqueeResumeAtRef.current = performance.now() + 800;
+      }
+    }
+  };
+
   const isHorizontalPromoCarouselVisible =
     (activeSection === 'accueil' && !searchQuery.trim()) ||
     (activeSection === 'categories' && (catViewMode === 'expanded_categories' || catViewMode === 'category_feed')) ||
@@ -3571,7 +3718,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           isSearchBarOpen
             ? 'pt-[156px] sm:pt-[164px] md:pt-[172px]'
             : 'pt-[108px] sm:pt-[114px] md:pt-[122px]'
-        } px-3 sm:px-4 md:px-5 pb-[132px] md:pb-12 transition-[padding] duration-200`}
+        } px-3 sm:px-4 md:px-5 pb-[calc(132px+var(--sc-kb-h,0px))] md:pb-12 transition-[padding] duration-200`}
       >
 
         {/* ================================================================= */}
@@ -3579,32 +3726,56 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* ================================================================= */}
         {activeSection === 'accueil' && (
           <div className="space-y-5 sm:space-y-7 animate-fadeIn min-w-0 w-full max-w-full">
-            {/* Bandeau catégories 3D plein carré (piloté en direct par D1 + Tableau de bord Admin), bouton "Tout" (...) FIXE au bord droit */}
+            {/* Bandeau catégories 3D plein carré à défilement continu lent & manuel (boucle infinie sans coupure) + bouton "Tout" épinglé à droite */}
             <div className="relative w-full max-w-full min-w-0 overflow-hidden">
-              <div className="flex items-center justify-start overflow-x-auto no-scrollbar gap-2.5 sm:gap-3.5 md:gap-4 pr-[82px] sm:pr-[96px] md:pr-[106px] pt-1 pb-1.5 w-full max-w-full">
-                {homeFeaturedCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => openCategoryFeedDirect(cat.id, 'accueil')}
-                    className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
+              <div
+                ref={catMarqueeViewportRef}
+                onTouchStart={handleCatMarqueeTouchStart}
+                onTouchEnd={handleCatMarqueeTouchEnd}
+                onTouchCancel={handleCatMarqueeTouchEnd}
+                onMouseDown={handleCatMarqueeMouseDown}
+                onMouseMove={handleCatMarqueeMouseMove}
+                onMouseUp={handleCatMarqueeMouseUpOrLeave}
+                onMouseLeave={handleCatMarqueeMouseUpOrLeave}
+                onWheel={handleCatMarqueeWheel}
+                onScroll={handleCatMarqueeScroll}
+                className="flex items-center justify-start overflow-x-auto no-scrollbar pt-1 pb-1.5 w-full max-w-full select-none cursor-grab active:cursor-grabbing"
+              >
+                {[0, 1].map((dupIdx) => (
+                  <div
+                    key={`cat-track-${dupIdx}`}
+                    aria-hidden={dupIdx === 1 ? true : undefined}
+                    className="flex items-center gap-2.5 sm:gap-3.5 md:gap-4 pr-2.5 sm:pr-3.5 md:pr-4 shrink-0"
                   >
-                    <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] flex items-center justify-center transition-all duration-200 bg-stone-100 dark:bg-slate-800">
-                      {cat.logoUrl ? (
-                        <img
-                          src={cat.logoUrl}
-                          alt={cat.shortLabel}
-                          loading="lazy"
-                          className="w-full h-full object-cover block group-hover:scale-105 transition-transform duration-200"
-                        />
-                      ) : (
-                        <CategoryStudioArt id={cat.id} className="w-11 h-11 sm:w-12 sm:h-12 group-hover:scale-105 transition-transform" />
-                      )}
-                    </div>
-                    <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
-                      {cat.shortLabel}
-                    </span>
-                  </button>
+                    {homeFeaturedCategories.map((cat) => (
+                      <button
+                        key={`${dupIdx}-${cat.id}`}
+                        type="button"
+                        onClick={() => {
+                          if (catMarqueeDragStateRef.current.didDrag) return;
+                          openCategoryFeedDirect(cat.id, 'accueil');
+                        }}
+                        className="group flex flex-col items-center gap-1.5 cursor-pointer w-[68px] sm:w-[82px] md:w-[88px] shrink-0"
+                      >
+                        <div className="w-[62px] h-[62px] sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden shadow-[0_6px_18px_-6px_rgba(0,0,0,0.22)] group-hover:-translate-y-0.5 group-hover:shadow-[0_10px_24px_-6px_rgba(234,88,12,0.32)] flex items-center justify-center transition-all duration-200 bg-stone-100 dark:bg-slate-800">
+                          {cat.logoUrl ? (
+                            <img
+                              src={cat.logoUrl}
+                              alt={cat.shortLabel}
+                              loading="lazy"
+                              draggable={false}
+                              className="w-full h-full object-cover block pointer-events-none select-none group-hover:scale-105 transition-transform duration-200"
+                            />
+                          ) : (
+                            <CategoryStudioArt id={cat.id} className="w-11 h-11 sm:w-12 sm:h-12 group-hover:scale-105 transition-transform" />
+                          )}
+                        </div>
+                        <span className="text-[10.5px] sm:text-xs font-bold text-stone-800 dark:text-slate-300 group-hover:text-stone-950 dark:group-hover:text-white truncate max-w-full transition-colors">
+                          {cat.shortLabel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 ))}
               </div>
 
@@ -6569,11 +6740,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 return (
                   <div
                     className="fixed inset-0 z-[100025] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+                    style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
                     onClick={() => setTrackingOrder(null)}
                   >
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
+                      style={{ maxHeight: 'calc(var(--sc-vv-h, 90dvh) - 0.5rem)' }}
+                      className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto pb-[env(safe-area-inset-bottom)] rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
                     >
                       <div className="sticky top-0 z-10 px-4 py-3.5 border-b border-stone-200 dark:border-slate-800 bg-[#FFFFFF]/95 dark:bg-[#111725]/95 flex items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -6744,11 +6917,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               {returnOrderTarget && (
                 <div
                   className="fixed inset-0 z-[100030] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+                  style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
                   onClick={() => setReturnOrderTarget(null)}
                 >
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+                    style={{ maxHeight: 'calc(var(--sc-vv-h, 92dvh) - 0.5rem)' }}
+                    className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-t-3xl sm:rounded-2xl bg-[#FFFFFF] dark:bg-[#111725] text-stone-900 dark:text-white border border-stone-200 dark:border-slate-800 shadow-2xl"
                   >
                     <div className="px-4 py-3.5 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between">
                       <div>
@@ -6877,7 +7052,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="w-80 max-w-[88vw] h-full bg-[#FAF8F6] dark:bg-[#121826] shadow-2xl border-r border-stone-200/80 dark:border-slate-800 flex flex-col"
           >
-            <div className="px-5 py-4 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between bg-[#FFFFFF] dark:bg-[#171e2e]">
+            <div className="px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between bg-[#FFFFFF] dark:bg-[#171e2e]">
               <div className="flex items-center gap-2.5">
                 <DnaLogo className="w-7 h-7 shrink-0" glow={true} />
                 <span className="font-black text-base tracking-tight">
@@ -6993,7 +7168,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FFFFFF] dark:bg-[#131926] rounded-t-2xl sm:rounded-2xl border border-stone-200 dark:border-slate-700 p-5 shadow-2xl space-y-4"
+            className="w-full sm:max-w-md bg-[#FFFFFF] dark:bg-[#131926] rounded-t-2xl sm:rounded-2xl border border-stone-200 dark:border-slate-700 px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2 font-black text-sm text-stone-950 dark:text-white">
@@ -7155,7 +7330,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         ref={mobileMarketNavRef}
         aria-label="Navigation StudyMarket mobile"
         style={{ bottom: `${mainBottomNavHeight}px` }}
-        className="flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(0,0,0,0.08)]"
+        className="sc-hide-on-kb flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(0,0,0,0.08)]"
       >
         {(
           [

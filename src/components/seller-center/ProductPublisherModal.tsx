@@ -1535,11 +1535,18 @@ export const ProductPublisherModal: React.FC<Props> = ({
   return createPortal(
     <div
       className="fixed inset-0 z-[100050] bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      style={{
+        paddingTop: 'max(0px, env(safe-area-inset-top))',
+        paddingBottom: 'var(--sc-kb-h, 0px)',
+      }}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-3xl h-[96vh] sm:h-[92vh] rounded-t-3xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceBg} ${
+        style={{
+          maxHeight: 'calc(var(--sc-vv-h, 96dvh) - env(safe-area-inset-top, 0px))',
+        }}
+        className={`w-full sm:max-w-3xl h-[96dvh] sm:h-[92dvh] rounded-t-3xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${surfaceBg} ${
           isDark ? 'border-slate-800' : 'border-stone-200'
         }`}
       >
@@ -3324,7 +3331,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
 
         {/* ══ PIED DE PAGE FIXE (BOUTON PUBLIER) ══ */}
         <div
-          className={`shrink-0 px-4 sm:px-6 py-3.5 border-t flex items-center justify-between gap-3 ${
+          className={`shrink-0 px-4 sm:px-6 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t flex items-center justify-between gap-3 ${
             isDark ? 'bg-[#111725] border-slate-800' : 'bg-white border-stone-200'
           }`}
         >
@@ -3369,11 +3376,13 @@ export const ProductPublisherModal: React.FC<Props> = ({
       {showHelpModal && (
         <div
           className="fixed inset-0 z-[100060] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
           onClick={() => setShowHelpModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-xl max-h-[88vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+            style={{ maxHeight: 'calc(var(--sc-vv-h, 88dvh) - 0.5rem)' }}
+            className={`w-full sm:max-w-xl max-h-[88dvh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
               isDark ? 'border-slate-700' : 'border-stone-200'
             }`}
           >
@@ -3566,11 +3575,13 @@ export const ProductPublisherModal: React.FC<Props> = ({
         return (
           <div
             className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
             onClick={() => setShowCategoryModal(false)}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`w-full sm:max-w-xl h-[86vh] sm:max-h-[84vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+              style={{ maxHeight: 'calc(var(--sc-vv-h, 86dvh) - 0.5rem)' }}
+              className={`w-full sm:max-w-xl h-[86dvh] sm:max-h-[84dvh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
                 isDark ? 'border-slate-700' : 'border-stone-200'
               }`}
             >
@@ -3799,11 +3810,13 @@ export const ProductPublisherModal: React.FC<Props> = ({
       {showUnitModal && (
         <div
           className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
           onClick={() => setShowUnitModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-lg h-[88vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+            style={{ maxHeight: 'calc(var(--sc-vv-h, 88dvh) - 0.5rem)' }}
+            className={`w-full sm:max-w-lg h-[88dvh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
               isDark ? 'border-slate-700' : 'border-stone-200'
             }`}
           >
@@ -4016,6 +4029,7 @@ export const ProductPublisherModal: React.FC<Props> = ({
       {showVariantPicker && (
         <div
           className="fixed inset-0 z-[100060] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
           onClick={() => {
             setShowVariantPicker(null);
             setShowCustomVariant(false);
@@ -4023,13 +4037,14 @@ export const ProductPublisherModal: React.FC<Props> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-lg max-h-[84vh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
+            style={{ maxHeight: 'calc(var(--sc-vv-h, 84dvh) - 0.5rem)' }}
+            className={`w-full sm:max-w-lg max-h-[84dvh] rounded-t-3xl sm:rounded-2xl border flex flex-col overflow-hidden ${surfaceBg} ${
               isDark ? 'border-slate-700' : 'border-stone-200'
             }`}
           >
             <div className="px-4 py-3.5 border-b border-stone-200/20 flex items-center justify-between gap-2">
               <h3 className="font-black text-base">
-                {showVariantPicker === 'color' ? '🎨 Choisir une couleur (51 nuances)' : '📐 Choisir une taille'}
+                {showVariantPicker === 'color' ? 'Choisir une couleur (51 nuances)' : 'Choisir une taille'}
               </h3>
               <div className="flex items-center gap-2">
                 <button

@@ -233,7 +233,9 @@ export const SellerCenterShell: React.FC<Props> = ({
       <div className="flex flex-col h-full">
         {/* Brand Header */}
         <div
-          className={`px-3.5 py-3.5 border-b flex items-center justify-between gap-2 shrink-0 ${
+          className={`px-3.5 pb-3.5 ${
+            isMobile ? 'pt-[max(0.875rem,env(safe-area-inset-top))]' : 'pt-3.5'
+          } border-b flex items-center justify-between gap-2 shrink-0 ${
             isDark ? 'border-[#1d2333]' : 'border-slate-200'
           }`}
         >
@@ -355,7 +357,7 @@ export const SellerCenterShell: React.FC<Props> = ({
 
         {/* Pied de sidebar : Retour StudyCloud */}
         <div
-          className={`p-3 border-t shrink-0 ${
+          className={`p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t shrink-0 ${
             isDark ? 'border-[#1d2333]' : 'border-slate-200'
           }`}
         >
@@ -415,7 +417,7 @@ export const SellerCenterShell: React.FC<Props> = ({
         {/* Top Bar */}
         <div
           role="banner"
-          className={`px-3 sm:px-5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 relative z-30 ${
+          className={`px-3 sm:px-5 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 border-b flex items-center justify-between gap-2 shrink-0 relative z-30 ${
             isDark ? 'bg-[#0f121b]/95 border-[#1d2333]' : 'bg-white/95 border-slate-200'
           }`}
         >
@@ -560,7 +562,7 @@ export const SellerCenterShell: React.FC<Props> = ({
 
               {collabMenuOpen && (
                 <div
-                  className={`absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl border shadow-2xl p-2.5 z-50 space-y-2.5 animate-fadeIn ${
+                  className={`fixed left-2.5 right-2.5 top-[calc(3.85rem+env(safe-area-inset-top))] w-auto max-h-[calc(var(--sc-vv-h,100dvh)-5rem)] overflow-y-auto sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 sm:max-w-[90vw] sm:max-h-[75vh] rounded-2xl border shadow-2xl p-2.5 z-[100045] space-y-2.5 animate-fadeIn ${
                     isDark ? 'bg-[#121622] border-[#262f45] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
                   }`}
                 >
@@ -757,7 +759,7 @@ export const SellerCenterShell: React.FC<Props> = ({
               </button>
               {notifOpen && (
                 <div
-                  className={`absolute right-0 mt-1.5 w-72 max-w-[88vw] rounded-2xl border shadow-2xl p-3 z-50 space-y-2 ${
+                  className={`fixed left-2.5 right-2.5 top-[calc(3.85rem+env(safe-area-inset-top))] w-auto max-h-[calc(var(--sc-vv-h,100dvh)-5rem)] overflow-y-auto sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-1.5 sm:w-72 sm:max-w-[88vw] sm:max-h-[72vh] rounded-2xl border shadow-2xl p-3 z-[100045] space-y-2 ${
                     isDark ? 'bg-[#131724] border-[#262f45]' : 'bg-white border-slate-200'
                   }`}
                 >
@@ -835,11 +837,11 @@ export const SellerCenterShell: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenAi}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600/20 via-orange-500/15 to-amber-500/20 border border-blue-500/40 text-blue-300 hover:border-orange-400/60 hover:text-white text-xs font-extrabold cursor-pointer transition active:scale-95"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600/20 via-orange-500/15 to-amber-500/20 border border-blue-500/40 text-blue-300 hover:border-orange-400/60 hover:text-white text-xs font-extrabold cursor-pointer transition active:scale-95 shrink-0"
               title="Ouvrir l'Assistant IA Boutique (Mode Moyen & Mode Puissant)"
             >
               <DelmasRobot size={18} variant="blue" />
-              <span className="hidden xs:inline sm:inline">Assistant IA</span>
+              <span className="hidden sm:inline">Assistant IA</span>
             </button>
 
             <button
@@ -946,8 +948,11 @@ export const SellerCenterShell: React.FC<Props> = ({
         {/* Contenu Principal Défilable */}
         <main
           ref={mainScrollRef}
-          className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 lg:p-6 pb-24"
-          style={{ WebkitOverflowScrolling: 'touch' }}
+          className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 lg:p-6"
+          style={{
+            WebkitOverflowScrolling: 'touch',
+            paddingBottom: 'calc(6rem + var(--sc-kb-h, 0px))',
+          }}
         >
           <div className="max-w-[1440px] mx-auto">{children}</div>
         </main>

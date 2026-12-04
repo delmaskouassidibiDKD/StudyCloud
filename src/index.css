@@ -1456,3 +1456,11 @@ body.dark {
   animation: marketTopLoaderSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   transform-origin: left center;
 }
+
+/* Masque proprement les barres de navigation/action fixes en bas quand le clavier virtuel mobile est ouvert */
+@media (max-width: 1023px) {
+  html[data-kb-open="1"] .sc-hide-on-kb,
+  html[data-kb-open="1"] .bottom-nav {
+    display: none !important;
+  }
+}

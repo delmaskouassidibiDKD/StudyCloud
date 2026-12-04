@@ -1,0 +1,180 @@
+/**
+ * Gestionnaire global du clavier virtuel mobile pour StudyCloud (compatible interactive-widget=overlays-content).
+ *
+ * 1. Expose en temps réel deux variables CSS sur :root :
+ *    - `--sc-kb-h` : hauteur exacte du clavier virtuel en px (0px fermé, ex. 290px ouvert)
+ *    - `--sc-vv-h` : hauteur visible exacte au-dessus du clavier en px
+ * 2. Remonte automatiquement dans la zone visible tout champ de saisie (<input>, <textarea>, <select>)
+ *    qui reçoit le focus sur mobile, afin que l'utilisateur voie toujours clairement ce qu'il tape
+ *    (sauf les composants qui gèrent déjà leur propre barre fixe via `data-kb-self-managed="true"`).
+ */
+
+let initialized = false;
+
+function readKeyboardHeightPx(): number {
+  if (typeof window === 'undefined') return 0;
+  let vkH = 0;
+  if ('virtualKeyboard' in navigator) {
+    try {
+      vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
+    } catch {}
+  }
+  let vvDiff = 0;
+  if (window.visualViewport) {
+    const layoutH = window.innerHeight;
+    const visualH = window.visualViewport.height;
+    const offsetTop = window.visualViewport.offsetTop || 0;
+    vvDiff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+  }
+  const h = Math.max(vkH, vvDiff);
+  return h > 60 ? h : 0;
+}
+
+function isEditableElement(el: Element | null): el is HTMLElement {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const t = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'hidden', 'range', 'color'].includes(t);
+  }
+  return Boolean(el.isContentEditable);
+}
+
+function findScrollableAncestor(el: HTMLElement): HTMLElement | null {
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const style = window.getComputedStyle(cur);
+    const oy = style.overflowY;
+    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && cur.scrollHeight > cur.clientHeight + 8) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function ensureElementVisibleAboveKeyboard(target: HTMLElement) {
+  if (typeof window === 'undefined') return;
+  if (window.innerWidth >= 1024) return;
+  if (target.closest('[data-kb-self-managed="true"]')) return;
+  if (!document.contains(target)) return;
+
+  const kbH = readKeyboardHeightPx();
+  const vv = window.visualViewport;
+  const visibleTop = (vv?.offsetTop || 0) + 56;
+  const vvBottom = vv && vv.height > 120 ? (vv.offsetTop || 0) + vv.height : window.innerHeight;
+  const visibleBottom = Math.min(vvBottom, window.innerHeight - kbH) - 22;
+
+  const rect = target.getBoundingClientRect();
+  const needsScrollDown = rect.bottom > visibleBottom;
+  const needsScrollUp = rect.top < visibleTop;
+
+  if (!needsScrollDown && !needsScrollUp) return;
+
+  const scrollParent = findScrollableAncestor(target);
+  if (scrollParent) {
+    const parentRect = scrollParent.getBoundingClientRect();
+    const desiredCenterY = visibleTop + (visibleBottom - visibleTop) * 0.45;
+    const delta = rect.top + rect.height / 2 - desiredCenterY;
+    // Vérifie que l'élément appartient bien à ce parent défilable
+    if (parentRect.height > 80) {
+      scrollParent.scrollBy({ top: delta, behavior: 'smooth' });
+      return;
+    }
+  }
+
+  try {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+  } catch {}
+}
+
+export function initMobileKeyboardManager(): void {
+  if (initialized || typeof window === 'undefined' || typeof document === 'undefined') return;
+  initialized = true;
+
+  const root = document.documentElement;
+  let lastKbH = -1;
+  let scrollTimers: number[] = [];
+
+  const clearScrollTimers = () => {
+    scrollTimers.forEach((id) => window.clearTimeout(id));
+    scrollTimers = [];
+  };
+
+  const syncMetrics = (explicitVkHeight?: number) => {
+    const detected = readKeyboardHeightPx();
+    const kbH = typeof explicitVkHeight === 'number' && explicitVkHeight > 60 ? Math.max(explicitVkHeight, detected) : detected;
+    const rawVvH = window.visualViewport?.height
+      ? Math.round(window.visualViewport.height)
+      : window.innerHeight;
+    const vvH = Math.max(220, Math.min(rawVvH, window.innerHeight - kbH));
+
+    root.style.setProperty('--sc-kb-h', `${kbH}px`);
+    root.style.setProperty('--sc-vv-h', `${vvH}px`);
+    root.dataset.kbOpen = kbH > 60 ? '1' : '0';
+
+    if (kbH !== lastKbH) {
+      lastKbH = kbH;
+      if (kbH > 60 && isEditableElement(document.activeElement)) {
+        const activeEl = document.activeElement;
+        window.requestAnimationFrame(() => ensureElementVisibleAboveKeyboard(activeEl));
+      }
+    }
+  };
+
+  if ('virtualKeyboard' in navigator) {
+    try {
+      (navigator as any).virtualKeyboard.overlaysContent = true;
+      (navigator as any).virtualKeyboard.addEventListener('geometrychange', (e: any) => {
+        const h = Math.round(e?.target?.boundingRect?.height || 0);
+        syncMetrics(h);
+      });
+    } catch {}
+  }
+
+  window.visualViewport?.addEventListener('resize', () => syncMetrics());
+  window.visualViewport?.addEventListener('scroll', () => syncMetrics());
+  window.addEventListener('resize', () => syncMetrics());
+
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      const target = e.target as Element | null;
+      if (!isEditableElement(target)) return;
+      if (window.innerWidth >= 1024) return;
+      if (target.closest('[data-kb-self-managed="true"]')) return;
+
+      clearScrollTimers();
+      // 2 passes : juste après le début d'ouverture et une fois le clavier totalement déployé
+      scrollTimers.push(
+        window.setTimeout(() => {
+          syncMetrics();
+          ensureElementVisibleAboveKeyboard(target);
+        }, 150)
+      );
+      scrollTimers.push(
+        window.setTimeout(() => {
+          syncMetrics();
+          ensureElementVisibleAboveKeyboard(target);
+        }, 380)
+      );
+    },
+    true
+  );
+
+  document.addEventListener(
+    'focusout',
+    () => {
+      clearScrollTimers();
+      window.setTimeout(() => {
+        if (!isEditableElement(document.activeElement)) {
+          syncMetrics();
+        }
+      }, 140);
+    },
+    true
+  );
+
+  syncMetrics();
+}

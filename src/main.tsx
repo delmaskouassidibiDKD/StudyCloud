@@ -106,9 +106,11 @@ try { LocalSyncReplication.startAutoReplication(); } catch (e) { console.warn('[
 
 import { GlobalAudioProvider } from './context/GlobalAudioContext';
 import { initLanguageObserver } from './services/languageService';
+import { initMobileKeyboardManager } from './utils/mobileKeyboardManager';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 
 try { initLanguageObserver(); } catch (e) { console.warn('[Boot] initLanguageObserver warning:', e); }
+try { initMobileKeyboardManager(); } catch (e) { console.warn('[Boot] initMobileKeyboardManager warning:', e); }
 
 const rootEl = document.getElementById('root');
 if (rootEl) {

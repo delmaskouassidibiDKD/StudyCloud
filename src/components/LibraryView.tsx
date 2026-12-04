@@ -2972,6 +2972,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         items={checkoutModalState?.items || []}
         isCartCheckout={Boolean(checkoutModalState?.isCart)}
         onClose={() => setCheckoutModalState(null)}
+        onViewProductDetails={(prod) => {
+          setCheckoutModalState(null);
+          const matched = productsList.find((p) => p.id === prod.id);
+          const targetItem: ProductItem = matched || ({
+            id: prod.id,
+            sellerId: prod.sellerId || prod.seller_id,
+            seller_id: prod.seller_id || prod.sellerId,
+            sellerName: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+            seller_name: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+            shop_name: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+            title: prod.title,
+            description: '',
+            price: prod.price || '0 FCFA',
+            currency: prod.currency || 'FCFA',
+            category: '',
+            date: new Date().toLocaleDateString('fr-FR'),
+            imageUrl: prod.imageUrl || prod.imageUrls?.[0],
+            imageUrls: prod.imageUrls || (prod.imageUrl ? [prod.imageUrl] : []),
+            stock_qty: prod.stock_qty,
+            sale_mode: prod.sale_mode,
+            unit: prod.unit,
+            units: prod.units,
+            unit_pricing: prod.unit_pricing,
+            wholesale_params: prod.wholesale_params,
+            product_label: prod.product_label,
+          } as ProductItem);
+          setSelectedDetailProduct(targetItem);
+          setActiveDetailImageIndex(0);
+          setIsDescriptionExpanded(false);
+          const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
+          StudyCloudAPI.trackProductInteraction(userId, prod.id, 'view').catch(() => {});
+        }}
         onSuccess={(_orders, orderedProductIds) => {
           if (checkoutModalState?.isCart && orderedProductIds.length > 0) {
             const orderedSet = new Set(orderedProductIds);

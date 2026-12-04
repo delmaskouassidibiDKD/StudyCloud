@@ -2364,7 +2364,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       } z-[100000] bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`}
     >
       {/* ===================== HEADER PLAT UNIFORME ===================== */}
-      <header className="sticky top-0 z-30 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 py-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
+      <header className="sticky top-0 z-30 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
         {/* Gauche : Retour (sur mobile revient à la boutique si ouvert depuis la boutique) */}
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -2443,7 +2443,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         )}
         {mobileView === 'product' ? (
           <>
-            <div className="px-4 pt-3 pb-24">
+            <div
+              className="px-4 pt-3"
+              style={{ paddingBottom: 'calc(6.5rem + var(--sc-kb-h, 0px))' }}
+            >
               {renderFlatProductShowcase('mobile')}
 
               {/* Produits similaires en bas quand on défile (chargés en direct depuis D1) */}
@@ -2477,7 +2480,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             </div>
 
             {/* Barre fixe d'achat en bas sur téléphone : Panier (vert léger si ajouté) + Discuter devant Commander orange */}
-            <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#FAF8F6]/98 dark:bg-[#0B0F17]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-3.5 py-2.5 flex items-center gap-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.08)]">
+            <div className="sc-hide-on-kb fixed bottom-0 left-0 right-0 z-40 bg-[#FAF8F6]/98 dark:bg-[#0B0F17]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.08)]">
               <button
                 type="button"
                 onClick={() => onToggleCart(product.id, product.title)}

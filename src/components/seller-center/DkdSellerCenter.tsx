@@ -910,11 +910,11 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
               className={`${sellerInputClass(isDark)} font-mono tracking-wider uppercase`}
             />
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setJoinModalOpen(false)}
-              className={`px-3.5 py-2 rounded-lg border font-semibold cursor-pointer ${
+              className={`px-3.5 py-2.5 sm:py-2 rounded-lg border font-semibold cursor-pointer text-center ${
                 isDark ? 'border-white/15 text-slate-200 hover:bg-white/5' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
               }`}
             >
@@ -923,7 +923,7 @@ export const DkdSellerCenter: React.FC<Props> = (props) => {
             <button
               type="submit"
               disabled={joinLoading}
-              className="px-4 py-2 rounded-lg bg-[#0F172A] dark:bg-blue-600 hover:opacity-95 disabled:opacity-50 text-white font-semibold cursor-pointer"
+              className="px-4 py-2.5 sm:py-2 rounded-lg bg-[#0F172A] dark:bg-blue-600 hover:opacity-95 disabled:opacity-50 text-white font-semibold cursor-pointer text-center"
             >
               {joinLoading ? 'Vérification en cours...' : 'Vérifier et rejoindre'}
             </button>
