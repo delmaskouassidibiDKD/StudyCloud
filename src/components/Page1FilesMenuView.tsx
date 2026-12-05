@@ -237,6 +237,7 @@ export interface FileItem {
   isSyncError?: boolean;
   uploadError?: string;
   isUploading?: boolean;
+  uploadProgress?: number;
 }
 
 interface SubMenuView {
@@ -2288,6 +2289,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
     fileName: string;
     detectedCategory: string;
     menuLabel: string;
+    dedicatedMenu?: string;
     reason: string;
   } | null>(null);
 
@@ -10957,7 +10959,7 @@ export const Page1FilesMenuView: React.FC<Page1FilesMenuViewProps> = ({ onBack, 
       <div className="relative w-full h-full flex-1 flex flex-col justify-between p-3 sm:p-6 md:p-8 bg-[#090D1A] text-white overflow-hidden select-none">
         <audio
           ref={audioRef}
-          src={audioSrc}
+          src={audioSrc || undefined}
           preload="auto"
           autoPlay={isAudioPlaying}
           loop={isAudioRepeat === 'one'}

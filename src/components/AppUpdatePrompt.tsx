@@ -70,6 +70,14 @@ export const AppUpdatePrompt: React.FC = () => {
     if (typeof window === 'undefined') {
       return;
     }
+    if (
+      import.meta.env.DEV ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.run.app')
+    ) {
+      return;
+    }
 
     // 1. Déclencheur d'affichage sécurisé (uniquement pour les comptes connectés)
     const triggerUpdatePrompt = (critical = false, reason = '') => {

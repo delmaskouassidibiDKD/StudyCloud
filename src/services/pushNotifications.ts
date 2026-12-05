@@ -4,6 +4,14 @@ export class PushNotificationService {
 
   public static async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
     if (!('serviceWorker' in navigator)) return null;
+    if (
+      import.meta.env.DEV ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.run.app')
+    ) {
+      return null;
+    }
     try {
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       this.registered = true;

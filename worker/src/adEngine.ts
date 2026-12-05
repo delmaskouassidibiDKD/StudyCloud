@@ -12,6 +12,12 @@
  * ============================================================================
  */
 
+import {
+  rankAdPlacements,
+  type AdRankingUserContext,
+  type SponsoredCampaignCandidate,
+} from './marketplaceRecommendation';
+
 export const AD_CURRENCY_RATES_FROM_XOF: Record<
   string,
   { code: string; symbol: string; name: string; rateFromXof: number; decimals: number }
@@ -1268,7 +1274,149 @@ export async function syncSellerFlashSaleProducts(db: any, sellerId: string): Pr
 /**
  * Retourne toutes les publicités approuvées & actives prêtes à être diffusées en direct sur StudyMarket.
  */
-export async function getActiveStudyMarketAds(db: any): Promise<{
+export interface ActiveAdsContext {
+  userId?: string | null;
+  seed?: string | null;
+  category?: string | null;
+  query?: string | null;
+}
+
+async function loadAdPacingAndFrequencyMaps(
+  db: any,
+  userId?: string | null
+): Promise<{
+  spentTodayByCampaign: Map<string, number>;
+  userImpsByCampaign: Map<string, number>;
+  userClickedCampaigns: Set<string>;
+}> {
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const spentTodayByCampaign = new Map<string, number>();
+  const userImpsByCampaign = new Map<string, number>();
+  const userClickedCampaigns = new Set<string>();
+
+  const hasRealUser = Boolean(userId && userId !== 'default-user' && userId !== 'anonymous');
+  const [dailyRows, userEventRows] = await Promise.all([
+    safeAll(
+      db,
+      `SELECT campaign_id, COALESCE(spent_fcfa, 0) AS spent_fcfa
+       FROM ad_daily_stats
+       WHERE day_key = ?`,
+      [todayKey]
+    ),
+    hasRealUser
+      ? safeAll(
+          db,
+          `SELECT campaign_id, event_type, COUNT(*) AS cnt
+           FROM ad_tracking_events
+           WHERE (viewer_key = ? OR viewer_key = ?)
+             AND datetime(created_at) >= datetime('now', '-24 hours')
+           GROUP BY campaign_id, event_type`,
+          [String(userId), `u:${String(userId)}`]
+        )
+      : Promise.resolve([]),
+  ]);
+
+  for (const r of dailyRows) {
+    const cid = String(r?.campaign_id || '');
+    if (cid) spentTodayByCampaign.set(cid, Math.max(0, Number(r?.spent_fcfa || 0)));
+  }
+  for (const ev of userEventRows) {
+    const cid = String(ev?.campaign_id || '');
+    const evType = String(ev?.event_type || '');
+    const cnt = Math.max(0, Number(ev?.cnt || 0));
+    if (!cid) continue;
+    if (evType === 'impression') {
+      userImpsByCampaign.set(cid, (userImpsByCampaign.get(cid) || 0) + cnt);
+    } else if (evType === 'click' || evType === 'add_to_cart') {
+      userClickedCampaigns.add(cid);
+    }
+  }
+
+  return { spentTodayByCampaign, userImpsByCampaign, userClickedCampaigns };
+}
+
+/**
+ * Résout les candidats sponsorisés (sponsored_product / flash_deal) actifs pour
+ * injection native côté serveur dans GET /api/products (positions 2, 7, 13, 19…).
+ */
+export async function getEligibleSponsoredProductCandidates(
+  db: any,
+  productById: Map<string, any>,
+  userId?: string | null
+): Promise<SponsoredCampaignCandidate[]> {
+  if (productById.size === 0) return [];
+  await reconcileAndSyncAdCampaigns(db);
+
+  const [activeRows, pacing] = await Promise.all([
+    safeAll(
+      db,
+      `SELECT c.*
+       FROM seller_ad_campaigns c
+       LEFT JOIN shop_profiles sp ON sp.user_id = c.seller_id
+       LEFT JOIN user_moderation_restrictions umr ON umr.user_id = c.seller_id
+       WHERE c.status = 'active'
+         AND COALESCE(c.approval_status, 'pending_review') = 'approved'
+         AND COALESCE(c.payment_status, 'paid') = 'paid'
+         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal')
+         AND COALESCE(sp.is_blocked, 0) = 0
+         AND COALESCE(umr.shop_blocked, 0) = 0
+       ORDER BY COALESCE(c.is_free_privileged_ad, 0) ASC, c.daily_budget DESC, c.created_at DESC
+       LIMIT 60`
+    ),
+    loadAdPacingAndFrequencyMaps(db, userId),
+  ]);
+
+  const candidates: SponsoredCampaignCandidate[] = [];
+  for (const camp of activeRows) {
+    const cid = String(camp.id);
+    const sid = String(camp.seller_id);
+    const adFormat = String(camp.ad_format || 'sponsored_product');
+    const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
+    const priorityRank = isFreePriv ? 1 : 0;
+    const badge =
+      cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé');
+    const keywords = parseJsonSafe<string[]>(camp.keywords_json, []);
+    const targetCategory = String(camp.target_category || '');
+    const productIds = await resolveCampaignProductIds(db, camp);
+    const spentToday = pacing.spentTodayByCampaign.get(cid) || 0;
+    const recentUserImpressions = pacing.userImpsByCampaign.get(cid) || 0;
+    const recentUserClicked = pacing.userClickedCampaigns.has(cid);
+
+    for (const pid of productIds) {
+      const prod = productById.get(String(pid));
+      if (!prod) continue;
+      candidates.push({
+        product: prod,
+        campaignId: cid,
+        sellerId: sid,
+        adFormat,
+        badge,
+        priorityRank,
+        isFreePrivileged: isFreePriv,
+        dailyBudget: Math.max(0, Number(camp.daily_budget || 0)),
+        spentToday,
+        billingModel: String(camp.billing_model || 'pack_duration'),
+        impressions: Math.max(0, Number(camp.impressions || 0)),
+        clicks: Math.max(0, Number(camp.clicks || 0)),
+        targetCategory,
+        keywords,
+        targetingJson: String(camp.targeting_json || '{}'),
+        recentUserImpressions,
+        recentUserClicked,
+      });
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Retourne les publicités actives personnalisées (AdRank + Pacing + Frequency Cap + Rotation)
+ */
+export async function getActiveStudyMarketAds(
+  db: any,
+  context: ActiveAdsContext = {}
+): Promise<{
   sponsoredProducts: Record<
     string,
     {
@@ -1357,6 +1505,25 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
   featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank: number; isFreePrivileged: boolean }>;
 }> {
   await reconcileAndSyncAdCampaigns(db);
+  const hasRealUser = Boolean(context.userId && context.userId !== 'default-user' && context.userId !== 'anonymous');
+  const [pacing, userProfileRow, recentUserCatsRows] = await Promise.all([
+    loadAdPacingAndFrequencyMaps(db, context.userId),
+    hasRealUser
+      ? safeFirst(db, 'SELECT school, filiere, country FROM users WHERE id = ? LIMIT 1', [String(context.userId)])
+      : Promise.resolve(null),
+    hasRealUser
+      ? safeAll(
+          db,
+          `SELECT DISTINCT p.category
+           FROM user_product_interactions upi
+           JOIN products p ON p.id = upi.product_id
+           WHERE upi.user_id = ? AND COALESCE(p.category, '') != ''
+           ORDER BY datetime(upi.created_at) DESC
+           LIMIT 8`,
+          [String(context.userId)]
+        )
+      : Promise.resolve([]),
+  ]);
 
   // PRIORITÉ STRICTE : Les campagnes PAYANTES (is_free_privileged_ad = 0) passent TOUJOURS avant les comptes pubs gratuites (1)
   const activeRows = await safeAll(
@@ -1585,11 +1752,59 @@ export async function getActiveStudyMarketAds(db: any): Promise<{
     }
   }
 
+  const metaByCampaignId = new Map<
+    string,
+    {
+      dailyBudget: number;
+      spentToday: number;
+      billingModel: string;
+      impressions: number;
+      clicks: number;
+      targetingJson?: string;
+      recentUserImpressions: number;
+      recentUserClicked?: boolean;
+    }
+  >();
+  for (const camp of activeRows) {
+    const cid = String(camp.id);
+    metaByCampaignId.set(cid, {
+      dailyBudget: Math.max(0, Number(camp.daily_budget || 0)),
+      spentToday: pacing.spentTodayByCampaign.get(cid) || 0,
+      billingModel: String(camp.billing_model || 'pack_duration'),
+      impressions: Math.max(0, Number(camp.impressions || 0)),
+      clicks: Math.max(0, Number(camp.clicks || 0)),
+      targetingJson: String(camp.targeting_json || '{}'),
+      recentUserImpressions: pacing.userImpsByCampaign.get(cid) || 0,
+      recentUserClicked: pacing.userClickedCampaigns.has(cid),
+    });
+  }
+
+  const effectiveAdSeed =
+    (context.seed && context.seed.trim()) ||
+    `${context.userId || 'guest'}:${Math.floor(Date.now() / (1000 * 60 * 20))}`;
+  const adUserContext: AdRankingUserContext = {
+    preferredCategories: recentUserCatsRows.map((r: any) => String(r?.category || '')).filter(Boolean),
+    userCountry: String(userProfileRow?.country || ''),
+    userFiliere: String(userProfileRow?.filiere || ''),
+    userSchool: String(userProfileRow?.school || ''),
+    activeCategory: String(context.category || ''),
+    searchQuery: String(context.query || ''),
+  };
+
+  const rankedBanners = rankAdPlacements(carouselBanners, metaByCampaignId, effectiveAdSeed, adUserContext);
+  const rankedFlashHeroes = rankAdPlacements(flashDealsHero, metaByCampaignId, effectiveAdSeed, adUserContext);
+  const rankedFeaturedShops = rankAdPlacements(
+    featuredShops.map((sh) => ({ ...sh, targetCategory: sh.shopCategory })),
+    metaByCampaignId,
+    effectiveAdSeed,
+    adUserContext
+  );
+
   return {
     sponsoredProducts,
-    carouselBanners,
-    featuredShops,
-    flashDealsHero,
+    carouselBanners: rankedBanners,
+    featuredShops: rankedFeaturedShops,
+    flashDealsHero: rankedFlashHeroes,
     flashDealProductIds,
     featuredShopIds,
   };

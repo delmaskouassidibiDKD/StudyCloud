@@ -109,7 +109,7 @@ export function AudioRenderer({ data, title }: AudioRendererProps) {
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center p-6 text-zinc-100 max-w-lg mx-auto">
-      <audio ref={audioRef} src={audioUrl} preload="metadata" />
+      <audio ref={audioRef} src={audioUrl || undefined} preload="metadata" />
 
       <div className="w-16 h-16 rounded-2xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-center text-orange-400 mb-4 shadow-lg shadow-orange-500/5">
         <Music className="w-8 h-8" />

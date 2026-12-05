@@ -402,7 +402,8 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
-      audioRef.current.src = '';
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
     }
     setCurrentTime(0);
     setCurrentTrack(null);
@@ -474,7 +475,7 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
       {/* Élément audio persistant global (ne s'arrête jamais en veille ou lors du changement de menu) */}
       <audio
         ref={audioRef}
-        src={resolvedAudioUrl}
+        src={resolvedAudioUrl || undefined}
         preload="auto"
         playsInline
         loop={isAudioRepeat === 'one'}

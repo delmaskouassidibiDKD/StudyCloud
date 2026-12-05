@@ -66,136 +66,50 @@ import { ClipTokInitialTarget } from './ClipTokView';
 import { useBackHandler } from '../services/backNavigation';
 import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
+import {
+  createFreshMarketplaceFeedSession,
+  markMarketplaceProductsSeen,
+  type MarketplaceFeedSession,
+} from '../utils/marketplaceFeedSession';
 import { getProductCardDkdSummary, getCurrencySymbol } from './seller-center/dkdMarketCatalog';
+import {
+  SHOP_SPECIALTIES,
+  parseNumericPrice,
+  getRealProductPromo,
+  type MarketplaceProductItem,
+  type MarketplaceOrderItem,
+  type MarketSection,
+  type OrderStatusFilter,
+  type MarketCategoryId,
+  type CategoryViewMode,
+  type ShopViewMode,
+  type ShopSpecialtyId,
+  type ShopSpecialtyConfig,
+  type SortMode,
+  type OfferTab,
+  type SaleModeFilter,
+  type MarketCategoryConfig,
+  type ShopVideoRecord,
+} from './marketplace/marketplaceTypes';
+import {
+  ShopSpecialtyMiniIcon,
+  CategoryLogoTile,
+  WarmEssentialsStudioScene,
+  ProgressiveProductImage,
+  ProductCardSkeleton,
+} from './marketplace/MarketplaceVisualPrimitives';
+import {
+  MarketplaceUtilityDrawer,
+  MarketplaceSortFilterSheet,
+  MarketplaceShopVideoModal,
+} from './marketplace/MarketplaceOverlays';
+import { MarketplaceMobileBottomNav } from './marketplace/MarketplaceMobileBottomNav';
+import {
+  MarketplaceHorizontalShelf,
+  SponsoredImpressionObserver,
+} from './marketplace/MarketplaceHorizontalShelf';
 
-export interface MarketplaceProductItem {
-  id: string;
-  sellerId?: string;
-  seller_id?: string;
-  sellerName?: string;
-  seller_name?: string;
-  sellerSchool?: string;
-  seller_school?: string;
-  sellerFiliere?: string;
-  seller_filiere?: string;
-  sellerCountry?: string;
-  seller_country?: string;
-  sellerPhone?: string;
-  seller_phone?: string;
-  sellerWhatsapp?: string;
-  seller_whatsapp?: string;
-  sellerAvatarUrl?: string;
-  seller_avatar_url?: string;
-  shop_name?: string;
-  shop_category?: string;
-  categories?: string[];
-  shop_avatar_url?: string;
-  shop_banner_url?: string;
-  shop_description?: string;
-  shop_city?: string;
-  shop_country?: string;
-  shop_hours_json?: string;
-  shop_terms_of_sale?: string;
-  shop_return_policy?: string;
-  shop_theme_accent?: string;
-  shop_promo_banner_text?: string;
-  shop_display_order_mode?: string;
-  shop_banner_fit_mode?: string;
-  shop_banner_pos_y?: number;
-  shop_is_verified?: number;
-  promo_price?: number;
-  compare_at_price?: number;
-  original_price?: number;
-  was_published?: number;
-  stock_qty?: number;
-  low_stock_threshold?: number;
-  video_url?: string;
-  brand?: string;
-  condition_state?: string;
-  warranty?: string;
-  prep_delay?: string;
-  origin_country?: string;
-  origin_type?: string;
-  sku?: string;
-  subcategory?: string;
-  shop_category_id?: string;
-  shop_category_name?: string;
-  wholesale_price?: number;
-  min_order_qty?: number;
-  variants?: any[];
-  tiered_pricing?: any[];
-  sale_mode?: 'normal_with_wholesale' | 'normal_only' | 'wholesale_only' | string;
-  unit?: string;
-  units?: string[];
-  unit_pricing?: any[];
-  wholesale_params?: any[];
-  product_label?: string;
-  diff_prices?: boolean;
-  dimensions?: Record<string, any>;
-  custom_specs?: { key: string; value: string; unit?: string }[];
-  avg_rating?: number;
-  reviews_count?: number;
-  favorites_count?: number;
-  title: string;
-  description: string;
-  price: string;
-  currency?: string;
-  category: string;
-  date: string;
-  views?: number;
-  sales?: number;
-  imageUrl?: string;
-  imageUrls?: string[];
-  isBoosted?: boolean;
-  is_boosted?: boolean;
-  boostStatus?: 'active' | 'completed';
-  boostFormula?: string;
-  boostViewsTarget?: number;
-  boostViewsCurrent?: number;
-  boostEndDate?: string;
-  _relevance_score?: number;
-}
-
-interface MarketplaceOrderItem {
-  id: string;
-  order_ref: string;
-  buyer_id: string;
-  buyer_name: string;
-  buyer_phone?: string;
-  shipping_address?: string;
-  shipping_city?: string;
-  shipping_country?: string;
-  seller_id: string;
-  seller_name: string;
-  seller_avatar?: string;
-  seller_phone?: string;
-  seller_city?: string;
-  product_id: string;
-  product_title: string;
-  product_price: string;
-  currency?: string;
-  product_image?: string;
-  variant_label?: string;
-  quantity: number;
-  total_amount: number;
-  shipping_fee?: number;
-  promo_code?: string;
-  discount_amount?: number;
-  payment_method?: string;
-  payment_status?: string;
-  carrier?: string;
-  courier_phone?: string;
-  tracking_number?: string;
-  dispute_reason?: string;
-  return_reason?: string;
-  return_proof_url?: string;
-  events?: Array<{ at: string; status: string; label: string; note?: string; actor?: string }>;
-  status: string;
-  cancelled_by?: 'buyer' | 'seller' | null;
-  note?: string;
-  created_at: string;
-  updated_at: string;
-}
+export type { MarketplaceProductItem };
 
 interface MarketplaceStorefrontProps {
   productsList: MarketplaceProductItem[];
@@ -218,427 +132,6 @@ interface MarketplaceStorefrontProps {
   onRefresh: () => void;
   onActiveSectionChange?: (section: MarketSection) => void;
 }
-
-type MarketSection = 'accueil' | 'categories' | 'offres' | 'favoris' | 'boutiques' | 'panier' | 'commandes' | 'recherche';
-type OrderStatusFilter = 'all' | 'pending' | 'preparing' | 'shipped' | 'delivered' | 'issues' | 'cancelled';
-type MarketCategoryId = string;
-type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
-type ShopViewMode = 'split' | 'expanded_shops' | 'favorite_shops';
-type ShopSpecialtyId = string;
-type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
-type OfferTab = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
-type SaleModeFilter = 'all' | 'wholesale' | 'retail';
-
-interface ShopSpecialtyConfig {
-  id: string;
-  label: string;
-  shortLabel: string;
-  keywords: string[];
-}
-
-const SHOP_SPECIALTIES: ShopSpecialtyConfig[] = [
-  {
-    id: 'electrique',
-    label: 'Vente de produits électriques & Tech',
-    shortLabel: 'Produits électriques',
-    keywords: ['électri', 'electri', 'électron', 'electron', 'electrotechnique', 'calculatrice', 'chargeur', 'câble', 'lampe', 'ventilateur', 'tech', 'audio', 'casque'],
-  },
-  {
-    id: 'cosmetiques',
-    label: 'Vente de produits cosmétiques & Beauté',
-    shortLabel: 'Produits cosmétiques',
-    keywords: ['cosmétique', 'cosmetique', 'beauté', 'parfum', 'crème', 'savon', 'lotion', 'soin', 'maquillage', 'cheveux', 'hygiène'],
-  },
-  {
-    id: 'fournitures',
-    label: 'Fournitures scolaires & Bureau',
-    shortLabel: 'Fournitures scolaires',
-    keywords: ['fourniture', 'scolaire', 'géométr', 'règle', 'cahier', 'stylo', 'calculatrice', 'trousse', 'compas', 'bureau'],
-  },
-  {
-    id: 'informatique',
-    label: 'Informatique, PC & Accessoires',
-    shortLabel: 'Informatique & PC',
-    keywords: ['ordinateur', 'pc', 'laptop', 'macbook', 'clavier', 'souris', 'ssd', 'informatique', 'imprimante'],
-  },
-  {
-    id: 'telephones',
-    label: 'Téléphones, Smartphones & Audio',
-    shortLabel: 'Téléphones & Audio',
-    keywords: ['téléphone', 'smartphone', 'iphone', 'samsung', 'tecno', 'infinix', 'airpods', 'écouteur', 'powerbank', 'coque'],
-  },
-  {
-    id: 'livres',
-    label: 'Librairie, Cours & Documents PDF',
-    shortLabel: 'Livres & PDF',
-    keywords: ['livre', 'pdf', 'cours', 'annale', 'fascicule', 'manuel', 'ebook', 'vente digital', 'document'],
-  },
-  {
-    id: 'mode',
-    label: 'Mode, Vêtements & Chaussures',
-    shortLabel: 'Mode & Vêtements',
-    keywords: ['mode', 'vêtement', 'chaussure', 'basket', 't-shirt', 'robe', 'chemise', 'pantalon', 'tenue', 'blouse'],
-  },
-  {
-    id: 'bagages',
-    label: 'Sacs, Bagages & Maroquinerie',
-    shortLabel: 'Sacs & Bagages',
-    keywords: ['sac', 'bagage', 'étui', 'sacoche', 'cartable', 'valise', 'pochette'],
-  },
-  {
-    id: 'maison',
-    label: 'Maison, Bureau & Électroménager',
-    shortLabel: 'Maison & Électro.',
-    keywords: ['maison', 'cuisine', 'électroménager', 'gazinière', 'meuble', 'chaise', 'rangement'],
-  },
-  {
-    id: 'formations',
-    label: 'Formations, Cours & Coaching',
-    shortLabel: 'Formations & Cours',
-    keywords: ['formation', 'coaching', 'tutorat', 'atelier', 'bootcamp', 'cours particuliers'],
-  },
-  {
-    id: 'services',
-    label: 'Services, Impression & Reliure',
-    shortLabel: 'Services Campus',
-    keywords: ['service', 'impression', 'reliure', 'rédaction', 'saisie', 'traduction', 'mémoire'],
-  },
-  {
-    id: 'sport',
-    label: 'Sport, Fitness & Bien-être',
-    shortLabel: 'Sport & Bien-être',
-    keywords: ['sport', 'fitness', 'football', 'maillot', 'santé', 'bien-être'],
-  },
-];
-
-const ShopSpecialtyMiniIcon: React.FC<{ id: ShopSpecialtyId; className?: string }> = ({ id, className = 'w-3.5 h-3.5' }) => {
-  switch (id) {
-    case 'all':
-      return <Store className={className} />;
-    case 'electrique':
-    case 'electromenager':
-    case 'depannage_tech':
-      return <Zap className={className} />;
-    case 'cosmetiques':
-    case 'parfumerie':
-    case 'coiffure':
-    case 'sante':
-      return <Heart className={className} />;
-    case 'fournitures':
-      return <Calculator className={className} />;
-    case 'informatique':
-    case 'gaming':
-    case 'digital':
-      return <Laptop className={className} />;
-    case 'telephones':
-      return <Smartphone className={className} />;
-    case 'audio_photo':
-      return <Headphones className={className} />;
-    case 'livres':
-      return <BookOpen className={className} />;
-    case 'mode':
-    case 'mode_femme':
-    case 'mode_homme':
-    case 'mode_africaine':
-    case 'chaussures':
-      return <Shirt className={className} />;
-    case 'bagages':
-    case 'bijoux':
-    case 'optique':
-      return <ShoppingBag className={className} />;
-    case 'maison':
-    case 'meubles':
-    case 'cuisine':
-      return <Armchair className={className} />;
-    case 'formations':
-      return <GraduationCap className={className} />;
-    case 'services':
-    case 'evenementiel':
-      return <Briefcase className={className} />;
-    case 'sport':
-      return <Dumbbell className={className} />;
-    case 'livraison':
-    case 'auto_moto':
-      return <Truck className={className} />;
-    case 'grossiste':
-      return <Layers className={className} />;
-    case 'immobilier':
-      return <Home className={className} />;
-    case 'alimentation':
-    case 'restauration':
-    case 'patisserie':
-    case 'agriculture':
-    case 'bebe_enfants':
-    case 'quincaillerie_btp':
-    case 'animaux':
-      return <Package className={className} />;
-    default:
-      return <Store className={className} />;
-  }
-};
-
-interface MarketCategoryConfig {
-  id: Exclude<MarketCategoryId, 'all'>;
-  slug: string;
-  label: string;
-  shortLabel: string;
-  subtitle: string;
-  keywords: string[];
-  logoUrl?: string;
-  subcategories?: string[];
-  featuredHome?: boolean;
-  displayOrder?: number;
-}
-
-const CATEGORY_FALLBACK_GRADIENTS = [
-  'from-orange-500 to-amber-600',
-  'from-rose-500 to-pink-600',
-  'from-indigo-500 to-violet-600',
-  'from-emerald-500 to-teal-600',
-  'from-sky-500 to-blue-600',
-  'from-amber-500 to-red-500',
-  'from-fuchsia-500 to-purple-600',
-  'from-cyan-500 to-sky-600',
-  'from-lime-600 to-emerald-600',
-  'from-stone-700 to-stone-900',
-  'from-red-500 to-orange-600',
-  'from-teal-500 to-cyan-600',
-];
-
-const getCategoryMonogram = (label: string): string => {
-  const words = String(label || '')
-    .replace(/&/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length >= 2) return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
-  return String(label || 'SM').trim().slice(0, 2).toUpperCase();
-};
-
-const getCategoryFallbackGradient = (seed: string): string => {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return CATEGORY_FALLBACK_GRADIENTS[hash % CATEGORY_FALLBACK_GRADIENTS.length];
-};
-
-/**
- * Affiche le logo 3D officiel de la catégorie depuis la base de données D1 / R2.
- * Fallback monogramme coloré unique par catégorie uniquement si aucune image R2 n'est encore définie.
- */
-const CategoryLogoTile: React.FC<{
-  logoUrl?: string;
-  label: string;
-  seed?: string;
-  className?: string;
-  imgClassName?: string;
-  textClassName?: string;
-}> = ({
-  logoUrl,
-  label,
-  seed = '',
-  className = 'w-14 h-14 rounded-2xl',
-  imgClassName = '',
-  textClassName = 'text-xs font-black',
-}) => {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [logoUrl]);
-
-  const cleanUrl = String(logoUrl || '').trim();
-  if (cleanUrl && !failed) {
-    return (
-      <div className={`${className} overflow-hidden bg-stone-100 dark:bg-slate-800 flex items-center justify-center shrink-0`}>
-        <img
-          src={cleanUrl}
-          alt={label}
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          onError={() => setFailed(true)}
-          className={`w-full h-full object-cover block pointer-events-none select-none ${imgClassName}`}
-        />
-      </div>
-    );
-  }
-
-  const grad = getCategoryFallbackGradient(seed || label);
-  return (
-    <div
-      className={`${className} overflow-hidden bg-gradient-to-br ${grad} text-white flex items-center justify-center shrink-0 select-none`}
-      aria-label={label}
-    >
-      <span className={textClassName}>{getCategoryMonogram(label)}</span>
-    </div>
-  );
-};
-
-const parseNumericPrice = (priceStr?: string): number | null => {
-  if (!priceStr) return null;
-  const cleaned = priceStr.replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
-  const num = parseFloat(cleaned);
-  return isNaN(num) || num <= 0 ? null : num;
-};
-
-// Règle promo réelle : prix barré + badge -XX% UNIQUEMENT si compare_at_price > prix actuel (baisse après publication)
-const getRealProductPromo = (
-  item: Pick<MarketplaceProductItem, 'price' | 'currency' | 'compare_at_price'>
-): { oldPriceText: string; discountPct: number } | null => {
-  const curNum = parseNumericPrice(item.price);
-  const compareAt = Math.round(Number(item.compare_at_price || 0));
-  if (!curNum || compareAt <= curNum) return null;
-  const discountPct = Math.round(((compareAt - curNum) / compareAt) * 100);
-  if (discountPct <= 0) return null;
-  const currency = item.currency || item.price?.replace(/[\d\s.,]+/g, '').trim() || 'FCFA';
-  return {
-    oldPriceText: `${compareAt.toLocaleString('fr-FR')} ${currency}`,
-    discountPct,
-  };
-};
-
-/**
- * Illustration studio bureau & études tons chauds terracotta / crème (zéro bleu)
- */
-const WarmEssentialsStudioScene: React.FC = () => (
-  <svg viewBox="0 0 260 175" className="w-full h-full object-contain drop-shadow-md" fill="none">
-    <defs>
-      <linearGradient id="sofaWarm" x1="40" y1="75" x2="215" y2="150" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#44403C" />
-        <stop offset="1" stopColor="#1C1917" />
-      </linearGradient>
-      <linearGradient id="cushionWarm" x1="60" y1="88" x2="180" y2="128" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#57534E" />
-        <stop offset="1" stopColor="#292524" />
-      </linearGradient>
-      <linearGradient id="frameWarm" x1="120" y1="12" x2="178" y2="66" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#FFFBEB" />
-        <stop offset="1" stopColor="#FED7AA" />
-      </linearGradient>
-    </defs>
-    <rect x="116" y="10" width="54" height="52" rx="6" fill="url(#frameWarm)" stroke="#FDBA74" strokeWidth="2.5" />
-    <path d="M128 36L143 21L158 36L143 51L128 36Z" fill="#FB923C" fillOpacity="0.65" />
-    <circle cx="143" cy="36" r="7" fill="#EA580C" fillOpacity="0.45" />
-    <path d="M236 125C228 112 228 96 239 86C244 98 244 114 236 125Z" fill="#15803D" />
-    <path d="M236 125C244 110 251 102 256 96C255 110 247 120 236 125Z" fill="#22C55E" />
-    <path d="M234 126C222 118 214 108 212 96C224 102 232 114 234 126Z" fill="#16A34A" />
-    <rect x="223" y="124" width="24" height="24" rx="5" fill="#FFF7ED" stroke="#FDBA74" strokeWidth="1.5" />
-    <ellipse cx="136" cy="160" rx="100" ry="7" fill="#431407" fillOpacity="0.16" />
-    <rect x="52" y="148" width="6" height="11" rx="2" fill="#78350F" />
-    <rect x="212" y="148" width="6" height="11" rx="2" fill="#78350F" />
-    <rect x="44" y="86" width="182" height="56" rx="12" fill="url(#sofaWarm)" />
-    <rect x="56" y="92" width="76" height="32" rx="8" fill="url(#cushionWarm)" />
-    <rect x="138" y="92" width="76" height="32" rx="8" fill="url(#cushionWarm)" />
-    <rect x="40" y="110" width="18" height="38" rx="7" fill="#292524" />
-    <rect x="212" y="110" width="18" height="38" rx="7" fill="#292524" />
-    <rect x="54" y="124" width="162" height="26" rx="6" fill="#1C1917" />
-    <rect x="64" y="100" width="26" height="24" rx="6" transform="rotate(-8 64 100)" fill="#FFF7ED" />
-    <rect x="178" y="98" width="26" height="24" rx="6" transform="rotate(8 178 98)" fill="#FED7AA" />
-    <rect x="92" y="138" width="84" height="7" rx="3.5" fill="#FFF7ED" stroke="#FDBA74" strokeWidth="1.5" />
-    <path d="M104 145L100 158M164 145L168 158" stroke="#9A3412" strokeWidth="3" strokeLinecap="round" />
-    <rect x="116" y="120" width="36" height="18" rx="3" fill="#1C1917" stroke="#FDBA74" strokeWidth="1.5" />
-    <rect x="119" y="123" width="30" height="12" rx="1.5" fill="#FB923C" />
-    <rect x="110" y="137" width="48" height="2.5" rx="1.25" fill="#FDBA74" />
-  </svg>
-);
-
-/**
- * Image produit à chargement progressif façon grandes plateformes (shimmer doux -> fondu net)
- */
-const ProgressiveProductImage: React.FC<{ src: string; alt: string; className?: string }> = ({
-  src,
-  alt,
-  className = '',
-}) => {
-  const [loaded, setLoaded] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-
-  useEffect(() => {
-    setLoaded(false);
-    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
-      setLoaded(true);
-    }
-  }, [src]);
-
-  return (
-    <div className="relative w-full h-full flex items-center justify-center">
-      {!loaded && (
-        <div className="absolute inset-2 rounded-lg skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-      )}
-      <img
-        ref={imgRef}
-        src={src}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        onLoad={() => setLoaded(true)}
-        onError={() => setLoaded(true)}
-        className={`${className} transition-all duration-300 ease-out ${
-          loaded ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.97]'
-        }`}
-      />
-    </div>
-  );
-};
-
-/**
- * Carte squelette Shimmer fidèle aux cartes produits (style Amazon / Jumia / Nike — zéro spinner)
- */
-const ProductCardSkeleton: React.FC<{ idx?: number }> = ({ idx = 0 }) => (
-  <div
-    style={{ animationDelay: `${Math.min(idx, 10) * 45}ms` }}
-    className="market-card-reveal bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 overflow-hidden flex flex-col justify-between"
-  >
-    <div>
-      <div className="relative h-36 sm:h-44 bg-[#F5F4F2] dark:bg-[#1a2233] border-b border-stone-100 dark:border-slate-800 p-3 flex items-center justify-center overflow-hidden">
-        <div className="absolute top-1.5 left-1.5 w-11 h-4 rounded skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-        <div className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-      </div>
-
-      <div className="p-2.5 sm:p-3 space-y-2">
-        <div className="space-y-1.5">
-          <div className="h-3.5 w-11/12 rounded skeleton-wave-box">
-            <div className="skeleton-wave-shimmer" />
-          </div>
-          <div className="h-3.5 w-7/12 rounded skeleton-wave-box">
-            <div className="skeleton-wave-shimmer" />
-          </div>
-        </div>
-        <div className="h-3 w-1/3 rounded skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-        <div className="h-2.5 w-20 rounded skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-      </div>
-    </div>
-
-    <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-2">
-      <div className="h-4 w-24 rounded skeleton-wave-box">
-        <div className="skeleton-wave-shimmer" />
-      </div>
-      <div className="flex items-center gap-1.5">
-        <div className="h-8 w-[42%] rounded-lg skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-        <div className="h-8 flex-1 rounded-lg skeleton-wave-box">
-          <div className="skeleton-wave-shimmer" />
-        </div>
-      </div>
-    </div>
-  </div>
-);
 
 export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   productsList,
@@ -760,19 +253,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       created_at: string;
     }[]
   >([]);
-  const [activeShopVideo, setActiveShopVideo] = useState<{
-    id: string;
-    seller_id: string;
-    title: string;
-    description?: string;
-    video_url: string;
-    thumbnail_url?: string;
-    duration_sec: number;
-    product_id?: string;
-    product_title?: string;
-    views: number;
-    created_at: string;
-  } | null>(null);
+  const [activeShopVideo, setActiveShopVideo] = useState<ShopVideoRecord | null>(null);
 
   const handleOpenShopVideo = (vid: (typeof shopVideos)[number]) => {
     setActiveShopVideo(vid);
@@ -2222,24 +1703,34 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return cfg?.label || activeCategory;
   }, [activeCategory, activeSubcategoryFilter, effectiveMarketCategories]);
 
+  const catFeedSessionRef = useRef<MarketplaceFeedSession>(createFreshMarketplaceFeedSession());
+
   useEffect(() => {
     if (activeSection !== 'categories' || catViewMode === 'expanded_categories') return;
     let alive = true;
     const timer = window.setTimeout(() => {
       setIsLoadingCatProducts(true);
       setCatPage(1);
+      const freshSession = createFreshMarketplaceFeedSession();
+      catFeedSessionRef.current = freshSession;
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const qSearch = (catFeedSearchQuery.trim() || searchQuery.trim()) || undefined;
       StudyCloudAPI.getProducts({
+        userId: currentUserId,
         category: activeCategoryQueryLabel || undefined,
         search: qSearch,
+        sessionSeed: freshSession.seed,
+        seenIds: freshSession.seenIds,
         page: 1,
         limit: 16,
       })
         .then((res) => {
           if (!alive) return;
           if (res?.success && Array.isArray(res.data)) {
-            setLiveCatProducts(res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean));
+            const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+            setLiveCatProducts(mapped);
             setCatHasMore(Boolean(res.pagination?.hasMore));
+            markMarketplaceProductsSeen(mapped.map((p: MarketplaceProductItem) => p.id));
           } else {
             setLiveCatProducts([]);
             setCatHasMore(false);
@@ -2265,16 +1756,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (activeSection !== 'categories' || isLoadingCatProducts || isLoadingMoreCatProducts || !catHasMore) return;
     setIsLoadingMoreCatProducts(true);
     const nextPage = catPage + 1;
+    const activeSession = catFeedSessionRef.current;
     try {
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const qSearch = (catFeedSearchQuery.trim() || searchQuery.trim()) || undefined;
       const res = await StudyCloudAPI.getProducts({
+        userId: currentUserId,
         category: activeCategoryQueryLabel || undefined,
         search: qSearch,
+        sessionSeed: activeSession.seed,
+        seenIds: activeSession.seenIds,
         page: nextPage,
         limit: 16,
       });
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        markMarketplaceProductsSeen(mapped.map((p: MarketplaceProductItem) => p.id));
         setLiveCatProducts((prev) => {
           const seen = new Set(prev.map((p) => p.id));
           return [...prev, ...mapped.filter((p) => !seen.has(p.id))];
@@ -2312,26 +1809,48 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [isLoadingMoreOfferProducts, setIsLoadingMoreOfferProducts] = useState(false);
   const offerSentinelRef = useRef<HTMLDivElement | null>(null);
 
+  const offerFeedSessionRef = useRef<MarketplaceFeedSession>(createFreshMarketplaceFeedSession());
+
   useEffect(() => {
     if (activeSection !== 'offres') return;
     let alive = true;
     const timer = window.setTimeout(async () => {
       setIsLoadingOfferProducts(true);
       setOfferPage(1);
+      const freshSession = createFreshMarketplaceFeedSession();
+      offerFeedSessionRef.current = freshSession;
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       try {
         const qSearch = searchQuery.trim() || undefined;
         let res = offerTab === 'all'
-          ? await StudyCloudAPI.getProducts({ onlyOffers: true, search: qSearch, page: 1, limit: 16 }).catch(() => null)
+          ? await StudyCloudAPI.getProducts({
+              userId: currentUserId,
+              onlyOffers: true,
+              search: qSearch,
+              sessionSeed: freshSession.seed,
+              seenIds: freshSession.seenIds,
+              page: 1,
+              limit: 16,
+            }).catch(() => null)
           : null;
         let usedStrict = Boolean(res?.success && Array.isArray(res.data) && res.data.length > 0);
         if (!usedStrict) {
-          res = await StudyCloudAPI.getProducts({ search: qSearch, page: 1, limit: 16 });
+          res = await StudyCloudAPI.getProducts({
+            userId: currentUserId,
+            search: qSearch,
+            sessionSeed: freshSession.seed,
+            seenIds: freshSession.seenIds,
+            page: 1,
+            limit: 16,
+          });
         }
         if (!alive) return;
         setOfferUsedStrictPromo(usedStrict);
         if (res?.success && Array.isArray(res.data)) {
-          setLiveOfferProducts(res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean));
+          const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+          setLiveOfferProducts(mapped);
           setOfferHasMore(Boolean(res.pagination?.hasMore));
+          markMarketplaceProductsSeen(mapped.map((p: MarketplaceProductItem) => p.id));
         } else {
           setLiveOfferProducts([]);
           setOfferHasMore(false);
@@ -2355,15 +1874,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (activeSection !== 'offres' || isLoadingOfferProducts || isLoadingMoreOfferProducts || !offerHasMore) return;
     setIsLoadingMoreOfferProducts(true);
     const nextPage = offerPage + 1;
+    const activeSession = offerFeedSessionRef.current;
     try {
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const res = await StudyCloudAPI.getProducts({
+        userId: currentUserId,
         onlyOffers: offerUsedStrictPromo || undefined,
         search: searchQuery.trim() || undefined,
+        sessionSeed: activeSession.seed,
+        seenIds: activeSession.seenIds,
         page: nextPage,
         limit: 16,
       });
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        markMarketplaceProductsSeen(mapped.map((p: MarketplaceProductItem) => p.id));
         setLiveOfferProducts((prev) => {
           const seen = new Set(prev.map((p) => p.id));
           return [...prev, ...mapped.filter((p) => !seen.has(p.id))];
@@ -2874,10 +2399,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     []
   );
 
+  const adsSessionSeedRef = useRef<string>(createFreshMarketplaceFeedSession().seed);
+
   const fetchLiveMarketplaceAds = useCallback(async () => {
     try {
       const base = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetch(`${base}/api/marketplace/active-ads?_t=${Date.now()}`);
+      const uid =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '';
+      const q = new URLSearchParams();
+      if (uid) q.set('userId', uid);
+      q.set('seed', adsSessionSeedRef.current);
+      q.set('_t', String(Date.now()));
+      const res = await fetch(`${base}/api/marketplace/active-ads?${q.toString()}`);
       if (!res.ok) return;
       const json = await res.json().catch(() => null);
       if (json && json.success) {
@@ -2897,20 +2430,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
   useEffect(() => {
     fetchLiveMarketplaceAds();
-    const onAdsUpdated = () => fetchLiveMarketplaceAds();
+    const onAdsUpdated = () => {
+      adsSessionSeedRef.current = createFreshMarketplaceFeedSession().seed;
+      fetchLiveMarketplaceAds();
+    };
     window.addEventListener('studycloud_marketplace_ads_updated', onAdsUpdated);
     return () => window.removeEventListener('studycloud_marketplace_ads_updated', onAdsUpdated);
   }, [fetchLiveMarketplaceAds]);
 
-  // Enregistrer 1 impression unique pour les bannières et produits sponsorisés visibles dans la section active
+  // Impressions bannières/boutiques en tête de section (les cartes produits sponsorisées utilisent SponsoredImpressionObserver réel à l'écran)
   useEffect(() => {
     if (activeSection === 'accueil' || activeSection === 'categories') {
-      liveAds.carouselBanners.slice(0, 6).forEach((b) => {
+      liveAds.carouselBanners.slice(0, 4).forEach((b) => {
         trackAdEvent(b.campaignId, 'impression', b.productId || '', activeSection);
       });
     }
     if (activeSection === 'boutiques') {
-      liveAds.featuredShops.slice(0, 6).forEach((sh) => {
+      liveAds.featuredShops.slice(0, 4).forEach((sh) => {
         trackAdEvent(sh.campaignId, 'impression', '', 'boutiques');
       });
     }
@@ -2919,14 +2455,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         trackAdEvent(fh.campaignId, 'impression', fh.productId || '', 'offres');
       });
     }
-    const visibleSponsored = productsList
-      .filter((p) => Boolean(liveAds.sponsoredProducts[p.id]))
-      .slice(0, 12);
-    visibleSponsored.forEach((p) => {
-      const sp = liveAds.sponsoredProducts[p.id];
-      if (sp?.campaignId) trackAdEvent(sp.campaignId, 'impression', p.id, activeSection);
-    });
-  }, [activeSection, liveAds, productsList, trackAdEvent]);
+  }, [activeSection, liveAds, trackAdEvent]);
 
   // Boutiques réelles : source D1 directe — Priorité stricte : Payantes (0) -> Privilège gratuites (1) -> Organiques (2)
   const shopsList = useMemo<NormalizedShopEntry[]>(() => {
@@ -3066,11 +2595,148 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (sortMode === 'popular') {
       return copy.sort((a, b) => (b.views || 0) + (b.sales || 0) * 5 - ((a.views || 0) + (a.sales || 0) * 5));
     }
-    // Priorité stricte : Campagnes payantes (0) -> Comptes privilège gratuits (1) -> Organiques (2)
-    return copy.sort((a, b) => getSponsoredProductRank(a) - getSponsoredProductRank(b));
+    // Mode Recommandé : préserve l'ordre intelligent calculé côté Worker (Phase 1 organique + Phase 2 slots sponsorisés natifs 2, 7, 13, 19…)
+    return copy;
   };
 
-  const homeProducts = useMemo(() => sortProducts(searchedProducts), [searchedProducts, sortMode, getSponsoredProductRank]);
+  const homeProducts = useMemo(() => sortProducts(searchedProducts), [searchedProducts, sortMode]);
+
+  // Rayons horizontaux thématiques (style Inspiré de vos visites / Journée spéciale / Coups de cœur & vidéos)
+  const homeHorizontalShelves = useMemo(() => {
+    if (homeProducts.length < 4) {
+      return {
+        inspired: [] as MarketplaceProductItem[],
+        inspiredSubtitle: 'SÉLECTION POUR VOUS',
+        specials: [] as MarketplaceProductItem[],
+        videosAndTop: [] as MarketplaceProductItem[],
+      };
+    }
+
+    const isSponsoredItem = (p: MarketplaceProductItem) =>
+      Boolean(liveAds.sponsoredProducts[p.id] || p._ad_is_sponsored || p.isBoosted || p.is_boosted);
+
+    // 1) « Inspiré de vos visites » : sélection variée autour de la catégorie dominante + top affinité
+    const catFreq = new Map<string, number>();
+    for (const p of homeProducts.slice(0, 14)) {
+      const c = String(p.category || '').trim();
+      if (c) catFreq.set(c, (catFreq.get(c) || 0) + 1);
+    }
+    const topCategory = Array.from(catFreq.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const inspiredPool = [
+      ...homeProducts.filter((p) => topCategory && String(p.category || '').toLowerCase() === topCategory.toLowerCase()),
+      ...homeProducts,
+    ];
+    const inspiredSeen = new Set<string>();
+    const inspired = inspiredPool
+      .filter((p) => {
+        if (inspiredSeen.has(p.id)) return false;
+        inspiredSeen.add(p.id);
+        return true;
+      })
+      .slice(0, 10);
+
+    // 2) « Journée spéciale & sponsorisés » : pubs actives + offres flash + réductions réelles
+    const sponsoredAndPromo = homeProducts.filter(
+      (p) => isSponsoredItem(p) || Boolean(liveAds.flashDealProductIds[p.id]) || Boolean(getRealProductPromo(p))
+    );
+    const specialsSeen = new Set<string>();
+    const specials = [...sponsoredAndPromo, ...homeProducts.slice(2)]
+      .filter((p) => {
+        if (specialsSeen.has(p.id)) return false;
+        specialsSeen.add(p.id);
+        return true;
+      })
+      .slice(0, 10);
+
+    // 3) « Coups de cœur & vidéos » : produits avec vidéo, très bien notés ou boutiques vérifiées
+    const videoAndRated = homeProducts.filter(
+      (p) =>
+        Boolean(p.video_url && p.video_url.trim()) ||
+        Number(p.avg_rating || 0) >= 4.2 ||
+        Number(p.shop_is_verified || 0) === 1
+    );
+    const videosSeen = new Set<string>();
+    const videosAndTop = [...videoAndRated, ...homeProducts.slice(4)]
+      .filter((p) => {
+        if (videosSeen.has(p.id)) return false;
+        videosSeen.add(p.id);
+        return true;
+      })
+      .slice(0, 10);
+
+    return {
+      inspired,
+      inspiredSubtitle: topCategory ? topCategory.toUpperCase() : 'SÉLECTION POUR VOUS',
+      specials,
+      videosAndTop,
+    };
+  }, [homeProducts, liveAds.sponsoredProducts, liveAds.flashDealProductIds]);
+
+  const searchHorizontalShelfProducts = useMemo(() => {
+    const qLower = submittedSearchQuery.trim().toLowerCase();
+    const isSponsoredItem = (p: MarketplaceProductItem) =>
+      Boolean(liveAds.sponsoredProducts[p.id] || p._ad_is_sponsored || p.isBoosted || p.is_boosted);
+
+    const sponsoredMatches = homeProducts.filter((p) => {
+      if (!isSponsoredItem(p)) return false;
+      if (!qLower) return true;
+      const blob = `${p.title || ''} ${p.category || ''} ${p.subcategory || ''} ${p.brand || ''} ${p.description || ''}`.toLowerCase();
+      return qLower.split(/\s+/).some((w) => w.length >= 2 && blob.includes(w));
+    });
+
+    const combined = [
+      ...sponsoredMatches,
+      ...searchResults.filter((p) => isSponsoredItem(p) || Boolean(getRealProductPromo(p)) || Boolean(p.video_url)),
+      ...postSearchSuggestions,
+      ...searchResults.slice(0, 8),
+      ...homeProducts.filter(isSponsoredItem),
+      ...homeProducts.slice(0, 8),
+    ];
+
+    const seen = new Set<string>();
+    return combined
+      .filter((p) => {
+        if (!p?.id || seen.has(p.id)) return false;
+        seen.add(p.id);
+        return true;
+      })
+      .slice(0, 10);
+  }, [submittedSearchQuery, searchResults, postSearchSuggestions, homeProducts, liveAds.sponsoredProducts]);
+
+  const handleShelfSelectProduct = useCallback(
+    (item: MarketplaceProductItem) => {
+      const uid =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
+      StudyCloudAPI.trackProductInteraction(uid, item.id, 'click').catch(() => {});
+      onSelectProduct(item);
+    },
+    [onSelectProduct]
+  );
+
+  const handleShelfToggleCart = useCallback(
+    (item: MarketplaceProductItem, campaignId?: string) => {
+      const wasInCart = cartItemIds.includes(item.id);
+      onToggleCartItem(item.id, item.title);
+      if (!wasInCart && campaignId) {
+        trackAdEvent(campaignId, 'add_to_cart', item.id, activeSection);
+      }
+    },
+    [cartItemIds, onToggleCartItem, trackAdEvent, activeSection]
+  );
+
+  const handleTrackCardImpression = useCallback(
+    (campaignId: string, productId: string) => {
+      trackAdEvent(campaignId, 'impression', productId, activeSection);
+    },
+    [trackAdEvent, activeSection]
+  );
+
+  const handleTrackCardClick = useCallback(
+    (campaignId: string, productId: string) => {
+      trackAdEvent(campaignId, 'click', productId, activeSection);
+    },
+    [trackAdEvent, activeSection]
+  );
 
   // Menu Catégories : alimenté 100 % en direct par Cloudflare D1 (paginé au défilement)
   const categoryProducts = useMemo(
@@ -3194,21 +2860,25 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
     const activeSponsor = liveAds.sponsoredProducts[item.id];
     const activeFlash = liveAds.flashDealProductIds[item.id];
-    const isSponsoredItem = Boolean(activeSponsor || item.isBoosted || item.is_boosted);
+    const resolvedCampaignId =
+      activeSponsor?.campaignId || item._ad_campaign_id || activeFlash?.campaignId || '';
+    const isSponsoredItem = Boolean(
+      activeSponsor || item._ad_is_sponsored || item.isBoosted || item.is_boosted
+    );
 
-    return (
+    const cardNode = (
       <div
-        key={item.id}
+        key={resolvedCampaignId ? undefined : item.id}
         onClick={() => {
           const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
           StudyCloudAPI.trackProductInteraction(uid, item.id, 'click').catch(() => {});
-          if (activeSponsor?.campaignId) {
-            trackAdEvent(activeSponsor.campaignId, 'click', item.id, activeSection);
+          if (resolvedCampaignId) {
+            trackAdEvent(resolvedCampaignId, 'click', item.id, activeSection);
           }
           onSelectProduct(item);
         }}
         style={{ animationDelay: `${Math.min(idx % 12, 10) * 50}ms` }}
-        className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer"
+        className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer h-full"
       >
         <div>
           {/* Zone image studio neutre avec badge promo RÉEL + étiquette + mode de vente DKD-MARKET */}
@@ -3300,6 +2970,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 e.stopPropagation();
                 if (isOutOfStock && !isInCart) return;
                 onToggleCartItem(item.id, item.title);
+                if (!isInCart && resolvedCampaignId) {
+                  trackAdEvent(resolvedCampaignId, 'add_to_cart', item.id, activeSection);
+                }
               }}
               className={`absolute bottom-2 right-2 z-10 w-8 h-8 rounded-lg flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-90 disabled:opacity-45 disabled:cursor-not-allowed ${
                 isInCart
@@ -3422,6 +3095,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (resolvedCampaignId) {
+                    trackAdEvent(resolvedCampaignId, 'cliptok', item.id, activeSection);
+                  }
                   onOpenClipTok({
                     targetUserId: sellerId,
                     targetName: sellerName,
@@ -3443,6 +3119,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                if (resolvedCampaignId) {
+                  trackAdEvent(resolvedCampaignId, 'click', item.id, activeSection);
+                }
                 onOrderProduct(item);
               }}
               className="flex-1 min-w-0 py-2 px-2 sm:px-3 rounded-lg bg-[#EA580C] hover:bg-[#D94E08] text-white font-bold text-[10.5px] sm:text-xs active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1"
@@ -3453,6 +3132,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         </div>
       </div>
     );
+
+    if (resolvedCampaignId) {
+      return (
+        <SponsoredImpressionObserver
+          key={item.id}
+          campaignId={resolvedCampaignId}
+          productId={item.id}
+          onImpression={handleTrackCardImpression}
+          className="h-full"
+        >
+          {cardNode}
+        </SponsoredImpressionObserver>
+      );
+    }
+
+    return cardNode;
   };
 
   // Liste 100 % réelle des cartes publicitaires (uniquement campagnes D1 actives — payantes en premier, privilège gratuites en dernier)
@@ -4677,12 +4372,90 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <p className="text-xs text-stone-500 dark:text-slate-400">Essayez un autre mot-clé ou actualisez.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
-                  {homeProducts.map((item, idx) => renderProductCard(item, idx, idx < 4))}
-                  {isLoadingMoreProducts &&
-                    Array.from({ length: 4 }).map((_, mIdx) => (
-                      <ProductCardSkeleton key={`more-skel-${mIdx}`} idx={mIdx} />
-                    ))}
+                <div className="space-y-4 sm:space-y-5">
+                  {/* Bloc 1 de la grille (6 premières cartes, incluant slot sponsorisé natif #2) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    {homeProducts.slice(0, 6).map((item, idx) => renderProductCard(item, idx, idx < 4))}
+                  </div>
+
+                  {/* Rayon horizontal 1 : « Inspiré de vos visites » (style menthe doux) */}
+                  {homeHorizontalShelves.inspired.length >= 3 && (
+                    <MarketplaceHorizontalShelf
+                      title="Inspiré de vos visites"
+                      subtitle={homeHorizontalShelves.inspiredSubtitle}
+                      theme="mint"
+                      products={homeHorizontalShelves.inspired}
+                      cartItemIds={cartItemIds}
+                      sponsoredMap={liveAds.sponsoredProducts}
+                      flashMap={liveAds.flashDealProductIds}
+                      onSelectProduct={handleShelfSelectProduct}
+                      onToggleCartItem={handleShelfToggleCart}
+                      onActionClick={() => navigateSection('categories')}
+                      onTrackImpression={handleTrackCardImpression}
+                      onTrackClick={handleTrackCardClick}
+                    />
+                  )}
+
+                  {/* Bloc 2 de la grille (cartes 7 à 14) */}
+                  {homeProducts.length > 6 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      {homeProducts.slice(6, 14).map((item, idx) => renderProductCard(item, idx + 6, false))}
+                    </div>
+                  )}
+
+                  {/* Rayon horizontal 2 : « Journée spéciale & sponsorisés » (style orange vibrant) */}
+                  {homeProducts.length > 8 && homeHorizontalShelves.specials.length >= 3 && (
+                    <MarketplaceHorizontalShelf
+                      title="Journée spéciale"
+                      subtitle="SÉLECTION SPONSORISÉE & PROMOS"
+                      theme="orange"
+                      products={homeHorizontalShelves.specials}
+                      cartItemIds={cartItemIds}
+                      sponsoredMap={liveAds.sponsoredProducts}
+                      flashMap={liveAds.flashDealProductIds}
+                      onSelectProduct={handleShelfSelectProduct}
+                      onToggleCartItem={handleShelfToggleCart}
+                      onActionClick={() => navigateSection('offres')}
+                      onTrackImpression={handleTrackCardImpression}
+                      onTrackClick={handleTrackCardClick}
+                    />
+                  )}
+
+                  {/* Bloc 3 de la grille (cartes 15 à 22) */}
+                  {homeProducts.length > 14 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      {homeProducts.slice(14, 22).map((item, idx) => renderProductCard(item, idx + 14, false))}
+                    </div>
+                  )}
+
+                  {/* Rayon horizontal 3 : « Coups de cœur & vidéos » (style émeraude) */}
+                  {homeProducts.length > 16 && homeHorizontalShelves.videosAndTop.length >= 3 && (
+                    <MarketplaceHorizontalShelf
+                      title="Coups de cœur & vidéos"
+                      subtitle="BOUTIQUES VÉRIFIÉES & DÉMOS"
+                      theme="emerald"
+                      products={homeHorizontalShelves.videosAndTop}
+                      cartItemIds={cartItemIds}
+                      sponsoredMap={liveAds.sponsoredProducts}
+                      flashMap={liveAds.flashDealProductIds}
+                      onSelectProduct={handleShelfSelectProduct}
+                      onToggleCartItem={handleShelfToggleCart}
+                      onActionClick={() => navigateSection('boutiques')}
+                      onTrackImpression={handleTrackCardImpression}
+                      onTrackClick={handleTrackCardClick}
+                    />
+                  )}
+
+                  {/* Suite du fil infini (cartes 23+) */}
+                  {(homeProducts.length > 22 || isLoadingMoreProducts) && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      {homeProducts.slice(22).map((item, idx) => renderProductCard(item, idx + 22, false))}
+                      {isLoadingMoreProducts &&
+                        Array.from({ length: 4 }).map((_, mIdx) => (
+                          <ProductCardSkeleton key={`more-skel-${mIdx}`} idx={mIdx} />
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -8293,20 +8066,65 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 ))}
               </div>
             ) : searchResults.length === 0 ? (
-              <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 p-6 sm:p-8 text-center space-y-2.5">
-                <Search className="w-9 h-9 text-stone-300 dark:text-slate-600 mx-auto" />
-                <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-white">
-                  Aucun produit exact trouvé pour « {submittedSearchQuery} »
-                </h2>
-                <p className="text-xs text-stone-500 dark:text-slate-400 max-w-md mx-auto">
-                  Vérifiez l&apos;orthographe, essayez un terme plus général ou découvrez nos suggestions ci-dessous.
-                </p>
+              <div className="space-y-4">
+                <div className="rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800 p-6 sm:p-8 text-center space-y-2.5">
+                  <Search className="w-9 h-9 text-stone-300 dark:text-slate-600 mx-auto" />
+                  <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-white">
+                    Aucun produit exact trouvé pour « {submittedSearchQuery} »
+                  </h2>
+                  <p className="text-xs text-stone-500 dark:text-slate-400 max-w-md mx-auto">
+                    Vérifiez l&apos;orthographe, essayez un terme plus général ou découvrez nos propositions ci-dessous.
+                  </p>
+                </div>
+
+                {searchHorizontalShelfProducts.length >= 2 && (
+                  <MarketplaceHorizontalShelf
+                    title="Propositions pour votre recherche"
+                    subtitle={submittedSearchQuery ? `AUTOUR DE « ${submittedSearchQuery.toUpperCase()} »` : 'SÉLECTION SPONSORISÉE'}
+                    theme="mint"
+                    products={searchHorizontalShelfProducts}
+                    cartItemIds={cartItemIds}
+                    sponsoredMap={liveAds.sponsoredProducts}
+                    flashMap={liveAds.flashDealProductIds}
+                    onSelectProduct={handleShelfSelectProduct}
+                    onToggleCartItem={handleShelfToggleCart}
+                    onActionClick={() => navigateSection('offres')}
+                    onTrackImpression={handleTrackCardImpression}
+                    onTrackClick={handleTrackCardClick}
+                  />
+                )}
               </div>
             ) : (
-              <>
+              <div className="space-y-4 sm:space-y-5">
+                {/* 6 premiers résultats exacts */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
-                  {searchResults.map((item, idx) => renderProductCard(item, idx))}
+                  {searchResults.slice(0, 6).map((item, idx) => renderProductCard(item, idx))}
                 </div>
+
+                {/* Rayon horizontal sponsorisé & recommandé pendant la recherche */}
+                {searchHorizontalShelfProducts.length >= 2 && (
+                  <MarketplaceHorizontalShelf
+                    title="Inspiré de votre recherche"
+                    subtitle={submittedSearchQuery ? `${submittedSearchQuery.toUpperCase()} · SPONSORISÉ & RECOMMANDÉ` : 'SPONSORISÉ & RECOMMANDÉ'}
+                    theme="mint"
+                    products={searchHorizontalShelfProducts}
+                    cartItemIds={cartItemIds}
+                    sponsoredMap={liveAds.sponsoredProducts}
+                    flashMap={liveAds.flashDealProductIds}
+                    onSelectProduct={handleShelfSelectProduct}
+                    onToggleCartItem={handleShelfToggleCart}
+                    onActionClick={() => navigateSection('offres')}
+                    onTrackImpression={handleTrackCardImpression}
+                    onTrackClick={handleTrackCardClick}
+                  />
+                )}
+
+                {/* Suite des résultats exacts */}
+                {searchResults.length > 6 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    {searchResults.slice(6).map((item, idx) => renderProductCard(item, idx + 6))}
+                  </div>
+                )}
 
                 {/* Sentinelle pagination progressive des résultats exacts */}
                 <div ref={searchInfiniteSentinelRef} className="w-full py-2 flex justify-center">
@@ -8317,7 +8135,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     </div>
                   )}
                 </div>
-              </>
+              </div>
             )}
 
             {/* =============================================================== */}
@@ -8367,357 +8185,45 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         )}
       </div>
 
-      {/* =================================================================== */}
-      {/* MENU 3 TRAITS (Navigation rapide + Tri + Actualiser — SANS catégories) */}
-      {/* =================================================================== */}
-      {isUtilityDrawerOpen && (
-        <div
-          className="fixed inset-0 z-[100001] bg-stone-950/45 backdrop-blur-xs flex justify-start animate-fadeIn"
-          onClick={() => setIsUtilityDrawerOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-80 max-w-[88vw] h-full bg-[#FAF8F6] dark:bg-[#121826] shadow-2xl border-r border-stone-200/80 dark:border-slate-800 flex flex-col"
-          >
-            <div className="px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between bg-[#FFFFFF] dark:bg-[#171e2e]">
-              <div className="flex items-center gap-2.5">
-                <DnaLogo className="w-7 h-7 shrink-0" glow={true} />
-                <span className="font-black text-base tracking-tight">
-                  <span className="text-[#EA580C]">Study</span>
-                  <span className="text-stone-950 dark:text-white">Market</span>
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsUtilityDrawerOpen(false)}
-                className="p-1.5 rounded-lg text-stone-500 hover:text-stone-950 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <MarketplaceUtilityDrawer
+        open={isUtilityDrawerOpen}
+        onClose={() => setIsUtilityDrawerOpen(false)}
+        activeSection={activeSection}
+        wishlistCount={wishlistIds.length}
+        cartCount={cartItemIds.length}
+        ordersCount={ordersList.length}
+        sortMode={sortMode}
+        onSelectSection={navigateSection}
+        onSelectSortMode={setSortMode}
+        onRefresh={onRefresh}
+      />
 
-            <div className="p-4 space-y-5 overflow-y-auto flex-1">
-              {/* Navigation des menus StudyMarket */}
-              <div className="space-y-1.5">
-                <div className="text-[10.5px] font-black uppercase tracking-wider text-stone-400 px-2 mb-2">
-                  Navigation StudyMarket
-                </div>
-                {(
-                  [
-                    { id: 'accueil', label: 'Accueil', Icon: Home },
-                    { id: 'offres', label: 'Offres Flash & Bons Plans', Icon: Zap },
-                    { id: 'boutiques', label: 'Boutiques Vérifiées', Icon: Store },
-                    { id: 'favoris', label: `Mes Favoris (${wishlistIds.length})`, Icon: Heart },
-                    { id: 'panier', label: `Mon Panier (${cartItemIds.length})`, Icon: ShoppingCart },
-                    { id: 'commandes', label: `Mes Commandes (${ordersList.length})`, Icon: ClipboardList },
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.Icon;
-                  const active = activeSection === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigateSection(item.id)}
-                      className={`w-full px-3.5 py-2.5 rounded-lg flex items-center justify-between text-xs font-bold transition cursor-pointer ${
-                        active
-                          ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950'
-                          : 'text-stone-800 dark:text-slate-200 hover:bg-stone-200/60 dark:hover:bg-white/5'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Icon className="w-4 h-4" />
-                        <span>{item.label}</span>
-                      </span>
-                      <ChevronRight className="w-4 h-4 opacity-50" />
-                    </button>
-                  );
-                })}
-              </div>
+      <MarketplaceSortFilterSheet
+        open={showSortFilterSheet}
+        onClose={() => setShowSortFilterSheet(false)}
+        saleModeFilter={saleModeFilter}
+        sortMode={sortMode}
+        onSelectSaleMode={setSaleModeFilter}
+        onSelectSortMode={setSortMode}
+      />
 
-              {/* Options de tri */}
-              <div className="space-y-1.5 pt-3 border-t border-stone-200/80 dark:border-slate-800">
-                <div className="text-[10.5px] font-black uppercase tracking-wider text-stone-400 px-2 mb-2">
-                  Trier les produits
-                </div>
-                {(
-                  [
-                    { id: 'recommended', label: 'Recommandés pour vous' },
-                    { id: 'price_asc', label: 'Prix croissant' },
-                    { id: 'price_desc', label: 'Prix décroissant' },
-                    { id: 'popular', label: 'Les plus populaires' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setSortMode(opt.id);
-                      setIsUtilityDrawerOpen(false);
-                    }}
-                    className={`w-full px-3.5 py-2 rounded-lg flex items-center justify-between text-xs font-bold transition cursor-pointer ${
-                      sortMode === opt.id
-                        ? 'bg-stone-200/80 dark:bg-slate-800 text-stone-950 dark:text-white'
-                        : 'text-stone-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {sortMode === opt.id && <Check className="w-4 h-4 text-stone-950 dark:text-white" />}
-                  </button>
-                ))}
-              </div>
+      <MarketplaceShopVideoModal
+        video={activeShopVideo}
+        productsList={productsList}
+        onClose={() => setActiveShopVideo(null)}
+        onSelectProduct={onSelectProduct}
+      />
 
-              <div className="pt-3 border-t border-stone-200/80 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRefresh();
-                    setIsUtilityDrawerOpen(false);
-                  }}
-                  className="w-full py-2.5 rounded-lg bg-stone-900 dark:bg-white text-white dark:text-stone-950 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Actualiser le catalogue</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Pied du tiroir : Bouton "Créer ma boutique" (ouvre directement le portail création / gestion boutique) */}
-            <div className="shrink-0 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-stone-200/80 dark:border-slate-800 bg-[#FFFFFF] dark:bg-[#171e2e]">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsUtilityDrawerOpen(false);
-                  window.dispatchEvent(
-                    new CustomEvent('studycloud_open_shop_portal', { detail: { mode: 'create' } })
-                  );
-                }}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-[#EA580C] hover:bg-[#D94E08] text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer active:scale-[0.98]"
-              >
-                <Store className="w-4 h-4 shrink-0" />
-                <span>Créer ma boutique</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* FENÊTRE MODALE FILTRER / TRIER                                      */}
-      {/* =================================================================== */}
-      {showSortFilterSheet && (
-        <div
-          className="fixed inset-0 z-[100001] bg-stone-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
-          onClick={() => setShowSortFilterSheet(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[#FFFFFF] dark:bg-[#131926] rounded-t-2xl sm:rounded-2xl border border-stone-200 dark:border-slate-700 px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-stone-200/80 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2 font-black text-sm text-stone-950 dark:text-white">
-                <SlidersHorizontal className="w-4 h-4 text-stone-800 dark:text-white" />
-                <span>Trier &amp; Affiner les résultats</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowSortFilterSheet(false)}
-                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-950 dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">Type de vente</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: 'Tous' },
-                    { id: 'retail', label: "À l'unité" },
-                    { id: 'wholesale', label: 'En gros' },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setSaleModeFilter(m.id);
-                      setShowSortFilterSheet(false);
-                    }}
-                    className={`px-2.5 py-2 rounded-lg border text-xs font-extrabold transition cursor-pointer ${
-                      saleModeFilter === m.id
-                        ? 'bg-[#FF6B00] border-[#FF6B00] text-white'
-                        : 'bg-[#FAF8F6] dark:bg-[#1a2233] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-[#FF6B00]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400">Ordre d'affichage</div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {(
-                  [
-                    { id: 'recommended', label: 'Recommandés par défaut' },
-                    { id: 'price_asc', label: 'Prix : du moins cher au plus cher' },
-                    { id: 'price_desc', label: 'Prix : du plus cher au moins cher' },
-                    { id: 'popular', label: 'Les plus consultés / populaires' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setSortMode(opt.id);
-                      setShowSortFilterSheet(false);
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-lg border text-left text-xs font-bold flex items-center justify-between transition cursor-pointer ${
-                      sortMode === opt.id
-                        ? 'bg-stone-900 dark:bg-white border-stone-900 dark:border-white text-white dark:text-stone-950'
-                        : 'bg-[#FAF8F6] dark:bg-[#1a2233] border-stone-200 dark:border-slate-700 text-stone-800 dark:text-slate-200 hover:border-stone-400'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {sortMode === opt.id && <Check className="w-4 h-4" />}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Lecteur modal d'une vidéo produit de la boutique */}
-      {activeShopVideo && (() => {
-        const linkedProd = activeShopVideo.product_id
-          ? productsList.find((p) => p.id === activeShopVideo.product_id)
-          : null;
-        return (
-          <div
-            className="fixed inset-0 z-[100030] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-fadeIn"
-            onClick={() => setActiveShopVideo(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#101522] text-white border border-white/10 shadow-2xl"
-            >
-              <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h4 className="text-sm font-black truncate">{activeShopVideo.title}</h4>
-                  <div className="text-[11px] text-slate-400 flex items-center gap-2">
-                    <span>⏱ {activeShopVideo.duration_sec}s</span>
-                    <span>•</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Eye className="w-3 h-3 text-sky-400" /> {Number(activeShopVideo.views || 0).toLocaleString('fr-FR')} vue(s)
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveShopVideo(null)}
-                  className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer shrink-0"
-                  aria-label="Fermer la vidéo"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="bg-black flex items-center justify-center max-h-[65vh]">
-                <video
-                  src={activeShopVideo.video_url}
-                  poster={activeShopVideo.thumbnail_url || undefined}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="w-full max-h-[65vh] object-contain"
-                />
-              </div>
-              {(activeShopVideo.description || linkedProd) && (
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/10">
-                  <div className="min-w-0 space-y-0.5">
-                    {activeShopVideo.description && (
-                      <p className="text-xs text-slate-300 leading-relaxed">{activeShopVideo.description}</p>
-                    )}
-                    {linkedProd && (
-                      <div className="text-[11px] text-orange-400 font-bold truncate">
-                        📦 {linkedProd.title} • {linkedProd.price}
-                      </div>
-                    )}
-                  </div>
-                  {linkedProd && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveShopVideo(null);
-                        onSelectProduct(linkedProd);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-black shrink-0 cursor-pointer"
-                    >
-                      Voir le produit →
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* =================================================================== */}
-      {/* BARRE DE NAVIGATION FIXE EN BAS SUR TÉLÉPHONE (IMAGE 1)             */}
-      {/* Collée juste au-dessus de la barre noire principale StudyCloud      */}
-      {/* Boutons compacts, sans entourement orange (bouton coloré direct)    */}
-      {/* =================================================================== */}
-      <nav
-        ref={mobileMarketNavRef}
-        aria-label="Navigation StudyMarket mobile"
-        style={{ bottom: `${mainBottomNavHeight}px` }}
-        className="sc-hide-on-kb flex md:hidden fixed left-0 right-0 z-[99998] items-center justify-around bg-[#FFFFFF]/98 dark:bg-[#101624]/98 backdrop-blur-xl border-t border-stone-200/85 dark:border-slate-800 px-1 py-1 shadow-[0_-4px_14px_-6px_rgba(0,0,0,0.08)]"
-      >
-        {(
-          [
-            { id: 'accueil', label: 'Accueil', Icon: Home },
-            { id: 'categories', label: 'Catégories', Icon: LayoutGrid },
-            { id: 'offres', label: 'Offres', Icon: Tag },
-            { id: 'favoris', label: 'Favoris', Icon: Heart, badge: wishlistIds.length },
-            { id: 'boutiques', label: 'Boutiques', Icon: Store },
-          ] as const
-        ).map((nav) => {
-          const Icon = nav.Icon;
-          const isActive = activeSection === nav.id;
-          return (
-            <button
-              key={nav.id}
-              type="button"
-              onClick={() => {
-                if (nav.id === 'boutiques') setSelectedShop(null);
-                navigateSection(nav.id);
-              }}
-              className={`flex-1 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer active:scale-95 ${
-                isActive
-                  ? 'text-[#EA580C] dark:text-orange-400 font-black'
-                  : 'text-stone-500 dark:text-slate-400 font-semibold'
-              }`}
-            >
-              <div className="relative flex items-center justify-center">
-                <Icon
-                  className={`w-[15px] h-[15px] ${
-                    isActive ? 'stroke-[2.5]' : 'stroke-[1.9]'
-                  } ${nav.id === 'favoris' && isActive ? 'fill-[#EA580C] dark:fill-orange-400' : ''}`}
-                />
-                {'badge' in nav && nav.badge > 0 && (
-                  <span className="absolute -top-1 -right-2 min-w-[12px] h-[12px] px-0.5 rounded-full bg-[#EA580C] text-white text-[7.5px] font-black flex items-center justify-center leading-none">
-                    {nav.badge}
-                  </span>
-                )}
-              </div>
-              <span className="text-[9px] leading-tight truncate">{nav.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      <MarketplaceMobileBottomNav
+        navRef={mobileMarketNavRef}
+        bottomOffsetPx={mainBottomNavHeight}
+        activeSection={activeSection}
+        wishlistCount={wishlistIds.length}
+        onSelectSection={(navId) => {
+          if (navId === 'boutiques') setSelectedShop(null);
+          navigateSection(navId);
+        }}
+      />
     </div>
   );
 };

@@ -125,10 +125,9 @@ export const setGeminiWorkerUrl = (url: string) => {
   localStorage.setItem('studycloud_gemini_worker_url', url.trim());
 };
 
-// Clé API Google Gemini (Google AI Studio) pour le Mode Puissance
+// Compatibilité ascendante : la clé Gemini principale est gérée côté serveur via /api/gemini/*
 export const getGeminiApiKey = (): string => {
   return (
-    (import.meta as any).env?.VITE_GEMINI_API_KEY ||
     localStorage.getItem('studycloud_gemini_api_key') ||
     localStorage.getItem('gemini_api_key') ||
     ''
@@ -433,8 +432,8 @@ export async function sendChatMessageToAi(params: {
     mediaType: params.mediaType || undefined,
   };
 
-  // Appel au backend Cloudflare OS (Workers AI)
-  if (false) {
+  // Appel serveur Gemini (@google/genai côté serveur) si le moteur Gemini est explicitement demandé
+  if (params.engine === 'gemini') {
     try {
       const isContinuation = Boolean(
         params.isContinuation ||
@@ -457,8 +456,7 @@ export async function sendChatMessageToAi(params: {
       }
 
       const gText = await callGoogleGenAi({
-        apiKey: userGeminiApiKey,
-        model: 'gemini-2.0-flash',
+        model: 'gemini-4-hydrogen',
         systemPrompt: systemText,
         userPrompt: params.prompt || params.message || 'Bonjour !',
         history: params.history || params.messages,
@@ -473,7 +471,7 @@ export async function sendChatMessageToAi(params: {
         documentMimeType: params.documentMimeType,
         documentImages: params.documentImages,
         mediaType: params.mediaType,
-        temperature: 0.7,
+        signal: params.signal || params.abortSignal,
       });
 
       if (gText) {
@@ -486,16 +484,16 @@ export async function sendChatMessageToAi(params: {
         deductUserAiCredits({
           userId: currentUserId,
           tokens: estimatedTokens,
-          model: 'Google Gemini 2.0 Flash (@google/genai SDK)',
+          model: 'Google Gemini 4 Hydrogen (Server API)',
           promptPreview: (params.prompt || params.message || '').substring(0, 100),
           responsePreview: gText.substring(0, 150),
           operationType: 'chat'
-        }).catch(e => console.warn('[StudyCloud AI] Erreur déduction SDK Gemini:', e));
+        }).catch(e => console.warn('[StudyCloud AI] Erreur déduction Gemini serveur:', e));
 
         return {
           response: gText,
           success: true,
-          model: 'Google Gemini 2.0 Flash (@google/genai SDK)',
+          model: 'Google Gemini 4 Hydrogen (Server API)',
           chat_response: gText,
           raw_response: gText,
           rawResponse: gText,
@@ -505,7 +503,7 @@ export async function sendChatMessageToAi(params: {
         };
       }
     } catch (sdkErr: any) {
-      console.warn('[StudyCloud AI] Échec appel direct @google/genai SDK, repli sur Worker backend:', sdkErr);
+      console.warn('[StudyCloud AI] Échec appel serveur Gemini, repli sur Worker backend:', sdkErr);
     }
   }
 
@@ -662,47 +660,42 @@ export async function sendChatMessageToAi(params: {
     if (isNeuronQuotaExhausted) {
       console.warn('[StudyCloud AI] Quota 10,000 neurones Cloudflare atteint (Erreur 4006).');
 
-      // TENTATIVE DE SECOURS DIRECT GEMINI (Désactivée)
-      if (false) {
-        try {
-          const isContinuation = Boolean(
-            params.isContinuation ||
-            params.is_continuation ||
-            /^(?:oui\s*,?\s*)?(?:continue|la suite|poursuis|poursuivre|encha[îi]ne|suite\s+s'il\s+te\s+pla[îi]t)/i.test(params.prompt || params.message || '')
-          );
+      // Repli automatique côté serveur via /api/gemini/generate
+      try {
+        const isContinuation = Boolean(
+          params.isContinuation ||
+          params.is_continuation ||
+          /^(?:oui\s*,?\s*)?(?:continue|la suite|poursuis|poursuivre|encha[îi]ne|suite\s+s'il\s+te\s+pla[îi]t)/i.test(params.prompt || params.message || '')
+        );
 
-          let systemText = "Tu es Delmas IA, l'assistant d'étude officiel de StudyCloud. Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.";
-          if (isContinuation) {
-            systemText += "\n\n[ORDRE DE CONTINUATION DIRECTE] : L'étudiant demande de poursuivre la réponse précédente. Ne recommence pas du début, ne répète rien et commence directement par la suite utile (ex: numéro de question suivante ou calcul suivant).";
-          }
-
-          const gText = await callGoogleGenAi({
-            apiKey: userGeminiApiKey,
-            model: 'gemini-2.0-flash',
-            systemPrompt: systemText,
-            userPrompt: params.prompt || params.message || 'Bonjour',
-            history: params.history || params.messages,
-            temperature: 0.3,
-          });
-
-          if (gText) {
-            return {
-              success: true,
-              response: gText,
-              chat_response: gText,
-              model: 'Google Gemini 2.0 Flash (@google/genai SDK)',
-            };
-          }
-        } catch (_gErr) {
-          console.warn('[StudyCloud AI] Échec secours Gemini SDK:', _gErr);
+        let systemText = "Tu es Delmas IA, l'assistant d'étude officiel de StudyCloud. Réponds en français structuré avec rigueur pédagogique et formules LaTeX si nécessaire.";
+        if (isContinuation) {
+          systemText += "\n\n[ORDRE DE CONTINUATION DIRECTE] : L'étudiant demande de poursuivre la réponse précédente. Ne recommence pas du début, ne répète rien et commence directement par la suite utile (ex: numéro de question suivante ou calcul suivant).";
         }
+
+        const gText = await callGoogleGenAi({
+          model: 'gemini-4-hydrogen',
+          systemPrompt: systemText,
+          userPrompt: params.prompt || params.message || 'Bonjour',
+          history: params.history || params.messages,
+        });
+
+        if (gText) {
+          return {
+            success: true,
+            response: gText,
+            chat_response: gText,
+            model: 'Google Gemini 4 Hydrogen (Server API)',
+          };
+        }
+      } catch (_gErr) {
+        console.warn('[StudyCloud AI] Échec secours serveur Gemini:', _gErr);
       }
 
-      // Si aucune clé Gemini n'est configurée, afficher un message d'orientation bienveillant et clair
       return {
         success: true,
-        response: `💡 **Information sur le quota de calcul Cloudflare :**\n\nVotre compte gratuit Cloudflare a atteint son allocation journalière de **10 000 neurones gratuits** (Erreur 4006).\n\nPour continuer à utiliser l'IA immédiatement et sans limite :\n\n1. 🔑 **Option 100% Gratuite (Recommandée)** : Obtenez une clé API Gemini gratuite en 30 secondes sur [Google AI Studio](https://aistudio.google.com/) et collez-la dans les **Paramètres StudyCloud**. L'IA fonctionnera en illimité sans aucun frais !\n2. ⚡ **Option Cloudflare** : Passer au plan Workers Paid (5$/mois) depuis votre tableau de bord Cloudflare pour lever la limite journalière.\n3. ⏳ **Reset automatique** : Les 10 000 neurones gratuits se rechargent automatiquement chaque jour à minuit UTC.`,
-        chat_response: `💡 Quota journalier Cloudflare gratuit atteint (10 000 neurones). Ajoutez une clé API Gemini gratuite dans les Paramètres pour continuer immédiatement !`,
+        response: `💡 **Information sur le quota de calcul :**\n\nLe quota journalier du Worker IA Cloudflare a été atteint temporairement (Erreur 4006). Veuillez réessayer dans quelques instants ou vérifier la configuration du serveur IA.`,
+        chat_response: `💡 Quota journalier temporairement atteint. Veuillez réessayer dans quelques instants.`,
         model: 'Delmas IA (Notice Quota)',
       };
     }
@@ -1132,27 +1125,23 @@ export async function generateDirectAiCreation(params: {
     }
   } catch (_rootErr) {}
 
-  // 4. TENTATIVE : Gemini direct via le SDK officiel (Désactivée)
-  if (false) {
-    try {
-      const gText = await callGoogleGenAi({
-        apiKey: userGeminiApiKey,
-        model: 'gemini-2.0-flash',
-        systemPrompt: `Tu es un expert pédagogique de premier plan pour StudyCloud. Conçois le module d'apprentissage interactif demandé (${params.toolType}) rigoureusement au format JSON strict selon les spécifications.`,
-        userPrompt: params.prompt || `Génère le module ${params.toolType} sur "${params.docName}"`,
-        docContent: params.docContent,
-        docName: params.docName,
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      });
+  // 4. TENTATIVE : Gemini côté serveur (/api/gemini/generate)
+  try {
+    const gText = await callGoogleGenAi({
+      model: 'gemini-4-hydrogen',
+      systemPrompt: `Tu es un expert pédagogique de premier plan pour StudyCloud. Conçois le module d'apprentissage interactif demandé (${params.toolType}) rigoureusement au format JSON strict selon les spécifications.`,
+      userPrompt: params.prompt || `Génère le module ${params.toolType} sur "${params.docName}"`,
+      docContent: params.docContent,
+      docName: params.docName,
+      responseMimeType: 'application/json',
+    });
 
-      if (gText && gText.length > 30) {
-        const parsed = safeJsonParse(gText);
-        return finalizeCreation(parsed?.creation_data || parsed, gText, 'Google Gemini 2.0 Flash (@google/genai SDK)');
-      }
-    } catch (_gErr) {
-      console.warn('[StudyCloud] Échec création Gemini via SDK @google/genai:', _gErr);
+    if (gText && gText.length > 30) {
+      const parsed = safeJsonParse(gText);
+      return finalizeCreation(parsed?.creation_data || parsed, gText, 'Google Gemini 4 Hydrogen (Server API)');
     }
+  } catch (_gErr) {
+    console.warn('[StudyCloud] Échec création Gemini serveur:', _gErr);
   }
 
   // 5. FILET DE SÉCURITÉ GARANTI 100% SANS ÉCHEC : parseOrBuildAiCreation local instantané
@@ -2326,6 +2315,8 @@ export const StudyCloudAPI = {
           onlyOffers?: boolean;
           excludeId?: string;
           ids?: string[];
+          sessionSeed?: string;
+          seenIds?: string[];
           page?: number;
           limit?: number;
         }
@@ -2342,6 +2333,10 @@ export const StudyCloudAPI = {
       if (params.onlyOffers) q.set('onlyOffers', '1');
       if (params.excludeId) q.set('excludeId', params.excludeId);
       if (Array.isArray(params.ids) && params.ids.length > 0) q.set('ids', params.ids.join(','));
+      if (params.sessionSeed && params.sessionSeed.trim()) q.set('seed', params.sessionSeed.trim());
+      if (Array.isArray(params.seenIds) && params.seenIds.length > 0) {
+        q.set('seenIds', params.seenIds.slice(0, 60).join(','));
+      }
       if (params.page !== undefined && params.page !== null) q.set('page', String(params.page));
       if (params.limit !== undefined && params.limit !== null) q.set('limit', String(params.limit));
       q.set('_t', String(Date.now()));

@@ -30,6 +30,10 @@ import {
 import { handleClipTokRoutes } from './cliptokChat';
 import { computeStudyMarketStorageUsage } from './studyMarketStorage';
 import {
+  rankMarketplaceProducts,
+  interleaveSponsoredProducts,
+} from './marketplaceRecommendation';
+import {
   handleSellerCenterRoutes,
   ensureSellerCenterTables,
   ensureMarketplaceCategoriesSeeded,
@@ -42,6 +46,7 @@ import {
 import {
   ensureSellerAdWallet,
   getActiveStudyMarketAds,
+  getEligibleSponsoredProductCandidates,
   trackStudyMarketAdEvent,
   attributeOrderToActiveAds,
 } from './adEngine';
@@ -16560,7 +16565,16 @@ a:hover{transform:translateY(-2px)}
       if (path === '/api/marketplace/active-ads' && method === 'GET') {
         await ensureShopAndProductTables(env.DB);
         await ensureSellerCenterTables(env.DB);
-        const activeAds = await getActiveStudyMarketAds(env.DB);
+        const adUserId = url.searchParams.get('userId');
+        const adSeed = url.searchParams.get('seed');
+        const adCategory = url.searchParams.get('category');
+        const adQuery = url.searchParams.get('q');
+        const activeAds = await getActiveStudyMarketAds(env.DB, {
+          userId: adUserId,
+          seed: adSeed,
+          category: adCategory,
+          query: adQuery,
+        });
         return jsonResponse({ success: true, ...activeAds }, 200, origin);
       }
 
@@ -17438,6 +17452,11 @@ a:hover{transform:translateY(-2px)}
           const onlyOffers = url.searchParams.get('onlyOffers') === '1' || url.searchParams.get('onlyOffers') === 'true';
           const excludeId = (url.searchParams.get('excludeId') || '').trim();
           const idsParam = (url.searchParams.get('ids') || '').trim();
+          const sessionSeed = (url.searchParams.get('seed') || '').trim().slice(0, 80);
+          const seenIdsParam = (url.searchParams.get('seenIds') || '').trim();
+          const seenIds = seenIdsParam
+            ? seenIdsParam.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 80)
+            : [];
           const pageParam = url.searchParams.get('page');
           const limitParam = url.searchParams.get('limit');
           const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : null;
@@ -17605,115 +17624,124 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          // ALGORITHME DE RECOMMANDATION INTELLIGENT PERSONNALISÉ POUR PRODUITS & LIBRAIRIE
-          if (userId && productsList.length > 0) {
+          // ALGORITHME DE RECOMMANDATION ORGANIQUE PHASE 1 (Qualité produit/boutique + Activité + Rotation session + Diversité)
+          const shouldApplyOrganicRanking =
+            productsList.length > 0 && !sellerId && !idsParam && !search;
+          if (shouldApplyOrganicRanking) {
             try {
-              // Récupérer le profil étudiant (pays, filière, école), ses matières, ses fichiers et ses abonnements vendeurs
-              const [userRes, matieresRes, filesRes, docInteractionsRes, prodInteractionsRes, followsRes] = await Promise.all([
-                env.DB.prepare('SELECT school, filiere, country FROM users WHERE id = ?').bind(userId).first<any>(),
-                env.DB.prepare('SELECT name FROM matieres WHERE user_id = ?').bind(userId).all(),
-                env.DB.prepare('SELECT name, matiere_id FROM files WHERE user_id = ? ORDER BY created_at DESC LIMIT 60').bind(userId).all(),
-                env.DB.prepare('SELECT document_id FROM user_document_interactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').bind(userId).all().catch(() => ({ results: [] })),
-                env.DB.prepare('SELECT product_id FROM user_product_interactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').bind(userId).all().catch(() => ({ results: [] })),
-                env.DB.prepare('SELECT seller_id FROM seller_follows WHERE user_id = ?').bind(userId).all().catch(() => ({ results: [] }))
+              const hasRealUser = Boolean(userId && userId !== 'default-user');
+              const [
+                sellerVideosRes,
+                userRes,
+                matieresRes,
+                filesRes,
+                prodInteractionsRes,
+                followsRes,
+                cartRes,
+                ordersRes,
+              ] = await Promise.all([
+                env.DB.prepare(
+                  `SELECT seller_id, product_id
+                   FROM seller_videos
+                   WHERE status = 'published' AND COALESCE(TRIM(video_url), '') != ''`
+                ).all<any>().catch(() => ({ results: [] })),
+                hasRealUser
+                  ? env.DB.prepare('SELECT school, filiere, country FROM users WHERE id = ?').bind(userId).first<any>().catch(() => null)
+                  : Promise.resolve(null),
+                hasRealUser
+                  ? env.DB.prepare('SELECT name FROM matieres WHERE user_id = ?').bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
+                hasRealUser
+                  ? env.DB.prepare('SELECT name, matiere_id FROM files WHERE user_id = ? ORDER BY created_at DESC LIMIT 60').bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
+                hasRealUser
+                  ? env.DB.prepare(
+                      `SELECT product_id, interaction_type, created_at
+                       FROM user_product_interactions
+                       WHERE user_id = ?
+                       ORDER BY datetime(created_at) DESC
+                       LIMIT 120`
+                    ).bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
+                hasRealUser
+                  ? env.DB.prepare('SELECT seller_id FROM seller_follows WHERE user_id = ?').bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
+                hasRealUser
+                  ? env.DB.prepare('SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50').bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
+                hasRealUser
+                  ? env.DB.prepare(
+                      `SELECT product_id, seller_id, created_at
+                       FROM marketplace_orders
+                       WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                       ORDER BY datetime(created_at) DESC
+                       LIMIT 40`
+                    ).bind(userId).all<any>().catch(() => ({ results: [] }))
+                  : Promise.resolve({ results: [] }),
               ]);
 
-              const userSchool = (userRes?.school || '').toLowerCase().trim();
-              const userFiliere = (userRes?.filiere || '').toLowerCase().trim();
-              const userCountry = (userRes?.country || '').toLowerCase().trim();
-
               const userMatiereNames: string[] = (matieresRes?.results || [])
-                .map((m: any) => (m.name || '').toLowerCase().trim())
+                .map((m: any) => String(m.name || '').trim())
                 .filter(Boolean);
 
-              const userKeywords: string[] = [];
+              const userFileKeywords: string[] = [];
               (filesRes?.results || []).forEach((f: any) => {
                 const combined = `${f.name || ''} ${f.matiere_id || ''}`.toLowerCase();
-                const words = combined.replace(/[^a-z0-9à-ÿ]/gi, ' ').split(/\s+/).filter((w: string) => w.length >= 3);
-                userKeywords.push(...words);
+                const words = combined
+                  .replace(/[^a-z0-9à-ÿ]/gi, ' ')
+                  .split(/\s+/)
+                  .filter((w: string) => w.length >= 3);
+                userFileKeywords.push(...words);
               });
-              const uniqueUserKeywords = Array.from(new Set(userKeywords)).slice(0, 40);
 
-              const followedSellerIds = new Set((followsRes?.results || []).map((f: any) => f.seller_id));
-              const interactedProductIds = new Set((prodInteractionsRes?.results || []).map((p: any) => p.product_id));
+              productsList = rankMarketplaceProducts({
+                products: productsList,
+                userId: hasRealUser ? userId : null,
+                sessionSeed,
+                seenIds,
+                userProfile: userRes || null,
+                userMatiereNames,
+                userFileKeywords,
+                followedSellerIds: (followsRes?.results || []).map((f: any) => String(f.seller_id || '')).filter(Boolean),
+                interactions: prodInteractionsRes?.results || [],
+                cartProductIds: (cartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
+                orders: ordersRes?.results || [],
+                sellerVideos: sellerVideosRes?.results || [],
+              });
 
-              // Calcul du score de pertinence décroissant pour chaque produit
-              const scoredProducts = productsList.map((prod: any) => {
-                let score = 0;
-                const pSchool = (prod.seller_school || '').toLowerCase().trim();
-                const pFiliere = (prod.seller_filiere || '').toLowerCase().trim();
-                const pCountry = (prod.seller_country || '').toLowerCase().trim();
-                const pCategory = (prod.category || '').toLowerCase().trim();
-                const pTitle = (prod.title || '').toLowerCase().trim();
-                const pDesc = (prod.description || '').toLowerCase().trim();
-
-                // 1. Abonné au compte du vendeur (+100 points - Boost prioritaire)
-                if (followedSellerIds.has(prod.seller_id)) {
-                  score += 100;
+              // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
+              // avec AdRank (Payant > Privilège gratuit), pacing journalier et frequency capping 24h
+              try {
+                const prodByIdMap = new Map<string, any>();
+                for (const p of productsList) {
+                  prodByIdMap.set(String(p.id), p);
                 }
-
-                // 2. Produit boosté / sponsorisé (+60)
-                if (prod.is_boosted) {
-                  score += 60;
-                }
-
-                // 3. Même filière ou filière mentionnée dans titre/description (+50)
-                if (userFiliere && (pFiliere.includes(userFiliere) || userFiliere.includes(pFiliere) || pTitle.includes(userFiliere) || pDesc.includes(userFiliere) || pCategory.includes(userFiliere))) {
-                  score += 50;
-                }
-
-                // 4. Même école ou université (+40)
-                if (userSchool && (pSchool.includes(userSchool) || userSchool.includes(pSchool) || pTitle.includes(userSchool) || pDesc.includes(userSchool))) {
-                  score += 40;
-                }
-
-                // 5. Matières créées par l'étudiant en commun (+35)
-                if (userMatiereNames.some(m => m && (pTitle.includes(m) || pDesc.includes(m) || pCategory.includes(m) || m.includes(pCategory)))) {
-                  score += 35;
-                }
-
-                // 6. Même pays (+25)
-                if (userCountry && pCountry && (pCountry.includes(userCountry) || userCountry.includes(pCountry))) {
-                  score += 25;
-                }
-
-                // 7. Produit déjà consulté ou cliqué (+20)
-                if (interactedProductIds.has(prod.id)) {
-                  score += 20;
-                }
-
-                // 8. Mots-clés en commun avec les fichiers présents dans ses dossiers (+10 par mot-clé, max +30)
-                let matchedKws = 0;
-                for (const kw of uniqueUserKeywords) {
-                  if (pTitle.includes(kw) || pDesc.includes(kw) || pCategory.includes(kw)) {
-                    matchedKws++;
-                    if (matchedKws >= 3) break;
+                const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+                  env.DB,
+                  prodByIdMap,
+                  hasRealUser ? userId : null
+                );
+                if (sponsoredCandidates.length > 0) {
+                  const interactedCats: string[] = [];
+                  for (const inter of prodInteractionsRes?.results || []) {
+                    const matched = prodByIdMap.get(String(inter?.product_id || ''));
+                    if (matched?.category) interactedCats.push(String(matched.category));
                   }
+                  productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
+                    sessionSeed,
+                    userContext: {
+                      preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
+                      preferredKeywords: userFileKeywords.slice(0, 15),
+                      userCountry: String(userRes?.country || ''),
+                      userFiliere: String(userRes?.filiere || ''),
+                      userSchool: String(userRes?.school || ''),
+                      activeCategory: category && category !== 'Tous' ? category : '',
+                    },
+                  });
                 }
-                score += matchedKws * 10;
-
-                // 9. Récence et fraîcheur du produit (nouveaux produits mis en avant)
-                const ageDays = (Date.now() - new Date(prod.created_at || Date.now()).getTime()) / (1000 * 60 * 60 * 24);
-                const recencyBonus = ageDays < 1 ? 20 : (ageDays < 7 ? 10 : (ageDays < 30 ? 5 : 0));
-                score += recencyBonus;
-
-                // 10. Popularité (ventes et vues)
-                const popBonus = Math.min(15, (prod.sales || 0) * 3 + (prod.views || 0) * 0.2);
-                score += popBonus;
-
-                return { ...prod, _relevance_score: Math.round(score) };
-              });
-
-              // Tri décroissant : les produits les plus pertinents et de vendeurs suivis en premier,
-              // puis décroissance continue vers les produits moins corrélés
-              scoredProducts.sort((a, b) => {
-                if (b._relevance_score !== a._relevance_score) {
-                  return b._relevance_score - a._relevance_score;
-                }
-                return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-              });
-
-              productsList = scoredProducts;
+              } catch (adInjectErr) {
+                console.warn('[Products Native Ad Injection Warning]', adInjectErr);
+              }
             } catch (algoErr) {
               console.warn('[Products Recommendation Algorithm Error]', algoErr);
             }

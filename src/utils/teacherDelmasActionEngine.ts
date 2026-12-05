@@ -319,7 +319,7 @@ export interface TeacherDelmasActiveContext {
   sortMode: GradebookSortMode | 'alpha_desc';
   showMatricule: boolean;
   averageScale: number;
-  mentionRules: CustomMentionRule[];
+  mentionRules: readonly CustomMentionRule[];
   zoomPercent: number;
   activeCellCoord?: string;
   activeCellValue?: string;

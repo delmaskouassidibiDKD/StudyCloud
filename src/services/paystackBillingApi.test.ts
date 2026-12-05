@@ -121,6 +121,10 @@ describe('paystackBillingApi pure helpers', () => {
         reusable: true,
         isDefault: true,
         label: 'Visa •••• 4242',
+        autoStorage: false,
+        autoAi: false,
+        autoAiOnDepleted: false,
+        autoApps: ['moyennes'],
       },
       renewalUiConfig: {
         renewalMode: 'auto',

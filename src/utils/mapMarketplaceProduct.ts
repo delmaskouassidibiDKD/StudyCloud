@@ -125,5 +125,12 @@ export function mapApiRowToMarketplaceProduct(row: any): any {
     boostViewsCurrent: Number(row.views || 0),
     boostEndDate: row.boost_end_date || undefined,
     _relevance_score: row._relevance_score,
+    _quality_score: row._quality_score,
+    _shop_quality_score: row._shop_quality_score,
+    _ad_is_sponsored: Boolean(row._ad_is_sponsored),
+    _ad_campaign_id: row._ad_campaign_id || undefined,
+    _ad_badge: row._ad_badge || undefined,
+    _ad_format: row._ad_format || undefined,
+    _ad_priority_rank: row._ad_priority_rank !== undefined ? Number(row._ad_priority_rank) : undefined,
   };
 }

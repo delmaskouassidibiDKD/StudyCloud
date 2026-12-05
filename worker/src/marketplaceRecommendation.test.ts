@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeRealDiscountPercent,
+  computeProductQualityScore,
+  computeShopCompletenessScore,
+  rankMarketplaceProducts,
+} from './marketplaceRecommendation';
+
+const NOW = new Date('2026-12-05T12:00:00Z').getTime();
+
+function makeProduct(overrides: Record<string, any> = {}) {
+  return {
+    id: overrides.id || 'p1',
+    seller_id: overrides.seller_id || 's1',
+    title: overrides.title || 'Calculatrice scientifique',
+    description: overrides.description || 'Description courte',
+    price: overrides.price ?? '15000',
+    category: overrides.category || 'Fournitures',
+    subcategory: overrides.subcategory || '',
+    image_urls_json: overrides.image_urls_json || '["https://cdn.example.com/1.jpg"]',
+    created_at: overrides.created_at || '2026-12-04T12:00:00Z',
+    views: overrides.views ?? 5,
+    sales: overrides.sales ?? 1,
+    favorites_count: overrides.favorites_count ?? 0,
+    ...overrides,
+  };
+}
+
+test('computeRealDiscountPercent detects real promo_price and compare_at_price reductions', () => {
+  assert.equal(computeRealDiscountPercent({ price: '20000', promo_price: '15000' }), 25);
+  assert.equal(computeRealDiscountPercent({ price: '10000', compare_at_price: '16000' }), 38);
+  assert.equal(computeRealDiscountPercent({ price: '10000', promo_price: '10000' }), 0);
+  assert.equal(computeRealDiscountPercent({ price: '10000' }), 0);
+});
+
+test('quality & shop completeness strongly reward videos, discounts, vitrine, logo, hours, and specific info', () => {
+  const bare = makeProduct({ id: 'bare' });
+  const rich = makeProduct({
+    id: 'rich',
+    video_url: 'https://cdn.example.com/demo.mp4',
+    price: '30000',
+    promo_price: '21000',
+    image_urls_json: '["https://a/1.jpg","https://a/2.jpg","https://a/3.jpg","https://a/4.jpg"]',
+    description:
+      'Calculatrice complète programmable avec écran haute résolution, mode examen certifié et manuel complet en français.',
+    brand: 'Casio',
+    warranty: '12 mois',
+    condition_state: 'Neuf',
+    origin_country: 'Japon',
+    prep_delay: '24h',
+    custom_specs_json: '{"alimentation":"Solaire + pile"}',
+    avg_rating: 4.8,
+    reviews_count: 12,
+    shop_banner_url: 'https://cdn.example.com/banner.jpg',
+    shop_avatar_url: 'https://cdn.example.com/logo.png',
+    shop_hours_json: JSON.stringify({ lundi: { open: '08:00', close: '19:00', isOpen: true } }),
+    shop_description: 'Boutique officielle dédiée aux équipements étudiants et scolaires.',
+    shop_city: 'Abidjan',
+    shop_country: "Côte d'Ivoire",
+    shop_category: 'Fournitures',
+    shop_terms_of_sale: 'Livraison rapide 24h partout en ville.',
+    shop_return_policy: 'Retour accepté sous 7 jours.',
+    seller_whatsapp: '+2250700000000',
+    shop_is_verified: 1,
+  });
+
+  const qBare = computeProductQualityScore(bare, new Set(), new Set());
+  const qRich = computeProductQualityScore(rich, new Set(['rich']), new Set(['s1']));
+  const sBare = computeShopCompletenessScore(bare);
+  const sRich = computeShopCompletenessScore(rich);
+
+  assert.ok(qRich > qBare + 45, `Expected rich product (${qRich}) >> bare (${qBare})`);
+  assert.ok(sRich > sBare + 35, `Expected complete shop (${sRich}) >> bare (${sBare})`);
+});
+
+test('seenIds pushes previously displayed items down so fresh products rise to the top', () => {
+  const catalog = Array.from({ length: 12 }, (_, idx) =>
+    makeProduct({
+      id: `prod-${idx + 1}`,
+      seller_id: `seller-${(idx % 6) + 1}`,
+      category: ['Tech', 'Livres', 'Mode', 'Fournitures'][idx % 4],
+      title: `Produit ${idx + 1}`,
+    })
+  );
+
+  const firstVisit = rankMarketplaceProducts({
+    products: catalog,
+    sessionSeed: 'session-A',
+    seenIds: [],
+    nowMs: NOW,
+  });
+
+  const topFourFirstVisit = firstVisit.slice(0, 4).map((p) => p.id);
+
+  const secondVisit = rankMarketplaceProducts({
+    products: catalog,
+    sessionSeed: 'session-B',
+    seenIds: topFourFirstVisit,
+    nowMs: NOW,
+  });
+
+  const topFourSecondVisit = secondVisit.slice(0, 4).map((p) => p.id);
+  const overlap = topFourSecondVisit.filter((id) => topFourFirstVisit.includes(id));
+  assert.equal(overlap.length, 0, `Expected fresh top 4 after seenIds, got overlap: ${overlap.join(',')}`);
+});
+
+test('same sessionSeed is deterministic for pagination while different seeds rotate the feed', () => {
+  const catalog = Array.from({ length: 16 }, (_, idx) =>
+    makeProduct({
+      id: `p-${idx + 1}`,
+      seller_id: `s-${(idx % 8) + 1}`,
+      category: ['Tech', 'Livres', 'Mode', 'Audio'][idx % 4],
+    })
+  );
+
+  const run1 = rankMarketplaceProducts({ products: catalog, sessionSeed: 'seed-1', nowMs: NOW }).map((p) => p.id);
+  const run2 = rankMarketplaceProducts({ products: catalog, sessionSeed: 'seed-1', nowMs: NOW }).map((p) => p.id);
+  const run3 = rankMarketplaceProducts({ products: catalog, sessionSeed: 'seed-2', nowMs: NOW }).map((p) => p.id);
+
+  assert.deepEqual(run1, run2);
+  assert.notDeepEqual(run1.slice(0, 6), run3.slice(0, 6));
+});
+
+test('diversity prevents a followed seller with many products from monopolizing consecutive top slots', () => {
+  const catalog = [
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeProduct({ id: `vip-${i}`, seller_id: 'vip-seller', category: 'Tech', title: `VIP Tech ${i}` })
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeProduct({ id: `other-${i}`, seller_id: `other-seller-${i}`, category: ['Livres', 'Mode', 'Audio'][i % 3], title: `Other ${i}` })
+    ),
+  ];
+
+  const ranked = rankMarketplaceProducts({
+    products: catalog,
+    userId: 'u1',
+    sessionSeed: 'seed-div',
+    followedSellerIds: ['vip-seller'],
+    nowMs: NOW,
+  });
+
+  // Check no 3 consecutive products belong to vip-seller
+  for (let i = 0; i < ranked.length - 2; i++) {
+    const trio = [ranked[i].seller_id, ranked[i + 1].seller_id, ranked[i + 2].seller_id];
+    assert.ok(
+      !(trio[0] === 'vip-seller' && trio[1] === 'vip-seller' && trio[2] === 'vip-seller'),
+      `Detected 3 consecutive items from vip-seller at index ${i}`
+    );
+  }
+});
+
+test('user activity boosts similar new products in preferred category instead of repeating the already-viewed item', () => {
+  const catalog = [
+    makeProduct({ id: 'laptop-viewed', seller_id: 's1', category: 'Informatique', brand: 'HP', title: 'PC Portable HP ProBook' }),
+    makeProduct({ id: 'laptop-new', seller_id: 's2', category: 'Informatique', brand: 'HP', title: 'PC Portable HP EliteBook' }),
+    makeProduct({ id: 'shoe-1', seller_id: 's3', category: 'Chaussures', brand: 'Nike', title: 'Baskets sport' }),
+    makeProduct({ id: 'book-1', seller_id: 's4', category: 'Livres', brand: 'Dunod', title: 'Algèbre linéaire' }),
+  ];
+
+  const ranked = rankMarketplaceProducts({
+    products: catalog,
+    userId: 'u1',
+    sessionSeed: 'seed-aff',
+    seenIds: ['laptop-viewed'],
+    interactions: [
+      { product_id: 'laptop-viewed', interaction_type: 'favorite', created_at: '2026-12-05T10:00:00Z' },
+    ],
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'laptop-new', `Expected similar unseen product laptop-new first, got ${ranked[0].id}`);
+});
+
+import {
+  scoreSponsoredCandidate,
+  interleaveSponsoredProducts,
+  type SponsoredCampaignCandidate,
+} from './marketplaceRecommendation';
+
+test('Phase 2 AdRank enforces Paid before Free Privileged and skips CPC/CPM campaigns that hit daily budget', () => {
+  const paidCand: SponsoredCampaignCandidate = {
+    product: makeProduct({ id: 'p-paid', category: 'Tech' }),
+    campaignId: 'c-paid',
+    sellerId: 's-paid',
+    adFormat: 'sponsored_product',
+    badge: 'Sponsorisé',
+    priorityRank: 0,
+    isFreePrivileged: false,
+    dailyBudget: 2000,
+    spentToday: 400,
+    billingModel: 'cpc',
+    impressions: 100,
+    clicks: 8,
+    recentUserImpressions: 0,
+  };
+  const freeCand: SponsoredCampaignCandidate = {
+    ...paidCand,
+    product: makeProduct({ id: 'p-free', category: 'Tech' }),
+    campaignId: 'c-free',
+    sellerId: 's-free',
+    priorityRank: 1,
+    isFreePrivileged: true,
+    dailyBudget: 50000,
+  };
+  const cappedCand: SponsoredCampaignCandidate = {
+    ...paidCand,
+    product: makeProduct({ id: 'p-cap', category: 'Tech' }),
+    campaignId: 'c-cap',
+    spentToday: 2000,
+    dailyBudget: 2000,
+    billingModel: 'cpc',
+  };
+
+  const rPaid = scoreSponsoredCandidate(paidCand, 'seed-ad-1');
+  const rFree = scoreSponsoredCandidate(freeCand, 'seed-ad-1');
+  const rCap = scoreSponsoredCandidate(cappedCand, 'seed-ad-1');
+
+  assert.equal(rPaid.eligible, true);
+  assert.equal(rFree.eligible, true);
+  assert.ok(rPaid.score > rFree.score, `Paid (${rPaid.score}) must beat Free Privileged (${rFree.score})`);
+  assert.equal(rCap.eligible, false, 'CPC campaign at 100% daily budget must be paused for pacing');
+});
+
+test('Phase 2 interleaveSponsoredProducts injects sponsored items at native slots (2, 7, 13) with zero duplicates and alternating sellers', () => {
+  const organic = Array.from({ length: 16 }, (_, i) =>
+    makeProduct({ id: `org-${i + 1}`, seller_id: `org-s-${i + 1}`, category: 'Tech' })
+  );
+  const candidates: SponsoredCampaignCandidate[] = [
+    {
+      product: organic[14], // Ranked way down at #15 organically — MUST rise to slot 2 (index 1)!
+      campaignId: 'camp-A',
+      sellerId: 'ad-seller-1',
+      adFormat: 'sponsored_product',
+      badge: 'Sponsorisé',
+      priorityRank: 0,
+      isFreePrivileged: false,
+      dailyBudget: 5000,
+      spentToday: 0,
+      billingModel: 'pack_duration',
+      impressions: 50,
+      clicks: 5,
+      recentUserImpressions: 0,
+    },
+    {
+      product: organic[15],
+      campaignId: 'camp-B',
+      sellerId: 'ad-seller-2',
+      adFormat: 'flash_deal',
+      badge: 'OFFRE FLASH',
+      priorityRank: 0,
+      isFreePrivileged: false,
+      dailyBudget: 4000,
+      spentToday: 0,
+      billingModel: 'pack_duration',
+      impressions: 50,
+      clicks: 4,
+      recentUserImpressions: 0,
+    },
+  ];
+
+  const mixed = interleaveSponsoredProducts(organic, candidates, { sessionSeed: 'seed-mix' });
+  assert.equal(mixed.length, organic.length, 'Total length preserved with zero duplicates');
+  assert.equal(new Set(mixed.map((p) => p.id)).size, organic.length, 'Every product ID appears exactly once');
+  assert.equal(Boolean(mixed[1]._ad_is_sponsored), true, 'Slot #2 (index 1) must be sponsored');
+  assert.equal(Boolean(mixed[6]._ad_is_sponsored), true, 'Slot #7 (index 6) must be sponsored');
+  assert.notEqual(mixed[1].seller_id, mixed[6].seller_id, 'Consecutive ad slots alternate sellers when available');
+});
+

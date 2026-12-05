@@ -1,34 +1,41 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Folder, FolderPlus, Sparkles, Layers, ArrowLeft, ArrowRight, X, Search, Globe, Sun, Moon, BookOpen, ChevronLeft, ChevronRight, Menu, Check, RefreshCw, Bell } from 'lucide-react';
-import { NotificationsView, NotificationSidebarSection } from './NotificationsView';
+import type { NotificationSidebarSection } from './NotificationsView';
 import { useAuth } from '../context/AuthContext';
 import { getCachedUserDashboardSites, getUserDashboardSites, UserDashboardSite } from '../services/api';
 import { MenuDrawer } from './MenuDrawer';
 import { DelmasRobot } from './DelmasRobot';
 import { CreationMenuBookIcon } from './CreationMenuBookIcon';
-import { DelmasChat } from './DelmasChat';
 import { DnaLogo } from './DnaLogo';
 import { LanguageSelector } from './LanguageSelector';
 import { SUPPORTED_LANGUAGES, getCurrentLanguage, applyLanguage } from '../services/languageService';
-import { PricingView } from './PricingView';
-import { FilesMenuView } from './FilesMenuView';
-import { ScheduleMenuView } from './ScheduleMenuView';
-import { NotesMenuView } from './NotesMenuView';
-import { GradesMenuView } from './GradesMenuView';
-import { CalendarMenuView } from './CalendarMenuView';
-import { HomeFavoritesMenuView } from './HomeFavoritesMenuView';
-import { ClockMenuView } from './ClockMenuView';
-import { LevelMenuView } from './LevelMenuView';
-import { CalculatorMenuView } from './CalculatorMenuView';
-import { MatiereMenuView } from './MatiereMenuView';
-import { StorageMenuView } from './StorageMenuView';
-import { Page1FilesMenuView } from './Page1FilesMenuView';
-import { RedRobotMenuView } from './RedRobotMenuView';
-import { TeacherClassesView } from './teacher/TeacherClassesView';
 import { AppAccessGate } from './AppAccessGate';
-import { DkdStoreView } from './DkdStoreView';
 import { DkdStore3DIcon } from './DkdStore3DIcon';
+
+const NotificationsView = React.lazy(() => import('./NotificationsView').then(m => ({ default: m.NotificationsView })));
+const DelmasChat = React.lazy(() => import('./DelmasChat').then(m => ({ default: m.DelmasChat })));
+const PricingView = React.lazy(() => import('./PricingView').then(m => ({ default: m.PricingView })));
+const FilesMenuView = React.lazy(() => import('./FilesMenuView').then(m => ({ default: m.FilesMenuView })));
+const ScheduleMenuView = React.lazy(() => import('./ScheduleMenuView').then(m => ({ default: m.ScheduleMenuView })));
+const NotesMenuView = React.lazy(() => import('./NotesMenuView').then(m => ({ default: m.NotesMenuView })));
+const GradesMenuView = React.lazy(() => import('./GradesMenuView').then(m => ({ default: m.GradesMenuView })));
+const CalendarMenuView = React.lazy(() => import('./CalendarMenuView').then(m => ({ default: m.CalendarMenuView })));
+const HomeFavoritesMenuView = React.lazy(() => import('./HomeFavoritesMenuView').then(m => ({ default: m.HomeFavoritesMenuView })));
+const ClockMenuView = React.lazy(() => import('./ClockMenuView').then(m => ({ default: m.ClockMenuView })));
+const LevelMenuView = React.lazy(() => import('./LevelMenuView').then(m => ({ default: m.LevelMenuView })));
+const CalculatorMenuView = React.lazy(() => import('./CalculatorMenuView').then(m => ({ default: m.CalculatorMenuView })));
+const StorageMenuView = React.lazy(() => import('./StorageMenuView').then(m => ({ default: m.StorageMenuView })));
+const Page1FilesMenuView = React.lazy(() => import('./Page1FilesMenuView').then(m => ({ default: m.Page1FilesMenuView })));
+const RedRobotMenuView = React.lazy(() => import('./RedRobotMenuView').then(m => ({ default: m.RedRobotMenuView })));
+const TeacherClassesView = React.lazy(() => import('./teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })));
+const DkdStoreView = React.lazy(() => import('./DkdStoreView').then(m => ({ default: m.DkdStoreView })));
+
+const FoldersSubViewFallback: React.FC = () => (
+  <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
+    <div className="w-9 h-9 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 import {
   AiCredits3DIcon,
   MySubscriptions3DIcon,
@@ -1972,13 +1979,15 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       </div>
 
       {isNotificationsOpen && (
-        <NotificationsView
-          onBack={() => {
-            setIsNotificationsOpen(false);
-            window.dispatchEvent(new Event('studycloud_notifications_updated'));
-          }}
-          initialSection={notificationsInitialSection}
-        />
+        <React.Suspense fallback={<FoldersSubViewFallback />}>
+          <NotificationsView
+            onBack={() => {
+              setIsNotificationsOpen(false);
+              window.dispatchEvent(new Event('studycloud_notifications_updated'));
+            }}
+            initialSection={notificationsInitialSection}
+          />
+        </React.Suspense>
       )}
       
       {/* Delmas IA Overlay Modal - Isolé hors du header avec createPortal vers document.body (ne subit aucune déformation ni creux) */}
@@ -1990,9 +1999,11 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             className="pointer-events-auto w-full sm:w-[420px] md:w-[480px] h-[85vh] sm:h-[82vh] sm:max-h-[820px] bg-[#16181d]/96 backdrop-blur-xl sm:rounded-3xl rounded-t-3xl border border-zinc-700/70 shadow-2xl flex flex-col overflow-hidden relative text-left"
             onClick={(e) => e.stopPropagation()}
           >
-            <DelmasChat
-              onClose={() => setIsAssistantOpen(false)}
-            />
+            <React.Suspense fallback={<FoldersSubViewFallback />}>
+              <DelmasChat
+                onClose={() => setIsAssistantOpen(false)}
+              />
+            </React.Suspense>
           </div>
         </div>,
         document.body
@@ -2480,6 +2491,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
 
+      <React.Suspense fallback={<FoldersSubViewFallback />}>
       {viewMode === 'abondamment' && (
         <PricingView
           initialTab={pricingInitialTab}
@@ -2608,6 +2620,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           }}
         />
       )}
+      </React.Suspense>
 
       {viewMode === 'home' && (
         <div

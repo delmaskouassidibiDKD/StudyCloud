@@ -3,7 +3,11 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-v88';
+const CACHE_NAME = 'studycloud-pwa-v89';
+const IS_DEV_PREVIEW_HOST =
+  self.location.hostname === 'localhost' ||
+  self.location.hostname === '127.0.0.1' ||
+  self.location.hostname.endsWith('.run.app');
 
 // Liste injectée automatiquement à chaque build Vite (contient index-*.js, vendor-react-*.js, index-*.css...)
 const BUILD_APP_ASSETS = [];
@@ -89,6 +93,9 @@ function fetchWithTimeout(request, timeoutMs) {
 self.addEventListener('install', (event) => {
   // Activation immédiate du nouveau Service Worker pour servir les derniers bundles sans blocage de cache
   self.skipWaiting();
+  if (IS_DEV_PREVIEW_HOST) {
+    return;
+  }
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
       // Pré-cacher chaque ressource en parallèle avec validation MIME stricte
@@ -143,7 +150,7 @@ self.addEventListener('activate', (event) => {
       caches.keys().then((cacheNames) =>
         Promise.all(
           cacheNames.map((name) => {
-            if (name !== CACHE_NAME) {
+            if (IS_DEV_PREVIEW_HOST || name !== CACHE_NAME) {
               return caches.delete(name);
             }
             return Promise.resolve();
@@ -158,8 +165,22 @@ self.addEventListener('activate', (event) => {
 // 3. STRATÉGIE DE REQUÊTES (OUVERTURE HORS-LIGNE INSTANTANÉE & PROTECTION RAM)
 // ─────────────────────────────────────────────────────────────────────────────
 self.addEventListener('fetch', (event) => {
+  if (IS_DEV_PREVIEW_HOST) {
+    return;
+  }
+
   const { request } = event;
   const url = new URL(request.url);
+
+  // Ne jamais intercepter les modules Vite dev ni les routes internes
+  if (
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/__aistudio')
+  ) {
+    return;
+  }
 
   // Ignorer les requêtes non-GET
   if (request.method !== 'GET') {

@@ -6,27 +6,13 @@ import { FolderCard } from './components/FolderCard';
 import { UploadModal } from './components/UploadModal';
 import { FolderDetailModal } from './components/FolderDetailModal';
 import { QRCodeModal } from './components/QRCodeModal';
-import { SharePortalView } from './components/SharePortalView';
-import { LibraryView } from './components/LibraryView';
 import { SmartScrollToTopButton } from './components/SmartScrollToTopButton';
-import { FoldersView } from './components/FoldersView';
-import { UploadView } from './components/UploadView';
-import { SharedLinksView } from './components/SharedLinksView';
-import { SettingsView } from './components/SettingsView';
-import { AiSubscriptionsView } from './components/AiSubscriptionsView';
-import { StorageMenuView } from './components/StorageMenuView';
-import { PricingView } from './components/PricingView';
 import { CreateShareLinkModal } from './components/CreateShareLinkModal';
-import { PublishFileView } from './components/PublishFileView';
 import { INITIAL_FOLDERS } from './data/initialData';
 import { SharedFolder, NavigationTab } from './types';
 import { X, FolderPlus, Upload, ArrowLeft, Download, Share2, ArrowLeftRight, Maximize, Minimize, Dna, Menu, Clock, Mic, Loader2, Smartphone, Folder, FileText, Sparkles, Pause, Play, CloudOff } from 'lucide-react';
 import { FileIconBadge } from './components/FileIconBadge';
-import { AssistantChat } from './components/AssistantChat';
 import { DnaLogo } from './components/DnaLogo';
-import { LeftMenu } from './components/LeftMenu';
-import { CenterMenu } from './components/CenterMenu';
-import { RightMenu } from './components/RightMenu';
 import { HeaderMelodyControl } from './components/HeaderMelodyControl';
 import { StudyTimerModal, formatTimerDisplay } from './components/StudyTimerModal';
 import { StudyCloudAPI, generateCleanShareCode, getWorkerApiUrl } from './services/api';
@@ -34,16 +20,13 @@ import { getFileBlob, storeFileBlob } from './services/localFileStorage';
 import { buildSharedLinkFileKey, generateShareFileId, buildShareFileR2Key } from './services/storageUtils';
 import { useAuth } from './context/AuthContext';
 import { AuthPage } from './components/auth/AuthPage';
-import { OnboardingPage } from './components/auth/OnboardingPage';
-import { GoogleSecuritySetupPage } from './components/auth/GoogleSecuritySetupPage';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt';
 import { StorageAlertNotificationModal } from './components/StorageAlertNotificationModal';
 import { AppAccessGate } from './components/AppAccessGate';
 import { PaystackReturnHandler } from './components/PaystackReturnHandler';
-import { MySubscriptionsView } from './components/MySubscriptionsView';
 import { BillingAlertBanner } from './components/BillingAlertBanner';
 import { ShopBlockedModal } from './components/ShopBlockedModal';
-import { NotificationsView, NotificationSidebarSection } from './components/NotificationsView';
+import type { NotificationSidebarSection } from './components/NotificationsView';
 import { WallpaperSelectorDrawer } from './components/WallpaperSelectorDrawer';
 import { UploadQueueWidget } from './components/UploadQueueWidget';
 import { IncompatibleFormatModal, IncompatibleAlertInfo } from './components/IncompatibleFormatModal';
@@ -54,7 +37,29 @@ import { purgeVolatileStorage, safeLocalStorageRemove, sanitizeItemForStorage } 
 import { documentSpeechService, useDocumentSpeech } from './services/documentSpeechService';
 import { getLegalPortalUrl } from './services/api';
 
+const SharePortalView = React.lazy(() => import('./components/SharePortalView').then(m => ({ default: m.SharePortalView })));
+const LibraryView = React.lazy(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })));
+const FoldersView = React.lazy(() => import('./components/FoldersView').then(m => ({ default: m.FoldersView })));
+const UploadView = React.lazy(() => import('./components/UploadView').then(m => ({ default: m.UploadView })));
+const SharedLinksView = React.lazy(() => import('./components/SharedLinksView').then(m => ({ default: m.SharedLinksView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const AiSubscriptionsView = React.lazy(() => import('./components/AiSubscriptionsView').then(m => ({ default: m.AiSubscriptionsView })));
+const StorageMenuView = React.lazy(() => import('./components/StorageMenuView').then(m => ({ default: m.StorageMenuView })));
+const MySubscriptionsView = React.lazy(() => import('./components/MySubscriptionsView').then(m => ({ default: m.MySubscriptionsView })));
+const PublishFileView = React.lazy(() => import('./components/PublishFileView').then(m => ({ default: m.PublishFileView })));
+const LeftMenu = React.lazy(() => import('./components/LeftMenu').then(m => ({ default: m.LeftMenu })));
+const CenterMenu = React.lazy(() => import('./components/CenterMenu').then(m => ({ default: m.CenterMenu })));
+const RightMenu = React.lazy(() => import('./components/RightMenu').then(m => ({ default: m.RightMenu })));
+const OnboardingPage = React.lazy(() => import('./components/auth/OnboardingPage').then(m => ({ default: m.OnboardingPage })));
+const GoogleSecuritySetupPage = React.lazy(() => import('./components/auth/GoogleSecuritySetupPage').then(m => ({ default: m.GoogleSecuritySetupPage })));
+const NotificationsView = React.lazy(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })));
 const TeacherClassesView = React.lazy(() => import('./components/teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })));
+
+const AppViewFallback: React.FC = () => (
+  <div className="w-full h-full min-h-[60vh] flex items-center justify-center">
+    <div className="w-9 h-9 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 
 // Nettoyage immédiat au chargement de l'application pour libérer l'espace des appareils saturés
 if (typeof window !== 'undefined') {
@@ -243,6 +248,13 @@ export default function App() {
     }
     return 'folders';
   });
+
+  const [hasOpenedPublishView, setHasOpenedPublishView] = useState<boolean>(() => currentTab === 'publish-file');
+  useEffect(() => {
+    if (currentTab === 'publish-file') {
+      setHasOpenedPublishView(true);
+    }
+  }, [currentTab]);
 
   const isCloudSkyTab = currentTab === 'upload' || currentTab === 'shared';
   const isProfileTab = currentTab === 'settings';
@@ -1997,15 +2009,17 @@ export default function App() {
       );
     }
     return (
-      <SharePortalView
-        folder={targetFolder}
-        onBackToApp={() => {
-          window.location.hash = '';
-          setShareId(null);
-          setRemoteSharedFolder(null);
-        }}
-        onIncrementDownload={handleIncrementDownload}
-      />
+      <React.Suspense fallback={<AppViewFallback />}>
+        <SharePortalView
+          folder={targetFolder}
+          onBackToApp={() => {
+            window.location.hash = '';
+            setShareId(null);
+            setRemoteSharedFolder(null);
+          }}
+          onIncrementDownload={handleIncrementDownload}
+        />
+      </React.Suspense>
     );
   }
 
@@ -2016,12 +2030,20 @@ export default function App() {
 
   // 3. Si mot de passe ou questions de sécurité non définis (ex: premier accès via Google) : configuration de sécurité D'ABORD
   if (needsSecuritySetup) {
-    return <GoogleSecuritySetupPage />;
+    return (
+      <React.Suspense fallback={<AppViewFallback />}>
+        <GoogleSecuritySetupPage />
+      </React.Suspense>
+    );
   }
 
   // 4. Ensuite, questions personnelles d'onboarding (nom, école, filière, niveau, pays, téléphone, photo/logo)
   if (needsOnboarding) {
-    return <OnboardingPage />;
+    return (
+      <React.Suspense fallback={<AppViewFallback />}>
+        <OnboardingPage />
+      </React.Suspense>
+    );
   }
 
   // Filter folders
@@ -2063,6 +2085,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className={`flex-1 min-w-0 max-w-full flex flex-col ${currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] transition-all duration-300`}>
         <main className={`flex-1 min-w-0 max-w-full ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full h-full min-h-full flex flex-col overflow-y-auto' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
+          <React.Suspense fallback={<AppViewFallback />}>
           {currentTab === 'folders' ? (
             <FoldersView
               onOpenUpload={() => setShowUploadModal(true)}
@@ -2229,20 +2252,23 @@ export default function App() {
             />
           ) : null}
 
-          {/* Persistent PublishFileView: keeps in-progress uploads, drafts, rejected files & status intact */}
-          <div className={currentTab === 'publish-file' ? 'contents' : 'hidden'}>
-            <PublishFileView
-              onBack={() => {
-                setPublishStatus(null);
-                handleSetTab('folders');
-              }}
-              onPublish={() => {
-                // Ne PAS rediriger vers Ressources : rester où l'utilisateur se trouve
-                window.dispatchEvent(new Event('studycloud_refresh_published_docs'));
-              }}
-              onStatusChange={setPublishStatus}
-            />
-          </div>
+          {/* Persistent PublishFileView: mounted on first visit, keeps in-progress uploads, drafts, rejected files & status intact */}
+          {(hasOpenedPublishView || currentTab === 'publish-file') && (
+            <div className={currentTab === 'publish-file' ? 'contents' : 'hidden'}>
+              <PublishFileView
+                onBack={() => {
+                  setPublishStatus(null);
+                  handleSetTab('folders');
+                }}
+                onPublish={() => {
+                  // Ne PAS rediriger vers Ressources : rester où l'utilisateur se trouve
+                  window.dispatchEvent(new Event('studycloud_refresh_published_docs'));
+                }}
+                onStatusChange={setPublishStatus}
+              />
+            </div>
+          )}
+          </React.Suspense>
         </main>
       </div>
 
@@ -2795,47 +2821,49 @@ export default function App() {
                   : (isMobileScreen ? '100%' : `minmax(${isAssistantOpen ? "550px" : "320px"}, ${previewLeftWidth}%) minmax(420px, 1fr) ${previewRightWidth}%`),
               }}
             >
-              {/* Column 1: Left Area */}
-              <LeftMenu
-                isCenterFullscreen={isCenterFullscreen}
-                isRightFullscreen={isRightFullscreen}
-                mobilePreviewTab={mobilePreviewTab}
-                isAssistantOpen={isAssistantOpen}
-                setIsAssistantOpen={setIsAssistantOpen}
-                setIsResizingLeft={setIsResizingLeft}
-                activePreviewItem={activePreviewItem}
-                setActivePreviewItem={setActivePreviewItem}
-                activeFolderDetail={activeFolderDetail}
-                isMobileScreen={isMobileScreen}
-                onImportFile={() => {
-                  setActivePreviewItem(null);
-                  handleSetTab('upload');
-                }}
-              />
+              <React.Suspense fallback={<AppViewFallback />}>
+                {/* Column 1: Left Area */}
+                <LeftMenu
+                  isCenterFullscreen={isCenterFullscreen}
+                  isRightFullscreen={isRightFullscreen}
+                  mobilePreviewTab={mobilePreviewTab}
+                  isAssistantOpen={isAssistantOpen}
+                  setIsAssistantOpen={setIsAssistantOpen}
+                  setIsResizingLeft={setIsResizingLeft}
+                  activePreviewItem={activePreviewItem}
+                  setActivePreviewItem={setActivePreviewItem}
+                  activeFolderDetail={activeFolderDetail}
+                  isMobileScreen={isMobileScreen}
+                  onImportFile={() => {
+                    setActivePreviewItem(null);
+                    handleSetTab('upload');
+                  }}
+                />
 
-              {/* Column 2: Center Area */}
-              <CenterMenu
-                isCenterFullscreen={isCenterFullscreen}
-                setIsCenterFullscreen={setIsCenterFullscreen}
-                isRightFullscreen={isRightFullscreen}
-                mobilePreviewTab={mobilePreviewTab}
-                isPreviewLoading={isPreviewLoading}
-                activePreviewItem={activePreviewItem}
-                previewScrollMode={previewScrollMode}
-                setPreviewScrollMode={setPreviewScrollMode}
-                isMobileScreen={isMobileScreen}
-              />
+                {/* Column 2: Center Area */}
+                <CenterMenu
+                  isCenterFullscreen={isCenterFullscreen}
+                  setIsCenterFullscreen={setIsCenterFullscreen}
+                  isRightFullscreen={isRightFullscreen}
+                  mobilePreviewTab={mobilePreviewTab}
+                  isPreviewLoading={isPreviewLoading}
+                  activePreviewItem={activePreviewItem}
+                  previewScrollMode={previewScrollMode}
+                  setPreviewScrollMode={setPreviewScrollMode}
+                  isMobileScreen={isMobileScreen}
+                />
 
-              {/* Column 3: Right Area */}
-              <RightMenu
-                isRightFullscreen={isRightFullscreen}
-                setIsRightFullscreen={setIsRightFullscreen}
-                isCenterFullscreen={isCenterFullscreen}
-                mobilePreviewTab={mobilePreviewTab}
-                activePreviewItem={activePreviewItem}
-                isMobileScreen={isMobileScreen}
-                setIsResizingRight={setIsResizingRight}
-              />
+                {/* Column 3: Right Area */}
+                <RightMenu
+                  isRightFullscreen={isRightFullscreen}
+                  setIsRightFullscreen={setIsRightFullscreen}
+                  isCenterFullscreen={isCenterFullscreen}
+                  mobilePreviewTab={mobilePreviewTab}
+                  activePreviewItem={activePreviewItem}
+                  isMobileScreen={isMobileScreen}
+                  setIsResizingRight={setIsResizingRight}
+                />
+              </React.Suspense>
 
             </div>
           </div>
@@ -3045,13 +3073,15 @@ export default function App() {
 
       {/* Centre de Notifications global déclenchable depuis n'importe quel onglet */}
       {globalNotificationsModal.open && (
-        <NotificationsView
-          initialSection={globalNotificationsModal.section}
-          onBack={() => {
-            setGlobalNotificationsModal({ open: false, section: 'all' });
-            window.dispatchEvent(new Event('studycloud_notifications_updated'));
-          }}
-        />
+        <React.Suspense fallback={<AppViewFallback />}>
+          <NotificationsView
+            initialSection={globalNotificationsModal.section}
+            onBack={() => {
+              setGlobalNotificationsModal({ open: false, section: 'all' });
+              window.dispatchEvent(new Event('studycloud_notifications_updated'));
+            }}
+          />
+        </React.Suspense>
       )}
       {/* Bouton flèche flottant intelligent (apparaît uniquement au défilement vers le haut, disparaît après 3s d'inactivité) */}
       <SmartScrollToTopButton />

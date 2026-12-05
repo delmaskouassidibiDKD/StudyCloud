@@ -19,6 +19,11 @@ import { storeFileBlob } from '../services/localFileStorage';
 import { rankAndShuffleCategories, isCategoryMatch, canonicalizeCategory } from '../utils/spellingCorrector';
 import { recordDownloadedFile } from '../services/downloadsManager';
 import { useBackHandler } from '../services/backNavigation';
+import {
+  createFreshMarketplaceFeedSession,
+  markMarketplaceProductsSeen,
+  type MarketplaceFeedSession,
+} from '../utils/marketplaceFeedSession';
 import studentLogo from '../assets/student-logo.jpg';
 
 if (typeof window !== 'undefined' && !(pdfjsLib as any).GlobalWorkerOptions?.workerSrc) {
@@ -387,6 +392,13 @@ interface ProductItem {
   boostViewsCurrent?: number;
   boostEndDate?: string;
   _relevance_score?: number;
+  _quality_score?: number;
+  _shop_quality_score?: number;
+  _ad_is_sponsored?: boolean;
+  _ad_campaign_id?: string;
+  _ad_badge?: string;
+  _ad_format?: string;
+  _ad_priority_rank?: number;
 }
 
 interface LibraryViewProps {
@@ -1188,16 +1200,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     boostViewsCurrent: row.views || 0,
     boostEndDate: row.boost_end_date || undefined,
     _relevance_score: row._relevance_score,
+    _quality_score: row._quality_score,
+    _shop_quality_score: row._shop_quality_score,
+    _ad_is_sponsored: Boolean(row._ad_is_sponsored),
+    _ad_campaign_id: row._ad_campaign_id || undefined,
+    _ad_badge: row._ad_badge || undefined,
+    _ad_format: row._ad_format || undefined,
+    _ad_priority_rank: row._ad_priority_rank !== undefined ? Number(row._ad_priority_rank) : undefined,
   }), []);
+
+  const marketFeedSessionRef = useRef<MarketplaceFeedSession>(createFreshMarketplaceFeedSession());
 
   const loadProducts = useCallback(async () => {
     setIsLoadingProducts(true);
     setProductsPage(1);
+    const freshSession = createFreshMarketplaceFeedSession();
+    marketFeedSessionRef.current = freshSession;
     try {
       const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
+        sessionSeed: freshSession.seed,
+        seenIds: freshSession.seenIds,
         page: 1,
         limit: 16,
       });
@@ -1205,6 +1230,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const mapped = res.data.map(mapRowToProduct);
         setProductsList(mapped);
         setHasMoreProducts(Boolean(res.pagination?.hasMore));
+        markMarketplaceProductsSeen(mapped.map((p: ProductItem) => p.id));
 
         // Détection d'un produit spécifique depuis l'URL (?product=123) -> charge en direct par ID depuis D1
         try {
@@ -1237,16 +1263,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (isLoadingProducts || isLoadingMoreProducts || !hasMoreProducts) return;
     setIsLoadingMoreProducts(true);
     const nextPage = productsPage + 1;
+    const activeSession = marketFeedSessionRef.current;
     try {
       const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: selectedCategory !== 'Tous' ? selectedCategory : undefined,
+        sessionSeed: activeSession.seed,
+        seenIds: activeSession.seenIds,
         page: nextPage,
         limit: 16,
       });
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapRowToProduct);
+        markMarketplaceProductsSeen(mapped.map((p: ProductItem) => p.id));
         setProductsList((prev: ProductItem[]) => {
           const existingIds = new Set(prev.map((p: ProductItem) => p.id));
           const newItems = mapped.filter((p: ProductItem) => !existingIds.has(p.id));

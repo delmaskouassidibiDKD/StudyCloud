@@ -251,7 +251,7 @@ export const ModernAudioPlayer: React.FC<ModernAudioPlayerProps> = ({
       {/* Balise audio réelle avec synchronisation identique au menu Audio */}
       <audio
         ref={audioRef}
-        src={audioSrc}
+        src={audioSrc || undefined}
         preload="auto"
         autoPlay={isAudioPlaying}
         loop={isAudioRepeat === 'one'}
