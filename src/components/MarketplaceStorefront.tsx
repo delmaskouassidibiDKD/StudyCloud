@@ -186,6 +186,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     onConsumeRequestedShop?.();
   }, [requestedShop?.id, requestedShop?.name, requestedShop?.ts, setIsCartViewOpen, onConsumeRequestedShop]);
   const [isLoadingOfficialCategories, setIsLoadingOfficialCategories] = useState<boolean>(true);
+  const [recommendedCategoryIds, setRecommendedCategoryIds] = useState<string[]>([]);
   const [remoteOfficialCategories, setRemoteOfficialCategories] = useState<
     {
       id: string;
@@ -198,6 +199,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       subcategories?: string[];
       display_order?: number;
       featured_home?: number;
+      product_count?: number;
+      subcategory_counts?: Record<string, number>;
+      active_subcategories_count?: number;
     }[]
   >([]);
   const [activeSubcategoryFilter, setActiveSubcategoryFilter] = useState<string>('');
@@ -206,18 +210,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   >([]);
   const [remoteShopSpecialties, setRemoteShopSpecialties] = useState<ShopSpecialtyConfig[]>([]);
 
-  // Charger en direct les catégories officielles Admin, les catégories boutique ET les 40+ spécialités boutiques depuis D1
+  // Charger en direct les catégories officielles Admin (enrichies Phase 8 : compteurs, sous-catégories peuplées & personnalisées)
   useEffect(() => {
     let active = true;
     const loadCats = async () => {
       try {
+        const currentUid = typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || undefined : undefined;
         const [res, specRes] = await Promise.all([
-          StudyCloudAPI.getMarketplaceCategories(),
+          StudyCloudAPI.getMarketplaceCategories(undefined, currentUid),
           StudyCloudAPI.getShopSpecialties().catch(() => null),
         ]);
         if (!active) return;
         if (res?.success) {
           if (Array.isArray(res.categories)) setRemoteOfficialCategories(res.categories);
+          if (Array.isArray(res.recommendedCategoryIds)) setRecommendedCategoryIds(res.recommendedCategoryIds);
           if (Array.isArray(res.shopCategories)) setRemoteShopCategories(res.shopCategories);
         }
         if (specRes?.success && Array.isArray(specRes.specialties) && specRes.specialties.length > 0) {
@@ -350,6 +356,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         subcategories: subs,
         featuredHome: Number(rc.featured_home ?? 1) === 1,
         displayOrder: Number(rc.display_order ?? 0),
+        productCount: typeof rc.product_count === 'number' ? rc.product_count : undefined,
+        subcategoryCounts: rc.subcategory_counts && typeof rc.subcategory_counts === 'object' ? rc.subcategory_counts : undefined,
+        activeSubcategoriesCount: typeof rc.active_subcategories_count === 'number' ? rc.active_subcategories_count : undefined,
       });
     }
     return built;
@@ -1699,8 +1708,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   // (Ne charge jamais les menus inactifs, et charge au fur et à mesure par pages de 16)
   // =========================================================================
 
-  // 1) MENU CATÉGORIES (uniquement lorsque activeSection === 'categories')
+  // 1) MENU CATÉGORIES (Phase 8 : tri serveur, saleMode, recherche Phase 3 intra-rayon & anti-page vide)
   const [liveCatProducts, setLiveCatProducts] = useState<MarketplaceProductItem[]>([]);
+  const [catRelatedSuggestions, setCatRelatedSuggestions] = useState<MarketplaceProductItem[]>([]);
   const [catPage, setCatPage] = useState(1);
   const [catHasMore, setCatHasMore] = useState(false);
   const [isLoadingCatProducts, setIsLoadingCatProducts] = useState(false);
@@ -1724,6 +1734,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const timer = window.setTimeout(() => {
       setIsLoadingCatProducts(true);
       setCatPage(1);
+      setCatRelatedSuggestions([]);
       const freshSession = createFreshMarketplaceFeedSession();
       catFeedSessionRef.current = freshSession;
       const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
@@ -1731,6 +1742,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: activeCategoryQueryLabel || undefined,
+        surface: 'categories',
+        saleMode: saleModeFilter,
+        sort: sortMode,
         search: qSearch,
         sessionSeed: freshSession.seed,
         seenIds: freshSession.seenIds,
@@ -1743,15 +1757,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
             setLiveCatProducts(mapped);
             setCatHasMore(Boolean(res.pagination?.hasMore));
+            setCatRelatedSuggestions(
+              Array.isArray(res.relatedSuggestions)
+                ? res.relatedSuggestions.map(mapApiRowToMarketplaceProduct).filter(Boolean)
+                : []
+            );
             markMarketplaceProductsSeen(mapped.map((p: MarketplaceProductItem) => p.id));
           } else {
             setLiveCatProducts([]);
+            setCatRelatedSuggestions([]);
             setCatHasMore(false);
           }
         })
         .catch(() => {
           if (alive) {
             setLiveCatProducts([]);
+            setCatRelatedSuggestions([]);
             setCatHasMore(false);
           }
         })
@@ -1763,7 +1784,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [activeSection, catViewMode, activeCategoryQueryLabel, catFeedSearchQuery, searchQuery]);
+  }, [activeSection, catViewMode, activeCategoryQueryLabel, catFeedSearchQuery, searchQuery, saleModeFilter, sortMode]);
 
   const loadMoreCatProducts = useCallback(async () => {
     if (activeSection !== 'categories' || isLoadingCatProducts || isLoadingMoreCatProducts || !catHasMore) return;
@@ -1776,6 +1797,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
         category: activeCategoryQueryLabel || undefined,
+        surface: 'categories',
+        saleMode: saleModeFilter,
+        sort: sortMode,
         search: qSearch,
         sessionSeed: activeSession.seed,
         seenIds: activeSession.seenIds,
@@ -1799,7 +1823,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     } finally {
       setIsLoadingMoreCatProducts(false);
     }
-  }, [activeSection, isLoadingCatProducts, isLoadingMoreCatProducts, catHasMore, catPage, activeCategoryQueryLabel, catFeedSearchQuery, searchQuery]);
+  }, [activeSection, isLoadingCatProducts, isLoadingMoreCatProducts, catHasMore, catPage, activeCategoryQueryLabel, catFeedSearchQuery, searchQuery, saleModeFilter, sortMode]);
 
   useEffect(() => {
     if (activeSection !== 'categories' || !catSentinelRef.current || !catHasMore || isLoadingCatProducts || isLoadingMoreCatProducts) return;
@@ -2614,6 +2638,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (sortMode === 'price_desc') {
       return copy.sort((a, b) => (parseNumericPrice(b.price) ?? 0) - (parseNumericPrice(a.price) ?? 0));
     }
+    if (sortMode === 'rating_desc') {
+      return copy.sort(
+        (a, b) =>
+          (Number(b.avg_rating || 0) - Number(a.avg_rating || 0)) ||
+          (Number(b.reviews_count || 0) - Number(a.reviews_count || 0)) ||
+          ((b.sales || 0) - (a.sales || 0))
+      );
+    }
+    if (sortMode === 'recent') {
+      return copy.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    }
     if (sortMode === 'popular') {
       return copy.sort((a, b) => (b.views || 0) + (b.sales || 0) * 5 - ((a.views || 0) + (a.sales || 0) * 5));
     }
@@ -2760,11 +2795,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     [trackAdEvent, activeSection]
   );
 
-  // Menu Catégories : alimenté 100 % en direct par Cloudflare D1 (paginé au défilement)
-  const categoryProducts = useMemo(
-    () => sortProducts(applySaleModeFilter(liveCatProducts)),
-    [liveCatProducts, saleModeFilter, sortMode, getSponsoredProductRank]
-  );
+  // Menu Catégories : déjà filtré (`saleMode`) et trié sur TOUT le rayon D1 côté Worker (Phase 8 + Phase 3 + Phase 2) avant pagination
+  const categoryProducts = useMemo(() => liveCatProducts, [liveCatProducts]);
 
   // Menu Offres : déjà filtré et classé sur TOUT le catalogue D1 côté Worker (Phase 7 + Phase 2) avant pagination
   const offerProducts = useMemo(() => liveOfferProducts, [liveOfferProducts]);
@@ -3149,6 +3181,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       id: string;
       campaignId?: string;
       productId?: string;
+      targetCategory?: string;
       badge: string;
       title: string;
       subtitle: string;
@@ -3181,6 +3214,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           id: `live-ad-banner-${b.campaignId}`,
           campaignId: b.campaignId,
           productId: b.productId || '',
+          targetCategory: b.targetCategory || '',
           badge:
             b.adFormat === 'flash_deal'
               ? `${b.badge || 'VENTE FLASH'}${rem && !rem.expired ? ` · ${rem.shortLabel}` : ''}`
@@ -3236,6 +3270,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           id: `ad-boost-${p.id}`,
           campaignId: sp?.campaignId || '',
           productId: p.id,
+          targetCategory: sp?.targetCategory || p.category || '',
           badge: sp?.badge || 'SPONSORISÉ',
           title: p.title,
           subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
@@ -3261,6 +3296,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     computeRealRemaining,
     getSponsoredProductRank,
   ]);
+
+  // Mini-bannière Catégories Split : priorise les campagnes ciblant la catégorie sélectionnée (Payant > Privilège)
+  const categoryPromoCards = useMemo(() => {
+    if (promoCards.length <= 1 || activeCategory === 'all') return promoCards;
+    const catCfg = effectiveMarketCategories.find((c) => c.id === activeCategory || c.slug === activeCategory);
+    if (!catCfg) return promoCards;
+    const needles = [catCfg.id, catCfg.slug, catCfg.label, catCfg.shortLabel]
+      .map((x) => String(x || '').toLowerCase().trim())
+      .filter((x) => x.length >= 2);
+    const matchesCat = (card: (typeof promoCards)[number]): boolean => {
+      const hay = `${card.targetCategory || ''} ${card.title || ''} ${card.subtitle || ''}`.toLowerCase();
+      return needles.some((n) => hay.includes(n));
+    };
+    return [...promoCards].sort((a, b) => {
+      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+      const ma = matchesCat(a) ? 0 : 1;
+      const mb = matchesCat(b) ? 0 : 1;
+      return ma - mb;
+    });
+  }, [promoCards, activeCategory, effectiveMarketCategories]);
 
   // Helper de correspondance Boutique <-> Spécialité (supporte les 5 spécialités D1 d'une boutique !)
   const shopMatchesSpecialty = (shop: (typeof shopsList)[number], specId: ShopSpecialtyId): boolean => {
@@ -4647,12 +4702,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                         <div className="px-2.5 py-6 text-center text-[11px] text-stone-400 font-medium">
                           Aucune catégorie trouvée
                         </div>
-                      ) : (
-                        filteredCategories.map((cat) => {
+                      ) : (() => {
+                        const personalizedCats = !normalizedCatQ
+                          ? recommendedCategoryIds
+                              .map((rid) => filteredCategories.find((c) => c.id === rid))
+                              .filter((c): c is MarketCategoryConfig => Boolean(c))
+                              .slice(0, 4)
+                          : [];
+
+                        const renderSidebarCatBtn = (cat: MarketCategoryConfig, keyPrefix: string) => {
                           const isSelected = activeCategory === cat.id;
                           return (
                             <button
-                              key={cat.id}
+                              key={`${keyPrefix}-${cat.id}`}
                               type="button"
                               onClick={() => {
                                 setActiveCategory(cat.id);
@@ -4676,22 +4738,52 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 }`}
                                 textClassName="text-[9px] font-black"
                               />
-                              <span className="text-[11px] sm:text-xs leading-tight line-clamp-2">
+                              <span className="flex-1 min-w-0 text-[11px] sm:text-xs leading-tight line-clamp-2">
                                 {cat.shortLabel}
                               </span>
+                              {typeof cat.productCount === 'number' && cat.productCount > 0 && (
+                                <span
+                                  className={`hidden md:inline-flex items-center justify-center px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold shrink-0 ${
+                                    isSelected
+                                      ? 'bg-[#EA580C]/15 text-[#EA580C]'
+                                      : 'bg-stone-200/70 dark:bg-slate-800 text-stone-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {cat.productCount}
+                                </span>
+                              )}
                             </button>
                           );
-                        })
-                      )}
+                        };
+
+                        return (
+                          <>
+                            {personalizedCats.length > 0 && (
+                              <div className="pb-1 mb-1 border-b border-stone-200/70 dark:border-slate-800/80">
+                                <div className="px-2 sm:px-3 pt-1.5 pb-1 text-[9.5px] font-black uppercase tracking-wider text-[#EA580C] dark:text-orange-400">
+                                  Pour vous
+                                </div>
+                                {personalizedCats.map((cat) => renderSidebarCatBtn(cat, 'pref'))}
+                              </div>
+                            )}
+                            {personalizedCats.length > 0 && (
+                              <div className="px-2 sm:px-3 pt-1 pb-1 text-[9.5px] font-black uppercase tracking-wider text-stone-400 dark:text-slate-500">
+                                Tous les rayons
+                              </div>
+                            )}
+                            {filteredCategories.map((cat) => renderSidebarCatBtn(cat, 'all'))}
+                          </>
+                        );
+                      })()}
                     </div>
                   </aside>
 
                   {/* COLONNE DROITE : Fond légèrement orangé (#FCF3E9) + Mini-pub fixe 2s + Produits carrés (nom seul) */}
                   <main className="flex-1 min-w-0 h-full flex flex-col bg-[#FCF3E9] dark:bg-[#10141F] overflow-hidden">
-                    {/* Mini carte publicitaire rotative — uniquement si au moins 1 vraie campagne D1 active */}
-                    {promoCards.length > 0 && (
+                    {/* Mini carte publicitaire rotative — priorise les pubs de la catégorie active (Payant > Privilège) */}
+                    {categoryPromoCards.length > 0 && (
                       <div className="shrink-0 px-2.5 sm:px-4 pt-2.5 pb-2 border-b border-orange-200/40 dark:border-slate-800/80 bg-[#FCF3E9] dark:bg-[#10141F]">
-                        {renderMiniRotatingAdBanner()}
+                        {renderMiniRotatingAdBanner(categoryPromoCards)}
                       </div>
                     )}
 
@@ -4729,22 +4821,39 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700'
                             }`}
                           >
-                            Tout ({activeCatObj.subcategories.length})
+                            Tout{typeof activeCatObj.productCount === 'number' && activeCatObj.productCount > 0 ? ` (${activeCatObj.productCount})` : ''}
                           </button>
-                          {activeCatObj.subcategories.map((sub) => (
-                            <button
-                              key={sub}
-                              type="button"
-                              onClick={() => setActiveSubcategoryFilter(activeSubcategoryFilter === sub ? '' : sub)}
-                              className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 cursor-pointer transition ${
-                                activeSubcategoryFilter === sub
-                                  ? 'bg-[#EA580C] text-white'
-                                  : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700 hover:border-orange-400'
-                              }`}
-                            >
-                              {sub}
-                            </button>
-                          ))}
+                          {activeCatObj.subcategories.map((sub) => {
+                            const subCnt = activeCatObj.subcategoryCounts?.[sub] || 0;
+                            const isSubActive = activeSubcategoryFilter === sub;
+                            return (
+                              <button
+                                key={sub}
+                                type="button"
+                                onClick={() => setActiveSubcategoryFilter(isSubActive ? '' : sub)}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 cursor-pointer transition inline-flex items-center gap-1 ${
+                                  isSubActive
+                                    ? 'bg-[#EA580C] text-white'
+                                    : subCnt > 0
+                                    ? 'bg-white dark:bg-slate-800 text-stone-900 dark:text-white border border-orange-300/80 dark:border-orange-500/40 hover:border-[#EA580C]'
+                                    : 'bg-white/70 dark:bg-slate-800/60 text-stone-500 dark:text-slate-400 border border-stone-200/80 dark:border-slate-700/80 hover:border-orange-400'
+                                }`}
+                              >
+                                <span>{sub}</span>
+                                {subCnt > 0 && (
+                                  <span
+                                    className={`text-[9.5px] font-black px-1 rounded-full ${
+                                      isSubActive
+                                        ? 'bg-white/25 text-white'
+                                        : 'bg-orange-100 dark:bg-orange-500/20 text-[#C2410C] dark:text-orange-300'
+                                    }`}
+                                  >
+                                    {subCnt}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
 
@@ -4763,7 +4872,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           ))}
                         </div>
                       ) : splitRightProducts.length === 0 ? (
-                        <div className="py-8 px-4 text-center space-y-2 rounded-xl bg-[#FFFFFF]/75 dark:bg-[#151C2B]/75 border border-stone-200/70 dark:border-slate-800">
+                        <div className="py-6 px-4 text-center space-y-2 rounded-xl bg-[#FFFFFF]/75 dark:bg-[#151C2B]/75 border border-stone-200/70 dark:border-slate-800">
                           <Package className="w-7 h-7 text-stone-400 mx-auto" />
                           <p className="text-xs font-bold text-stone-800 dark:text-slate-200">
                             {activeSubcategoryFilter
@@ -4827,6 +4936,49 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           )}
                           <div ref={catSentinelRef} className="w-full h-4" />
                         </>
+                      )}
+
+                      {/* Anti-page vide Phase 8 : suggestions complémentaires quand le rayon a peu ou 0 article */}
+                      {!isLoadingCatProducts && splitRightProducts.length < 4 && catRelatedSuggestions.length > 0 && (
+                        <div className="pt-3 border-t border-orange-200/50 dark:border-slate-800 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-[11.5px] sm:text-xs font-black text-stone-800 dark:text-slate-200 tracking-tight">
+                              Vous aimerez aussi
+                            </h3>
+                            <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400">
+                              Suggestions StudyMarket
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-2.5 sm:gap-3">
+                            {catRelatedSuggestions.map((item, idx) => {
+                              const imgUrl = getProductImage(item);
+                              return (
+                                <button
+                                  key={`sq-rel-${item.id}`}
+                                  type="button"
+                                  onClick={() => onSelectProduct(item)}
+                                  style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                                  className="market-card-reveal group flex flex-col items-center text-center cursor-pointer focus:outline-none"
+                                >
+                                  <div className="relative w-full aspect-square rounded-xl bg-[#FFFFFF] dark:bg-[#161E2E] border border-stone-200/75 dark:border-slate-800 p-1.5 sm:p-2 flex items-center justify-center overflow-hidden shadow-[0_2px_8px_-4px_rgba(0,0,0,0.06)] group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
+                                    {imgUrl ? (
+                                      <ProgressiveProductImage
+                                        src={imgUrl}
+                                        alt={item.title}
+                                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                      />
+                                    ) : (
+                                      <Package className="w-6 h-6 text-stone-300 dark:text-slate-600" />
+                                    )}
+                                  </div>
+                                  <span className="mt-1.5 text-[10px] sm:text-[11.5px] font-semibold text-stone-900 dark:text-slate-200 line-clamp-2 leading-tight w-full px-0.5">
+                                    {item.title}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       )}
                     </div>
                   </main>
@@ -5093,7 +5245,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 </div>
               </div>
 
-              {/* Sous-catégories alignées horizontalement (quand on entre via une catégorie) — zéro pub défilante */}
+              {/* Sous-catégories triées intelligemment Phase 8 (peuplées en tête avec compteur) — zéro pub défilante */}
               {activeCatObj && activeCatObj.subcategories && activeCatObj.subcategories.length > 0 && (
                 <div className="w-full max-w-full min-w-0 overflow-hidden">
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 w-full max-w-full">
@@ -5106,24 +5258,51 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700 hover:border-orange-400'
                       }`}
                     >
-                      Tout ({activeCatObj.subcategories.length})
+                      Tout{typeof activeCatObj.productCount === 'number' && activeCatObj.productCount > 0 ? ` (${activeCatObj.productCount})` : ''}
                     </button>
-                    {activeCatObj.subcategories.map((sub) => (
-                      <button
-                        key={sub}
-                        type="button"
-                        onClick={() => setActiveSubcategoryFilter(activeSubcategoryFilter === sub ? '' : sub)}
-                        className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 cursor-pointer transition ${
-                          activeSubcategoryFilter === sub
-                            ? 'bg-[#EA580C] text-white shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-stone-700 dark:text-slate-300 border border-stone-200 dark:border-slate-700 hover:border-orange-400'
-                        }`}
-                      >
-                        {sub}
-                      </button>
-                    ))}
+                    {activeCatObj.subcategories.map((sub) => {
+                      const subCnt = activeCatObj.subcategoryCounts?.[sub] || 0;
+                      const isSubActive = activeSubcategoryFilter === sub;
+                      return (
+                        <button
+                          key={sub}
+                          type="button"
+                          onClick={() => setActiveSubcategoryFilter(isSubActive ? '' : sub)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 cursor-pointer transition inline-flex items-center gap-1.5 ${
+                            isSubActive
+                              ? 'bg-[#EA580C] text-white shadow-xs'
+                              : subCnt > 0
+                              ? 'bg-white dark:bg-slate-800 text-stone-900 dark:text-white border border-orange-300/80 dark:border-orange-500/40 hover:border-[#EA580C]'
+                              : 'bg-white/75 dark:bg-slate-800/60 text-stone-500 dark:text-slate-400 border border-stone-200/80 dark:border-slate-700/80 hover:border-orange-400'
+                          }`}
+                        >
+                          <span>{sub}</span>
+                          {subCnt > 0 && (
+                            <span
+                              className={`text-[10px] font-black px-1.5 py-0.2 rounded-full ${
+                                isSubActive
+                                  ? 'bg-white/25 text-white'
+                                  : 'bg-orange-100 dark:bg-orange-500/20 text-[#C2410C] dark:text-orange-300'
+                              }`}
+                            >
+                              {subCnt}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
+              )}
+
+              {/* Barre En gros | Filtrer | Trier (connectée côté serveur D1 sur tout le rayon) */}
+              {renderSortFilterBar(
+                displayedFeedProducts.length,
+                activeSubcategoryFilter
+                  ? activeSubcategoryFilter
+                  : activeCatObj
+                  ? activeCatObj.label
+                  : 'Recommandations StudyMarket'
               )}
 
               {/* Produits du rayon chargés en direct depuis D1 avec pagination progressive au défilement */}
@@ -5134,7 +5313,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   ))}
                 </div>
               ) : displayedFeedProducts.length === 0 ? (
-                <div className="py-12 px-4 text-center space-y-2.5">
+                <div className="py-10 px-4 text-center space-y-2.5 rounded-2xl bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800">
                   <Package className="w-9 h-9 text-stone-300 mx-auto" />
                   <h3 className="text-base font-extrabold text-stone-950 dark:text-white">
                     {feedQuery
@@ -5185,6 +5364,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </div>
                   <div ref={catSentinelRef} className="w-full h-4" />
                 </>
+              )}
+
+              {/* Anti-page vide Phase 8 : suggestions complémentaires quand le rayon a peu ou 0 article */}
+              {!isLoadingCatProducts && displayedFeedProducts.length < 4 && catRelatedSuggestions.length > 0 && (
+                <section className="pt-4 border-t border-stone-200/80 dark:border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm sm:text-base font-black text-stone-950 dark:text-white tracking-tight">
+                      Vous aimerez aussi
+                    </h2>
+                    <span className="text-[11px] font-bold text-stone-500 dark:text-slate-400">
+                      Suggestions StudyMarket
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    {catRelatedSuggestions.map((item, idx) => renderProductCard(item, idx, true))}
+                  </div>
+                </section>
               )}
             </div>
           );

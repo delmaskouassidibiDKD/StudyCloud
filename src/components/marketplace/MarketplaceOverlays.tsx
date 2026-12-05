@@ -123,6 +123,8 @@ export const MarketplaceUtilityDrawer: React.FC<MarketplaceUtilityDrawerProps> =
                   { id: 'recommended', label: 'Recommandés pour vous' },
                   { id: 'price_asc', label: 'Prix croissant' },
                   { id: 'price_desc', label: 'Prix décroissant' },
+                  { id: 'rating_desc', label: 'Les mieux notés' },
+                  { id: 'recent', label: 'Nouveautés' },
                   { id: 'popular', label: 'Les plus populaires' },
                 ] as const
               ).map((opt) => (
@@ -258,6 +260,8 @@ export const MarketplaceSortFilterSheet: React.FC<MarketplaceSortFilterSheetProp
                   { id: 'recommended', label: 'Recommandés par défaut' },
                   { id: 'price_asc', label: 'Prix : du moins cher au plus cher' },
                   { id: 'price_desc', label: 'Prix : du plus cher au moins cher' },
+                  { id: 'rating_desc', label: 'Les mieux notés (étoiles)' },
+                  { id: 'recent', label: 'Nouveautés (plus récents)' },
                   { id: 'popular', label: 'Les plus consultés / populaires' },
                 ] as const
               ).map((opt) => (

@@ -2315,7 +2315,8 @@ export const StudyCloudAPI = {
           onlyOffers?: boolean;
           offerMode?: 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
           saleMode?: 'all' | 'wholesale' | 'retail';
-          sort?: 'recommended' | 'price_asc' | 'price_desc' | 'popular';
+          sort?: 'recommended' | 'price_asc' | 'price_desc' | 'popular' | 'rating_desc' | 'recent';
+          surface?: 'categories' | 'home' | 'offres';
           excludeId?: string;
           contextProductId?: string;
           ids?: string[];
@@ -2338,6 +2339,7 @@ export const StudyCloudAPI = {
       if (params.offerMode) q.set('offerMode', params.offerMode);
       if (params.saleMode && params.saleMode !== 'all') q.set('saleMode', params.saleMode);
       if (params.sort && params.sort !== 'recommended') q.set('sort', params.sort);
+      if (params.surface) q.set('surface', params.surface);
       if (params.excludeId) q.set('excludeId', params.excludeId);
       if (params.contextProductId) q.set('contextProductId', params.contextProductId);
       if (Array.isArray(params.ids) && params.ids.length > 0) q.set('ids', params.ids.join(','));
@@ -2353,7 +2355,12 @@ export const StudyCloudAPI = {
     } else {
       endpoint += `?_t=${Date.now()}`;
     }
-    return request<{ success: boolean; data: any[]; pagination?: { page: number; limit: number; total: number; hasMore: boolean } }>(endpoint);
+    return request<{
+      success: boolean;
+      data: any[];
+      relatedSuggestions?: any[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(endpoint);
   },
 
   async getProductById(id: string) {
@@ -2526,9 +2533,10 @@ export const StudyCloudAPI = {
     });
   },
 
-  async getMarketplaceCategories(sellerId?: string) {
+  async getMarketplaceCategories(sellerId?: string, userId?: string) {
     const params = new URLSearchParams();
     if (sellerId) params.set('sellerId', sellerId);
+    if (userId && userId !== 'default-user') params.set('userId', userId);
     params.set('_t', String(Date.now()));
     return request<{
       success: boolean;
@@ -2544,7 +2552,12 @@ export const StudyCloudAPI = {
         smart_profile?: string;
         display_order?: number;
         featured_home?: number;
+        product_count?: number;
+        subcategory_counts?: Record<string, number>;
+        active_subcategories_count?: number;
+        _category_score?: number;
       }[];
+      recommendedCategoryIds?: string[];
       shopCategories: {
         id: string;
         seller_id: string;
@@ -2878,7 +2891,12 @@ export const StudyCloudAPI = {
     if (filters?.seed) params.push(`seed=${encodeURIComponent(filters.seed)}`);
     params.push(`_t=${Date.now()}`);
     if (params.length > 0) endpoint += `?${params.join('&')}`;
-    return request<{ success: boolean; data: any[]; pagination?: { page: number; limit: number; total: number; hasMore: boolean } }>(endpoint);
+    return request<{
+      success: boolean;
+      data: any[];
+      relatedSuggestions?: any[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(endpoint);
   },
 
   async getPublishedDocumentFilters(userId?: string, seed?: string) {

@@ -2511,7 +2511,7 @@ export function rankMarketplaceShops(input: ShopRankingInput): any[] {
 
 export type OfferMode = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
 export type OfferSaleMode = 'all' | 'wholesale' | 'retail';
-export type OfferSortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
+export type OfferSortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular' | 'rating_desc' | 'recent';
 
 export interface OffersRankingInput extends MarketplaceRankingInput {
   offerMode: OfferMode;
@@ -2752,44 +2752,17 @@ export function rankOffersProducts(input: OffersRankingInput): any[] {
 
   if (filteredPool.length === 0) return [];
 
-  // 2. Si l'utilisateur a choisi un tri manuel explicite (Prix ↑, Prix ↓, Populaires),
+  // 2. Si l'utilisateur a choisi un tri manuel explicite (Prix ↑, Prix ↓, Populaires, Mieux notés, Nouveautés),
   //    on l'applique sur TOUT le pool filtré avant pagination.
   const cleanSort = normalizeText(sort || 'recommended') as OfferSortMode;
-  if (cleanSort === 'price_asc' || cleanSort === 'price_desc' || cleanSort === 'popular') {
-    const withMeta = filteredPool.map((prod) => {
-      const ws = computeWholesaleMetrics(prod);
-      const effPrice = getEffectiveOfferPrice(prod, ws);
-      const isOos =
-        prod?.stock_qty !== null &&
-        prod?.stock_qty !== undefined &&
-        prod?.stock_qty !== '' &&
-        Number.isFinite(Number(prod.stock_qty)) &&
-        Number(prod.stock_qty) <= 0;
-      const pop =
-        Number(prod?.sales || 0) * 6 +
-        Number(prod?.favorites_count || 0) * 3 +
-        Number(prod?.reviews_count || 0) * 4 +
-        Number(prod?.views || 0) * 0.25;
-      return { prod, effPrice, isOos, pop };
-    });
-
-    if (cleanSort === 'price_asc') {
-      withMeta.sort((a, b) => {
-        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-        return (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999) || b.pop - a.pop;
-      });
-    } else if (cleanSort === 'price_desc') {
-      withMeta.sort((a, b) => {
-        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-        return (b.effPrice ?? -1) - (a.effPrice ?? -1) || b.pop - a.pop;
-      });
-    } else {
-      withMeta.sort((a, b) => {
-        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-        return b.pop - a.pop || (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999);
-      });
-    }
-    return withMeta.map((x) => x.prod);
+  if (
+    cleanSort === 'price_asc' ||
+    cleanSort === 'price_desc' ||
+    cleanSort === 'popular' ||
+    cleanSort === 'rating_desc' ||
+    cleanSort === 'recent'
+  ) {
+    return sortProductsServerSide(filteredPool, cleanSort);
   }
 
   // 3. Base organique Phases 1 + 5 (qualité, boutique, affinité perso, tendances collectives, collab, seenIds)
@@ -3176,6 +3149,549 @@ export function rankOffersProducts(input: OffersRankingInput): any[] {
 
   return diversified;
 }
+
+// ============================================================================
+// PHASE 8 : MOTEUR INTELLIGENT CATÉGORIES & SOUS-CATÉGORIES (D1 + ANTI-VIDE)
+// ============================================================================
+
+function isProductOutOfStock(prod: any): boolean {
+  const raw = prod?.stock_qty;
+  if (raw === null || raw === undefined || raw === '') return false;
+  const qty = Number(raw);
+  return Number.isFinite(qty) && qty <= 0;
+}
+
+/**
+ * Tri serveur déterministe sur tout le pool filtré avant pagination,
+ * garantissant toujours les articles en stock devant les ruptures de stock.
+ */
+export function sortProductsServerSide(
+  products: any[],
+  sortMode: OfferSortMode
+): any[] {
+  if (!Array.isArray(products) || products.length <= 1) return products;
+  const withMeta = products.map((prod) => {
+    const ws = computeWholesaleMetrics(prod);
+    const effPrice = getEffectiveOfferPrice(prod, ws);
+    const isOos = isProductOutOfStock(prod);
+    const pop =
+      Number(prod?.sales || 0) * 6 +
+      Number(prod?.favorites_count || 0) * 3 +
+      Number(prod?.reviews_count || 0) * 4 +
+      Number(prod?.views || 0) * 0.25;
+    const prodAvg = Number(prod?.avg_rating || 0);
+    const prodRev = Number(prod?.reviews_count || 0);
+    const shopAvg = Number(prod?.shop_avg_rating || 0);
+    const shopRev = Number(prod?.shop_reviews_count || 0);
+    const bayesianRating =
+      (prodAvg * prodRev + shopAvg * Math.min(5, shopRev) * 0.5 + 3.5 * 2) /
+      (prodRev + Math.min(5, shopRev) * 0.5 + 2);
+    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
+    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
+    return {
+      prod,
+      effPrice,
+      isOos,
+      pop,
+      bayesianRating,
+      totalReviews: prodRev + shopRev,
+      createdTs,
+    };
+  });
+
+  if (sortMode === 'price_asc') {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999) || b.pop - a.pop;
+    });
+  } else if (sortMode === 'price_desc') {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return (b.effPrice ?? -1) - (a.effPrice ?? -1) || b.pop - a.pop;
+    });
+  } else if (sortMode === 'rating_desc') {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return (
+        b.bayesianRating - a.bayesianRating ||
+        b.totalReviews - a.totalReviews ||
+        b.pop - a.pop
+      );
+    });
+  } else if (sortMode === 'recent') {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return b.createdTs - a.createdTs || b.pop - a.pop;
+    });
+  } else {
+    // 'popular'
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return b.pop - a.pop || (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999);
+    });
+  }
+
+  return withMeta.map((x) => x.prod);
+}
+
+function getNormalizedProductCategoryTokens(prod: any): string[] {
+  const out = new Set<string>();
+  const addVal = (v: unknown) => {
+    const n = normalizeSearchText(v);
+    if (n) out.add(n);
+  };
+  addVal(prod?.category);
+  addVal(prod?.subcategory);
+  const rawArr = safeParseJson<unknown[]>(prod?.categories_json, []);
+  if (Array.isArray(rawArr)) {
+    for (const item of rawArr) addVal(item);
+  }
+  if (Array.isArray(prod?.categories)) {
+    for (const item of prod.categories) addVal(item);
+  }
+  return Array.from(out);
+}
+
+export interface OfficialCategoryRecord {
+  id: string;
+  slug: string;
+  name: string;
+  short_label?: string;
+  description?: string;
+  icon?: string;
+  logo_url?: string;
+  subcategories?: string[];
+  smart_profile?: string;
+  display_order?: number;
+  featured_home?: number;
+  is_active?: number;
+}
+
+/**
+ * Matching exact & sans limite de 60 sous-catégories entre un produit D1 et
+ * une catégorie officielle (par id, slug, name, short_label) ou une sous-catégorie précise.
+ * Insensible à la casse et aux accents.
+ */
+export function matchesOfficialCategory(
+  prod: any,
+  targetCategory: string,
+  officialCategories: OfficialCategoryRecord[] = []
+): boolean {
+  const targetNorm = normalizeSearchText(targetCategory);
+  if (!targetNorm || targetNorm === 'tous' || targetNorm === 'all') return true;
+
+  const prodTokens = getNormalizedProductCategoryTokens(prod);
+  if (prodTokens.length === 0) return false;
+
+  const matchedUniv = officialCategories.find(
+    (c) =>
+      normalizeSearchText(c.id) === targetNorm ||
+      normalizeSearchText(c.slug) === targetNorm ||
+      normalizeSearchText(c.name) === targetNorm ||
+      (c.short_label && normalizeSearchText(c.short_label) === targetNorm)
+  );
+
+  const acceptedSet = new Set<string>([targetNorm]);
+  if (matchedUniv) {
+    const addNorm = (v: unknown) => {
+      const n = normalizeSearchText(v);
+      if (n) acceptedSet.add(n);
+    };
+    addNorm(matchedUniv.id);
+    addNorm(matchedUniv.slug);
+    addNorm(matchedUniv.name);
+    addNorm(matchedUniv.short_label);
+    if (Array.isArray(matchedUniv.subcategories)) {
+      for (const sub of matchedUniv.subcategories) addNorm(sub);
+    }
+  }
+
+  for (const tok of prodTokens) {
+    if (acceptedSet.has(tok)) return true;
+  }
+  return false;
+}
+
+export interface CategoryIntelligenceInput {
+  categories: OfficialCategoryRecord[];
+  products: any[];
+  userId?: string | null;
+  userProfile?: {
+    school?: string | null;
+    filiere?: string | null;
+    country?: string | null;
+  } | null;
+  userMatiereNames?: string[];
+  interactions?: UserProductInteractionRow[];
+  cartProductIds?: string[];
+  orders?: UserOrderRow[];
+  communitySignals?: CollectiveEngagementRow[];
+  communitySearches?: CollectiveSearchDemandRow[];
+  nowMs?: number;
+}
+
+/**
+ * Enrichit et classe intelligemment les catégories officielles D1 et leurs sous-catégories :
+ * - Calcule `product_count` réel par catégorie et `subcategory_counts` par sous-catégorie
+ * - Remonte automatiquement les sous-catégories peuplées (count > 0) en tête,
+ *   classées par demande collective + affinité utilisateur + volume d'articles
+ * - Préserve l'ordre officiel Admin (`display_order`) sur `categories` et expose
+ *   `recommendedCategoryIds` (top catégories personnalisées pour cet utilisateur)
+ */
+export function rankCategoriesAndSubcategories(input: CategoryIntelligenceInput): {
+  categories: Array<
+    OfficialCategoryRecord & {
+      product_count: number;
+      subcategory_counts: Record<string, number>;
+      active_subcategories_count: number;
+      _category_score: number;
+    }
+  >;
+  recommendedCategoryIds: string[];
+} {
+  const {
+    categories,
+    products,
+    userId = null,
+    userProfile = null,
+    userMatiereNames = [],
+    interactions = [],
+    cartProductIds = [],
+    orders = [],
+    communitySignals = [],
+    communitySearches = [],
+    nowMs = Date.now(),
+  } = input;
+
+  if (!Array.isArray(categories) || categories.length === 0) {
+    return { categories: [], recommendedCategoryIds: [] };
+  }
+
+  const productById = new Map<string, any>();
+  const productTokensById = new Map<string, string[]>();
+  for (const p of products || []) {
+    const pid = String(p?.id || '');
+    if (!pid) continue;
+    productById.set(pid, p);
+    productTokensById.set(pid, getNormalizedProductCategoryTokens(p));
+  }
+
+  // Affinité utilisateur par token de catégorie / sous-catégorie
+  const userTokenAffinity = new Map<string, number>();
+  const addUserProdAffinity = (pid: string, weight: number) => {
+    const toks = productTokensById.get(pid);
+    if (!toks) return;
+    for (const tk of toks) {
+      userTokenAffinity.set(tk, (userTokenAffinity.get(tk) || 0) + weight);
+    }
+  };
+
+  for (const inter of interactions) {
+    const pid = String(inter?.product_id || '');
+    if (!pid) continue;
+    const t = normalizeText(inter?.interaction_type || 'view');
+    const baseW = INTERACTION_WEIGHTS[t] ?? 1.0;
+    const decay = Math.max(0.2, Math.exp(-getAgeDays(inter?.created_at, nowMs) / 14));
+    addUserProdAffinity(pid, baseW * decay);
+  }
+  for (const pid of cartProductIds) {
+    addUserProdAffinity(String(pid), 4.5);
+  }
+  for (const ord of orders) {
+    const pid = String(ord?.product_id || '');
+    if (!pid) continue;
+    const decay = Math.max(0.25, Math.exp(-getAgeDays(ord?.created_at, nowMs) / 30));
+    addUserProdAffinity(pid, 6.0 * decay);
+  }
+
+  // Tendances collectives (Phase 5) par produit → projetées sur ses tokens catégories
+  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+  const collectiveTokenTrend = new Map<string, number>();
+  for (const [pid, trend] of collectiveTrendMap.entries()) {
+    const toks = productTokensById.get(pid);
+    if (!toks) continue;
+    for (const tk of toks) {
+      collectiveTokenTrend.set(tk, (collectiveTokenTrend.get(tk) || 0) + trend.score);
+    }
+  }
+
+  // Demande de recherche communautaire (Phase 5)
+  const searchBoostForLabel = (labelNorm: string): number => {
+    if (!labelNorm || labelNorm.length < 2) return 0;
+    let best = 0;
+    for (const sRow of communitySearches) {
+      const qn = normalizeSearchText(sRow?.query_norm);
+      const cnt = Number(sRow?.search_count || 0);
+      if (qn.length < 2 || cnt <= 0) continue;
+      if (hasWordStartMatch(labelNorm, qn) || (qn.length >= 3 && hasWordStartMatch(qn, labelNorm))) {
+        const ageDays = sRow?.last_searched_at ? getAgeDays(sRow.last_searched_at, nowMs) : 3;
+        const decay = Math.max(0.25, Math.exp(-ageDays / 10));
+        best = Math.max(best, Math.min(20, Math.log1p(cnt) * 6.5 * decay));
+      }
+    }
+    return best;
+  };
+
+  const userFiliereNorm = normalizeSearchText(userProfile?.filiere);
+  const userMatieresNorm = userMatiereNames.map(normalizeSearchText).filter((m) => m.length >= 3);
+
+  const enriched = categories.map((cat) => {
+    const subs = Array.isArray(cat.subcategories)
+      ? cat.subcategories.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+
+    const catAccepted = new Set<string>();
+    const addNorm = (v: unknown) => {
+      const n = normalizeSearchText(v);
+      if (n) catAccepted.add(n);
+    };
+    addNorm(cat.id);
+    addNorm(cat.slug);
+    addNorm(cat.name);
+    addNorm(cat.short_label);
+    const subNormToOriginal = new Map<string, string>();
+    for (const sub of subs) {
+      const sn = normalizeSearchText(sub);
+      if (sn) {
+        catAccepted.add(sn);
+        if (!subNormToOriginal.has(sn)) subNormToOriginal.set(sn, sub);
+      }
+    }
+
+    let productCount = 0;
+    let inStockCount = 0;
+    const subCounts: Record<string, number> = {};
+    const subDemand = new Map<string, number>();
+
+    for (const p of products || []) {
+      const pid = String(p?.id || '');
+      const toks = productTokensById.get(pid) || getNormalizedProductCategoryTokens(p);
+      let matchedCat = false;
+      const matchedSubsForProd = new Set<string>();
+
+      for (const tk of toks) {
+        if (catAccepted.has(tk)) matchedCat = true;
+        const origSub = subNormToOriginal.get(tk);
+        if (origSub) matchedSubsForProd.add(origSub);
+      }
+
+      if (matchedCat) {
+        productCount++;
+        if (!isProductOutOfStock(p)) inStockCount++;
+      }
+      if (matchedSubsForProd.size > 0) {
+        const prodMomentum =
+          Number(p?.sales || 0) * 2.5 +
+          Number(p?.favorites_count || 0) * 1.2 +
+          Number(p?.views || 0) * 0.1 +
+          (collectiveTrendMap.get(pid)?.score || 0);
+        for (const origSub of matchedSubsForProd) {
+          subCounts[origSub] = (subCounts[origSub] || 0) + 1;
+          subDemand.set(origSub, (subDemand.get(origSub) || 0) + prodMomentum);
+        }
+      }
+    }
+
+    // Tri intelligent des sous-catégories : peuplées (count > 0) TOUJOURS avant les vides
+    const rankedSubs = subs
+      .map((sub, origIdx) => {
+        const sn = normalizeSearchText(sub);
+        const cnt = subCounts[sub] || 0;
+        const uAff = userTokenAffinity.get(sn) || 0;
+        const cTrend = collectiveTokenTrend.get(sn) || 0;
+        const sDemand = searchBoostForLabel(sn);
+        const pMomentum = subDemand.get(sub) || 0;
+        const score =
+          (cnt > 0 ? 1000 : 0) +
+          Math.min(40, Math.log1p(cnt) * 16) +
+          Math.min(35, uAff * 4.5) +
+          Math.min(25, Math.log1p(pMomentum) * 6) +
+          Math.min(20, cTrend * 0.5) +
+          sDemand;
+        return { sub, cnt, score, origIdx };
+      })
+      .sort((a, b) => {
+        if (a.cnt > 0 !== b.cnt > 0) return a.cnt > 0 ? -1 : 1;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.origIdx - b.origIdx;
+      })
+      .map((x) => x.sub);
+
+    const activeSubcategoriesCount = Object.values(subCounts).filter((n) => n > 0).length;
+
+    // Score global personnalisé de la catégorie (pour le bloc "Pour vous")
+    let catUserAff = 0;
+    let catCollective = 0;
+    for (const tk of catAccepted) {
+      catUserAff += userTokenAffinity.get(tk) || 0;
+      catCollective += collectiveTokenTrend.get(tk) || 0;
+    }
+
+    const catTextNorm = normalizeSearchText(`${cat.name} ${cat.short_label || ''} ${cat.description || ''} ${subs.slice(0, 15).join(' ')}`);
+    let profileMatchScore = 0;
+    if (userFiliereNorm && userFiliereNorm.length >= 3 && catTextNorm.includes(userFiliereNorm)) {
+      profileMatchScore += 22;
+    }
+    for (const m of userMatieresNorm) {
+      if (catTextNorm.includes(m)) {
+        profileMatchScore += 14;
+        break;
+      }
+    }
+
+    const searchDemand = Math.max(
+      searchBoostForLabel(normalizeSearchText(cat.name)),
+      searchBoostForLabel(normalizeSearchText(cat.short_label || ''))
+    );
+
+    const categoryScore =
+      (inStockCount > 0 ? 40 : productCount > 0 ? 15 : 0) +
+      Math.min(28, Math.log1p(inStockCount) * 12) +
+      Math.min(55, Math.log1p(catUserAff) * 18) +
+      Math.min(24, Math.log1p(catCollective) * 8) +
+      searchDemand +
+      profileMatchScore;
+
+    return {
+      ...cat,
+      subcategories: rankedSubs,
+      product_count: productCount,
+      subcategory_counts: subCounts,
+      active_subcategories_count: activeSubcategoriesCount,
+      _category_score: Math.round(categoryScore),
+      _has_signal: inStockCount > 0 || catUserAff > 0 || profileMatchScore > 0,
+    };
+  });
+
+  // Top catégories recommandées pour cet utilisateur (priorité aux catégories peuplées / aimées)
+  const recommendedCategoryIds = [...enriched]
+    .filter((c) => c._has_signal && c._category_score >= 25)
+    .sort((a, b) => {
+      if (b._category_score !== a._category_score) return b._category_score - a._category_score;
+      return Number(a.display_order || 999) - Number(b.display_order || 999);
+    })
+    .slice(0, 5)
+    .map((c) => c.id);
+
+  return {
+    categories: enriched.map(({ _has_signal, ...rest }) => rest),
+    recommendedCategoryIds,
+  };
+}
+
+export interface CategoryProductsRankingInput extends MarketplaceRankingInput {
+  category?: string | null;
+  search?: string | null;
+  saleMode?: OfferSaleMode;
+  sort?: OfferSortMode;
+  sponsoredCandidates?: SponsoredCampaignCandidate[];
+  userAdContext?: AdRankingUserContext;
+}
+
+/**
+ * Classement dédié à l'intérieur d'un rayon / catégorie (Phase 8) :
+ * - Filtre `saleMode` (En gros / À l'unité) côté serveur sur tout le rayon avant pagination
+ * - Si recherche texte intra-rayon (`search`) : utilise le moteur Phase 3 (`scoreMarketplaceSearchProducts`)
+ *   au lieu d'un brut SQL LIKE trié par date
+ * - Si tri manuel (`price_asc`, `price_desc`, `rating_desc`, `recent`, `popular`) :
+ *   tri serveur sur tout le rayon avec en-stock toujours avant rupture
+ * - Sinon (`recommended`) : Phases 1 + 5 (`rankMarketplaceProducts`), en-stock avant rupture,
+ *   et Phase 2 (`interleaveSponsoredProducts`) ciblé sur la catégorie active
+ */
+export function rankCategoryProducts(input: CategoryProductsRankingInput): any[] {
+  const {
+    products,
+    search = '',
+    saleMode = 'all',
+    sort = 'recommended',
+    sponsoredCandidates = [],
+    userAdContext = {},
+    sessionSeed,
+    nowMs = Date.now(),
+  } = input;
+
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const effectiveSeed = (sessionSeed && sessionSeed.trim()) || 'cat-default-seed';
+
+  // 1. Pré-filtre mode de vente sur TOUT le rayon avant classement & pagination
+  let pool = products;
+  if (saleMode === 'wholesale') {
+    pool = products.filter((p) => isWholesaleProduct(p));
+  } else if (saleMode === 'retail') {
+    pool = products.filter((p) => normalizeText(p?.sale_mode) !== 'wholesale_only');
+  }
+  if (pool.length === 0) return [];
+
+  const cleanSearch = String(search || '').trim();
+  const cleanSort = normalizeText(sort || 'recommended') as OfferSortMode;
+
+  // 2. Recherche intra-rayon → Phase 3 (pertinence texte sans accents + étoiles produit/boutique + rapport qualité/prix)
+  if (cleanSearch.length > 0) {
+    const searchSort = cleanSort === 'recommended' ? 'relevance' : cleanSort;
+    const searched = scoreMarketplaceSearchProducts(pool, cleanSearch, searchSort);
+    return [
+      ...searched.filter((p) => !isProductOutOfStock(p)),
+      ...searched.filter((p) => isProductOutOfStock(p)),
+    ];
+  }
+
+  // 3. Tri manuel explicite côté serveur sur tout le rayon
+  if (
+    cleanSort === 'price_asc' ||
+    cleanSort === 'price_desc' ||
+    cleanSort === 'popular' ||
+    cleanSort === 'rating_desc' ||
+    cleanSort === 'recent'
+  ) {
+    return sortProductsServerSide(pool, cleanSort);
+  }
+
+  // 4. Mode Recommandé : Phases 1 + 5 + en-stock strict devant ruptures + Phase 2 pubs ciblées rayon
+  const organic = rankMarketplaceProducts({
+    ...input,
+    products: pool,
+    sessionSeed: effectiveSeed,
+    nowMs,
+  });
+
+  const stockOrdered = [
+    ...organic.filter((p) => !isProductOutOfStock(p)),
+    ...organic.filter((p) => isProductOutOfStock(p)),
+  ];
+
+  const allowedIds = new Set(stockOrdered.map((p) => String(p.id || '')));
+  const eligibleAds = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || '')));
+  if (eligibleAds.length > 0) {
+    return interleaveSponsoredProducts(stockOrdered, eligibleAds, {
+      sessionSeed: effectiveSeed,
+      userContext: userAdContext,
+    });
+  }
+
+  return stockOrdered;
+}
+
+/**
+ * Génère jusqu'à `limit` suggestions complémentaires en stock depuis le reste du catalogue
+ * lorsqu'une catégorie ou sous-catégorie contient peu ou 0 produit (anti-page vide).
+ */
+export function buildCategoryFallbackSuggestions(
+  allProducts: any[],
+  excludeProductIds: Set<string>,
+  rankingInput: Omit<MarketplaceRankingInput, 'products'>,
+  limit = 8
+): any[] {
+  const candidates = (allProducts || []).filter(
+    (p) => p?.id && !excludeProductIds.has(String(p.id)) && !isProductOutOfStock(p)
+  );
+  if (candidates.length === 0) return [];
+  const ranked = rankMarketplaceProducts({
+    ...rankingInput,
+    products: candidates,
+  });
+  return ranked.slice(0, Math.max(1, limit));
+}
+
 
 
 

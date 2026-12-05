@@ -162,7 +162,7 @@ export type MarketCategoryId = string;
 export type CategoryViewMode = 'split' | 'expanded_categories' | 'category_feed';
 export type ShopViewMode = 'split' | 'expanded_shops' | 'favorite_shops';
 export type ShopSpecialtyId = string;
-export type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
+export type SortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular' | 'rating_desc' | 'recent';
 export type OfferTab = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
 export type SaleModeFilter = 'all' | 'wholesale' | 'retail';
 
@@ -184,6 +184,9 @@ export interface MarketCategoryConfig {
   subcategories?: string[];
   featuredHome?: boolean;
   displayOrder?: number;
+  productCount?: number;
+  subcategoryCounts?: Record<string, number>;
+  activeSubcategoriesCount?: number;
 }
 
 export const SHOP_SPECIALTIES: ShopSpecialtyConfig[] = [

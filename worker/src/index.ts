@@ -41,6 +41,11 @@ import {
   rankMarketplaceShops,
   rankShopPreviewProducts,
   rankOffersProducts,
+  matchesOfficialCategory,
+  rankCategoriesAndSubcategories,
+  rankCategoryProducts,
+  buildCategoryFallbackSuggestions,
+  sortProductsServerSide,
   computeCollectiveTrendScores,
   type CollectiveEngagementRow,
   type CollectiveSearchDemandRow,
@@ -16651,11 +16656,88 @@ a:hover{transform:translateY(-2px)}
 
       if (path === '/api/marketplace/categories' && method === 'GET') {
         await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
         await ensureSellerCenterTables(env.DB);
-        const categories = await ensureMarketplaceCategoriesSeeded(env.DB);
+        const rawCategories = await ensureMarketplaceCategoriesSeeded(env.DB);
         const sellerIdParam = url.searchParams.get('sellerId');
+        const reqUserId = (url.searchParams.get('userId') || '').trim();
+        const hasRealUser = Boolean(reqUserId && reqUserId !== 'default-user');
         let shopCategories: any[] = [];
         let recentSellerCategories: string[] = [];
+        let enrichedCategories: any[] = rawCategories;
+        let recommendedCategoryIds: string[] = [];
+
+        try {
+          const [
+            activeProdsRes,
+            communityRes,
+            userRes,
+            matieresRes,
+            interactionsRes,
+            cartRes,
+            ordersRes,
+          ] = await Promise.all([
+            env.DB.prepare(
+              `SELECT p.id, p.category, p.subcategory, p.categories_json, p.sales, p.views, p.favorites_count, p.stock_qty, p.created_at
+               FROM products p
+               LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+               LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+               WHERE COALESCE(p.moderation_status, 'active') = 'active'
+                 AND COALESCE(p.status, 'published') = 'published'
+                 AND COALESCE(p.visibility, 'public') = 'public'
+                 AND COALESCE(sp.is_blocked, 0) = 0
+                 AND COALESCE(umr.shop_blocked, 0) = 0`
+            ).all<any>().catch(() => ({ results: [] })),
+            !sellerIdParam
+              ? loadMarketplaceCommunitySignals(env.DB)
+              : Promise.resolve({ communitySignals: [], communitySearches: [] }),
+            !sellerIdParam && hasRealUser
+              ? env.DB.prepare('SELECT school, filiere, country FROM users WHERE id = ?').bind(reqUserId).first<any>().catch(() => null)
+              : Promise.resolve(null),
+            !sellerIdParam && hasRealUser
+              ? env.DB.prepare('SELECT name FROM matieres WHERE user_id = ?').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+              : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser
+              ? env.DB.prepare(
+                  `SELECT product_id, interaction_type, created_at
+                   FROM user_product_interactions
+                   WHERE user_id = ?
+                   ORDER BY datetime(created_at) DESC
+                   LIMIT 120`
+                ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+              : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser
+              ? env.DB.prepare('SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+              : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser
+              ? env.DB.prepare(
+                  `SELECT product_id, seller_id, created_at
+                   FROM marketplace_orders
+                   WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                   ORDER BY datetime(created_at) DESC
+                   LIMIT 40`
+                ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+              : Promise.resolve({ results: [] }),
+          ]);
+
+          const rankedResult = rankCategoriesAndSubcategories({
+            categories: rawCategories,
+            products: activeProdsRes?.results || [],
+            userId: hasRealUser ? reqUserId : null,
+            userProfile: userRes || null,
+            userMatiereNames: (matieresRes?.results || []).map((m: any) => String(m.name || '').trim()).filter(Boolean),
+            interactions: interactionsRes?.results || [],
+            cartProductIds: (cartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
+            orders: ordersRes?.results || [],
+            communitySignals: communityRes.communitySignals,
+            communitySearches: communityRes.communitySearches,
+          });
+          enrichedCategories = rankedResult.categories;
+          recommendedCategoryIds = rankedResult.recommendedCategoryIds;
+        } catch (catRankErr) {
+          console.warn('[Categories Phase 8 Intelligence Warning]', catRankErr);
+        }
+
         try {
           if (sellerIdParam) {
             const [scRes, prodCatsRes] = await Promise.all([
@@ -16701,7 +16783,19 @@ a:hover{transform:translateY(-2px)}
             shopCategories = scRes.results || [];
           }
         } catch {}
-        return jsonResponse({ success: true, categories, shopCategories, recentSellerCategories }, 200, origin);
+        const resp = jsonResponse(
+          {
+            success: true,
+            categories: enrichedCategories,
+            recommendedCategoryIds,
+            shopCategories,
+            recentSellerCategories,
+          },
+          200,
+          origin
+        );
+        resp.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return resp;
       }
 
       // ----------------------------------------------------------------------
@@ -17974,9 +18068,14 @@ a:hover{transform:translateY(-2px)}
             rawSaleMode === 'wholesale' || rawSaleMode === 'retail' ? (rawSaleMode as OfferSaleMode) : 'all';
           const rawSortMode = (url.searchParams.get('sort') || 'recommended').trim().toLowerCase();
           const sortMode: OfferSortMode =
-            rawSortMode === 'price_asc' || rawSortMode === 'price_desc' || rawSortMode === 'popular'
+            rawSortMode === 'price_asc' ||
+            rawSortMode === 'price_desc' ||
+            rawSortMode === 'popular' ||
+            rawSortMode === 'rating_desc' ||
+            rawSortMode === 'recent'
               ? (rawSortMode as OfferSortMode)
               : 'recommended';
+          const surface = (url.searchParams.get('surface') || '').trim().toLowerCase();
           const excludeId = (url.searchParams.get('excludeId') || '').trim();
           const idsParam = (url.searchParams.get('ids') || '').trim();
           const sessionSeed = (url.searchParams.get('seed') || '').trim().slice(0, 80);
@@ -18050,34 +18149,8 @@ a:hover{transform:translateY(-2px)}
               AND COALESCE(shop_profiles.is_blocked, 0) = 0
               AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params: any[] = [];
-          if (category && category !== 'Tous') {
-            const cleanCat = category.trim();
-            // Matching multi-catégories (jusqu'à 3 catégories/produit + sous-catégories de l'univers sélectionné)
-            let matchedUniverseSubs: string[] = [];
-            try {
-              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
-              const matchedUniv = allOfficial.find(
-                (c: any) =>
-                  String(c.name || '').toLowerCase() === cleanCat.toLowerCase() ||
-                  String(c.slug || '').toLowerCase() === cleanCat.toLowerCase() ||
-                  String(c.short_label || '').toLowerCase() === cleanCat.toLowerCase()
-              );
-              if (matchedUniv && Array.isArray(matchedUniv.subcategories)) {
-                matchedUniverseSubs = matchedUniv.subcategories.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 60);
-              }
-            } catch {}
-            const catConds: string[] = [
-              'LOWER(products.category) = LOWER(?)',
-              "LOWER(COALESCE(products.subcategory, '')) = LOWER(?)",
-              "LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)",
-            ];
-            params.push(cleanCat, cleanCat, `%"${cleanCat}"%`);
-            for (const sub of matchedUniverseSubs) {
-              catConds.push("LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)");
-              params.push(`%"${sub}"%`);
-            }
-            query += ` AND (${catConds.join(' OR ')})`;
-          }
+          const hasCategoryFilter = Boolean(category && category.trim() && category.trim() !== 'Tous' && category.trim().toLowerCase() !== 'all');
+          const isCategorySurface = hasCategoryFilter || surface === 'categories';
           if (sellerId) {
             query += ' AND products.seller_id = ?';
             params.push(sellerId);
@@ -18098,7 +18171,9 @@ a:hover{transform:translateY(-2px)}
               return jsonResponse({ success: true, data: [], pagination: { page: page || 1, limit, total: 0, hasMore: false } }, 200, origin);
             }
           }
-          if (search) {
+          // Pour la surface Catégories (Phase 8), on laisse Phase 3 (scoreMarketplaceSearchProducts) gérer
+          // la recherche intra-catégorie sans casser les accents ni couper l'algorithme !
+          if (search && !(isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId)) {
             query += ` AND (
               products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ?
               OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.categories_json, '') LIKE ?
@@ -18174,6 +18249,25 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
+          // Conserver le catalogue publié complet (avec étoiles) pour le fallback anti-page vide des catégories
+          const fullCatalogWithRatings = productsList;
+
+          // Filtrage multi-catégories complet Phase 8 (id, slug, name, short_label + TOUTES les sous-catégories, sans limite de 60)
+          if (hasCategoryFilter && category) {
+            try {
+              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
+              productsList = productsList.filter((p: any) => matchesOfficialCategory(p, category, allOfficial));
+            } catch {
+              const cleanLow = category.trim().toLowerCase();
+              productsList = productsList.filter(
+                (p: any) =>
+                  String(p.category || '').toLowerCase() === cleanLow ||
+                  String(p.subcategory || '').toLowerCase() === cleanLow ||
+                  String(p.categories_json || '').toLowerCase().includes(`"${cleanLow}"`)
+              );
+            }
+          }
+
           // Enregistrement anonyme si recherche directe via /api/products?search=...
           if (search && search.trim().length >= 2 && (!page || page === 1)) {
             const logPromise = recordMarketplaceSearchDemand(env.DB, search, productsList.length);
@@ -18181,21 +18275,27 @@ a:hover{transform:translateY(-2px)}
             else logPromise.catch(() => {});
           }
 
-          // ALGORITHME DE RECOMMANDATION ORGANIQUE (Phases 1 + 5 + 2) & MENU OFFRES DÉDIÉ (Phase 7)
+          // ALGORITHMES DE RECOMMANDATION :
+          // - Phase 7 : Menu Offres dédié (all / wholesale / boosted / budget / recent)
+          // - Phase 8 : Menu Catégories dédié (tri serveur, saleMode, recherche Phase 3 intra-rayon, anti-page vide)
+          // - Phases 1 + 5 + 2 : Accueil organique + pubs natives
           const shouldApplyOfferRanking =
             productsList.length > 0 && Boolean(offerMode) && !sellerId && !idsParam && !contextProductId;
+          const shouldApplyCategoryRanking =
+            isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId;
           const shouldApplyOrganicRanking =
-            productsList.length > 0 && !offerMode && !sellerId && !idsParam && !search;
+            productsList.length > 0 && !offerMode && !shouldApplyCategoryRanking && !sellerId && !idsParam && !search;
           const shouldApplyContextRanking =
             productsList.length > 0 && Boolean(contextProductId) && !idsParam && !search;
           const hasRealUser = Boolean(userId && userId !== 'default-user');
 
+          let relatedSuggestions: any[] = [];
           let sharedCommunityData: {
             communitySignals: CollectiveEngagementRow[];
             communitySearches: CollectiveSearchDemandRow[];
           } = { communitySignals: [], communitySearches: [] };
 
-          if (shouldApplyOrganicRanking || shouldApplyOfferRanking) {
+          if (shouldApplyOrganicRanking || shouldApplyOfferRanking || shouldApplyCategoryRanking) {
             try {
               const [
                 sellerVideosRes,
@@ -18279,7 +18379,9 @@ a:hover{transform:translateY(-2px)}
 
               const interactedCats: string[] = [];
               for (const inter of prodInteractionsRes?.results || []) {
-                const matched = prodByIdMap.get(String(inter?.product_id || ''));
+                const matched =
+                  prodByIdMap.get(String(inter?.product_id || '')) ||
+                  fullCatalogWithRatings.find((fp: any) => String(fp.id) === String(inter?.product_id || ''));
                 if (matched?.category) interactedCats.push(String(matched.category));
               }
 
@@ -18289,7 +18391,23 @@ a:hover{transform:translateY(-2px)}
                 userCountry: String(userRes?.country || ''),
                 userFiliere: String(userRes?.filiere || ''),
                 userSchool: String(userRes?.school || ''),
-                activeCategory: category && category !== 'Tous' ? category : '',
+                activeCategory: hasCategoryFilter && category ? category : '',
+              };
+
+              const baseRankingShared = {
+                userId: hasRealUser ? userId : null,
+                sessionSeed,
+                seenIds,
+                userProfile: userRes || null,
+                userMatiereNames,
+                userFileKeywords,
+                followedSellerIds,
+                interactions: prodInteractionsRes?.results || [],
+                cartProductIds,
+                orders: ordersRes?.results || [],
+                sellerVideos: sellerVideosRes?.results || [],
+                communitySignals: sharedCommunityData.communitySignals,
+                communitySearches: sharedCommunityData.communitySearches,
               };
 
               if (shouldApplyOfferRanking && offerMode) {
@@ -18301,64 +18419,78 @@ a:hover{transform:translateY(-2px)}
                 ).catch(() => []);
 
                 productsList = rankOffersProducts({
+                  ...baseRankingShared,
                   products: productsList,
                   offerMode,
                   saleMode,
                   sort: sortMode,
-                  userId: hasRealUser ? userId : null,
-                  sessionSeed,
-                  seenIds,
-                  userProfile: userRes || null,
-                  userMatiereNames,
-                  userFileKeywords,
-                  followedSellerIds,
-                  interactions: prodInteractionsRes?.results || [],
-                  cartProductIds,
-                  orders: ordersRes?.results || [],
-                  sellerVideos: sellerVideosRes?.results || [],
-                  communitySignals: sharedCommunityData.communitySignals,
-                  communitySearches: sharedCommunityData.communitySearches,
                   sponsoredCandidates,
                   userAdContext,
                 });
-              } else {
-                productsList = rankMarketplaceProducts({
-                  products: productsList,
-                  userId: hasRealUser ? userId : null,
-                  sessionSeed,
-                  seenIds,
-                  userProfile: userRes || null,
-                  userMatiereNames,
-                  userFileKeywords,
-                  followedSellerIds,
-                  interactions: prodInteractionsRes?.results || [],
-                  cartProductIds,
-                  orders: ordersRes?.results || [],
-                  sellerVideos: sellerVideosRes?.results || [],
-                  communitySignals: sharedCommunityData.communitySignals,
-                  communitySearches: sharedCommunityData.communitySearches,
-                });
+              } else if (shouldApplyCategoryRanking) {
+                // PHASE 8 : Algorithme dédié Menu Catégories (recherche Phase 3 intra-rayon, tri serveur, saleMode, pubs ciblées)
+                if (productsList.length > 0) {
+                  const sponsoredCandidates =
+                    !search && sortMode === 'recommended'
+                      ? await getEligibleSponsoredProductCandidates(
+                          env.DB,
+                          prodByIdMap,
+                          hasRealUser ? userId : null
+                        ).catch(() => [])
+                      : [];
 
-                // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
-                // avec AdRank (Payant > Privilège gratuit), pacing journalier et frequency capping 24h
-                try {
-                  const rankedByIdMap = new Map<string, any>();
-                  for (const p of productsList) {
-                    rankedByIdMap.set(String(p.id), p);
-                  }
-                  const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
-                    env.DB,
-                    rankedByIdMap,
-                    hasRealUser ? userId : null
+                  productsList = rankCategoryProducts({
+                    ...baseRankingShared,
+                    products: productsList,
+                    category: hasCategoryFilter ? category : null,
+                    search: search || '',
+                    saleMode,
+                    sort: sortMode,
+                    sponsoredCandidates,
+                    userAdContext,
+                  });
+                }
+
+                // Anti-page vide : si le rayon / sous-catégorie contient < 4 articles (sur la page 1),
+                // proposer des produits similaires/populaires en stock depuis le reste du catalogue
+                if (hasCategoryFilter && (!page || page === 1) && productsList.length < 4 && fullCatalogWithRatings.length > 0) {
+                  relatedSuggestions = buildCategoryFallbackSuggestions(
+                    fullCatalogWithRatings,
+                    new Set(productsList.map((p: any) => String(p.id))),
+                    baseRankingShared,
+                    8
                   );
-                  if (sponsoredCandidates.length > 0) {
-                    productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
-                      sessionSeed,
-                      userContext: userAdContext,
-                    });
+                }
+              } else {
+                if (sortMode !== 'recommended') {
+                  productsList = sortProductsServerSide(productsList, sortMode);
+                } else {
+                  productsList = rankMarketplaceProducts({
+                    ...baseRankingShared,
+                    products: productsList,
+                  });
+
+                  // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
+                  // avec AdRank (Payant > Privilège gratuit), pacing journalier et frequency capping 24h
+                  try {
+                    const rankedByIdMap = new Map<string, any>();
+                    for (const p of productsList) {
+                      rankedByIdMap.set(String(p.id), p);
+                    }
+                    const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+                      env.DB,
+                      rankedByIdMap,
+                      hasRealUser ? userId : null
+                    );
+                    if (sponsoredCandidates.length > 0) {
+                      productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
+                        sessionSeed,
+                        userContext: userAdContext,
+                      });
+                    }
+                  } catch (adInjectErr) {
+                    console.warn('[Products Native Ad Injection Warning]', adInjectErr);
                   }
-                } catch (adInjectErr) {
-                  console.warn('[Products Native Ad Injection Warning]', adInjectErr);
                 }
               }
             } catch (algoErr) {
@@ -18415,6 +18547,7 @@ a:hover{transform:translateY(-2px)}
             return jsonResponse({
               success: true,
               data: paginatedData,
+              relatedSuggestions: page === 1 && relatedSuggestions.length > 0 ? relatedSuggestions : undefined,
               pagination: {
                 page,
                 limit,
@@ -18424,7 +18557,11 @@ a:hover{transform:translateY(-2px)}
             }, 200, origin);
           }
 
-          return jsonResponse({ success: true, data: productsList }, 200, origin);
+          return jsonResponse({
+            success: true,
+            data: productsList,
+            relatedSuggestions: relatedSuggestions.length > 0 ? relatedSuggestions : undefined,
+          }, 200, origin);
         }
 
         if (method === 'POST') {

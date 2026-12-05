@@ -1008,6 +1008,163 @@ test('Phase 7 Offres (recent): prioritizes truly new arrivals chronologically wi
   );
 });
 
+import {
+  matchesOfficialCategory,
+  rankCategoriesAndSubcategories,
+  rankCategoryProducts,
+  buildCategoryFallbackSuggestions,
+} from './marketplaceRecommendation';
+
+test('Phase 8 matchesOfficialCategory matches by id/slug/name/short_label and subcategories beyond #60 accent-insensitively', () => {
+  const manySubs = Array.from({ length: 80 }, (_, idx) => `Sous-rayon ${idx + 1}`);
+  manySubs[74] = 'Règles & Équerres';
+  const official = [
+    {
+      id: 'mcat_fournitures',
+      slug: 'fournitures-scolaire',
+      name: 'Fournitures & Scolaire',
+      short_label: 'Fournitures',
+      subcategories: manySubs,
+    },
+  ];
+  const prod = makeProduct({
+    id: 'p-sub75',
+    category: 'Autre',
+    subcategory: 'Regles & Equerres', // sans accents, au-delà du 60e index !
+  });
+
+  assert.equal(matchesOfficialCategory(prod, 'mcat_fournitures', official), true);
+  assert.equal(matchesOfficialCategory(prod, 'fournitures-scolaire', official), true);
+  assert.equal(matchesOfficialCategory(prod, 'Fournitures & Scolaire', official), true);
+  assert.equal(matchesOfficialCategory(prod, 'Fournitures', official), true);
+  assert.equal(matchesOfficialCategory(prod, 'Règles & Équerres', official), true);
+  assert.equal(matchesOfficialCategory(prod, 'Mode Homme', official), false);
+});
+
+test('Phase 8 rankCategoriesAndSubcategories surfaces populated subcategories first and computes recommendedCategoryIds', () => {
+  const categories = [
+    {
+      id: 'mcat_mode',
+      slug: 'mode',
+      name: 'Mode',
+      short_label: 'Mode',
+      display_order: 1,
+      subcategories: ['Costumes', 'Chapeaux', 'Baskets'],
+    },
+    {
+      id: 'mcat_fournitures',
+      slug: 'fournitures',
+      name: 'Fournitures & Scolaire',
+      short_label: 'Fournitures',
+      display_order: 2,
+      subcategories: ['Gommes', 'Cahiers', 'Calculatrices', 'Compas'],
+    },
+  ];
+  const products = [
+    makeProduct({ id: 'p1', category: 'Fournitures & Scolaire', subcategory: 'Calculatrices', sales: 12 }),
+    makeProduct({ id: 'p2', category: 'Fournitures & Scolaire', subcategory: 'Calculatrices', sales: 8 }),
+    makeProduct({ id: 'p3', category: 'Fournitures & Scolaire', subcategory: 'Compas', sales: 1 }),
+  ];
+
+  const { categories: enriched, recommendedCategoryIds } = rankCategoriesAndSubcategories({
+    categories,
+    products,
+    userId: 'u-student',
+    interactions: [{ product_id: 'p1', interaction_type: 'favorite', created_at: '2026-12-05T10:00:00Z' }],
+    nowMs: NOW,
+  });
+
+  // L'ordre officiel Admin est préservé sur `categories`
+  assert.equal(enriched[0].id, 'mcat_mode');
+  assert.equal(enriched[1].id, 'mcat_fournitures');
+
+  // Mais les sous-catégories peuplées passent en tête dans Fournitures !
+  const fourn = enriched[1];
+  assert.equal(fourn.product_count, 3);
+  assert.equal(fourn.subcategory_counts['Calculatrices'], 2);
+  assert.equal(fourn.subcategory_counts['Compas'], 1);
+  assert.equal(fourn.subcategories?.[0], 'Calculatrices', 'Top populated subcategory must come #1');
+  assert.equal(fourn.subcategories?.[1], 'Compas', 'Other populated subcategory must precede empty ones');
+
+  // Recommandées pour cet utilisateur : Fournitures (peuplée + aimée) remonte en #1
+  assert.equal(recommendedCategoryIds[0], 'mcat_fournitures');
+});
+
+test('Phase 8 rankCategoryProducts runs Phase 3 search inside category, enforces server-side sort/saleMode, and keeps in-stock first', () => {
+  const titleMatchRated = makeProduct({
+    id: 'calc-star',
+    seller_id: 's1',
+    title: 'Calculatrice scientifique Casio',
+    description: 'Mode examen lycée',
+    price: '12000',
+    avg_rating: 4.9,
+    reviews_count: 10,
+    sale_mode: 'normal_with_wholesale',
+    wholesale_price: '9000',
+  });
+  const descOnlyMatch = makeProduct({
+    id: 'pack-desc',
+    seller_id: 's2',
+    title: 'Pack étudiant complet',
+    description: 'Contient une calculatrice basique',
+    price: '18000',
+    avg_rating: 4.0,
+    reviews_count: 2,
+    sale_mode: 'normal_only',
+  });
+  const oosTitleMatch = makeProduct({
+    id: 'calc-oos',
+    seller_id: 's3',
+    title: 'Calculatrice scientifique Pro',
+    price: '10000',
+    stock_qty: 0,
+    sale_mode: 'normal_with_wholesale',
+    wholesale_price: '8000',
+  });
+
+  // 1. Recherche intra-rayon avec Phase 3 (insensible aux accents, titre > description, en stock devant rupture)
+  const searched = rankCategoryProducts({
+    products: [oosTitleMatch, descOnlyMatch, titleMatchRated],
+    category: 'Fournitures',
+    search: 'calculatrice',
+    sessionSeed: 'cat-s1',
+    nowMs: NOW,
+  });
+  assert.equal(searched[0].id, 'calc-star', 'In-stock high-rated title match must rank #1');
+  assert.equal(searched[1].id, 'pack-desc', 'In-stock description match must precede out-of-stock item');
+  assert.equal(searched[2].id, 'calc-oos', 'Out-of-stock item must sink to bottom');
+
+  // 2. Filtre saleMode=wholesale côté serveur + tri rating_desc
+  const wsOnly = rankCategoryProducts({
+    products: [oosTitleMatch, descOnlyMatch, titleMatchRated],
+    category: 'Fournitures',
+    saleMode: 'wholesale',
+    sort: 'rating_desc',
+    sessionSeed: 'cat-s2',
+    nowMs: NOW,
+  });
+  assert.equal(wsOnly.length, 2, 'Wholesale filter must exclude normal_only item');
+  assert.equal(wsOnly[0].id, 'calc-star', 'In-stock highest-rated wholesale item must rank #1');
+  assert.equal(wsOnly[1].id, 'calc-oos');
+});
+
+test('Phase 8 buildCategoryFallbackSuggestions returns in-stock complementary suggestions excluding displayed items', () => {
+  const shown = makeProduct({ id: 'shown-1', title: 'Déjà affiché' });
+  const goodAlt = makeProduct({ id: 'alt-1', title: 'Cahier premium', sales: 15, avg_rating: 4.8, reviews_count: 5 });
+  const oosAlt = makeProduct({ id: 'alt-oos', title: 'Rupture', stock_qty: 0, sales: 50 });
+
+  const suggestions = buildCategoryFallbackSuggestions(
+    [shown, oosAlt, goodAlt],
+    new Set(['shown-1']),
+    { sessionSeed: 'fb-seed', nowMs: NOW },
+    8
+  );
+
+  assert.equal(suggestions.length, 1);
+  assert.equal(suggestions[0].id, 'alt-1', 'Must exclude shown items and out-of-stock items');
+});
+
+
 
 
 
