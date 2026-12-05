@@ -38,6 +38,9 @@ import {
   scoreMarketplaceSearchProducts,
   rankInShopCrossSellProducts,
   rankRecommendedForProduct,
+  computeCollectiveTrendScores,
+  type CollectiveEngagementRow,
+  type CollectiveSearchDemandRow,
 } from './marketplaceRecommendation';
 import {
   handleSellerCenterRoutes,
@@ -16490,8 +16493,153 @@ a:hover{transform:translateY(-2px)}
               created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
           `).run();
+
+          // Table anonyme des recherches populaires StudyMarket (demande collective)
+          await db.prepare(`
+            CREATE TABLE IF NOT EXISTS marketplace_search_logs (
+              id TEXT PRIMARY KEY,
+              query_norm TEXT NOT NULL,
+              results_count INTEGER DEFAULT 0,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+          `).run();
+          await db.prepare(
+            'CREATE INDEX IF NOT EXISTS idx_mp_search_logs_created ON marketplace_search_logs(created_at DESC)'
+          ).run().catch(() => {});
+          await db.prepare(
+            'CREATE INDEX IF NOT EXISTS idx_mp_search_logs_query ON marketplace_search_logs(query_norm, created_at DESC)'
+          ).run().catch(() => {});
         } catch (e) {
           console.warn('[ensureShopAndProductTables warning]', e);
+        }
+      }
+
+      async function recordMarketplaceSearchDemand(db: D1Database, rawQuery: string, resultsCount: number): Promise<void> {
+        const cleaned = normalizeSearchText(rawQuery)
+          .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80);
+        if (cleaned.length < 2) return;
+        const safeCount = Math.max(0, Math.min(100000, Math.floor(Number(resultsCount) || 0)));
+        try {
+          await db
+            .prepare(
+              `INSERT INTO marketplace_search_logs (id, query_norm, results_count, created_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)`
+            )
+            .bind(crypto.randomUUID(), cleaned, safeCount)
+            .run();
+          // Nettoyage léger probabiliste des recherches de plus de 30 jours
+          if (Math.random() < 0.05) {
+            await db
+              .prepare("DELETE FROM marketplace_search_logs WHERE datetime(created_at) < datetime('now', '-30 days')")
+              .run()
+              .catch(() => {});
+          }
+        } catch {
+          // Non bloquant
+        }
+      }
+
+      async function loadMarketplaceCommunitySignals(db: D1Database): Promise<{
+        communitySignals: CollectiveEngagementRow[];
+        communitySearches: CollectiveSearchDemandRow[];
+      }> {
+        try {
+          const [ordersRes, cartsRes, reviewsRes, interactionsRes, searchesRes] = await Promise.all([
+            db
+              .prepare(
+                `SELECT o.buyer_id AS user_id, o.product_id, 'order' AS signal_type, o.created_at
+                 FROM marketplace_orders o
+                 WHERE COALESCE(o.status, '') != 'cancelled'
+                   AND COALESCE(o.buyer_id, '') != ''
+                   AND o.buyer_id != COALESCE(o.seller_id, '')
+                   AND datetime(o.created_at) >= datetime('now', '-30 days')
+                 ORDER BY datetime(o.created_at) DESC
+                 LIMIT 300`
+              )
+              .all<any>()
+              .catch(() => ({ results: [] })),
+            db
+              .prepare(
+                `SELECT c.user_id, c.product_id, 'cart_add' AS signal_type, COALESCE(c.added_at, CURRENT_TIMESTAMP) AS created_at
+                 FROM cart_items c
+                 LEFT JOIN products p ON p.id = c.product_id
+                 WHERE COALESCE(c.user_id, '') != ''
+                   AND c.user_id != COALESCE(p.seller_id, '')
+                   AND datetime(COALESCE(c.added_at, CURRENT_TIMESTAMP)) >= datetime('now', '-30 days')
+                 ORDER BY datetime(COALESCE(c.added_at, CURRENT_TIMESTAMP)) DESC
+                 LIMIT 300`
+              )
+              .all<any>()
+              .catch(() => ({ results: [] })),
+            db
+              .prepare(
+                `SELECT r.user_id, r.product_id, 'review' AS signal_type, r.created_at
+                 FROM product_reviews r
+                 LEFT JOIN products p ON p.id = r.product_id
+                 WHERE COALESCE(r.user_id, '') != ''
+                   AND r.user_id != COALESCE(p.seller_id, '')
+                   AND datetime(r.created_at) >= datetime('now', '-30 days')
+                 ORDER BY datetime(r.created_at) DESC
+                 LIMIT 250`
+              )
+              .all<any>()
+              .catch(() => ({ results: [] })),
+            db
+              .prepare(
+                `SELECT i.user_id, i.product_id, i.interaction_type AS signal_type, i.created_at
+                 FROM user_product_interactions i
+                 LEFT JOIN products p ON p.id = i.product_id
+                 WHERE i.interaction_type IN ('favorite', 'cart_add', 'share', 'click', 'view')
+                   AND COALESCE(i.user_id, '') != ''
+                   AND i.user_id != COALESCE(p.seller_id, '')
+                   AND datetime(i.created_at) >= datetime('now', '-30 days')
+                 ORDER BY datetime(i.created_at) DESC
+                 LIMIT 500`
+              )
+              .all<any>()
+              .catch(() => ({ results: [] })),
+            db
+              .prepare(
+                `SELECT query_norm, COUNT(*) AS search_count, MAX(created_at) AS last_searched_at
+                 FROM marketplace_search_logs
+                 WHERE datetime(created_at) >= datetime('now', '-14 days')
+                   AND LENGTH(TRIM(query_norm)) >= 2
+                 GROUP BY query_norm
+                 ORDER BY search_count DESC, MAX(created_at) DESC
+                 LIMIT 40`
+              )
+              .all<any>()
+              .catch(() => ({ results: [] })),
+          ]);
+
+          const communitySignals: CollectiveEngagementRow[] = [
+            ...(ordersRes?.results || []),
+            ...(cartsRes?.results || []),
+            ...(reviewsRes?.results || []),
+            ...(interactionsRes?.results || []),
+          ]
+            .filter((r: any) => r && r.user_id && r.product_id && r.signal_type)
+            .map((r: any) => ({
+              user_id: String(r.user_id),
+              product_id: String(r.product_id),
+              signal_type: String(r.signal_type),
+              created_at: r.created_at ? String(r.created_at) : null,
+            }));
+
+          const communitySearches: CollectiveSearchDemandRow[] = (searchesRes?.results || [])
+            .filter((r: any) => r && r.query_norm && Number(r.search_count || 0) > 0)
+            .map((r: any) => ({
+              query_norm: String(r.query_norm),
+              search_count: Number(r.search_count || 0),
+              last_searched_at: r.last_searched_at ? String(r.last_searched_at) : null,
+            }));
+
+          return { communitySignals, communitySearches };
+        } catch {
+          return { communitySignals: [], communitySearches: [] };
         }
       }
 
@@ -17363,6 +17511,13 @@ a:hover{transform:translateY(-2px)}
             .map((x) => x.item);
         }
 
+        // Enregistrement anonyme de la demande de recherche collective (page 1 uniquement, non bloquant)
+        if (page === 1 && qNorm.length >= 2) {
+          const logPromise = recordMarketplaceSearchDemand(env.DB, rawQ, total);
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(logPromise);
+          else logPromise.catch(() => {});
+        }
+
         return jsonResponse(
           {
             success: true,
@@ -17457,12 +17612,19 @@ a:hover{transform:translateY(-2px)}
           .all()
           .catch(() => ({ results: [] }));
 
+        const { communitySignals: postSearchSignals } = await loadMarketplaceCommunitySignals(env.DB);
+        const postSearchTrends = computeCollectiveTrendScores(postSearchSignals);
+
         const candidates = (results || [])
           .filter((row: any) => !excludeSet.has(String(row.id)))
           .map((row: any) => {
             const catStr = `${row.category || ''} ${row.subcategory || ''} ${row.categories_json || ''}`.toLowerCase();
             const relScore = prefCats.some((c) => catStr.includes(c)) ? 100 : 0;
-            const popScore = Number(row.is_boosted || 0) * 30 + Math.min(40, Number(row.views || 0) / 10);
+            const trendScore = postSearchTrends.get(String(row.id))?.score || 0;
+            const popScore =
+              Number(row.is_boosted || 0) * 30 +
+              Math.min(40, Number(row.views || 0) / 10) +
+              trendScore * 1.1;
             return { row, score: relScore + popScore };
           })
           .sort((a, b) => b.score - a.score)
@@ -17775,12 +17937,27 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          // ALGORITHME DE RECOMMANDATION ORGANIQUE PHASE 1 (Qualité produit/boutique + Activité + Rotation session + Diversité)
+          // Enregistrement anonyme si recherche directe via /api/products?search=...
+          if (search && search.trim().length >= 2 && (!page || page === 1)) {
+            const logPromise = recordMarketplaceSearchDemand(env.DB, search, productsList.length);
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(logPromise);
+            else logPromise.catch(() => {});
+          }
+
+          // ALGORITHME DE RECOMMANDATION ORGANIQUE (Phases 1 + 5 : Qualité + Activité perso + Intelligence collective + Filtrage collaboratif)
           const shouldApplyOrganicRanking =
             productsList.length > 0 && !sellerId && !idsParam && !search;
+          const shouldApplyContextRanking =
+            productsList.length > 0 && Boolean(contextProductId) && !idsParam && !search;
+          const hasRealUser = Boolean(userId && userId !== 'default-user');
+
+          let sharedCommunityData: {
+            communitySignals: CollectiveEngagementRow[];
+            communitySearches: CollectiveSearchDemandRow[];
+          } = { communitySignals: [], communitySearches: [] };
+
           if (shouldApplyOrganicRanking) {
             try {
-              const hasRealUser = Boolean(userId && userId !== 'default-user');
               const [
                 sellerVideosRes,
                 userRes,
@@ -17790,6 +17967,7 @@ a:hover{transform:translateY(-2px)}
                 followsRes,
                 cartRes,
                 ordersRes,
+                communityRes,
               ] = await Promise.all([
                 env.DB.prepare(
                   `SELECT seller_id, product_id
@@ -17829,7 +18007,10 @@ a:hover{transform:translateY(-2px)}
                        LIMIT 40`
                     ).bind(userId).all<any>().catch(() => ({ results: [] }))
                   : Promise.resolve({ results: [] }),
+                loadMarketplaceCommunitySignals(env.DB),
               ]);
+
+              sharedCommunityData = communityRes;
 
               const userMatiereNames: string[] = (matieresRes?.results || [])
                 .map((m: any) => String(m.name || '').trim())
@@ -17858,6 +18039,8 @@ a:hover{transform:translateY(-2px)}
                 cartProductIds: (cartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
                 orders: ordersRes?.results || [],
                 sellerVideos: sellerVideosRes?.results || [],
+                communitySignals: sharedCommunityData.communitySignals,
+                communitySearches: sharedCommunityData.communitySearches,
               });
 
               // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
@@ -17898,9 +18081,12 @@ a:hover{transform:translateY(-2px)}
             }
           }
 
-          // PHASE 4 : Tri contextuel Fiche Produit ("Dans la boutique" & "Produits recommandés")
-          if (productsList.length > 0 && contextProductId && !idsParam && !search) {
+          // PHASES 4 + 5 : Tri contextuel Fiche Produit ("Dans la boutique" & "Produits recommandés") + Filtrage collaboratif
+          if (shouldApplyContextRanking) {
             try {
+              if (!shouldApplyOrganicRanking) {
+                sharedCommunityData = await loadMarketplaceCommunitySignals(env.DB);
+              }
               const ctxFromList = productsList.find((p: any) => String(p.id) === contextProductId) || null;
               const contextProd =
                 ctxFromList ||
@@ -17916,11 +18102,19 @@ a:hover{transform:translateY(-2px)}
 
               if (contextProd) {
                 if (sellerId) {
-                  // Panneau droit "Dans la boutique" : même catégorie / complémentaires + meilleures ventes & promos, produit ouvert en fin
-                  productsList = rankInShopCrossSellProducts(productsList, contextProd);
+                  // Panneau droit "Dans la boutique" : même catégorie / complémentaires + meilleures ventes, promos & co-interactions
+                  productsList = rankInShopCrossSellProducts(productsList, contextProd, {
+                    communitySignals: sharedCommunityData.communitySignals,
+                    currentUserId: hasRealUser ? userId : null,
+                  });
                 } else {
-                  // Bas de fiche "Produits recommandés" : alternatives directes + complémentaires + affinité perso + priorité autres boutiques
-                  productsList = rankRecommendedForProduct(productsList, contextProd, { sessionSeed });
+                  // Bas de fiche "Produits recommandés" : alternatives directes + complémentaires + filtrage collaboratif + affinité perso + priorité autres boutiques
+                  productsList = rankRecommendedForProduct(productsList, contextProd, {
+                    sessionSeed,
+                    communitySignals: sharedCommunityData.communitySignals,
+                    communitySearches: sharedCommunityData.communitySearches,
+                    currentUserId: hasRealUser ? userId : null,
+                  });
                 }
               }
             } catch (ctxRankErr) {

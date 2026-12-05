@@ -31,6 +31,19 @@ export interface SellerVideoSummaryRow {
   product_id?: string | null;
 }
 
+export interface CollectiveEngagementRow {
+  user_id: string;
+  product_id: string;
+  signal_type: string;
+  created_at?: string | null;
+}
+
+export interface CollectiveSearchDemandRow {
+  query_norm: string;
+  search_count: number;
+  last_searched_at?: string | null;
+}
+
 export interface MarketplaceRankingInput {
   products: any[];
   userId?: string | null;
@@ -49,6 +62,8 @@ export interface MarketplaceRankingInput {
   cartProductIds?: string[];
   orders?: UserOrderRow[];
   sellerVideos?: SellerVideoSummaryRow[];
+  communitySignals?: CollectiveEngagementRow[];
+  communitySearches?: CollectiveSearchDemandRow[];
 }
 
 const STOP_WORDS = new Set([
@@ -65,6 +80,16 @@ const INTERACTION_WEIGHTS: Record<string, number> = {
   share: 3.5,
   click: 2.4,
   view: 1.0,
+};
+
+const COLLECTIVE_SIGNAL_WEIGHTS: Record<string, number> = {
+  order: 10.0,
+  cart_add: 6.5,
+  review: 5.5,
+  favorite: 4.5,
+  share: 4.0,
+  click: 2.2,
+  view: 1.2,
 };
 
 function normalizeText(value: unknown): string {
@@ -369,7 +394,254 @@ function getProductCategories(prod: any): string[] {
 }
 
 /**
- * Moteur principal de classement organique Phase 1
+ * PHASE 5 — Intelligence collective :
+ * 1) Tendances collectives récentes (commandes > paniers > avis/commentaires > favoris > partages > clics)
+ *    Dédupliquées par (utilisateur, produit, type d'action) avec décroissance temporelle.
+ */
+export function computeCollectiveTrendScores(
+  signals: CollectiveEngagementRow[] = [],
+  nowMs = Date.now(),
+  excludeUserId?: string | null
+): Map<string, { score: number; uniqueUsers: number; rawWeight: number }> {
+  const result = new Map<string, { score: number; uniqueUsers: number; rawWeight: number }>();
+  if (!Array.isArray(signals) || signals.length === 0) return result;
+
+  const excludedUid = String(excludeUserId || '').trim();
+  const dedupedWeight = new Map<string, { pid: string; uid: string; weight: number }>();
+
+  for (const row of signals) {
+    const uid = String(row?.user_id || '').trim();
+    const pid = String(row?.product_id || '').trim();
+    if (!uid || !pid) continue;
+    if (excludedUid && uid === excludedUid) continue;
+
+    const sigType = normalizeText(row?.signal_type);
+    if (sigType === 'impression') continue;
+    const baseW = COLLECTIVE_SIGNAL_WEIGHTS[sigType];
+    if (!baseW) continue;
+
+    const ageDays = getAgeDays(row?.created_at, nowMs);
+    if (ageDays > 35) continue;
+    const decay = Math.max(0.18, Math.exp(-ageDays / 10));
+    const w = baseW * decay;
+
+    const key = `${uid}::${pid}::${sigType}`;
+    const prev = dedupedWeight.get(key);
+    if (!prev || w > prev.weight) {
+      dedupedWeight.set(key, { pid, uid, weight: w });
+    }
+  }
+
+  const accByProduct = new Map<string, { rawWeight: number; users: Set<string> }>();
+  for (const entry of dedupedWeight.values()) {
+    let cur = accByProduct.get(entry.pid);
+    if (!cur) {
+      cur = { rawWeight: 0, users: new Set<string>() };
+      accByProduct.set(entry.pid, cur);
+    }
+    cur.rawWeight += entry.weight;
+    cur.users.add(entry.uid);
+  }
+
+  for (const [pid, acc] of accByProduct.entries()) {
+    const uniqueUsers = acc.users.size;
+    const score = Math.min(34, Math.log1p(acc.rawWeight) * 9.5) + Math.min(10, uniqueUsers * 2.0);
+    result.set(pid, { score, uniqueUsers, rawWeight: acc.rawWeight });
+  }
+
+  return result;
+}
+
+/**
+ * PHASE 5 — Demande de recherche collective :
+ * Valorise les produits qui correspondent aux mots-clés les plus recherchés récemment
+ * par l'ensemble de la communauté StudyMarket.
+ */
+export function computeCollectiveSearchDemandScore(
+  prod: any,
+  searches: CollectiveSearchDemandRow[] = [],
+  nowMs = Date.now()
+): number {
+  if (!prod || !Array.isArray(searches) || searches.length === 0) return 0;
+
+  const titleN = normalizeSearchText(prod.title);
+  const brandN = normalizeSearchText(`${prod.brand || ''} ${prod.sku || ''}`);
+  const catN = normalizeSearchText(
+    `${prod.category || ''} ${prod.subcategory || ''} ${prod.categories_json || ''} ${prod.resolved_shop_category_name || ''}`
+  );
+  const descN = normalizeSearchText(`${prod.description || ''} ${prod.keywords || ''} ${prod.tags_json || ''}`);
+  const primaryHay = `${titleN} ${brandN} ${catN}`;
+
+  let totalSignal = 0;
+  for (const entry of searches) {
+    const qNorm = normalizeSearchText(entry?.query_norm);
+    const cnt = Number(entry?.search_count || 0);
+    if (qNorm.length < 2 || cnt <= 0) continue;
+
+    const tokens = Array.from(new Set(qNorm.split(/\s+/).filter((t) => t.length >= 2))).slice(0, 5);
+    const effectiveTokens = tokens.length > 0 ? tokens : [qNorm];
+
+    let matchFactor = 0;
+    if (titleN && (titleN === qNorm || hasWordStartMatch(titleN, qNorm))) {
+      matchFactor = 1.0;
+    } else if (brandN && hasWordStartMatch(brandN, qNorm)) {
+      matchFactor = 0.82;
+    } else if (catN && hasWordStartMatch(catN, qNorm)) {
+      matchFactor = 0.75;
+    } else if (effectiveTokens.length > 1 && effectiveTokens.every((tk) => hasWordStartMatch(primaryHay, tk))) {
+      matchFactor = 0.72;
+    } else if (qNorm.length >= 3 && descN && hasWordStartMatch(descN, qNorm)) {
+      matchFactor = 0.38;
+    }
+
+    if (matchFactor <= 0) continue;
+
+    const ageDays = entry?.last_searched_at ? getAgeDays(entry.last_searched_at, nowMs) : 3;
+    const decay = Math.max(0.25, Math.exp(-ageDays / 10));
+    totalSignal += matchFactor * Math.log1p(cnt) * decay;
+  }
+
+  return Math.min(22, totalSignal * 5.2);
+}
+
+/**
+ * Construit le graphe pondéré utilisateur -> produit à partir des signaux communautaires
+ * (en excluant l'utilisateur actif et les impressions passives).
+ */
+function buildOtherUsersProductGraph(
+  signals: CollectiveEngagementRow[],
+  nowMs: number,
+  excludeUserId?: string | null
+): Map<string, Map<string, number>> {
+  const excludedUid = String(excludeUserId || '').trim();
+  const byUser = new Map<string, Map<string, number>>();
+  const seenTriple = new Set<string>();
+
+  for (const row of signals) {
+    const uid = String(row?.user_id || '').trim();
+    const pid = String(row?.product_id || '').trim();
+    if (!uid || !pid) continue;
+    if (excludedUid && uid === excludedUid) continue;
+
+    const sigType = normalizeText(row?.signal_type);
+    if (sigType === 'impression') continue;
+    const baseW = COLLECTIVE_SIGNAL_WEIGHTS[sigType];
+    if (!baseW) continue;
+
+    const triple = `${uid}::${pid}::${sigType}`;
+    if (seenTriple.has(triple)) continue;
+    seenTriple.add(triple);
+
+    const ageDays = getAgeDays(row?.created_at, nowMs);
+    if (ageDays > 45) continue;
+    const decay = Math.max(0.2, Math.exp(-ageDays / 18));
+    const w = baseW * decay;
+
+    let userProds = byUser.get(uid);
+    if (!userProds) {
+      userProds = new Map<string, number>();
+      byUser.set(uid, userProds);
+    }
+    userProds.set(pid, Math.min(22, (userProds.get(pid) || 0) + w));
+  }
+
+  return byUser;
+}
+
+/**
+ * PHASE 5 — Filtrage collaboratif utilisateur (Accueil) :
+ * « Les autres utilisateurs ayant aimé, mis au panier, commenté ou commandé les mêmes articles que vous
+ *   ont aussi aimé / commandé ces produits. »
+ */
+export function computeCollaborativeScoresForUser(
+  seedProductWeights: Map<string, number>,
+  communitySignals: CollectiveEngagementRow[] = [],
+  nowMs = Date.now(),
+  excludeUserId?: string | null
+): Map<string, number> {
+  const scores = new Map<string, number>();
+  if (seedProductWeights.size === 0 || !Array.isArray(communitySignals) || communitySignals.length === 0) {
+    return scores;
+  }
+
+  const byUser = buildOtherUsersProductGraph(communitySignals, nowMs, excludeUserId);
+  const rawAcc = new Map<string, { weight: number; neighbors: number }>();
+
+  for (const userProds of byUser.values()) {
+    if (userProds.size < 2) continue;
+
+    let overlap = 0;
+    for (const [seedPid, seedW] of seedProductWeights.entries()) {
+      const otherW = userProds.get(seedPid);
+      if (otherW) {
+        overlap += Math.min(seedW, otherW);
+      }
+    }
+    if (overlap <= 0) continue;
+
+    const similarity = Math.min(4.5, overlap / Math.sqrt(userProds.size + 1));
+    for (const [candPid, candW] of userProds.entries()) {
+      if (seedProductWeights.has(candPid)) continue;
+      const prev = rawAcc.get(candPid) || { weight: 0, neighbors: 0 };
+      prev.weight += similarity * Math.log1p(candW);
+      prev.neighbors += 1;
+      rawAcc.set(candPid, prev);
+    }
+  }
+
+  for (const [pid, acc] of rawAcc.entries()) {
+    const score = Math.min(36, Math.log1p(acc.weight) * 12.0) + Math.min(8, acc.neighbors * 2.2);
+    scores.set(pid, Math.min(44, score));
+  }
+
+  return scores;
+}
+
+/**
+ * PHASE 5 — Filtrage collaboratif item-à-item (Fiche produit : "Produits recommandés" & "Dans la boutique") :
+ * « Les autres utilisateurs qui ont consulté, aimé, ajouté au panier ou commandé CE produit
+ *   ont aussi aimé / commandé ceux-ci. »
+ */
+export function computeCollaborativeScoresForItem(
+  anchorProductId: string,
+  communitySignals: CollectiveEngagementRow[] = [],
+  nowMs = Date.now(),
+  excludeUserId?: string | null
+): Map<string, { score: number; coUsers: number }> {
+  const scores = new Map<string, { score: number; coUsers: number }>();
+  const anchorId = String(anchorProductId || '').trim();
+  if (!anchorId || !Array.isArray(communitySignals) || communitySignals.length === 0) {
+    return scores;
+  }
+
+  const byUser = buildOtherUsersProductGraph(communitySignals, nowMs, excludeUserId);
+  const rawAcc = new Map<string, { weight: number; coUsers: number }>();
+
+  for (const userProds of byUser.values()) {
+    const anchorW = userProds.get(anchorId);
+    if (!anchorW || userProds.size < 2) continue;
+
+    const norm = Math.sqrt(userProds.size);
+    for (const [otherPid, otherW] of userProds.entries()) {
+      if (otherPid === anchorId) continue;
+      const pairStrength = (Math.sqrt(anchorW * otherW) / norm) * 1.4;
+      const prev = rawAcc.get(otherPid) || { weight: 0, coUsers: 0 };
+      prev.weight += pairStrength;
+      prev.coUsers += 1;
+      rawAcc.set(otherPid, prev);
+    }
+  }
+
+  for (const [pid, acc] of rawAcc.entries()) {
+    const score = Math.min(42, Math.log1p(acc.weight) * 11.5 + Math.min(8, acc.coUsers * 2.0));
+    scores.set(pid, { score, coUsers: acc.coUsers });
+  }
+
+  return scores;
+}
+
+/**
+ * Moteur principal de classement organique (Phases 1 + 5 : Qualité + Activité perso + Intelligence collective + Filtrage collaboratif)
  */
 export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
   const {
@@ -386,6 +658,8 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     cartProductIds = [],
     orders = [],
     sellerVideos = [],
+    communitySignals = [],
+    communitySearches = [],
   } = input;
 
   if (!Array.isArray(products) || products.length === 0) return [];
@@ -446,6 +720,9 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     }
   };
 
+  // Graines de produits de l'utilisateur actif pour le filtrage collaboratif
+  const userSeedProductWeights = new Map<string, number>();
+
   for (const inter of interactions) {
     const pid = String(inter?.product_id || '');
     if (!pid) continue;
@@ -467,6 +744,8 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     else if (type === 'cart_add') cartSet.add(pid);
     else if (type === 'view' || type === 'click') viewedOrClickedSet.add(pid);
 
+    userSeedProductWeights.set(pid, Math.min(20, (userSeedProductWeights.get(pid) || 0) + w));
+
     const refProd = productById.get(pid);
     if (refProd) {
       absorbProductAffinity(refProd, w);
@@ -474,6 +753,7 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
   }
 
   for (const pid of cartSet) {
+    userSeedProductWeights.set(pid, Math.min(20, (userSeedProductWeights.get(pid) || 0) + 5.5));
     const refProd = productById.get(pid);
     if (refProd) absorbProductAffinity(refProd, 4.0);
   }
@@ -485,6 +765,12 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     if (pid && ageDays <= 60) {
       purchasedProductSet.add(pid);
     }
+    if (pid) {
+      userSeedProductWeights.set(
+        pid,
+        Math.min(24, (userSeedProductWeights.get(pid) || 0) + 9.0 * Math.max(0.25, Math.exp(-ageDays / 30)))
+      );
+    }
     if (sid) {
       sellerAffinity.set(sid, (sellerAffinity.get(sid) || 0) + 4.0);
     }
@@ -493,6 +779,10 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
       absorbProductAffinity(refProd, 5.5 * Math.max(0.25, Math.exp(-ageDays / 30)));
     }
   }
+
+  // Intelligence collective & filtrage collaboratif issus des AUTRES utilisateurs
+  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+  const collabUserMap = computeCollaborativeScoresForUser(userSeedProductWeights, communitySignals, nowMs, userId);
 
   // Normalisation des poids d'affinité (pour éviter qu'un hyper-actif ne sature les scores)
   const maxCatAffinity = Math.max(1, ...Array.from(categoryAffinity.values()));
@@ -639,7 +929,7 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     }
     affinityScore += matchedFileKws * 5;
 
-    // 3. Récence & popularité équilibrée
+    // 3. Récence, popularité historique & intelligence collective des AUTRES utilisateurs
     const ageDays = getAgeDays(prod.created_at, nowMs);
     const recencyScore = ageDays < 1 ? 18 : ageDays < 7 ? 12 : ageDays < 30 ? 6 : 1;
     const popularityScore = Math.min(
@@ -648,6 +938,10 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
       (Number(prod.views || 0) * 0.15) +
       (Number(prod.favorites_count || 0) * 1.2)
     );
+    const collectiveTrendScore = collectiveTrendMap.get(pid)?.score || 0;
+    const searchDemandScore = computeCollectiveSearchDemandScore(prod, communitySearches, nowMs);
+    const collabScore = purchasedProductSet.has(pid) ? 0 : (collabUserMap.get(pid) || 0);
+    const collectiveScore = collectiveTrendScore + searchDemandScore + collabScore;
 
     // 4. Fraîcheur & anti-répétition (ne plus re-bloquer les mêmes produits en #1)
     const isSeen = seenSet.has(pid);
@@ -660,14 +954,14 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     if (isRecentlyPurchased) {
       freshnessPenalty -= 38;
     } else if (isSeen) {
-      freshnessPenalty -= (isFavoritedOrInCart ? 26 : 38) * seenPenaltyFactor;
+      freshnessPenalty -= (isFavoritedOrInCart ? 38 : 42) * seenPenaltyFactor;
     } else if (isViewedOrClicked && !isFavoritedOrInCart) {
       freshnessPenalty -= 18 * seenPenaltyFactor;
     } else if (isImpressedOnly) {
       // Produit déjà affiché à l'écran (≥ 1 s) sans clic : laisse progressivement place aux nouveautés
       freshnessPenalty -= 14 * seenPenaltyFactor;
-    } else if (!isSeen && bestCatScore > 0) {
-      // Bonus découverte ciblée : nouveau produit jamais affiché dans une catégorie aimée
+    } else if (!isSeen && (bestCatScore > 0 || collectiveScore >= 12)) {
+      // Bonus découverte ciblée : nouveau produit jamais affiché dans une catégorie aimée ou plébiscité par la communauté
       freshnessPenalty += 8;
     }
 
@@ -676,12 +970,15 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     const sessionUnit = hashToUnit(`${effectiveSeed}:${pid}`);
     const sessionJitter = (sessionUnit - 0.5) * 28;
 
-    // Score de découverte (~20 % du fil) : privilégie produits de qualité + boutiques complètes + non vus + nouveautés
+    // Score de découverte (~20 % du fil) : qualité + tendances collectives + recherches populaires + non vus + nouveautés
     const discoveryJitter = (hashToUnit(`disc:${effectiveSeed}:${pid}`) - 0.5) * 26;
     const discoveryScore =
       qualityScore * 0.9 +
       shopScore * 0.8 +
       recencyScore * 1.1 +
+      collectiveTrendScore * 0.75 +
+      searchDemandScore * 0.8 +
+      collabScore * 0.6 +
       (isSeen ? -40 * seenPenaltyFactor : 16) +
       (isRecentlyPurchased ? -40 : 0) +
       discoveryJitter;
@@ -692,6 +989,7 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
       affinityScore +
       recencyScore +
       popularityScore +
+      collectiveScore +
       freshnessPenalty +
       sessionJitter;
 
@@ -1480,7 +1778,12 @@ export function isComplementaryProduct(currentProd: any, candidateProd: any): bo
  */
 export function rankInShopCrossSellProducts(
   shopProducts: any[],
-  currentProduct: any
+  currentProduct: any,
+  options: {
+    communitySignals?: CollectiveEngagementRow[];
+    currentUserId?: string | null;
+    nowMs?: number;
+  } = {}
 ): any[] {
   if (!Array.isArray(shopProducts) || shopProducts.length <= 1 || !currentProduct) {
     return Array.isArray(shopProducts) ? shopProducts : [];
@@ -1493,7 +1796,14 @@ export function rankInShopCrossSellProducts(
   const curBrand = normalizeSearchText(currentProduct.brand);
   const curTokens = new Set(tokenize(`${currentProduct.title || ''} ${currentProduct.subcategory || ''}`).slice(0, 10));
   const curPrice = parseNumericPrice(currentProduct.promo_price) || parseNumericPrice(currentProduct.price);
-  const nowMs = Date.now();
+  const nowMs = options.nowMs ?? Date.now();
+  const itemCollabMap = computeCollaborativeScoresForItem(
+    currentId,
+    options.communitySignals || [],
+    nowMs,
+    options.currentUserId
+  );
+  const trendMap = computeCollectiveTrendScores(options.communitySignals || [], nowMs, options.currentUserId);
 
   const scored = shopProducts.map((prod) => {
     const pid = String(prod.id || '');
@@ -1530,8 +1840,11 @@ export function rankInShopCrossSellProducts(
     }
     score += sharedKw * 6;
 
-    // 4. Meilleures ventes, promos réelles, vidéo et étoiles du produit
+    // 4. Meilleures ventes, promos réelles, vidéo, étoiles & dynamique collective récente
     score += Math.min(28, Number(prod.sales || 0) * 4 + Number(prod.favorites_count || 0) * 1.5);
+    const collabBoost = (itemCollabMap.get(pid)?.score || 0) * 0.45;
+    const recentTrendBoost = (trendMap.get(pid)?.score || 0) * 0.25;
+    score += Math.min(24, collabBoost + recentTrendBoost);
     const discountPct = computeRealDiscountPercent(prod);
     if (discountPct > 0) {
       score += Math.min(14, Math.round(discountPct / 2.5));
@@ -1581,15 +1894,22 @@ export function rankInShopCrossSellProducts(
 
 /**
  * Recommandations intelligentes sous une fiche produit ("Produits recommandés") :
- * Combine 3 signaux complémentaires tout en privilégiant les AUTRES boutiques (zéro doublon avec "Dans la boutique") :
+ * Combine 4 signaux complémentaires tout en privilégiant les AUTRES boutiques (zéro doublon avec "Dans la boutique") :
  *  1. Alternatives directes (même catégorie/sous-catégorie, gamme de prix proche/compétitive, promos)
  *  2. Produits complémentaires (utiles avec l'article consulté : ex. calculatrice -> géométrie, cahiers, annales)
- *  3. Affinité personnelle de l'acheteur + étoiles produit + étoiles globales boutique + diversité vendeur
+ *  3. Filtrage collaboratif & tendances collectives (« les autres utilisateurs qui ont ouvert/aimé/commandé cet article ont aussi aimé/commandé ceux-ci »)
+ *  4. Affinité personnelle de l'acheteur + étoiles produit + étoiles globales boutique + diversité vendeur
  */
 export function rankRecommendedForProduct(
   candidates: any[],
   currentProduct: any,
-  options: { sessionSeed?: string | null } = {}
+  options: {
+    sessionSeed?: string | null;
+    communitySignals?: CollectiveEngagementRow[];
+    communitySearches?: CollectiveSearchDemandRow[];
+    currentUserId?: string | null;
+    nowMs?: number;
+  } = {}
 ): any[] {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
   if (!currentProduct) return candidates;
@@ -1605,6 +1925,15 @@ export function rankRecommendedForProduct(
   );
   const curPrice = parseNumericPrice(currentProduct.promo_price) || parseNumericPrice(currentProduct.price);
   const seed = (options.sessionSeed && options.sessionSeed.trim()) || `pdp:${currentId}`;
+  const nowMs = options.nowMs ?? Date.now();
+  const itemCollabMap = computeCollaborativeScoresForItem(
+    currentId,
+    options.communitySignals || [],
+    nowMs,
+    options.currentUserId
+  );
+  const trendMap = computeCollectiveTrendScores(options.communitySignals || [], nowMs, options.currentUserId);
+  const communitySearches = options.communitySearches || [];
 
   const pool = candidates
     .filter((p) => String(p.id || '') !== currentId)
@@ -1649,7 +1978,16 @@ export function rankRecommendedForProduct(
       const complementary = isComplementaryProduct(currentProduct, prod);
       const complementaryScore = complementary ? (samePrimary ? 16 : 34) : 0;
 
-      // 3. Qualité produit + étoiles produit + étoiles globales boutique + affinité organique utilisateur
+      // 3. Filtrage collaboratif (« les autres acheteurs qui ont consulté/aimé/commandé cet article ont aussi aimé/commandé celui-ci »)
+      //    + dynamique collective récente
+      const collabItemScore = itemCollabMap.get(pid)?.score || 0;
+      const collectivePulseScore = Math.min(
+        14,
+        (trendMap.get(pid)?.score || 0) * 0.25 +
+          computeCollectiveSearchDemandScore(prod, communitySearches, nowMs) * 0.25
+      );
+
+      // 4. Qualité produit + étoiles produit + étoiles globales boutique + affinité organique utilisateur
       let qualityAndRatings = 0;
       const organicRel = Number(prod._relevance_score || 0);
       qualityAndRatings += Math.max(-20, Math.min(40, organicRel * 0.35));
@@ -1678,17 +2016,24 @@ export function rankRecommendedForProduct(
         if (Number.isFinite(qty) && qty <= 0) qualityAndRatings -= 45;
       }
 
-      // 4. Priorité forte aux AUTRES boutiques (pour ne pas répéter "Dans la boutique")
+      // 5. Priorité forte aux AUTRES boutiques (pour ne pas répéter "Dans la boutique")
       const otherShopBonus = isDifferentShop ? 45 : -20;
 
       // Légère rotation déterministe par session
       const jitter = (hashToUnit(`pdp-rec:${seed}:${pid}`) - 0.5) * 10;
 
-      const totalScore = directAltScore + complementaryScore + qualityAndRatings + otherShopBonus + jitter;
+      const totalScore =
+        directAltScore +
+        complementaryScore +
+        collabItemScore +
+        collectivePulseScore +
+        qualityAndRatings +
+        otherShopBonus +
+        jitter;
       const bucket: 'alternative' | 'complementary' | 'discovery' =
         samePrimary || sameSub || sharedKw >= 2
           ? 'alternative'
-          : complementary
+          : complementary || collabItemScore >= 12
             ? 'complementary'
             : 'discovery';
 

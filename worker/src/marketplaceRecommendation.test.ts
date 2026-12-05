@@ -479,4 +479,126 @@ test('Phase 4 Produits recommandés prioritizes other shops and blends direct al
   assert.ok(idxComp < idxSameShop, 'Other-shop complementary item should outrank same-shop duplicate');
 });
 
+import {
+  computeCollectiveTrendScores,
+  computeCollectiveSearchDemandScore,
+  computeCollaborativeScoresForUser,
+  computeCollaborativeScoresForItem,
+  type CollectiveEngagementRow,
+} from './marketplaceRecommendation';
+
+test('Phase 5 collective trends boost products ordered, carted, reviewed, liked and clicked by OTHER users in the feed', () => {
+  const catalog = [
+    makeProduct({ id: 'quiet-item', seller_id: 's1', category: 'Fournitures', title: 'Cahier simple' }),
+    makeProduct({ id: 'trending-item', seller_id: 's2', category: 'Tech', title: 'Écouteurs Bluetooth Pro' }),
+    makeProduct({ id: 'other-quiet', seller_id: 's3', category: 'Mode', title: 'Casquette classique' }),
+  ];
+
+  const signals: CollectiveEngagementRow[] = [
+    { user_id: 'u-other-1', product_id: 'trending-item', signal_type: 'order', created_at: '2026-12-05T08:00:00Z' },
+    { user_id: 'u-other-2', product_id: 'trending-item', signal_type: 'cart_add', created_at: '2026-12-05T09:00:00Z' },
+    { user_id: 'u-other-3', product_id: 'trending-item', signal_type: 'review', created_at: '2026-12-04T18:00:00Z' },
+    { user_id: 'u-other-4', product_id: 'trending-item', signal_type: 'favorite', created_at: '2026-12-04T12:00:00Z' },
+    { user_id: 'u-other-5', product_id: 'trending-item', signal_type: 'click', created_at: '2026-12-05T10:00:00Z' },
+  ];
+
+  const trends = computeCollectiveTrendScores(signals, NOW, 'new-visitor');
+  assert.ok((trends.get('trending-item')?.score || 0) > 25, 'Multi-user orders/carts/reviews/favorites must yield strong trend score');
+
+  const ranked = rankMarketplaceProducts({
+    products: catalog,
+    userId: 'new-visitor',
+    sessionSeed: 'seed-trend-1',
+    communitySignals: signals,
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'trending-item', `Trending community product should rise to #1 for a new visitor, got ${ranked[0].id}`);
+});
+
+test('Phase 5 collective search demand lifts products matching what other users actively search', () => {
+  const catalog = [
+    makeProduct({ id: 'normal-a', seller_id: 's1', category: 'Livres', title: 'Roman policier' }),
+    makeProduct({ id: 'searched-b', seller_id: 's2', category: 'Tech', title: 'Clé USB 64Go haute vitesse' }),
+    makeProduct({ id: 'normal-c', seller_id: 's3', category: 'Mode', title: 'T-shirt coton' }),
+  ];
+
+  const searches = [
+    { query_norm: 'cle usb', search_count: 24, last_searched_at: '2026-12-05T10:00:00Z' },
+  ];
+
+  const demandScore = computeCollectiveSearchDemandScore(catalog[1], searches, NOW);
+  assert.ok(demandScore >= 12, `Expected strong search demand score, got ${demandScore}`);
+  assert.equal(computeCollectiveSearchDemandScore(catalog[0], searches, NOW), 0);
+
+  const ranked = rankMarketplaceProducts({
+    products: catalog,
+    userId: 'visitor-no-history',
+    sessionSeed: 'seed-search-demand',
+    communitySearches: searches,
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'searched-b', `Product matching popular community searches must rank #1, got ${ranked[0].id}`);
+});
+
+test('Phase 5 collaborative filtering recommends products co-liked/co-ordered by similar users on Home and Product Detail', () => {
+  const anchor = makeProduct({ id: 'anchor-bag', seller_id: 'shop-1', category: 'Mode', title: 'Sac à dos étudiant' });
+  const collabWinner = makeProduct({
+    id: 'collab-bottle',
+    seller_id: 'shop-2',
+    category: 'Maison',
+    title: 'Gourde isotherme inox',
+  });
+  const nonCollabPeer = makeProduct({
+    id: 'plain-lamp',
+    seller_id: 'shop-3',
+    category: 'Maison',
+    title: 'Lampe standard',
+  });
+
+  const communitySignals: CollectiveEngagementRow[] = [
+    // 3 other shoppers who ordered/liked/carted anchor-bag ALSO ordered/liked/carted collab-bottle
+    { user_id: 'buyer-1', product_id: 'anchor-bag', signal_type: 'order', created_at: '2026-12-04T10:00:00Z' },
+    { user_id: 'buyer-1', product_id: 'collab-bottle', signal_type: 'order', created_at: '2026-12-04T11:00:00Z' },
+    { user_id: 'buyer-2', product_id: 'anchor-bag', signal_type: 'favorite', created_at: '2026-12-05T08:00:00Z' },
+    { user_id: 'buyer-2', product_id: 'collab-bottle', signal_type: 'cart_add', created_at: '2026-12-05T08:10:00Z' },
+    { user_id: 'buyer-3', product_id: 'anchor-bag', signal_type: 'click', created_at: '2026-12-05T09:00:00Z' },
+    { user_id: 'buyer-3', product_id: 'collab-bottle', signal_type: 'favorite', created_at: '2026-12-05T09:05:00Z' },
+  ];
+
+  // 1) User-based collaborative filtering on Home
+  const userCollab = computeCollaborativeScoresForUser(
+    new Map([['anchor-bag', 6]]),
+    communitySignals,
+    NOW,
+    'active-user'
+  );
+  assert.ok((userCollab.get('collab-bottle') || 0) > 15, 'User collaborative score should strongly recommend collab-bottle');
+
+  const homeRanked = rankMarketplaceProducts({
+    products: [anchor, nonCollabPeer, collabWinner],
+    userId: 'active-user',
+    sessionSeed: 'seed-collab-home',
+    seenIds: ['anchor-bag'],
+    interactions: [{ product_id: 'anchor-bag', interaction_type: 'favorite', created_at: '2026-12-05T10:00:00Z' }],
+    communitySignals,
+    nowMs: NOW,
+  });
+  assert.equal(homeRanked[0].id, 'collab-bottle', `Collaborative recommendation must rank #1 on Home, got ${homeRanked[0].id}`);
+
+  // 2) Item-to-item collaborative filtering on Product Detail ("Produits recommandés")
+  const itemCollab = computeCollaborativeScoresForItem('anchor-bag', communitySignals, NOW, 'active-user');
+  assert.ok((itemCollab.get('collab-bottle')?.score || 0) > 20, 'Item collaborative score should strongly link anchor-bag -> collab-bottle');
+
+  const pdpRanked = rankRecommendedForProduct([anchor, nonCollabPeer, collabWinner], anchor, {
+    sessionSeed: 'seed-collab-pdp',
+    communitySignals,
+    currentUserId: 'active-user',
+    nowMs: NOW,
+  });
+  assert.equal(pdpRanked[0].id, 'collab-bottle', `Co-bought/co-liked item must rank #1 in Produits recommandés, got ${pdpRanked[0].id}`);
+});
+
+
 
