@@ -909,6 +909,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Products state for Librairie tab (Chargement 100% temps réel depuis D1, strictement sur le menu Accueil actif)
   const [productsList, setProductsList] = useState<ProductItem[]>([]);
   const [activeMarketSection, setActiveMarketSection] = useState<string>('accueil');
+  const [requestedMarketShop, setRequestedMarketShop] = useState<{ id: string; name: string; ts: number } | null>(null);
 
   const [selectedDetailProduct, setSelectedDetailProduct] = useState<ProductItem | null>(null);
   const [activeDetailImageIndex, setActiveDetailImageIndex] = useState<number>(0);
@@ -2029,6 +2030,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             }}
             onRefresh={handleGlobalRefresh}
             onActiveSectionChange={setActiveMarketSection}
+            requestedShop={requestedMarketShop}
+            onConsumeRequestedShop={() => setRequestedMarketShop(null)}
           />
         )}
 
@@ -2871,6 +2874,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onOrderProduct={handleOrderProduct}
           onReport={(target) => setReportTarget(target)}
           onOpenClipTok={handleOpenClipTok}
+          onVisitShop={(shop) => {
+            setShowProductActionMenu(false);
+            setSelectedDetailProduct(null);
+            setActiveDetailImageIndex(0);
+            setIsDescriptionExpanded(false);
+            setActiveSubTab('librairie');
+            setRequestedMarketShop({ id: shop.id, name: shop.name, ts: Date.now() });
+          }}
           triggerToast={triggerToast}
         />
       )}

@@ -130,6 +130,8 @@ interface MarketplaceStorefrontProps {
   onSelectProduct: (item: MarketplaceProductItem) => void;
   onRefresh: () => void;
   onActiveSectionChange?: (section: MarketSection) => void;
+  requestedShop?: { id: string; name: string; ts: number } | null;
+  onConsumeRequestedShop?: () => void;
 }
 
 export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
@@ -152,6 +154,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   onSelectProduct,
   onRefresh,
   onActiveSectionChange,
+  requestedShop,
+  onConsumeRequestedShop,
 }) => {
   // Menus dédiés indépendants : Accueil, Catégories, Offres, Favoris, Boutiques, Panier
   const [activeSection, setActiveSection] = useState<MarketSection>(isCartViewOpen ? 'panier' : 'accueil');
@@ -171,6 +175,16 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const catFeedSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedShop, setSelectedShop] = useState<{ id: string; name: string } | null>(null);
   const [selectedShopCategoryId, setSelectedShopCategoryId] = useState<string>('all');
+
+  useEffect(() => {
+    if (!requestedShop?.id) return;
+    setIsCartViewOpen(false);
+    setSelectedShop({ id: requestedShop.id, name: requestedShop.name });
+    setSelectedShopCategoryId('all');
+    setActiveSection('boutiques');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    onConsumeRequestedShop?.();
+  }, [requestedShop?.id, requestedShop?.name, requestedShop?.ts, setIsCartViewOpen, onConsumeRequestedShop]);
   const [isLoadingOfficialCategories, setIsLoadingOfficialCategories] = useState<boolean>(true);
   const [remoteOfficialCategories, setRemoteOfficialCategories] = useState<
     {

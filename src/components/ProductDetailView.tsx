@@ -96,6 +96,7 @@ interface ProductDetailViewProps {
   onOrderProduct: (item: OrderProductPayload) => void;
   onReport: (target: ReportContentTarget) => void;
   onOpenClipTok?: (target: ClipTokInitialTarget) => void;
+  onVisitShop?: (shop: { id: string; name: string }) => void;
   triggerToast: (msg: string) => void;
 }
 
@@ -156,6 +157,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onOrderProduct,
   onReport,
   onOpenClipTok,
+  onVisitShop,
   triggerToast,
 }) => {
   // Produit 100 % vivant chargé en direct depuis Cloudflare D1 (jamais figé en local)
@@ -197,7 +199,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   // Desktop : panneau latéral gauche repliable fluidement
   const [isDetailPanelOpen, setIsDetailPanelOpen] = useState(true);
-  const [desktopRightTab, setDesktopRightTab] = useState<'shop' | 'videos' | 'announcements' | 'similar'>('shop');
+  const [desktopRightTab, setDesktopRightTab] = useState<'shop' | 'videos' | 'announcements'>('shop');
   const [rightShopSearch, setRightShopSearch] = useState('');
   const [rightShopCategoryId, setRightShopCategoryId] = useState<string>('all');
 
@@ -499,28 +501,60 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => obs.disconnect();
   }, [shopProductsHasMore, isLoadingMoreShopProducts, isLoadingShopProducts, loadMoreShopProducts]);
 
-  // Charger EN DIRECT depuis D1 les produits similaires proposés (sans données locales figées)
+  // Charger EN DIRECT depuis D1 les produits recommandés (algorithme organique + profil utilisateur + autres boutiques)
   useEffect(() => {
     let alive = true;
     setIsLoadingSimilar(true);
     setSimilarPage(1);
+    const activeUserId = localStorage.getItem('unifolder_user_id') || undefined;
+    const recSeed = `rec:${product.id}:${Math.floor(Date.now() / (1000 * 60 * 15))}`;
     StudyCloudAPI.getProducts({
+      userId: activeUserId,
+      sessionSeed: recSeed,
       category: product.category || undefined,
       excludeId: product.id,
       page: 1,
-      limit: 10,
+      limit: 12,
     })
       .then(async (res) => {
         if (!alive) return;
         let list = res?.success && Array.isArray(res.data) ? res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean) : [];
         let more = Boolean(res?.pagination?.hasMore);
-        if (list.length < 4) {
-          const fallback = await StudyCloudAPI.getProducts({ excludeId: product.id, page: 1, limit: 10 }).catch(() => null);
+        // Éviter de dupliquer les articles déjà affichés dans le panneau "Dans la boutique" lorsque d'autres boutiques existent
+        const fromOtherShops = list.filter(
+          (x: any) => String(x.sellerId || x.seller_id || '') !== String(currentSellerId || '')
+        );
+        if (fromOtherShops.length >= 4) {
+          list = fromOtherShops;
+        } else {
+          const fallback = await StudyCloudAPI.getProducts({
+            userId: activeUserId,
+            sessionSeed: recSeed,
+            excludeId: product.id,
+            page: 1,
+            limit: 14,
+          }).catch(() => null);
           if (!alive) return;
           if (fallback?.success && Array.isArray(fallback.data)) {
-            const seen = new Set(list.map((x) => x.id));
-            const extra = fallback.data.map(mapApiRowToMarketplaceProduct).filter((x: any) => x && !seen.has(x.id));
-            list = [...list, ...extra].slice(0, 12);
+            const seen = new Set(fromOtherShops.map((x: any) => x.id));
+            const extraOther = fallback.data
+              .map(mapApiRowToMarketplaceProduct)
+              .filter(
+                (x: any) =>
+                  x &&
+                  !seen.has(x.id) &&
+                  String(x.sellerId || x.seller_id || '') !== String(currentSellerId || '')
+              );
+            const merged = [...fromOtherShops, ...extraOther];
+            if (merged.length > 0) {
+              list = merged.slice(0, 12);
+            } else {
+              const seenAll = new Set(list.map((x: any) => x.id));
+              const extraAny = fallback.data
+                .map(mapApiRowToMarketplaceProduct)
+                .filter((x: any) => x && !seenAll.has(x.id));
+              list = [...list, ...extraAny].slice(0, 12);
+            }
             more = Boolean(fallback.pagination?.hasMore);
           }
         }
@@ -536,14 +570,20 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [product.id, product.category]);
+  }, [product.id, product.category, currentSellerId]);
 
   const loadMoreSimilarProducts = useCallback(async () => {
     if (isLoadingSimilar || !similarHasMore) return;
     const nextPage = similarPage + 1;
     setIsLoadingSimilar(true);
     try {
-      const res = await StudyCloudAPI.getProducts({ excludeId: product.id, page: nextPage, limit: 10 });
+      const activeUserId = localStorage.getItem('unifolder_user_id') || undefined;
+      const res = await StudyCloudAPI.getProducts({
+        userId: activeUserId,
+        excludeId: product.id,
+        page: nextPage,
+        limit: 10,
+      });
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
         setLiveSimilarProducts((prev) => {
@@ -2127,14 +2167,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           {isCurrentSellerSubscribed ? 'Abonné' : "S'abonner"}
         </button>
 
-        {/* Bouton Voir la boutique (sur mobile ouvre la page boutique complète) */}
-        {mode === 'mobile' && (
+        {/* Bouton Voir la boutique (sur mobile envoie directement dans la vraie vitrine boutique complète) */}
+        {mode === 'mobile' && currentSellerId && (
           <button
             type="button"
             onClick={() => {
-              setMobileView('shop');
-              setOpenedFromShop(false);
-              modalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              if (onVisitShop) {
+                onVisitShop({ id: String(currentSellerId), name: currentSellerName });
+              } else {
+                setMobileView('shop');
+                setOpenedFromShop(false);
+                modalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F2F1EF] dark:bg-[#151C2B] hover:bg-stone-200/80 dark:hover:bg-slate-800 text-stone-900 dark:text-white text-xs font-bold transition cursor-pointer active:scale-95"
           >
@@ -2446,12 +2490,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             >
               {renderFlatProductShowcase('mobile')}
 
-              {/* Produits similaires en bas quand on défile (chargés en direct depuis D1) */}
+              {/* Produits recommandés en bas quand on défile (chargés en direct depuis D1) */}
               {(similarProducts.length > 0 || isLoadingSimilar) && (
                 <section className="pt-6 mt-6 border-t border-stone-200/80 dark:border-slate-800 space-y-3.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-[15px] font-black text-stone-950 dark:text-white tracking-tight">
-                      Produits similaires
+                      Produits recommandés
                     </h3>
                     {isLoadingSimilar && (
                       <span className="text-[11px] font-semibold text-stone-400">Chargement…</span>
@@ -2469,7 +2513,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       disabled={isLoadingSimilar}
                       className="w-full py-2.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
                     >
-                      {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits similaires'}
+                      {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits recommandés'}
                     </button>
                   )}
                 </section>
@@ -2696,12 +2740,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
           {renderFlatProductShowcase('desktop')}
 
-          {/* Produits similaires en bas de la colonne gauche (chargés en direct depuis D1) */}
+          {/* Produits recommandés en bas de la colonne gauche (chargés en direct depuis D1) */}
           {(similarProducts.length > 0 || isLoadingSimilar) && (
             <section className="pt-6 mt-6 border-t border-stone-200/80 dark:border-slate-800 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-black text-stone-950 dark:text-white tracking-tight">
-                  Produits similaires
+                  Produits recommandés
                 </h3>
                 {isLoadingSimilar && (
                   <span className="text-[11px] font-semibold text-stone-400">Chargement…</span>
@@ -2719,7 +2763,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   disabled={isLoadingSimilar}
                   className="w-full py-2 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-stone-400 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
                 >
-                  {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits similaires'}
+                  {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits recommandés'}
                 </button>
               )}
             </section>
@@ -2875,7 +2919,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
                   }`}
                 >
-                  Produits de la boutique ({sameShopProducts.length})
+                  Dans la boutique
                 </button>
                 {liveShopVideos.length > 0 && (
                   <button
@@ -2903,17 +2947,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     Actualités ({liveShopAnnouncements.length})
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setDesktopRightTab('similar')}
-                  className={`pb-2.5 text-xs font-extrabold transition cursor-pointer border-b-2 -mb-px shrink-0 ${
-                    desktopRightTab === 'similar'
-                      ? 'border-stone-950 dark:border-white text-stone-950 dark:text-white'
-                      : 'border-transparent text-stone-500 dark:text-slate-400 hover:text-stone-900 dark:hover:text-white'
-                  }`}
-                >
-                  Produits similaires
-                </button>
+                {currentSellerId && onVisitShop && (
+                  <button
+                    type="button"
+                    onClick={() => onVisitShop({ id: String(currentSellerId), name: currentSellerName })}
+                    className="mb-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-stone-900 dark:bg-white hover:bg-[#EA580C] dark:hover:bg-orange-400 text-white dark:text-stone-950 dark:hover:text-white text-[11.5px] font-bold transition cursor-pointer shrink-0 active:scale-95"
+                    title={`Ouvrir la boutique complète ${currentSellerName}`}
+                  >
+                    <Store className="w-3.5 h-3.5 shrink-0" />
+                    <span>Visiter la boutique</span>
+                    <ArrowRight className="w-3 h-3 shrink-0" />
+                  </button>
+                )}
               </div>
 
               {desktopRightTab === 'shop' && (
@@ -2993,7 +3038,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               </div>
             ) : (
               <>
-                {desktopRightTab === 'shop' && isLoadingShopProducts && sameShopProducts.length === 0 ? (
+                {isLoadingShopProducts && sameShopProducts.length === 0 ? (
                   <div className="grid grid-cols-2 xl:grid-cols-3 gap-3.5">
                     {Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="h-56 rounded-xl bg-stone-200/60 dark:bg-slate-800/60 animate-pulse" />
@@ -3007,19 +3052,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                         : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
                     }`}
                   >
-                    {(desktopRightTab === 'shop' ? sameShopProducts : similarProducts).map((item, idx) =>
-                      renderCleanProductTile(item, idx, (it) => handleDesktopCardClick(it, false), desktopRightTab === 'shop')
+                    {sameShopProducts.map((item, idx) =>
+                      renderCleanProductTile(item, idx, (it) => handleDesktopCardClick(it, false), true)
                     )}
                   </div>
                 )}
 
-                {desktopRightTab === 'shop' && (
-                  <div ref={shopSentinelRef} className="py-3 text-center">
-                    {isLoadingMoreShopProducts && (
-                      <span className="text-xs font-semibold text-stone-400">Chargement des articles suivants…</span>
-                    )}
-                  </div>
-                )}
+                <div ref={shopSentinelRef} className="py-3 text-center">
+                  {isLoadingMoreShopProducts && (
+                    <span className="text-xs font-semibold text-stone-400">Chargement des articles suivants…</span>
+                  )}
+                </div>
               </>
             )}
           </div>
