@@ -238,6 +238,8 @@ export interface SellerShopCategory {
 }
 
 export interface ProductRealAnalytics {
+  impressions_count?: number;
+  ctr?: number;
   unique_visitors: number;
   clicks_count: number;
   cart_adds: number;
@@ -328,6 +330,8 @@ export interface SellerProduct {
   video_url?: string;
   quality_score: number;
   quality_tips?: string[];
+  impressions_count?: number;
+  ctr?: number;
   views: number;
   sales: number;
   favorites_count: number;

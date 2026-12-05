@@ -1932,6 +1932,7 @@ function rankMarketplaceProducts(input) {
   const cartSet = new Set(cartProductIds.map((id) => String(id)).filter(Boolean));
   const favoriteSet = /* @__PURE__ */ new Set();
   const viewedOrClickedSet = /* @__PURE__ */ new Set();
+  const impressedOnlySet = /* @__PURE__ */ new Set();
   const purchasedProductSet = /* @__PURE__ */ new Set();
   const categoryAffinity = /* @__PURE__ */ new Map();
   const sellerAffinity = /* @__PURE__ */ new Map();
@@ -1963,6 +1964,10 @@ function rankMarketplaceProducts(input) {
     const pid = String(inter?.product_id || "");
     if (!pid) continue;
     const type = normalizeText(inter?.interaction_type || "view");
+    if (type === "impression") {
+      impressedOnlySet.add(pid);
+      continue;
+    }
     const baseWeight = INTERACTION_WEIGHTS[type] ?? 1;
     const ageDays = getAgeDays(inter?.created_at, nowMs);
     const decay = Math.exp(-ageDays / 14);
@@ -2095,6 +2100,7 @@ function rankMarketplaceProducts(input) {
     const isSeen = seenSet.has(pid);
     const isFavoritedOrInCart = favoriteSet.has(pid) || cartSet.has(pid);
     const isViewedOrClicked = viewedOrClickedSet.has(pid);
+    const isImpressedOnly = impressedOnlySet.has(pid) && !isViewedOrClicked && !isFavoritedOrInCart;
     const isRecentlyPurchased = purchasedProductSet.has(pid);
     let freshnessPenalty = 0;
     if (isRecentlyPurchased) {
@@ -2103,6 +2109,8 @@ function rankMarketplaceProducts(input) {
       freshnessPenalty -= (isFavoritedOrInCart ? 26 : 38) * seenPenaltyFactor;
     } else if (isViewedOrClicked && !isFavoritedOrInCart) {
       freshnessPenalty -= 18 * seenPenaltyFactor;
+    } else if (isImpressedOnly) {
+      freshnessPenalty -= 14 * seenPenaltyFactor;
     } else if (!isSeen && bestCatScore > 0) {
       freshnessPenalty += 8;
     }
@@ -24996,6 +25004,7 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
         const compareAt = Number(p.compare_at_price || 0);
         const discountPct = compareAt > priceNum && priceNum > 0 ? Math.round((compareAt - priceNum) / compareAt * 100) : 0;
         const pInters = interactionsByProd.get(pid) || [];
+        const uniqueImpressionSet = /* @__PURE__ */ new Set();
         const uniqueViewSet = /* @__PURE__ */ new Set();
         const uniqueClickSet = /* @__PURE__ */ new Set();
         const uniqueFavSet = /* @__PURE__ */ new Set();
@@ -25009,13 +25018,14 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           const itType = String(it.interaction_type || "view");
           const uKey = String(it.user_id || "").trim();
           if (!uKey || uKey === sellerId) continue;
+          if (itType === "impression") uniqueImpressionSet.add(uKey);
           if (itType === "view") uniqueViewSet.add(uKey);
           if (itType === "click") uniqueClickSet.add(uKey);
           if (itType === "favorite") uniqueFavSet.add(uKey);
           if (itType === "share") uniqueShareSet.add(uKey);
-          if (itType === "view" || itType === "click") uniqueVisitorSet.add(uKey);
+          if (itType === "impression" || itType === "view" || itType === "click") uniqueVisitorSet.add(uKey);
           if (itType === "cart_add") realCartAddsFromInter += 1;
-          if (itType === "view") {
+          if (itType === "view" || itType === "impression") {
             if (String(it.device_type || "mobile") === "desktop") desktopCount += 1;
             else mobileCount += 1;
             try {
@@ -25030,8 +25040,11 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
             }
           }
         }
+        const uniqueImpressionsCount = Math.max(uniqueImpressionSet.size, Number(p.impressions_count || 0));
         const uniqueViewsCount = uniqueViewSet.size;
         const uniqueClicksCount = uniqueClickSet.size;
+        const effectiveClicksOrViews = Math.max(uniqueViewsCount, uniqueClicksCount);
+        const ctrPct = uniqueImpressionsCount > 0 ? +Math.min(100, effectiveClicksOrViews / uniqueImpressionsCount * 100).toFixed(1) : 0;
         const uniqueFavsCount = uniqueFavSet.size;
         const uniqueSharesCount = uniqueShareSet.size;
         const deliveredSalesCount = deliveredSalesByProd.get(pid) || 0;
@@ -25081,6 +25094,8 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           stock_defective: Number(p.stock_defective ?? 0),
           stock_returned: Number(p.stock_returned ?? 0),
           low_stock_threshold: Number(p.low_stock_threshold ?? 5),
+          impressions_count: uniqueImpressionsCount,
+          ctr: ctrPct,
           views: uniqueViewsCount,
           sales: deliveredSalesCount,
           favorites_count: uniqueFavsCount,
@@ -25089,6 +25104,8 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           avg_rating: avgRating,
           reviews_count: reviewsCount,
           analytics: {
+            impressions_count: uniqueImpressionsCount,
+            ctr: ctrPct,
             unique_visitors: uniqueVisitorSet.size,
             clicks_count: uniqueClicksCount,
             cart_adds: Math.max(realCartAddsFromInter, cartsByProd.get(pid) || 0),
@@ -42746,6 +42763,7 @@ a:hover{transform:translateY(-2px)}
             "ALTER TABLE products ADD COLUMN seller_avatar_url TEXT",
             "ALTER TABLE products ADD COLUMN currency TEXT DEFAULT 'FCFA'",
             "ALTER TABLE products ADD COLUMN views INTEGER DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN impressions_count INTEGER DEFAULT 0",
             "ALTER TABLE products ADD COLUMN sales INTEGER DEFAULT 0",
             "ALTER TABLE products ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"
           ];
@@ -42855,7 +42873,10 @@ a:hover{transform:translateY(-2px)}
         await ensureSellerCenterTables(env.DB);
         const trackBody = await request.json().catch(() => ({}));
         const viewerAuth = await getAuthUser(request).catch(() => null);
-        const viewerUserId = viewerAuth?.userId ? String(viewerAuth.userId) : null;
+        const rawFallbackUid = String(
+          request.headers.get("x-user-id") || trackBody?.userId || ""
+        ).trim();
+        const viewerUserId = viewerAuth?.userId ? String(viewerAuth.userId) : rawFallbackUid && rawFallbackUid !== "default-user" && rawFallbackUid !== "anonymous" ? rawFallbackUid.slice(0, 120) : null;
         const result = await trackStudyMarketAdEvent(env.DB, request, trackBody, viewerUserId);
         return jsonResponse({ success: true, ...result }, 200, origin);
       }
@@ -43598,7 +43619,7 @@ a:hover{transform:translateY(-2px)}
               products.seller_whatsapp, products.seller_avatar_url, products.title,
               products.description, products.price, products.currency, products.category,
               products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
-              products.image_urls_json, products.views, products.sales, products.is_boosted,
+              products.image_urls_json, products.views, products.impressions_count, products.sales, products.is_boosted,
               products.boost_formula, products.boost_views_target, products.boost_end_date,
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
@@ -45360,6 +45381,76 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true, isFollowing }, 200, origin);
         }
       }
+      if (path === "/api/products/impressions/batch" && method === "POST") {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const body = await request.json().catch(() => ({}));
+        const authUid = await extractRequestUserId().catch(() => null);
+        const rawBodyUid = String(body.userId || "").trim();
+        const ua = String(request.headers.get("User-Agent") || "").toLowerCase();
+        const isBot = /bot|crawl|spider|headless|lighthouse|preview/i.test(ua);
+        if (isBot) {
+          return jsonResponse({ success: true, recorded: 0, ignored: "bot" }, 200, origin);
+        }
+        const inferredDevice = /mobi|android|iphone|ipad|ipod/.test(ua) ? "mobile" : "desktop";
+        const deviceType = body.deviceType === "desktop" || body.deviceType === "mobile" ? body.deviceType : inferredDevice;
+        let actorKey = "";
+        if (authUid && authUid !== "default-user") {
+          actorKey = authUid.slice(0, 120);
+        } else if (rawBodyUid && rawBodyUid !== "default-user" && rawBodyUid !== "anonymous") {
+          actorKey = rawBodyUid.slice(0, 120);
+        } else {
+          const clientIp = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${clientIp}|${ua.slice(0, 80)}`));
+          actorKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 20)}`;
+        }
+        const rawItems = Array.isArray(body.productIds) ? body.productIds : Array.isArray(body.items) ? body.items.map((x) => typeof x === "string" ? x : x?.productId) : [];
+        const uniqueIds = Array.from(
+          new Set(rawItems.map((x) => String(x || "").trim()).filter(Boolean))
+        ).slice(0, 40);
+        if (uniqueIds.length === 0) {
+          return jsonResponse({ success: true, recorded: 0 }, 200, origin);
+        }
+        let recorded = 0;
+        try {
+          const placeholders = uniqueIds.map(() => "?").join(",");
+          const prodRowsRes = await env.DB.prepare(
+            `SELECT id, seller_id FROM products WHERE id IN (${placeholders})`
+          ).bind(...uniqueIds).all().catch(() => ({ results: [] }));
+          const validProducts = (prodRowsRes?.results || []).filter(
+            (r) => r?.id && String(r.seller_id || "") !== actorKey
+          );
+          if (validProducts.length === 0) {
+            return jsonResponse({ success: true, recorded: 0, ignored: "seller_self_or_missing" }, 200, origin);
+          }
+          const validIds = validProducts.map((r) => String(r.id));
+          const vPlaceholders = validIds.map(() => "?").join(",");
+          const existingRes = await env.DB.prepare(
+            `SELECT product_id FROM user_product_interactions
+             WHERE user_id = ? AND interaction_type = 'impression' AND product_id IN (${vPlaceholders})`
+          ).bind(actorKey, ...validIds).all().catch(() => ({ results: [] }));
+          const alreadySet = new Set((existingRes?.results || []).map((r) => String(r.product_id)));
+          const toInsert = validProducts.filter((r) => !alreadySet.has(String(r.id)));
+          for (const row of toInsert) {
+            const pid = String(row.id);
+            const sellerOwnerId = String(row.seller_id || "");
+            await env.DB.prepare(
+              `INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, device_type, created_at)
+               VALUES (?, ?, ?, 'impression', ?, CURRENT_TIMESTAMP)`
+            ).bind(crypto.randomUUID(), actorKey, pid, deviceType).run().catch(() => {
+            });
+            await env.DB.prepare(
+              `UPDATE products
+               SET impressions_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'impression' AND user_id != ?)
+               WHERE id = ?`
+            ).bind(pid, sellerOwnerId, pid).run().catch(() => {
+            });
+            recorded += 1;
+          }
+        } catch {
+        }
+        return jsonResponse({ success: true, recorded }, 200, origin);
+      }
       if (path.startsWith("/api/products/") && path.endsWith("/interact") && method === "POST") {
         await ensureShopAndProductTables(env.DB);
         await ensureSellerCenterTables(env.DB);
@@ -45380,7 +45471,7 @@ Lien vers le produit : ${productShareUrl}`;
           const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${clientIp}|${ua.slice(0, 80)}`));
           actorKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 20)}`;
         }
-        const allowedTypes = ["view", "click", "favorite", "unfavorite", "cart_add", "share", "order", "click_order", "sale"];
+        const allowedTypes = ["impression", "view", "click", "favorite", "unfavorite", "cart_add", "share", "order", "click_order", "sale"];
         const interactionType = allowedTypes.includes(String(body.type || "view")) ? String(body.type || "view") : "view";
         if (id) {
           const prodRow = await env.DB.prepare("SELECT id, seller_id FROM products WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
@@ -45412,7 +45503,13 @@ Lien vers le produit : ${productShareUrl}`;
                 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
               `).bind(crypto.randomUUID(), actorKey, id, interactionType, deviceType).run();
             }
-            if (interactionType === "view") {
+            if (interactionType === "impression") {
+              await env.DB.prepare(
+                `UPDATE products
+                 SET impressions_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'impression' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
+            } else if (interactionType === "view") {
               await env.DB.prepare(
                 `UPDATE products
                  SET views = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'view' AND user_id != ?)

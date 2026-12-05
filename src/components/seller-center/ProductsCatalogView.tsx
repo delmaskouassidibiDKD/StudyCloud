@@ -278,9 +278,18 @@ export const ProductsCatalogView: React.FC<Props> = ({
     const mobilePct = Number(an?.mobile_pct || 0);
     const desktopPct = Number(an?.desktop_pct || 0);
 
+    const screenImpressions = Math.max(
+      0,
+      Number(p.impressions_count ?? an?.impressions_count ?? 0)
+    );
+    const productCtr =
+      screenImpressions > 0
+        ? +Math.min(100, (Math.max(p.views, clicks) / screenImpressions) * 100).toFixed(1)
+        : 0;
+
     const funnel = [
-      { step: 'Vues uniques fiche', val: p.views },
-      { step: 'Clics uniques carte', val: clicks },
+      { step: 'Impressions écran (fil)', val: screenImpressions },
+      { step: 'Fiches ouvertes (clics)', val: Math.max(p.views, clicks) },
       { step: 'Ajouts au panier', val: addToCart },
       { step: 'Commandes livrées', val: pDeliveredOrders.length },
     ];
@@ -298,13 +307,15 @@ export const ProductsCatalogView: React.FC<Props> = ({
           ];
 
     const smartDiagnosis =
-      p.views >= 25 && convRate < 2
-        ? 'Votre produit attire des visiteurs, mais son taux de conversion reste faible. Comparez votre prix avec le marché, ajoutez des photos nettes ou une courte vidéo démo (<= 60s).'
+      screenImpressions >= 30 && productCtr < 3
+        ? `Votre produit a été vu ${screenImpressions} fois dans le fil, mais peu cliqué (CTR ${productCtr}%). Améliorez la photo principale, le titre ou ajoutez une réduction visible.`
+        : p.views >= 25 && convRate < 2
+        ? 'Votre produit attire des visiteurs sur sa fiche, mais son taux de conversion reste faible. Comparez votre prix avec le marché, ajoutez des photos nettes ou une courte vidéo démo (<= 60s).'
         : p.quality_score < 70
         ? `Votre fiche produit a un score qualité de ${p.quality_score}/100. Complétez les photos, la description et les caractéristiques pour convertir davantage.`
-        : p.views === 0
-        ? 'Produit prêt en ligne ! Partagez le lien de votre boutique ou créez une réduction de prix pour attirer vos premières vues.'
-        : 'Bon suivi d’activité ! Toutes les statistiques ci-dessous reflètent en temps réel les vraies actions des clients sur StudyMarket.';
+        : screenImpressions === 0 && p.views === 0
+        ? 'Produit prêt en ligne ! Dès que des clients le voient dans StudyMarket (≥ 1 s à l’écran) ou ouvrent sa fiche, les statistiques remontent ici en temps réel.'
+        : 'Bon suivi d’activité ! Toutes les statistiques ci-dessous reflètent en temps réel les vraies impressions écran et clics des clients sur StudyMarket.';
 
     return (
       <div className="space-y-4 animate-fadeIn">
@@ -394,12 +405,14 @@ export const ProductsCatalogView: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Grille des 15 métriques 100 % RÉELLES */}
+        {/* Grille des métriques 100 % RÉELLES */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           {[
-            { l: 'Vues uniques', v: p.views },
+            { l: 'Impressions écran', v: screenImpressions },
+            { l: 'Taux de clic (CTR)', v: `${productCtr}%` },
+            { l: 'Fiches ouvertes', v: p.views },
             { l: 'Visiteurs uniques', v: uniqueVisitors },
-            { l: 'Clics uniques', v: clicks },
+            { l: 'Clics carte', v: clicks },
             { l: 'Ajouts au panier', v: addToCart },
             { l: 'Favoris (❤️)', v: favoritesCount },
             { l: 'Partages uniques', v: sharesCount },
@@ -833,7 +846,13 @@ export const ProductsCatalogView: React.FC<Props> = ({
                         </td>
                         <td className="p-3 text-[11px] font-mono">
                           <div className="flex items-center gap-2">
-                            <span className="inline-flex items-center gap-0.5"><Eye className="w-3 h-3 text-sky-400" />{p.views}</span>
+                            <span
+                              className="inline-flex items-center gap-0.5 text-sky-400"
+                              title="Impressions écran (≥ 1 s) / Fiches ouvertes"
+                            >
+                              <Eye className="w-3 h-3" />
+                              {Number(p.impressions_count || 0)}/{p.views}
+                            </span>
                             <span className="inline-flex items-center gap-0.5"><Heart className="w-3 h-3 text-pink-400" />{p.favorites_count}</span>
                             <span className="inline-flex items-center gap-0.5">
                               <Star className="w-3 h-3 text-amber-400" />

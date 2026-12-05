@@ -2149,8 +2149,8 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     desc: 'Chaque solde, campagne et paiement Paystack est vérifié côté serveur par jeton JWT cryptographique.',
                   },
                   {
-                    title: 'Protection anti-fraude clics',
-                    desc: 'Les rafraîchissements répétés et auto-clics vendeur sont filtrés automatiquement avant toute facturation.',
+                    title: 'Vues qualifiées ≥ 1 s & anti-fraude',
+                    desc: 'Une impression n’est comptée que lorsque l’annonce reste visible à ≥ 50 % pendant ≥ 1 seconde à l’écran. Les scrolls rapides et auto-vues vendeur sont filtrés.',
                   },
                   {
                     title: 'Remboursement automatique',
@@ -2330,6 +2330,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   ['Part crédit cadeau / payé', `${fmt(detailCampaign.gift_used_fcfa)} / ${fmt(detailCampaign.paid_used_fcfa)}`],
                   ['Impressions / Portée', `${detailCampaign.impressions} / ${detailCampaign.reach}`],
                   ['Clics / CTR', `${detailCampaign.clicks} (${Number(detailCampaign.ctr || 0).toFixed(2)}%)`],
+                  ['Paniers / Contacts ClipTok', `${Number(detailCampaign.add_to_cart || 0)} / ${Number(detailCampaign.cliptok_leads || 0)}`],
                   ['Commandes / CA', `${detailCampaign.orders_generated} (${fmt(detailCampaign.revenue_generated)})`],
                   ['ROAS', `${Number(detailCampaign.roas || 0).toFixed(2)}x`],
                 ].map(([k, v]) => (

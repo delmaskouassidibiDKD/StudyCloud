@@ -267,3 +267,22 @@ test('Phase 2 interleaveSponsoredProducts injects sponsored items at native slot
   assert.notEqual(mixed[1].seller_id, mixed[6].seller_id, 'Consecutive ad slots alternate sellers when available');
 });
 
+test('Screen impressions without click gently rotate previously shown products down instead of boosting them', () => {
+  const products = [
+    makeProduct({ id: 'already-impressed', seller_id: 's1', category: 'Informatique', title: 'PC Portable A', price: 250000 }),
+    makeProduct({ id: 'fresh-peer', seller_id: 's2', category: 'Informatique', title: 'PC Portable B', price: 250000 }),
+  ];
+
+  const ranked = rankMarketplaceProducts({
+    products,
+    userId: 'user-imp-1',
+    sessionSeed: 'stable-seed-imp',
+    interactions: [
+      { product_id: 'already-impressed', interaction_type: 'impression', created_at: new Date().toISOString() },
+    ],
+  });
+
+  const idxImpressed = ranked.findIndex((p) => p.id === 'already-impressed');
+  const idxFresh = ranked.findIndex((p) => p.id === 'fresh-peer');
+  assert.ok(idxFresh < idxImpressed, `Fresh item (${idxFresh}) should outrank impressed-without-click item (${idxImpressed})`);
+});

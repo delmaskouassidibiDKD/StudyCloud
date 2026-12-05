@@ -2510,6 +2510,7 @@ export async function handleSellerCenterRoutes(
           : 0;
 
       const pInters = interactionsByProd.get(pid) || [];
+      const uniqueImpressionSet = new Set<string>();
       const uniqueViewSet = new Set<string>();
       const uniqueClickSet = new Set<string>();
       const uniqueFavSet = new Set<string>();
@@ -2523,13 +2524,14 @@ export async function handleSellerCenterRoutes(
         const itType = String(it.interaction_type || 'view');
         const uKey = String(it.user_id || '').trim();
         if (!uKey || uKey === sellerId) continue;
+        if (itType === 'impression') uniqueImpressionSet.add(uKey);
         if (itType === 'view') uniqueViewSet.add(uKey);
         if (itType === 'click') uniqueClickSet.add(uKey);
         if (itType === 'favorite') uniqueFavSet.add(uKey);
         if (itType === 'share') uniqueShareSet.add(uKey);
-        if (itType === 'view' || itType === 'click') uniqueVisitorSet.add(uKey);
+        if (itType === 'impression' || itType === 'view' || itType === 'click') uniqueVisitorSet.add(uKey);
         if (itType === 'cart_add') realCartAddsFromInter += 1;
-        if (itType === 'view') {
+        if (itType === 'view' || itType === 'impression') {
           if (String(it.device_type || 'mobile') === 'desktop') desktopCount += 1;
           else mobileCount += 1;
           try {
@@ -2543,8 +2545,14 @@ export async function handleSellerCenterRoutes(
           } catch {}
         }
       }
+      const uniqueImpressionsCount = Math.max(uniqueImpressionSet.size, Number(p.impressions_count || 0));
       const uniqueViewsCount = uniqueViewSet.size;
       const uniqueClicksCount = uniqueClickSet.size;
+      const effectiveClicksOrViews = Math.max(uniqueViewsCount, uniqueClicksCount);
+      const ctrPct =
+        uniqueImpressionsCount > 0
+          ? +Math.min(100, (effectiveClicksOrViews / uniqueImpressionsCount) * 100).toFixed(1)
+          : 0;
       const uniqueFavsCount = uniqueFavSet.size;
       const uniqueSharesCount = uniqueShareSet.size;
       const deliveredSalesCount = deliveredSalesByProd.get(pid) || 0;
@@ -2597,6 +2605,8 @@ export async function handleSellerCenterRoutes(
         stock_defective: Number(p.stock_defective ?? 0),
         stock_returned: Number(p.stock_returned ?? 0),
         low_stock_threshold: Number(p.low_stock_threshold ?? 5),
+        impressions_count: uniqueImpressionsCount,
+        ctr: ctrPct,
         views: uniqueViewsCount,
         sales: deliveredSalesCount,
         favorites_count: uniqueFavsCount,
@@ -2605,6 +2615,8 @@ export async function handleSellerCenterRoutes(
         avg_rating: avgRating,
         reviews_count: reviewsCount,
         analytics: {
+          impressions_count: uniqueImpressionsCount,
+          ctr: ctrPct,
           unique_visitors: uniqueVisitorSet.size,
           clicks_count: uniqueClicksCount,
           cart_adds: Math.max(realCartAddsFromInter, cartsByProd.get(pid) || 0),

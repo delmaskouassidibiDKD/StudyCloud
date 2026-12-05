@@ -2386,14 +2386,24 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       if (eventType === 'impression' && trackedAdEventsRef.current.has(dedupeKey)) return;
       if (eventType === 'impression') trackedAdEventsRef.current.add(dedupeKey);
       const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_token') || '' : '';
+      const uid =
+        typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '').trim() : '';
+      const cleanUid = uid && uid !== 'default-user' && uid !== 'anonymous' ? uid : '';
       const base = getWorkerApiUrl().replace(/\/+$/, '');
       fetch(`${base}/api/marketplace/ads/track`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(cleanUid ? { 'x-user-id': cleanUid } : {}),
         },
-        body: JSON.stringify({ campaignId, eventType, productId, placement }),
+        body: JSON.stringify({
+          campaignId,
+          eventType,
+          productId,
+          placement,
+          ...(cleanUid ? { userId: cleanUid } : {}),
+        }),
       }).catch(() => {});
     },
     []
@@ -2438,24 +2448,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => window.removeEventListener('studycloud_marketplace_ads_updated', onAdsUpdated);
   }, [fetchLiveMarketplaceAds]);
 
-  // Impressions bannières/boutiques en tête de section (les cartes produits sponsorisées utilisent SponsoredImpressionObserver réel à l'écran)
-  useEffect(() => {
-    if (activeSection === 'accueil' || activeSection === 'categories') {
-      liveAds.carouselBanners.slice(0, 4).forEach((b) => {
-        trackAdEvent(b.campaignId, 'impression', b.productId || '', activeSection);
-      });
-    }
-    if (activeSection === 'boutiques') {
-      liveAds.featuredShops.slice(0, 4).forEach((sh) => {
-        trackAdEvent(sh.campaignId, 'impression', '', 'boutiques');
-      });
-    }
-    if (activeSection === 'offres') {
-      liveAds.flashDealsHero.slice(0, 4).forEach((fh) => {
-        trackAdEvent(fh.campaignId, 'impression', fh.productId || '', 'offres');
-      });
-    }
-  }, [activeSection, liveAds, trackAdEvent]);
+  // Toutes les impressions (produits normaux/sponsorisés, bannières carrousel, boutiques à la une, offres flash)
+  // sont comptabilisées uniquement à l'affichage réel à l'écran (≥ 50 % visible pendant ≥ 1 s via SponsoredImpressionObserver).
 
   // Boutiques réelles : source D1 directe — Priorité stricte : Payantes (0) -> Privilège gratuites (1) -> Organiques (2)
   const shopsList = useMemo<NormalizedShopEntry[]>(() => {
@@ -3133,21 +3127,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       </div>
     );
 
-    if (resolvedCampaignId) {
-      return (
-        <SponsoredImpressionObserver
-          key={item.id}
-          campaignId={resolvedCampaignId}
-          productId={item.id}
-          onImpression={handleTrackCardImpression}
-          className="h-full"
-        >
-          {cardNode}
-        </SponsoredImpressionObserver>
-      );
-    }
-
-    return cardNode;
+    return (
+      <SponsoredImpressionObserver
+        key={item.id}
+        campaignId={resolvedCampaignId || undefined}
+        productId={item.id}
+        onImpression={handleTrackCardImpression}
+        className="h-full"
+      >
+        {cardNode}
+      </SponsoredImpressionObserver>
+    );
   };
 
   // Liste 100 % réelle des cartes publicitaires (uniquement campagnes D1 actives — payantes en premier, privilège gratuites en dernier)
@@ -3155,6 +3145,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const promoCards = useMemo(() => {
     type PromoCardEntry = {
       id: string;
+      campaignId?: string;
+      productId?: string;
       badge: string;
       title: string;
       subtitle: string;
@@ -3185,6 +3177,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         const rem = b.adFormat === 'flash_deal' ? computeRealRemaining(b.endAt || b.endDate) : null;
         return {
           id: `live-ad-banner-${b.campaignId}`,
+          campaignId: b.campaignId,
+          productId: b.productId || '',
           badge:
             b.adFormat === 'flash_deal'
               ? `${b.badge || 'VENTE FLASH'}${rem && !rem.expired ? ` · ${rem.shortLabel}` : ''}`
@@ -3238,6 +3232,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         const sp = liveAds.sponsoredProducts[p.id];
         return {
           id: `ad-boost-${p.id}`,
+          campaignId: sp?.campaignId || '',
+          productId: p.id,
           badge: sp?.badge || 'SPONSORISÉ',
           title: p.title,
           subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
@@ -3315,6 +3311,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const realFeaturedShopAds: PromoCardItem[] = liveAds.featuredShops
       .map((sh, idx) => ({
         id: `live-shop-ad-${sh.campaignId}`,
+        campaignId: sh.campaignId,
+        productId: '',
         badge: sh.badge || 'BOUTIQUE SPONSORISÉE',
         title: sh.title || sh.shopName,
         subtitle: sh.subtitle || `${[sh.city, sh.country].filter(Boolean).join(', ') || 'Boutique officielle'} • Catalogue vérifié`,
@@ -3422,12 +3420,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (!customCards || customCards.length === 0) return null;
 
     const renderSinglePromoCard = (ad: (typeof promoCards)[number], keyStr: string, checkDrag: boolean) => (
-      <div
+      <SponsoredImpressionObserver
         key={keyStr}
-        onClick={() => {
-          if (checkDrag && promoDragStateRef.current.didDrag) return;
-          ad.onClick();
-        }}
+        campaignId={ad.campaignId}
+        productId={ad.productId}
+        onImpression={handleTrackCardImpression}
+      >
+        <div
+          onClick={() => {
+            if (checkDrag && promoDragStateRef.current.didDrag) return;
+            ad.onClick();
+          }}
         className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
           ad.variant === 'hero'
             ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
@@ -3537,6 +3540,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           )}
         </div>
       </div>
+      </SponsoredImpressionObserver>
     );
 
     if (customCards.length <= 2) {
@@ -3585,8 +3589,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     if (!customCards || customCards.length === 0) return null;
 
     const renderMiniCardContent = (ad: (typeof promoCards)[number], keyStr: string, onCardClick: () => void) => (
-      <div
+      <SponsoredImpressionObserver
         key={keyStr}
+        campaignId={ad.campaignId}
+        productId={ad.productId}
+        onImpression={handleTrackCardImpression}
+        className="w-full"
+      >
+      <div
         onClick={onCardClick}
         className={`w-full relative h-[74px] sm:h-[86px] md:h-[92px] rounded-xl overflow-hidden cursor-pointer flex items-center justify-between gap-2.5 px-3 sm:px-4 shadow-xs ${
           ad.variant === 'hero'
@@ -3654,6 +3664,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           </div>
         )}
       </div>
+      </SponsoredImpressionObserver>
     );
 
     // VERSION ORDINATEUR : 1 ou 2 campagnes en grille statique ; 3+ en boucle continue fluide
@@ -5227,6 +5238,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           <div className="space-y-4 sm:space-y-5 animate-fadeIn">
             {/* Hero Offre Flash 100 % RÉEL depuis D1 — masqué proprement si aucune campagne Vente Flash active */}
             {currentEntry && currentEntry.rem && (
+              <SponsoredImpressionObserver
+                campaignId={currentEntry.hero.campaignId}
+                productId={currentEntry.hero.productId || ''}
+                onImpression={handleTrackCardImpression}
+              >
               <div
                 onClick={() => handleOpenFlashHero(currentEntry.hero)}
                 className="relative rounded-2xl sm:rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1C100B] via-[#9A3412] to-[#EA580C] border border-orange-400/35 p-3.5 sm:p-5 md:p-6 shadow-[0_12px_30px_-14px_rgba(234,88,12,0.45)] text-white cursor-pointer group transition-all hover:shadow-[0_16px_36px_-12px_rgba(234,88,12,0.58)]"
@@ -5331,6 +5347,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   </div>
                 </div>
               </div>
+              </SponsoredImpressionObserver>
             )}
 
             {/* Onglets de filtre Offres — boutons rectangulaires sobres */}

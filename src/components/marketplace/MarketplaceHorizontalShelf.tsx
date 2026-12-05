@@ -5,6 +5,7 @@ import {
   type MarketplaceProductItem,
 } from './marketplaceTypes';
 import { ProgressiveProductImage } from './MarketplaceVisualPrimitives';
+import { enqueueProductImpression } from '../../utils/marketplaceImpressions';
 
 export type HorizontalShelfTheme = 'mint' | 'orange' | 'emerald' | 'violet';
 
@@ -22,50 +23,87 @@ export interface FlashMetaLike {
 }
 
 /**
- * Wrapper léger basé sur IntersectionObserver :
- * n'enregistre une impression publicitaire que lorsque la carte sponsorisée
- * est réellement visible (≥ 50 %) à l'écran.
+ * Wrapper léger basé sur IntersectionObserver (standard IAB : ≥ 50 % visible pendant ≥ 1 seconde) :
+ * - Enregistre automatiquement une impression écran qualifiée sur les produits normaux (en batch)
+ * - Et une impression publicitaire vérifiée lorsque l'élément correspond à une campagne active
+ * - Annule le chronomètre si l'utilisateur défile trop vite (< 1 s) pour zéro fausse vue
  */
 export const SponsoredImpressionObserver: React.FC<{
   campaignId?: string;
-  productId: string;
-  onImpression: (campaignId: string, productId: string) => void;
+  productId?: string;
+  onImpression?: (campaignId: string, productId: string) => void;
+  dwellMs?: number;
   className?: string;
   children: React.ReactNode;
-}> = React.memo(({ campaignId, productId, onImpression, className, children }) => {
+}> = React.memo(({ campaignId, productId = '', onImpression, dwellMs = 1000, className, children }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const firedRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     firedRef.current = false;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
   }, [campaignId, productId]);
 
   useEffect(() => {
-    if (!campaignId || firedRef.current) return;
+    const cleanCampaignId = String(campaignId || '').trim();
+    const cleanProductId = String(productId || '').trim();
+    if ((!cleanCampaignId && !cleanProductId) || firedRef.current) return;
     const node = hostRef.current;
     if (!node) return;
-    if (typeof IntersectionObserver === 'undefined') {
+
+    const clearPending = () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    const fireQualifiedView = () => {
+      if (firedRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       firedRef.current = true;
-      onImpression(campaignId, productId);
-      return;
+      if (cleanProductId) {
+        enqueueProductImpression(cleanProductId);
+      }
+      if (cleanCampaignId && onImpression) {
+        onImpression(cleanCampaignId, cleanProductId);
+      }
+    };
+
+    if (typeof IntersectionObserver === 'undefined') {
+      timerRef.current = setTimeout(fireQualifiedView, dwellMs);
+      return clearPending;
     }
 
     const obs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.45 && !firedRef.current) {
-            firedRef.current = true;
-            onImpression(campaignId, productId);
-            obs.disconnect();
-            break;
+          const qualified = entry.isIntersecting && entry.intersectionRatio >= 0.5;
+          if (qualified && !firedRef.current) {
+            if (!timerRef.current) {
+              timerRef.current = setTimeout(() => {
+                timerRef.current = null;
+                fireQualifiedView();
+                if (firedRef.current) obs.disconnect();
+              }, dwellMs);
+            }
+          } else {
+            clearPending();
           }
         }
       },
-      { threshold: [0.45] }
+      { threshold: [0, 0.5] }
     );
     obs.observe(node);
-    return () => obs.disconnect();
-  }, [campaignId, productId, onImpression]);
+    return () => {
+      clearPending();
+      obs.disconnect();
+    };
+  }, [campaignId, productId, onImpression, dwellMs]);
 
   return (
     <div ref={hostRef} className={className}>

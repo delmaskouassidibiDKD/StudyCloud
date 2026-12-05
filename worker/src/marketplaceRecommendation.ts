@@ -404,6 +404,7 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
   // Agrégation des signaux d'activité utilisateur
   const favoriteSet = new Set<string>();
   const viewedOrClickedSet = new Set<string>();
+  const impressedOnlySet = new Set<string>();
   const purchasedProductSet = new Set<string>();
   const categoryAffinity = new Map<string, number>();
   const sellerAffinity = new Map<string, number>();
@@ -437,6 +438,14 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     const pid = String(inter?.product_id || '');
     if (!pid) continue;
     const type = normalizeText(inter?.interaction_type || 'view');
+
+    // Une impression écran (vue sans clic) indique que le produit a déjà été affiché
+    // à l'utilisateur : ne pas le compter comme affinité positive, mais comme signal de fraîcheur.
+    if (type === 'impression') {
+      impressedOnlySet.add(pid);
+      continue;
+    }
+
     const baseWeight = INTERACTION_WEIGHTS[type] ?? 1.0;
     const ageDays = getAgeDays(inter?.created_at, nowMs);
     const decay = Math.exp(-ageDays / 14);
@@ -632,6 +641,7 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
     const isSeen = seenSet.has(pid);
     const isFavoritedOrInCart = favoriteSet.has(pid) || cartSet.has(pid);
     const isViewedOrClicked = viewedOrClickedSet.has(pid);
+    const isImpressedOnly = impressedOnlySet.has(pid) && !isViewedOrClicked && !isFavoritedOrInCart;
     const isRecentlyPurchased = purchasedProductSet.has(pid);
 
     let freshnessPenalty = 0;
@@ -641,6 +651,9 @@ export function rankMarketplaceProducts(input: MarketplaceRankingInput): any[] {
       freshnessPenalty -= (isFavoritedOrInCart ? 26 : 38) * seenPenaltyFactor;
     } else if (isViewedOrClicked && !isFavoritedOrInCart) {
       freshnessPenalty -= 18 * seenPenaltyFactor;
+    } else if (isImpressedOnly) {
+      // Produit déjà affiché à l'écran (≥ 1 s) sans clic : laisse progressivement place aux nouveautés
+      freshnessPenalty -= 14 * seenPenaltyFactor;
     } else if (!isSeen && bestCatScore > 0) {
       // Bonus découverte ciblée : nouveau produit jamais affiché dans une catégorie aimée
       freshnessPenalty += 8;

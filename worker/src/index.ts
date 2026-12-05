@@ -16461,6 +16461,7 @@ a:hover{transform:translateY(-2px)}
             "ALTER TABLE products ADD COLUMN seller_avatar_url TEXT",
             "ALTER TABLE products ADD COLUMN currency TEXT DEFAULT 'FCFA'",
             "ALTER TABLE products ADD COLUMN views INTEGER DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN impressions_count INTEGER DEFAULT 0",
             "ALTER TABLE products ADD COLUMN sales INTEGER DEFAULT 0",
             "ALTER TABLE products ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"
           ];
@@ -16585,7 +16586,14 @@ a:hover{transform:translateY(-2px)}
         await ensureSellerCenterTables(env.DB);
         const trackBody: any = await request.json().catch(() => ({}));
         const viewerAuth = await getAuthUser(request).catch(() => null);
-        const viewerUserId = viewerAuth?.userId ? String(viewerAuth.userId) : null;
+        const rawFallbackUid = String(
+          request.headers.get('x-user-id') || trackBody?.userId || ''
+        ).trim();
+        const viewerUserId = viewerAuth?.userId
+          ? String(viewerAuth.userId)
+          : rawFallbackUid && rawFallbackUid !== 'default-user' && rawFallbackUid !== 'anonymous'
+          ? rawFallbackUid.slice(0, 120)
+          : null;
         const result = await trackStudyMarketAdEvent(env.DB, request, trackBody, viewerUserId);
         return jsonResponse({ success: true, ...result }, 200, origin);
       }
@@ -17482,7 +17490,7 @@ a:hover{transform:translateY(-2px)}
               products.seller_whatsapp, products.seller_avatar_url, products.title,
               products.description, products.price, products.currency, products.category,
               products.subcategory, products.categories_json, products.shop_category_id, products.shop_category_name,
-              products.image_urls_json, products.views, products.sales, products.is_boosted,
+              products.image_urls_json, products.views, products.impressions_count, products.sales, products.is_boosted,
               products.boost_formula, products.boost_views_target, products.boost_end_date,
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
@@ -19529,6 +19537,99 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
+      // Enregistrement groupé (batch) des vues réelles à l'écran (impressions ≥ 50 % pendant ≥ 1 s)
+      // Dédupliqué 1 seule fois par utilisateur & produit, hors propriétaire vendeur (anti-fraude)
+      if (path === '/api/products/impressions/batch' && method === 'POST') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const body: any = await request.json().catch(() => ({}));
+        const authUid = await extractRequestUserId().catch(() => null);
+        const rawBodyUid = String(body.userId || '').trim();
+        const ua = String(request.headers.get('User-Agent') || '').toLowerCase();
+        const isBot = /bot|crawl|spider|headless|lighthouse|preview/i.test(ua);
+        if (isBot) {
+          return jsonResponse({ success: true, recorded: 0, ignored: 'bot' }, 200, origin);
+        }
+        const inferredDevice = /mobi|android|iphone|ipad|ipod/.test(ua) ? 'mobile' : 'desktop';
+        const deviceType = body.deviceType === 'desktop' || body.deviceType === 'mobile' ? body.deviceType : inferredDevice;
+
+        let actorKey = '';
+        if (authUid && authUid !== 'default-user') {
+          actorKey = authUid.slice(0, 120);
+        } else if (rawBodyUid && rawBodyUid !== 'default-user' && rawBodyUid !== 'anonymous') {
+          actorKey = rawBodyUid.slice(0, 120);
+        } else {
+          const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${clientIp}|${ua.slice(0, 80)}`));
+          actorKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 20)}`;
+        }
+
+        const rawItems: any[] = Array.isArray(body.productIds)
+          ? body.productIds
+          : Array.isArray(body.items)
+          ? body.items.map((x: any) => (typeof x === 'string' ? x : x?.productId))
+          : [];
+        const uniqueIds = Array.from(
+          new Set(rawItems.map((x) => String(x || '').trim()).filter(Boolean))
+        ).slice(0, 40);
+
+        if (uniqueIds.length === 0) {
+          return jsonResponse({ success: true, recorded: 0 }, 200, origin);
+        }
+
+        let recorded = 0;
+        try {
+          const placeholders = uniqueIds.map(() => '?').join(',');
+          const prodRowsRes = await env.DB.prepare(
+            `SELECT id, seller_id FROM products WHERE id IN (${placeholders})`
+          )
+            .bind(...uniqueIds)
+            .all<any>()
+            .catch(() => ({ results: [] }));
+          const validProducts = (prodRowsRes?.results || []).filter(
+            (r: any) => r?.id && String(r.seller_id || '') !== actorKey
+          );
+          if (validProducts.length === 0) {
+            return jsonResponse({ success: true, recorded: 0, ignored: 'seller_self_or_missing' }, 200, origin);
+          }
+
+          const validIds = validProducts.map((r: any) => String(r.id));
+          const vPlaceholders = validIds.map(() => '?').join(',');
+          const existingRes = await env.DB.prepare(
+            `SELECT product_id FROM user_product_interactions
+             WHERE user_id = ? AND interaction_type = 'impression' AND product_id IN (${vPlaceholders})`
+          )
+            .bind(actorKey, ...validIds)
+            .all<any>()
+            .catch(() => ({ results: [] }));
+          const alreadySet = new Set((existingRes?.results || []).map((r: any) => String(r.product_id)));
+
+          const toInsert = validProducts.filter((r: any) => !alreadySet.has(String(r.id)));
+          for (const row of toInsert) {
+            const pid = String(row.id);
+            const sellerOwnerId = String(row.seller_id || '');
+            await env.DB.prepare(
+              `INSERT INTO user_product_interactions (id, user_id, product_id, interaction_type, device_type, created_at)
+               VALUES (?, ?, ?, 'impression', ?, CURRENT_TIMESTAMP)`
+            )
+              .bind(crypto.randomUUID(), actorKey, pid, deviceType)
+              .run()
+              .catch(() => {});
+            await env.DB.prepare(
+              `UPDATE products
+               SET impressions_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'impression' AND user_id != ?)
+               WHERE id = ?`
+            )
+              .bind(pid, sellerOwnerId, pid)
+              .run()
+              .catch(() => {});
+            recorded += 1;
+          }
+        } catch {}
+
+        return jsonResponse({ success: true, recorded }, 200, origin);
+      }
+
       if (path.startsWith('/api/products/') && path.endsWith('/interact') && method === 'POST') {
         await ensureShopAndProductTables(env.DB);
         await ensureSellerCenterTables(env.DB);
@@ -19551,7 +19652,7 @@ a:hover{transform:translateY(-2px)}
           actorKey = `anon_${Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 20)}`;
         }
 
-        const allowedTypes = ['view', 'click', 'favorite', 'unfavorite', 'cart_add', 'share', 'order', 'click_order', 'sale'];
+        const allowedTypes = ['impression', 'view', 'click', 'favorite', 'unfavorite', 'cart_add', 'share', 'order', 'click_order', 'sale'];
         const interactionType = allowedTypes.includes(String(body.type || 'view')) ? String(body.type || 'view') : 'view';
 
         if (id) {
@@ -19584,7 +19685,7 @@ a:hover{transform:translateY(-2px)}
               return jsonResponse({ success: true, message: 'Favori retiré' }, 200, origin);
             }
 
-            // Unicité stricte : 1 seule vue / clic / partage / favori / ajout panier par utilisateur et par produit !
+            // Unicité stricte : 1 seule impression / vue / clic / partage / favori / ajout panier par utilisateur et par produit !
             const existingInter = await env.DB.prepare(
               `SELECT id FROM user_product_interactions WHERE product_id = ? AND user_id = ? AND interaction_type = ? LIMIT 1`
             ).bind(id, actorKey, interactionType).first().catch(() => null);
@@ -19597,7 +19698,13 @@ a:hover{transform:translateY(-2px)}
             }
 
             // Recalcul exact à partir des utilisateurs uniques réels (hors vendeur)
-            if (interactionType === 'view') {
+            if (interactionType === 'impression') {
+              await env.DB.prepare(
+                `UPDATE products
+                 SET impressions_count = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'impression' AND user_id != ?)
+                 WHERE id = ?`
+              ).bind(id, sellerOwnerId, id).run();
+            } else if (interactionType === 'view') {
               await env.DB.prepare(
                 `UPDATE products
                  SET views = (SELECT COUNT(DISTINCT user_id) FROM user_product_interactions WHERE product_id = ? AND interaction_type = 'view' AND user_id != ?)

@@ -265,6 +265,12 @@ export const OverviewDashboardView: React.FC<Props> = ({
       deliveredOrders.length > 0 && deliveredOrders.every((o) => (productCostMap.get(o.product_id) || 0) <= 0);
 
     // Interactions & visiteurs UNIQUES réels sur la période (hors vendeur)
+    const curImpInteractions = data.interactions.filter(
+      (i) => i.interaction_type === 'impression' && inCur(i.created_at)
+    );
+    const prevImpInteractions = data.interactions.filter(
+      (i) => i.interaction_type === 'impression' && inPrev(i.created_at)
+    );
     const curViewInteractions = data.interactions.filter(
       (i) => i.interaction_type === 'view' && inCur(i.created_at)
     );
@@ -272,11 +278,26 @@ export const OverviewDashboardView: React.FC<Props> = ({
       (i) => i.interaction_type === 'view' && inPrev(i.created_at)
     );
 
+    const periodImpressions = curImpInteractions.length;
+    const prevPeriodImpressions = prevImpInteractions.length;
+    const totalCatalogImpressions = data.products.reduce(
+      (s, p) => s + Math.max(0, Number(p.impressions_count || p.analytics?.impressions_count || 0)),
+      0
+    );
     const periodViews = curViewInteractions.length;
     const prevPeriodViews = prevViewInteractions.length;
     const totalCatalogViews = data.products.reduce((s, p) => s + Math.max(0, Number(p.views || 0)), 0);
-    const uniqueVisitors = new Set(curViewInteractions.map((i) => i.user_id).filter(Boolean)).size;
-    const prevUniqueVisitors = new Set(prevViewInteractions.map((i) => i.user_id).filter(Boolean)).size;
+    const effectiveImpressions = periodImpressions > 0 ? periodImpressions : totalCatalogImpressions;
+    const effectiveViews = periodViews > 0 ? periodViews : totalCatalogViews;
+    const catalogCtr =
+      effectiveImpressions > 0 ? +Math.min(100, (effectiveViews / effectiveImpressions) * 100).toFixed(1) : 0;
+
+    const uniqueVisitors = new Set(
+      [...curImpInteractions, ...curViewInteractions].map((i) => i.user_id).filter(Boolean)
+    ).size;
+    const prevUniqueVisitors = new Set(
+      [...prevImpInteractions, ...prevViewInteractions].map((i) => i.user_id).filter(Boolean)
+    ).size;
 
     const newFollowers = data.followers.filter((f) => inCur(f.created_at)).length;
     const prevNewFollowers = data.followers.filter((f) => inPrev(f.created_at)).length;
@@ -357,6 +378,10 @@ export const OverviewDashboardView: React.FC<Props> = ({
       ordersDelta: pctDelta(deliveredOrders.length, prevDeliveredOrders.length),
       avgBasket,
       avgBasketDelta: pctDelta(avgBasket, prevAvgBasket),
+      periodImpressions,
+      totalCatalogImpressions,
+      impressionsDelta: pctDelta(periodImpressions, prevPeriodImpressions),
+      catalogCtr,
       periodViews,
       totalCatalogViews,
       viewsDelta: pctDelta(periodViews, prevPeriodViews),
@@ -725,9 +750,21 @@ export const OverviewDashboardView: React.FC<Props> = ({
       accent: 'text-amber-400 bg-amber-500/15',
       onClick: () => onNavigate('messages_crm'),
     },
-    // Indicateurs étendus (8 suivants)
+    // Indicateurs étendus (impressions écran sans clic + visites fiches + visiteurs)
     {
-      label: 'Vues produits (période)',
+      label: 'Impressions écran (sans clic)',
+      value: (metrics.periodImpressions > 0 ? metrics.periodImpressions : metrics.totalCatalogImpressions).toLocaleString('fr-FR'),
+      delta: metrics.impressionsDelta,
+      subtext:
+        metrics.catalogCtr > 0
+          ? `Taux de clic (CTR) : ${metrics.catalogCtr}%`
+          : 'Vues qualifiées ≥ 1 s dans le fil',
+      icon: <Eye className="w-4 h-4" />,
+      accent: 'text-sky-400 bg-sky-500/15',
+      onClick: () => onNavigate('products'),
+    },
+    {
+      label: 'Fiches ouvertes (clics)',
       value: (metrics.periodViews > 0 ? metrics.periodViews : metrics.totalCatalogViews).toLocaleString('fr-FR'),
       delta: metrics.viewsDelta,
       subtext: metrics.periodViews > 0 ? 'vs période préc.' : 'Total cumulé catalogue',
