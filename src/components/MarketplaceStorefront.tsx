@@ -732,7 +732,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [searchHasMore, setSearchHasMore] = useState<boolean>(false);
   const [isLoadingSearch, setIsLoadingSearch] = useState<boolean>(false);
   const [isLoadingMoreSearch, setIsLoadingMoreSearch] = useState<boolean>(false);
-  const [searchSort, setSearchSort] = useState<'relevance' | 'price_asc' | 'price_desc' | 'recent' | 'popular'>('relevance');
+  const [searchSort, setSearchSort] = useState<'relevance' | 'price_asc' | 'price_desc' | 'rating_desc' | 'recent' | 'popular'>('relevance');
   const [searchSaleMode, setSearchSaleMode] = useState<'all' | 'retail' | 'wholesale'>('all');
   const searchInfiniteSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -7987,9 +7987,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                     className="bg-transparent text-xs font-bold text-stone-900 dark:text-white outline-none cursor-pointer"
                   >
                     <option value="relevance" className="text-stone-900">Pertinence</option>
-                    <option value="recent" className="text-stone-900">Plus récents</option>
+                    <option value="rating_desc" className="text-stone-900">Mieux notés</option>
                     <option value="price_asc" className="text-stone-900">Prix croissant</option>
                     <option value="price_desc" className="text-stone-900">Prix décroissant</option>
+                    <option value="recent" className="text-stone-900">Plus récents</option>
                     <option value="popular" className="text-stone-900">Populaires</option>
                   </select>
                 </div>

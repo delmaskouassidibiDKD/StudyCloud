@@ -286,3 +286,83 @@ test('Screen impressions without click gently rotate previously shown products d
   const idxFresh = ranked.findIndex((p) => p.id === 'fresh-peer');
   assert.ok(idxFresh < idxImpressed, `Fresh item (${idxFresh}) should outrank impressed-without-click item (${idxImpressed})`);
 });
+
+import {
+  normalizeSearchText,
+  hasWordStartMatch,
+  scoreCategorySuggestionMatch,
+  scoreMarketplaceSearchProducts,
+} from './marketplaceRecommendation';
+
+test('Shop global star rating rewards top-rated shops and penalizes poorly rated shops', () => {
+  const highShop = makeProduct({ id: 'p-high', shop_avg_rating: 4.8, shop_reviews_count: 14 });
+  const neutralShop = makeProduct({ id: 'p-neutral', shop_avg_rating: 0, shop_reviews_count: 0 });
+  const badShop = makeProduct({ id: 'p-bad', shop_avg_rating: 2.1, shop_reviews_count: 6 });
+
+  const sHigh = computeShopCompletenessScore(highShop);
+  const sNeutral = computeShopCompletenessScore(neutralShop);
+  const sBad = computeShopCompletenessScore(badShop);
+
+  assert.ok(sHigh >= sNeutral + 10, `High-rated shop (${sHigh}) should beat neutral shop (${sNeutral})`);
+  assert.ok(sBad < sNeutral, `Poorly-rated shop (${sBad}) should be penalized below neutral (${sNeutral})`);
+});
+
+test('Short queries like NN do not match random mid-word letters in categories', () => {
+  const qNorm = normalizeSearchText('NN');
+  const tokens = [qNorm];
+
+  assert.equal(scoreCategorySuggestionMatch('Classeurs & Chemises cartonnées', qNorm, tokens, true), 0);
+  assert.equal(scoreCategorySuggestionMatch('Agendas & Planners', qNorm, tokens, true), 0);
+  assert.equal(scoreCategorySuggestionMatch('Annales BAC & BEPC', qNorm, tokens, true), 0);
+  assert.equal(scoreCategorySuggestionMatch('Dictionnaires & Encyclopédies', qNorm, tokens, true), 0);
+  assert.equal(scoreCategorySuggestionMatch('Développement personnel & Leadership', qNorm, tokens, true), 0);
+  assert.ok(scoreCategorySuggestionMatch('Nike Air & Sneakers', normalizeSearchText('ni'), ['ni'], false) > 100);
+  assert.equal(hasWordStartMatch('calculatrice casio fx-92', 'fx'), true);
+});
+
+test('Search matches title AND description, ranks title above description, and rewards stars + shop rating + competitive price', () => {
+  const catalog = [
+    makeProduct({
+      id: 'desc-only',
+      title: 'Sac de cours',
+      description: 'Convient parfaitement pour ranger une calculatrice scientifique',
+      price: '8000',
+    }),
+    makeProduct({
+      id: 'title-expensive-unrated',
+      title: 'Calculatrice scientifique',
+      description: 'Modèle standard',
+      price: '45000',
+      avg_rating: 0,
+      reviews_count: 0,
+      shop_avg_rating: 0,
+      shop_reviews_count: 0,
+    }),
+    makeProduct({
+      id: 'title-top-rated-good-price',
+      title: 'Calculatrice scientifique',
+      description: 'Modèle complet pour lycée et université',
+      price: '12000',
+      avg_rating: 4.9,
+      reviews_count: 10,
+      shop_avg_rating: 4.8,
+      shop_reviews_count: 20,
+    }),
+  ];
+
+  const byRel = scoreMarketplaceSearchProducts(catalog, 'calculatrice scientifique', 'relevance');
+  assert.equal(byRel.length, 3, 'Should match both title and description');
+  assert.equal(byRel[0].id, 'title-top-rated-good-price', 'Top rated + best value title match must rank #1');
+  assert.equal(byRel[2].id, 'desc-only', 'Description-only match should remain below title matches');
+
+  const byPriceAsc = scoreMarketplaceSearchProducts(catalog, 'calculatrice scientifique', 'price_asc');
+  assert.deepEqual(
+    byPriceAsc.map((p) => p.id),
+    ['desc-only', 'title-top-rated-good-price', 'title-expensive-unrated'],
+    'price_asc must sort strictly from lowest price to highest price'
+  );
+
+  const byRating = scoreMarketplaceSearchProducts(catalog, 'calculatrice scientifique', 'rating_desc');
+  assert.equal(byRating[0].id, 'title-top-rated-good-price', 'rating_desc must place highest rated first');
+});
+

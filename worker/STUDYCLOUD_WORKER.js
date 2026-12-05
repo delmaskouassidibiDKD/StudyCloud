@@ -1834,10 +1834,11 @@ function computeProductQualityScore(prod, videoProductIds, videoSellerIds) {
   const avgRating = Number(prod?.avg_rating || 0);
   const reviewsCount = Number(prod?.reviews_count || 0);
   if (reviewsCount >= 1) {
-    if (avgRating >= 4.5) score += 8;
-    else if (avgRating >= 4) score += 5;
+    const confidenceBonus = Math.min(4, Math.floor(Math.log2(reviewsCount + 1)));
+    if (avgRating >= 4.5) score += 8 + confidenceBonus;
+    else if (avgRating >= 4) score += 5 + Math.min(3, confidenceBonus);
     else if (avgRating >= 3.5) score += 2;
-    else if (avgRating > 0 && avgRating < 2.5 && reviewsCount >= 2) score -= 8;
+    else if (avgRating > 0 && avgRating < 2.5 && reviewsCount >= 2) score -= 9;
   }
   if (prod?.stock_qty !== null && prod?.stock_qty !== void 0 && prod?.stock_qty !== "") {
     const qty = Number(prod.stock_qty);
@@ -1881,6 +1882,15 @@ function computeShopCompletenessScore(prod) {
   }
   if (Number(prod?.shop_is_verified || 0) === 1 || prod?.shop_is_verified === true) {
     score += 6;
+  }
+  const shopAvgRating = Number(prod?.shop_avg_rating || 0);
+  const shopReviewsCount = Number(prod?.shop_reviews_count || 0);
+  if (shopReviewsCount >= 1) {
+    const shopConfidence = Math.min(3, Math.max(0, Math.floor(Math.log2(shopReviewsCount + 1) - 1)));
+    if (shopAvgRating >= 4.6) score += 9 + shopConfidence;
+    else if (shopAvgRating >= 4.2) score += 6 + Math.min(2, shopConfidence);
+    else if (shopAvgRating >= 3.8) score += 3;
+    else if (shopAvgRating > 0 && shopAvgRating < 2.8 && shopReviewsCount >= 3) score -= 8;
   }
   return score;
 }
@@ -2404,6 +2414,194 @@ function rankAdPlacements(items, metaByCampaignId, seed, userContext = {}) {
   }
   scored.sort((a, b) => b.score - a.score);
   return scored.map((s) => s.item);
+}
+function normalizeSearchText(value) {
+  return String(value ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+function hasWordStartMatch(haystackNorm, queryNorm) {
+  if (!haystackNorm || !queryNorm) return false;
+  let pos = haystackNorm.indexOf(queryNorm);
+  while (pos !== -1) {
+    if (pos === 0) return true;
+    const prevChar = haystackNorm[pos - 1];
+    if (!/[a-z0-9]/.test(prevChar)) return true;
+    pos = haystackNorm.indexOf(queryNorm, pos + 1);
+  }
+  return false;
+}
+function scoreCategorySuggestionMatch(label, qNorm, tokens, isSubcategory = false) {
+  const nameNorm = normalizeSearchText(label);
+  if (!nameNorm || !qNorm) return 0;
+  const isShortSingle = qNorm.length <= 2 && tokens.length <= 1;
+  const baseOffset = isSubcategory ? -10 : 0;
+  if (nameNorm === qNorm) return 160 + baseOffset;
+  if (nameNorm.startsWith(qNorm)) return 120 + baseOffset;
+  if (hasWordStartMatch(nameNorm, qNorm)) return 92 + baseOffset;
+  if (isShortSingle) return 0;
+  if (nameNorm.includes(qNorm)) return 62 + baseOffset;
+  if (tokens.length > 1 && tokens.every((tk) => hasWordStartMatch(nameNorm, tk))) {
+    return 72 + baseOffset;
+  }
+  if (tokens.length > 1 && tokens.every((tk) => nameNorm.includes(tk))) {
+    return 52 + baseOffset;
+  }
+  return 0;
+}
+function getEffectiveSearchPrice(row) {
+  return parseNumericPrice(row?.promo_price) || parseNumericPrice(row?.price);
+}
+function scoreMarketplaceSearchProducts(rows, rawQuery, sort = "relevance") {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const qNorm = normalizeSearchText(rawQuery);
+  if (!qNorm) return rows;
+  const tokens = Array.from(new Set(qNorm.split(/\s+/).filter((t) => t.length >= 2))).slice(0, 6);
+  const effectiveTokens = tokens.length > 0 ? tokens : [qNorm];
+  const isShortSingle = qNorm.length <= 2 && effectiveTokens.length === 1;
+  const matched = [];
+  for (const row of rows) {
+    const titleN = normalizeSearchText(row.title);
+    const brandN = normalizeSearchText(`${row.brand || ""} ${row.sku || ""}`);
+    const catN = normalizeSearchText(
+      `${row.category || ""} ${row.subcategory || ""} ${row.categories_json || ""} ${row.resolved_shop_category_name || ""}`
+    );
+    const shopN = normalizeSearchText(`${row.shop_name || ""} ${row.seller_name || ""} ${row.shop_category || ""}`);
+    const descN = normalizeSearchText(`${row.description || ""} ${row.keywords || ""} ${row.tags_json || ""}`);
+    const fullHay = `${titleN} ${brandN} ${catN} ${shopN} ${descN}`;
+    let textScore = 0;
+    if (titleN === qNorm) textScore += 320;
+    else if (titleN.startsWith(qNorm)) textScore += 225;
+    else if (hasWordStartMatch(titleN, qNorm)) textScore += 180;
+    else if (!isShortSingle && titleN.includes(qNorm)) textScore += 120;
+    if (brandN) {
+      if (brandN === qNorm || hasWordStartMatch(brandN, qNorm)) textScore += 100;
+      else if (!isShortSingle && brandN.includes(qNorm)) textScore += 70;
+    }
+    if (catN) {
+      if (hasWordStartMatch(catN, qNorm)) textScore += 88;
+      else if (!isShortSingle && catN.includes(qNorm)) textScore += 60;
+    }
+    if (shopN) {
+      if (hasWordStartMatch(shopN, qNorm)) textScore += 80;
+      else if (!isShortSingle && shopN.includes(qNorm)) textScore += 55;
+    }
+    if (descN) {
+      if (hasWordStartMatch(descN, qNorm)) textScore += 48;
+      else if (!isShortSingle && descN.includes(qNorm)) textScore += 26;
+    }
+    if (!isShortSingle) {
+      let matchedCount = 0;
+      let titleWordMatches = 0;
+      for (const tk of effectiveTokens) {
+        if (hasWordStartMatch(fullHay, tk)) {
+          matchedCount++;
+          textScore += 30;
+        } else if (fullHay.includes(tk)) {
+          matchedCount++;
+          textScore += 18;
+        }
+        if (hasWordStartMatch(titleN, tk)) {
+          titleWordMatches++;
+          textScore += 26;
+        } else if (titleN.includes(tk)) {
+          textScore += 12;
+        }
+      }
+      if (matchedCount === effectiveTokens.length && effectiveTokens.length > 1) {
+        textScore += 75;
+      }
+      if (titleWordMatches === effectiveTokens.length && effectiveTokens.length > 1) {
+        textScore += 45;
+      }
+    }
+    if (textScore > 0) {
+      matched.push({
+        row,
+        textScore,
+        effPrice: getEffectiveSearchPrice(row)
+      });
+    }
+  }
+  if (matched.length === 0) return [];
+  const validPrices = matched.map((m) => m.effPrice).filter((p) => typeof p === "number" && Number.isFinite(p) && p > 0).sort((a, b) => a - b);
+  const medianPrice = validPrices.length >= 2 ? validPrices[Math.floor(validPrices.length / 2)] : null;
+  const scored = matched.map(({ row, textScore, effPrice }) => {
+    let totalScore = textScore;
+    const prodAvg = Number(row.avg_rating || 0);
+    const prodRevCount = Number(row.reviews_count || 0);
+    if (prodRevCount >= 1) {
+      const conf = Math.min(4, Math.floor(Math.log2(prodRevCount + 1)));
+      if (prodAvg >= 4.5) totalScore += 14 + conf;
+      else if (prodAvg >= 4) totalScore += 8 + Math.min(3, conf);
+      else if (prodAvg >= 3.5) totalScore += 3;
+      else if (prodAvg > 0 && prodAvg < 2.5 && prodRevCount >= 2) totalScore -= 12;
+    }
+    const shopAvg = Number(row.shop_avg_rating || 0);
+    const shopRevCount = Number(row.shop_reviews_count || 0);
+    if (shopRevCount >= 1) {
+      const shopConf = Math.min(3, Math.max(0, Math.floor(Math.log2(shopRevCount + 1) - 1)));
+      if (shopAvg >= 4.6) totalScore += 10 + shopConf;
+      else if (shopAvg >= 4.2) totalScore += 6 + Math.min(2, shopConf);
+      else if (shopAvg >= 3.8) totalScore += 3;
+      else if (shopAvg > 0 && shopAvg < 2.8 && shopRevCount >= 3) totalScore -= 10;
+    }
+    if (Number(row.shop_is_verified || 0) === 1 || row.shop_is_verified === true) {
+      totalScore += 5;
+    }
+    const discountPct = computeRealDiscountPercent(row);
+    if (discountPct > 0) {
+      totalScore += Math.min(10, Math.round(discountPct / 3));
+    }
+    if (medianPrice && effPrice && effPrice > 0) {
+      const ratio = effPrice / medianPrice;
+      if (ratio <= 0.7) totalScore += 12;
+      else if (ratio <= 0.9) totalScore += 8;
+      else if (ratio <= 1.05) totalScore += 4;
+      else if (ratio >= 2.5) totalScore -= 4;
+    }
+    if (row.stock_qty !== null && row.stock_qty !== void 0 && row.stock_qty !== "") {
+      const qty = Number(row.stock_qty);
+      if (Number.isFinite(qty) && qty <= 0) {
+        totalScore -= 40;
+      }
+    }
+    if (Number(row.is_boosted || 0) === 1 || row.is_boosted === true) {
+      totalScore += 14;
+    }
+    totalScore += Math.min(18, Number(row.sales || 0) * 2.5 + Number(row.views || 0) / 20);
+    const bayesianRating = (prodAvg * prodRevCount + shopAvg * Math.min(5, shopRevCount) * 0.5 + 3.5 * 2) / (prodRevCount + Math.min(5, shopRevCount) * 0.5 + 2);
+    return {
+      row,
+      totalScore,
+      effPrice: effPrice ?? 999999999,
+      bayesianRating,
+      totalReviews: prodRevCount + shopRevCount
+    };
+  });
+  const cleanSort = String(sort || "relevance").trim().toLowerCase();
+  if (cleanSort === "price_asc") {
+    scored.sort((a, b) => a.effPrice - b.effPrice || b.totalScore - a.totalScore);
+  } else if (cleanSort === "price_desc") {
+    scored.sort((a, b) => {
+      const pa = a.effPrice >= 999999999 ? -1 : a.effPrice;
+      const pb = b.effPrice >= 999999999 ? -1 : b.effPrice;
+      return pb - pa || b.totalScore - a.totalScore;
+    });
+  } else if (cleanSort === "rating_desc") {
+    scored.sort(
+      (a, b) => b.bayesianRating - a.bayesianRating || b.totalReviews - a.totalReviews || b.totalScore - a.totalScore
+    );
+  } else if (cleanSort === "recent") {
+    scored.sort(
+      (a, b) => String(b.row.created_at || "").localeCompare(String(a.row.created_at || "")) || b.totalScore - a.totalScore
+    );
+  } else if (cleanSort === "popular") {
+    scored.sort(
+      (a, b) => Number(b.row.sales || 0) * 6 + Number(b.row.views || 0) + Number(b.row.reviews_count || 0) * 8 - (Number(a.row.sales || 0) * 6 + Number(a.row.views || 0) + Number(a.row.reviews_count || 0) * 8) || b.totalScore - a.totalScore
+    );
+  } else {
+    scored.sort((a, b) => b.totalScore - a.totalScore);
+  }
+  return scored.map((x) => x.row);
 }
 
 // worker/src/adEngine.ts
@@ -42981,9 +43179,9 @@ a:hover{transform:translateY(-2px)}
         if (!rawQ) {
           return jsonResponse({ success: true, query: "", products: [], shops: [], categories: [] }, 200, origin);
         }
-        const normStr = (val) => String(val || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-        const qNorm = normStr(rawQ);
+        const qNorm = normalizeSearchText(rawQ);
         const tokens = qNorm.split(/\s+/).filter((t) => t.length >= 1).slice(0, 5);
+        const isShortSingle = qNorm.length <= 2 && tokens.length <= 1;
         const likeFull = `%${rawQ}%`;
         const primaryTokenLike = `%${tokens[0] || rawQ}%`;
         const extractFirstImg = (rawJson) => {
@@ -42994,11 +43192,12 @@ a:hover{transform:translateY(-2px)}
           }
           return "";
         };
-        const [prodRes, shopRes, allCats] = await Promise.all([
+        const [prodRes, shopRes, allCats, ratingRowsRes] = await Promise.all([
           env.DB.prepare(
             `SELECT
-              p.id, p.title, p.price, p.promo_price, p.currency, p.category, p.subcategory,
-              p.brand, p.image_urls_json, p.seller_id, p.views, p.is_boosted, p.created_at,
+              p.id, p.title, p.description, p.keywords, p.tags_json, p.price, p.promo_price, p.currency,
+              p.category, p.subcategory, p.brand, p.image_urls_json, p.seller_id, p.views, p.sales,
+              p.is_boosted, p.stock_qty, p.created_at,
               COALESCE(NULLIF(sp.shop_name, ''), p.seller_name, 'Boutique') AS shop_name
             FROM products p
             LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
@@ -43015,14 +43214,16 @@ a:hover{transform:translateY(-2px)}
                 OR COALESCE(p.subcategory, '') LIKE ?
                 OR COALESCE(p.categories_json, '') LIKE ?
                 OR COALESCE(p.keywords, '') LIKE ?
+                OR COALESCE(p.tags_json, '') LIKE ?
                 OR COALESCE(sp.shop_name, p.seller_name, '') LIKE ?
                 OR p.description LIKE ?
               )
-            ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.views, 0) DESC, p.created_at DESC
-            LIMIT 40`
+            ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, COALESCE(p.views, 0) DESC, p.created_at DESC
+            LIMIT 50`
           ).bind(
             likeFull,
             primaryTokenLike,
+            likeFull,
             likeFull,
             likeFull,
             likeFull,
@@ -43059,21 +43260,81 @@ a:hover{transform:translateY(-2px)}
             ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
             LIMIT 16`
           ).bind(likeFull, primaryTokenLike, likeFull, likeFull, likeFull).all().catch(() => ({ results: [] })),
-          ensureMarketplaceCategoriesSeeded(env.DB).catch(() => [])
+          ensureMarketplaceCategoriesSeeded(env.DB).catch(() => []),
+          env.DB.prepare(
+            `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
+             FROM product_reviews pr
+             LEFT JOIN products p ON p.id = pr.product_id
+             WHERE COALESCE(pr.user_id, '') != ''
+             ORDER BY datetime(pr.created_at) DESC`
+          ).all().catch(() => ({ results: [] }))
         ]);
+        const seenRevPairs = /* @__PURE__ */ new Set();
+        const prodRatingMap = /* @__PURE__ */ new Map();
+        const shopRatingMap = /* @__PURE__ */ new Map();
+        for (const r of ratingRowsRes.results || []) {
+          const pid = String(r.product_id || "");
+          const uid = String(r.user_id || "").trim();
+          const sid = String(r.seller_id || "").trim();
+          if (!pid || !uid) continue;
+          if (sid && uid === sid) continue;
+          const pairKey = `${pid}::${uid}`;
+          if (seenRevPairs.has(pairKey)) continue;
+          seenRevPairs.add(pairKey);
+          const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+          const pCur = prodRatingMap.get(pid) || { sum: 0, count: 0 };
+          pCur.sum += rating;
+          pCur.count += 1;
+          prodRatingMap.set(pid, pCur);
+          if (sid) {
+            const sCur = shopRatingMap.get(sid) || { sum: 0, count: 0 };
+            sCur.sum += rating;
+            sCur.count += 1;
+            shopRatingMap.set(sid, sCur);
+          }
+        }
         const scoredProducts = (prodRes.results || []).map((row) => {
-          const tNorm = normStr(row.title);
-          const hay = normStr(`${row.title} ${row.brand || ""} ${row.category || ""} ${row.subcategory || ""} ${row.shop_name || ""}`);
+          const tNorm = normalizeSearchText(row.title);
+          const metaNorm = normalizeSearchText(
+            `${row.brand || ""} ${row.category || ""} ${row.subcategory || ""} ${row.shop_name || ""}`
+          );
+          const descNorm = normalizeSearchText(`${row.description || ""} ${row.keywords || ""} ${row.tags_json || ""}`);
+          const hay = `${tNorm} ${metaNorm} ${descNorm}`;
           let score = 0;
-          if (tNorm === qNorm) score += 200;
-          else if (tNorm.startsWith(qNorm)) score += 140;
-          else if (tNorm.includes(qNorm)) score += 95;
-          else if (hay.includes(qNorm)) score += 50;
-          const matchedTokens = tokens.filter((tk) => hay.includes(tk)).length;
-          score += matchedTokens * 22;
-          if (matchedTokens === tokens.length && tokens.length > 1) score += 40;
-          score += Math.min(20, Number(row.views || 0) / 20);
-          if (Number(row.is_boosted || 0) === 1) score += 8;
+          if (tNorm === qNorm) score += 220;
+          else if (tNorm.startsWith(qNorm)) score += 155;
+          else if (hasWordStartMatch(tNorm, qNorm)) score += 120;
+          else if (!isShortSingle && tNorm.includes(qNorm)) score += 85;
+          else if (hasWordStartMatch(metaNorm, qNorm)) score += 68;
+          else if (!isShortSingle && metaNorm.includes(qNorm)) score += 45;
+          else if (hasWordStartMatch(descNorm, qNorm)) score += 32;
+          else if (!isShortSingle && descNorm.includes(qNorm)) score += 18;
+          const matchedTokens = isShortSingle ? score > 0 ? 1 : 0 : tokens.filter((tk) => hasWordStartMatch(hay, tk) || hay.includes(tk)).length;
+          if (!isShortSingle) {
+            score += matchedTokens * 22;
+            if (matchedTokens === tokens.length && tokens.length > 1) score += 42;
+          }
+          if (score > 0) {
+            const pSt = prodRatingMap.get(String(row.id));
+            if (pSt && pSt.count >= 1) {
+              const avg = pSt.sum / pSt.count;
+              if (avg >= 4.5) score += 12;
+              else if (avg >= 4) score += 7;
+              else if (avg < 2.5 && pSt.count >= 2) score -= 8;
+            }
+            const sSt = shopRatingMap.get(String(row.seller_id || ""));
+            if (sSt && sSt.count >= 1) {
+              const sAvg = sSt.sum / sSt.count;
+              if (sAvg >= 4.5) score += 8;
+              else if (sAvg >= 4) score += 5;
+              else if (sAvg < 2.8 && sSt.count >= 3) score -= 6;
+            }
+            score += Math.min(16, Number(row.sales || 0) * 2 + Number(row.views || 0) / 25);
+            if (Number(row.is_boosted || 0) === 1) score += 8;
+            if (row.stock_qty !== null && row.stock_qty !== void 0 && row.stock_qty !== "" && Number(row.stock_qty) <= 0) {
+              score -= 25;
+            }
+          }
           return {
             score,
             matchedTokens,
@@ -43091,16 +43352,27 @@ a:hover{transform:translateY(-2px)}
           };
         }).filter((x) => x.score > 0 && (tokens.length === 1 || x.matchedTokens >= Math.min(tokens.length, 1))).sort((a, b) => b.score - a.score).slice(0, 6).map((x) => x.item);
         const scoredShops = (shopRes.results || []).map((sh) => {
-          const nNorm = normStr(sh.shop_name);
-          const cNorm = normStr(sh.shop_category || "");
+          const nNorm = normalizeSearchText(sh.shop_name);
+          const cNorm = normalizeSearchText(`${sh.shop_category || ""} ${sh.city || ""}`);
           let score = 0;
           if (nNorm === qNorm) score += 180;
-          else if (nNorm.startsWith(qNorm)) score += 120;
-          else if (nNorm.includes(qNorm)) score += 80;
-          else if (cNorm.includes(qNorm)) score += 45;
-          else if (tokens.some((tk) => nNorm.includes(tk) || cNorm.includes(tk))) score += 25;
-          if (Number(sh.is_verified || 0) === 1) score += 15;
-          score += Math.min(15, Number(sh.product_count || 0));
+          else if (nNorm.startsWith(qNorm)) score += 125;
+          else if (hasWordStartMatch(nNorm, qNorm)) score += 95;
+          else if (!isShortSingle && nNorm.includes(qNorm)) score += 70;
+          else if (hasWordStartMatch(cNorm, qNorm)) score += 50;
+          else if (!isShortSingle && cNorm.includes(qNorm)) score += 35;
+          else if (!isShortSingle && tokens.some((tk) => hasWordStartMatch(nNorm, tk) || nNorm.includes(tk))) score += 24;
+          if (score > 0) {
+            if (Number(sh.is_verified || 0) === 1) score += 14;
+            score += Math.min(14, Number(sh.product_count || 0));
+            const sSt = shopRatingMap.get(String(sh.id));
+            if (sSt && sSt.count >= 1) {
+              const sAvg = sSt.sum / sSt.count;
+              if (sAvg >= 4.5) score += 12;
+              else if (sAvg >= 4) score += 7;
+              else if (sAvg < 2.8 && sSt.count >= 3) score -= 8;
+            }
+          }
           return {
             score,
             item: {
@@ -43116,14 +43388,11 @@ a:hover{transform:translateY(-2px)}
         }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 4).map((x) => x.item);
         const catMatches = [];
         for (const c of allCats) {
-          const nameNorm = normStr(c.name || "");
-          const shortNorm = normStr(c.short_label || "");
-          const slugNorm = normStr(c.slug || "");
-          let score = 0;
-          if (nameNorm === qNorm || shortNorm === qNorm) score = 160;
-          else if (nameNorm.startsWith(qNorm) || shortNorm.startsWith(qNorm)) score = 115;
-          else if (nameNorm.includes(qNorm) || shortNorm.includes(qNorm) || slugNorm.includes(qNorm)) score = 75;
-          else if (tokens.length > 1 && tokens.every((tk) => nameNorm.includes(tk))) score = 60;
+          const score = Math.max(
+            scoreCategorySuggestionMatch(c.name || "", qNorm, tokens, false),
+            scoreCategorySuggestionMatch(c.short_label || "", qNorm, tokens, false),
+            scoreCategorySuggestionMatch(c.slug || "", qNorm, tokens, false)
+          );
           if (score > 0) {
             catMatches.push({
               score,
@@ -43140,12 +43409,7 @@ a:hover{transform:translateY(-2px)}
             for (const sub of c.subcategories) {
               const subName = String(sub || "").trim();
               if (!subName) continue;
-              const subNorm = normStr(subName);
-              let subScore = 0;
-              if (subNorm === qNorm) subScore = 150;
-              else if (subNorm.startsWith(qNorm)) subScore = 105;
-              else if (subNorm.includes(qNorm)) subScore = 68;
-              else if (tokens.length > 1 && tokens.every((tk) => subNorm.includes(tk))) subScore = 55;
+              const subScore = scoreCategorySuggestionMatch(subName, qNorm, tokens, true);
               if (subScore > 0) {
                 catMatches.push({
                   score: subScore,
@@ -43269,15 +43533,41 @@ a:hover{transform:translateY(-2px)}
             AND (${tokenSqlClauses.join(" OR ")})
           ORDER BY products.created_at DESC
           LIMIT 400`;
-        const { results: rawRows } = await env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] }));
-        const parseNumPrice = (row) => {
-          const cand = row.promo_price || row.price;
-          if (typeof cand === "number" && Number.isFinite(cand)) return cand;
-          const cleaned = String(cand || "").replace(/[^\d.,]/g, "").replace(",", ".");
-          const n = parseFloat(cleaned);
-          return Number.isFinite(n) ? n : 999999999;
-        };
-        let scored = (rawRows || []).filter((row) => {
+        const [{ results: rawRows }, revRowsRes] = await Promise.all([
+          env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
+             FROM product_reviews pr
+             LEFT JOIN products p ON p.id = pr.product_id
+             WHERE COALESCE(pr.user_id, '') != ''
+             ORDER BY datetime(pr.created_at) DESC`
+          ).all().catch(() => ({ results: [] }))
+        ]);
+        const seenSearchRevPairs = /* @__PURE__ */ new Set();
+        const statsByProdSearch = /* @__PURE__ */ new Map();
+        const statsBySellerSearch = /* @__PURE__ */ new Map();
+        for (const r of revRowsRes.results || []) {
+          const pid = String(r.product_id || "");
+          const uid = String(r.user_id || "").trim();
+          const sid = String(r.seller_id || "").trim();
+          if (!pid || !uid) continue;
+          if (sid && uid === sid) continue;
+          const pairKey = `${pid}::${uid}`;
+          if (seenSearchRevPairs.has(pairKey)) continue;
+          seenSearchRevPairs.add(pairKey);
+          const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+          const pCur = statsByProdSearch.get(pid) || { sum: 0, count: 0 };
+          pCur.sum += rating;
+          pCur.count += 1;
+          statsByProdSearch.set(pid, pCur);
+          if (sid) {
+            const sCur = statsBySellerSearch.get(sid) || { sum: 0, count: 0 };
+            sCur.sum += rating;
+            sCur.count += 1;
+            statsBySellerSearch.set(sid, sCur);
+          }
+        }
+        const filteredRows = (rawRows || []).filter((row) => {
           if (saleMode === "wholesale") {
             let hasWp = false;
             try {
@@ -43292,46 +43582,25 @@ a:hover{transform:translateY(-2px)}
           }
           return true;
         }).map((row) => {
-          const titleN = normStr(row.title);
-          const catN = normStr(`${row.category || ""} ${row.subcategory || ""} ${row.categories_json || ""} ${row.resolved_shop_category_name || ""}`);
-          const shopN = normStr(`${row.shop_name || ""} ${row.seller_name || ""} ${row.shop_category || ""}`);
-          const brandN = normStr(`${row.brand || ""} ${row.sku || ""}`);
-          const descN = normStr(`${row.description || ""} ${row.keywords || ""} ${row.tags_json || ""}`);
-          const fullHay = `${titleN} ${brandN} ${catN} ${shopN} ${descN}`;
-          let score = 0;
-          if (titleN === qNorm) score += 300;
-          else if (titleN.startsWith(qNorm)) score += 200;
-          else if (titleN.includes(qNorm)) score += 140;
-          if (brandN.includes(qNorm)) score += 90;
-          if (catN.includes(qNorm)) score += 85;
-          if (shopN.includes(qNorm)) score += 75;
-          if (descN.includes(qNorm)) score += 35;
-          const matchedCount = effectiveTokens.filter((tk) => fullHay.includes(tk)).length;
-          const titleTokenMatches = effectiveTokens.filter((tk) => titleN.includes(tk)).length;
-          score += matchedCount * 28 + titleTokenMatches * 24;
-          if (matchedCount === effectiveTokens.length && effectiveTokens.length > 1) score += 70;
-          if (Number(row.is_boosted || 0) === 1) score += 15;
-          score += Math.min(25, Number(row.views || 0) / 15);
-          return { row, score };
-        }).filter((x) => x.score > 0);
-        if (sort === "price_asc") {
-          scored.sort((a, b) => parseNumPrice(a.row) - parseNumPrice(b.row));
-        } else if (sort === "price_desc") {
-          scored.sort((a, b) => parseNumPrice(b.row) - parseNumPrice(a.row));
-        } else if (sort === "recent") {
-          scored.sort((a, b) => String(b.row.created_at || "").localeCompare(String(a.row.created_at || "")));
-        } else if (sort === "popular") {
-          scored.sort((a, b) => Number(b.row.views || 0) + Number(b.row.sales || 0) * 5 - (Number(a.row.views || 0) + Number(a.row.sales || 0) * 5));
-        } else {
-          scored.sort((a, b) => b.score - a.score);
-        }
-        const total = scored.length;
+          const pSt = statsByProdSearch.get(String(row.id));
+          const sSt = statsBySellerSearch.get(String(row.seller_id || ""));
+          return {
+            ...row,
+            avg_rating: pSt && pSt.count > 0 ? Number((pSt.sum / pSt.count).toFixed(1)) : 0,
+            reviews_count: pSt ? pSt.count : 0,
+            shop_avg_rating: sSt && sSt.count > 0 ? Number((sSt.sum / sSt.count).toFixed(1)) : 0,
+            shop_reviews_count: sSt ? sSt.count : 0
+          };
+        });
+        const rankedRows = scoreMarketplaceSearchProducts(filteredRows, rawQ, sort);
+        const total = rankedRows.length;
         const offset = (page - 1) * limit;
-        const pageRows = scored.slice(offset, offset + limit).map((x) => x.row);
+        const pageRows = rankedRows.slice(offset, offset + limit);
         let matchedShops = [];
         let matchedCategories = [];
         if (page === 1) {
           const likeFull = `%${rawQ}%`;
+          const isShortSingleSearch = qNorm.length <= 2 && effectiveTokens.length <= 1;
           const [shopsDb, catsDb] = await Promise.all([
             env.DB.prepare(
               `SELECT
@@ -43354,51 +43623,85 @@ a:hover{transform:translateY(-2px)}
                 AND COALESCE(TRIM(sp.shop_name), '') != ''
                 AND (sp.shop_name LIKE ? OR COALESCE(sp.shop_category, '') LIKE ? OR COALESCE(sp.shop_specialties_json, '') LIKE ? OR COALESCE(sp.city, '') LIKE ?)
               ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
-              LIMIT 8`
+              LIMIT 16`
             ).bind(likeFull, likeFull, likeFull, likeFull).all().catch(() => ({ results: [] })),
             ensureMarketplaceCategoriesSeeded(env.DB).catch(() => [])
           ]);
-          matchedShops = (shopsDb.results || []).map((sh) => ({
-            id: String(sh.id),
-            shop_name: String(sh.shop_name || ""),
-            shop_category: String(sh.shop_category || ""),
-            shop_avatar_url: String(sh.shop_avatar_url || ""),
-            city: String(sh.city || ""),
-            is_verified: Number(sh.is_verified || 0) === 1,
-            product_count: Number(sh.product_count || 0)
-          }));
+          matchedShops = (shopsDb.results || []).map((sh) => {
+            const nNorm = normalizeSearchText(sh.shop_name);
+            const cNorm = normalizeSearchText(`${sh.shop_category || ""} ${sh.city || ""}`);
+            let sScore = 0;
+            if (nNorm === qNorm) sScore += 180;
+            else if (nNorm.startsWith(qNorm)) sScore += 130;
+            else if (hasWordStartMatch(nNorm, qNorm)) sScore += 95;
+            else if (!isShortSingleSearch && nNorm.includes(qNorm)) sScore += 65;
+            else if (hasWordStartMatch(cNorm, qNorm)) sScore += 45;
+            else if (!isShortSingleSearch && cNorm.includes(qNorm)) sScore += 30;
+            if (sScore > 0) {
+              if (Number(sh.is_verified || 0) === 1) sScore += 14;
+              sScore += Math.min(14, Number(sh.product_count || 0));
+              const sSt = statsBySellerSearch.get(String(sh.id));
+              if (sSt && sSt.count >= 1) {
+                const avg = sSt.sum / sSt.count;
+                if (avg >= 4.5) sScore += 14;
+                else if (avg >= 4) sScore += 8;
+                else if (avg < 2.8 && sSt.count >= 3) sScore -= 8;
+              }
+            }
+            return {
+              score: sScore,
+              item: {
+                id: String(sh.id),
+                shop_name: String(sh.shop_name || ""),
+                shop_category: String(sh.shop_category || ""),
+                shop_avatar_url: String(sh.shop_avatar_url || ""),
+                city: String(sh.city || ""),
+                is_verified: Number(sh.is_verified || 0) === 1,
+                product_count: Number(sh.product_count || 0)
+              }
+            };
+          }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 8).map((x) => x.item);
           const catAcc = [];
           for (const c of catsDb) {
-            const cNameN = normStr(c.name || "");
-            const cShortN = normStr(c.short_label || "");
-            if (cNameN.includes(qNorm) || cShortN.includes(qNorm) || effectiveTokens.some((tk) => cNameN.includes(tk) || cShortN.includes(tk))) {
+            const cScore = Math.max(
+              scoreCategorySuggestionMatch(c.name || "", qNorm, effectiveTokens, false),
+              scoreCategorySuggestionMatch(c.short_label || "", qNorm, effectiveTokens, false)
+            );
+            if (cScore > 0) {
               catAcc.push({
-                id: String(c.id || c.slug || ""),
-                slug: String(c.slug || c.id || ""),
-                name: String(c.short_label || c.name || ""),
-                is_subcategory: false,
-                logo_url: c.logo_url || void 0
+                score: cScore,
+                item: {
+                  id: String(c.id || c.slug || ""),
+                  slug: String(c.slug || c.id || ""),
+                  name: String(c.short_label || c.name || ""),
+                  is_subcategory: false,
+                  logo_url: c.logo_url || void 0
+                }
               });
             }
             if (Array.isArray(c.subcategories)) {
               for (const sub of c.subcategories) {
                 const subStr = String(sub || "").trim();
-                const subN = normStr(subStr);
-                if (subStr && (subN.includes(qNorm) || effectiveTokens.some((tk) => subN.includes(tk)))) {
+                if (!subStr) continue;
+                const subScore = scoreCategorySuggestionMatch(subStr, qNorm, effectiveTokens, true);
+                if (subScore > 0) {
                   catAcc.push({
-                    id: String(c.id || c.slug || ""),
-                    slug: String(c.slug || c.id || ""),
-                    name: subStr,
-                    parent_id: String(c.id || c.slug || ""),
-                    parent_name: String(c.short_label || c.name || ""),
-                    is_subcategory: true,
-                    logo_url: c.logo_url || void 0
+                    score: subScore,
+                    item: {
+                      id: String(c.id || c.slug || ""),
+                      slug: String(c.slug || c.id || ""),
+                      name: subStr,
+                      parent_id: String(c.id || c.slug || ""),
+                      parent_name: String(c.short_label || c.name || ""),
+                      is_subcategory: true,
+                      logo_url: c.logo_url || void 0
+                    }
                   });
                 }
               }
             }
           }
-          matchedCategories = catAcc.slice(0, 10);
+          matchedCategories = catAcc.sort((a, b) => b.score - a.score).slice(0, 10).map((x) => x.item);
         }
         return jsonResponse(
           {
@@ -43712,8 +44015,9 @@ a:hover{transform:translateY(-2px)}
           if (productsList.length > 0) {
             try {
               const revRowsRes = await env.DB.prepare(
-                `SELECT pr.product_id, pr.user_id, pr.rating, pr.created_at
+                `SELECT pr.product_id, pr.user_id, pr.rating, pr.created_at, p.seller_id
                  FROM product_reviews pr
+                 LEFT JOIN products p ON p.id = pr.product_id
                  WHERE COALESCE(pr.user_id, '') != ''
                  ORDER BY datetime(pr.created_at) DESC`
               ).all();
@@ -43721,29 +44025,49 @@ a:hover{transform:translateY(-2px)}
               for (const p of productsList) sellerByProduct.set(String(p.id), String(p.seller_id || ""));
               const seenPairs = /* @__PURE__ */ new Set();
               const statsByProd = /* @__PURE__ */ new Map();
+              const statsBySeller = /* @__PURE__ */ new Map();
               for (const r of revRowsRes.results || []) {
                 const pid = String(r.product_id || "");
                 const uid = String(r.user_id || "").trim();
-                if (!pid || !uid || !sellerByProduct.has(pid)) continue;
-                if (sellerByProduct.get(pid) && uid === sellerByProduct.get(pid)) continue;
+                const sid = String(r.seller_id || sellerByProduct.get(pid) || "").trim();
+                if (!pid || !uid) continue;
+                if (sid && uid === sid) continue;
                 const pairKey = `${pid}::${uid}`;
                 if (seenPairs.has(pairKey)) continue;
                 seenPairs.add(pairKey);
-                const cur = statsByProd.get(pid) || { sum: 0, count: 0 };
-                cur.sum += Math.max(1, Math.min(5, Number(r.rating) || 5));
-                cur.count += 1;
-                statsByProd.set(pid, cur);
+                const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+                if (sellerByProduct.has(pid)) {
+                  const cur = statsByProd.get(pid) || { sum: 0, count: 0 };
+                  cur.sum += rating;
+                  cur.count += 1;
+                  statsByProd.set(pid, cur);
+                }
+                if (sid) {
+                  const sCur = statsBySeller.get(sid) || { sum: 0, count: 0 };
+                  sCur.sum += rating;
+                  sCur.count += 1;
+                  statsBySeller.set(sid, sCur);
+                }
               }
               productsList = productsList.map((p) => {
                 const st = statsByProd.get(String(p.id));
+                const sSt = statsBySeller.get(String(p.seller_id || ""));
                 return {
                   ...p,
                   avg_rating: st && st.count > 0 ? Number((st.sum / st.count).toFixed(1)) : 0,
-                  reviews_count: st ? st.count : 0
+                  reviews_count: st ? st.count : 0,
+                  shop_avg_rating: sSt && sSt.count > 0 ? Number((sSt.sum / sSt.count).toFixed(1)) : 0,
+                  shop_reviews_count: sSt ? sSt.count : 0
                 };
               });
             } catch {
-              productsList = productsList.map((p) => ({ ...p, avg_rating: 0, reviews_count: 0 }));
+              productsList = productsList.map((p) => ({
+                ...p,
+                avg_rating: 0,
+                reviews_count: 0,
+                shop_avg_rating: 0,
+                shop_reviews_count: 0
+              }));
             }
           }
           const shouldApplyOrganicRanking = productsList.length > 0 && !sellerId && !idsParam && !search;

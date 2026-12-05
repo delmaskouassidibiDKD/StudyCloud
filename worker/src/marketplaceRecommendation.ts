@@ -254,14 +254,15 @@ export function computeProductQualityScore(
   if (countNonEmptyJsonItems(prod?.variants_json) > 0) specificFieldsCount++;
   score += Math.min(12, specificFieldsCount * 2);
 
-  // E. Notes & avis réels
+  // E. Notes & avis réels du produit (pondérés par volume d'avis pour la fiabilité)
   const avgRating = Number(prod?.avg_rating || 0);
   const reviewsCount = Number(prod?.reviews_count || 0);
   if (reviewsCount >= 1) {
-    if (avgRating >= 4.5) score += 8;
-    else if (avgRating >= 4.0) score += 5;
+    const confidenceBonus = Math.min(4, Math.floor(Math.log2(reviewsCount + 1)));
+    if (avgRating >= 4.5) score += 8 + confidenceBonus;
+    else if (avgRating >= 4.0) score += 5 + Math.min(3, confidenceBonus);
     else if (avgRating >= 3.5) score += 2;
-    else if (avgRating > 0 && avgRating < 2.5 && reviewsCount >= 2) score -= 8;
+    else if (avgRating > 0 && avgRating < 2.5 && reviewsCount >= 2) score -= 9;
   }
 
   // F. Stock épuisé → malus pour éviter de pousser un article indisponible tout en haut
@@ -335,6 +336,17 @@ export function computeShopCompletenessScore(prod: any): number {
   // Boutique vérifiée
   if (Number(prod?.shop_is_verified || 0) === 1 || prod?.shop_is_verified === true) {
     score += 6;
+  }
+
+  // Note globale réelle de la boutique (moyenne de tous les avis produits de la boutique)
+  const shopAvgRating = Number(prod?.shop_avg_rating || 0);
+  const shopReviewsCount = Number(prod?.shop_reviews_count || 0);
+  if (shopReviewsCount >= 1) {
+    const shopConfidence = Math.min(3, Math.max(0, Math.floor(Math.log2(shopReviewsCount + 1) - 1)));
+    if (shopAvgRating >= 4.6) score += 9 + shopConfidence;
+    else if (shopAvgRating >= 4.2) score += 6 + Math.min(2, shopConfidence);
+    else if (shopAvgRating >= 3.8) score += 3;
+    else if (shopAvgRating > 0 && shopAvgRating < 2.8 && shopReviewsCount >= 3) score -= 8;
   }
 
   return score;
@@ -1120,4 +1132,280 @@ export function rankAdPlacements<T extends { campaignId: string; isFreePrivilege
   scored.sort((a, b) => b.score - a.score);
   return scored.map((s) => s.item);
 }
+
+// ============================================================================
+// PHASE 3 : MOTEUR DE RECHERCHE & SUGGESTIONS PRÉCISES (TEXTE + ÉTOILES + PRIX)
+// ============================================================================
+
+export function normalizeSearchText(value: unknown): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+/**
+ * Vérifie si la requête apparaît en tout début de chaîne ou juste après un séparateur de mot.
+ * Évite les faux positifs parasites comme "NN" dans "cartonnées", "Annales" ou "Dictionnaires".
+ */
+export function hasWordStartMatch(haystackNorm: string, queryNorm: string): boolean {
+  if (!haystackNorm || !queryNorm) return false;
+  let pos = haystackNorm.indexOf(queryNorm);
+  while (pos !== -1) {
+    if (pos === 0) return true;
+    const prevChar = haystackNorm[pos - 1];
+    if (!/[a-z0-9]/.test(prevChar)) return true;
+    pos = haystackNorm.indexOf(queryNorm, pos + 1);
+  }
+  return false;
+}
+
+/**
+ * Score de correspondance pour une catégorie / sous-catégorie en autocomplétion ou recherche.
+ * Pour les requêtes courtes (<= 2 caractères), impose un début de mot exact (pas au milieu d'un mot).
+ */
+export function scoreCategorySuggestionMatch(
+  label: string,
+  qNorm: string,
+  tokens: string[],
+  isSubcategory = false
+): number {
+  const nameNorm = normalizeSearchText(label);
+  if (!nameNorm || !qNorm) return 0;
+  const isShortSingle = qNorm.length <= 2 && tokens.length <= 1;
+  const baseOffset = isSubcategory ? -10 : 0;
+
+  if (nameNorm === qNorm) return 160 + baseOffset;
+  if (nameNorm.startsWith(qNorm)) return 120 + baseOffset;
+  if (hasWordStartMatch(nameNorm, qNorm)) return 92 + baseOffset;
+  if (isShortSingle) return 0;
+
+  if (nameNorm.includes(qNorm)) return 62 + baseOffset;
+  if (tokens.length > 1 && tokens.every((tk) => hasWordStartMatch(nameNorm, tk))) {
+    return 72 + baseOffset;
+  }
+  if (tokens.length > 1 && tokens.every((tk) => nameNorm.includes(tk))) {
+    return 52 + baseOffset;
+  }
+  return 0;
+}
+
+function getEffectiveSearchPrice(row: any): number | null {
+  return parseNumericPrice(row?.promo_price) || parseNumericPrice(row?.price);
+}
+
+/**
+ * Classement intelligent des résultats de recherche StudyMarket :
+ * - Recherche multi-champs : Titre > Marque/SKU > Catégorie > Boutique > Description & mots-clés
+ * - Précision début de mot (élimine le bruit sur les requêtes courtes comme "NN")
+ * - Intègre les étoiles du produit + les étoiles globales de la boutique
+ * - Intègre le rapport qualité/prix (compétitivité par rapport aux résultats trouvés + vraies promos)
+ * - Supporte les tris : relevance, price_asc, price_desc, rating_desc, recent, popular
+ */
+export function scoreMarketplaceSearchProducts(
+  rows: any[],
+  rawQuery: string,
+  sort = 'relevance'
+): any[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const qNorm = normalizeSearchText(rawQuery);
+  if (!qNorm) return rows;
+
+  const tokens = Array.from(new Set(qNorm.split(/\s+/).filter((t) => t.length >= 2))).slice(0, 6);
+  const effectiveTokens = tokens.length > 0 ? tokens : [qNorm];
+  const isShortSingle = qNorm.length <= 2 && effectiveTokens.length === 1;
+
+  // Passe 1 : Pertinence textuelle pure pour filtrer les vrais résultats correspondants
+  const matched: Array<{ row: any; textScore: number; effPrice: number | null }> = [];
+
+  for (const row of rows) {
+    const titleN = normalizeSearchText(row.title);
+    const brandN = normalizeSearchText(`${row.brand || ''} ${row.sku || ''}`);
+    const catN = normalizeSearchText(
+      `${row.category || ''} ${row.subcategory || ''} ${row.categories_json || ''} ${row.resolved_shop_category_name || ''}`
+    );
+    const shopN = normalizeSearchText(`${row.shop_name || ''} ${row.seller_name || ''} ${row.shop_category || ''}`);
+    const descN = normalizeSearchText(`${row.description || ''} ${row.keywords || ''} ${row.tags_json || ''}`);
+    const fullHay = `${titleN} ${brandN} ${catN} ${shopN} ${descN}`;
+
+    let textScore = 0;
+
+    if (titleN === qNorm) textScore += 320;
+    else if (titleN.startsWith(qNorm)) textScore += 225;
+    else if (hasWordStartMatch(titleN, qNorm)) textScore += 180;
+    else if (!isShortSingle && titleN.includes(qNorm)) textScore += 120;
+
+    if (brandN) {
+      if (brandN === qNorm || hasWordStartMatch(brandN, qNorm)) textScore += 100;
+      else if (!isShortSingle && brandN.includes(qNorm)) textScore += 70;
+    }
+
+    if (catN) {
+      if (hasWordStartMatch(catN, qNorm)) textScore += 88;
+      else if (!isShortSingle && catN.includes(qNorm)) textScore += 60;
+    }
+
+    if (shopN) {
+      if (hasWordStartMatch(shopN, qNorm)) textScore += 80;
+      else if (!isShortSingle && shopN.includes(qNorm)) textScore += 55;
+    }
+
+    if (descN) {
+      if (hasWordStartMatch(descN, qNorm)) textScore += 48;
+      else if (!isShortSingle && descN.includes(qNorm)) textScore += 26;
+    }
+
+    if (!isShortSingle) {
+      let matchedCount = 0;
+      let titleWordMatches = 0;
+      for (const tk of effectiveTokens) {
+        if (hasWordStartMatch(fullHay, tk)) {
+          matchedCount++;
+          textScore += 30;
+        } else if (fullHay.includes(tk)) {
+          matchedCount++;
+          textScore += 18;
+        }
+        if (hasWordStartMatch(titleN, tk)) {
+          titleWordMatches++;
+          textScore += 26;
+        } else if (titleN.includes(tk)) {
+          textScore += 12;
+        }
+      }
+      if (matchedCount === effectiveTokens.length && effectiveTokens.length > 1) {
+        textScore += 75;
+      }
+      if (titleWordMatches === effectiveTokens.length && effectiveTokens.length > 1) {
+        textScore += 45;
+      }
+    }
+
+    if (textScore > 0) {
+      matched.push({
+        row,
+        textScore,
+        effPrice: getEffectiveSearchPrice(row),
+      });
+    }
+  }
+
+  if (matched.length === 0) return [];
+
+  // Prix médian parmi les résultats correspondants pour calculer le rapport qualité/prix
+  const validPrices = matched
+    .map((m) => m.effPrice)
+    .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0)
+    .sort((a, b) => a - b);
+  const medianPrice = validPrices.length >= 2 ? validPrices[Math.floor(validPrices.length / 2)] : null;
+
+  // Passe 2 : Score composite (pertinence texte + étoiles produit + étoiles boutique + prix/promo + stock)
+  const scored = matched.map(({ row, textScore, effPrice }) => {
+    let totalScore = textScore;
+
+    // 1. Étoiles du produit
+    const prodAvg = Number(row.avg_rating || 0);
+    const prodRevCount = Number(row.reviews_count || 0);
+    if (prodRevCount >= 1) {
+      const conf = Math.min(4, Math.floor(Math.log2(prodRevCount + 1)));
+      if (prodAvg >= 4.5) totalScore += 14 + conf;
+      else if (prodAvg >= 4.0) totalScore += 8 + Math.min(3, conf);
+      else if (prodAvg >= 3.5) totalScore += 3;
+      else if (prodAvg > 0 && prodAvg < 2.5 && prodRevCount >= 2) totalScore -= 12;
+    }
+
+    // 2. Étoiles globales de la boutique
+    const shopAvg = Number(row.shop_avg_rating || 0);
+    const shopRevCount = Number(row.shop_reviews_count || 0);
+    if (shopRevCount >= 1) {
+      const shopConf = Math.min(3, Math.max(0, Math.floor(Math.log2(shopRevCount + 1) - 1)));
+      if (shopAvg >= 4.6) totalScore += 10 + shopConf;
+      else if (shopAvg >= 4.2) totalScore += 6 + Math.min(2, shopConf);
+      else if (shopAvg >= 3.8) totalScore += 3;
+      else if (shopAvg > 0 && shopAvg < 2.8 && shopRevCount >= 3) totalScore -= 10;
+    }
+    if (Number(row.shop_is_verified || 0) === 1 || row.shop_is_verified === true) {
+      totalScore += 5;
+    }
+
+    // 3. Rapport qualité/prix & vraies réductions (à pertinence équivalente, le meilleur prix remonte)
+    const discountPct = computeRealDiscountPercent(row);
+    if (discountPct > 0) {
+      totalScore += Math.min(10, Math.round(discountPct / 3));
+    }
+    if (medianPrice && effPrice && effPrice > 0) {
+      const ratio = effPrice / medianPrice;
+      if (ratio <= 0.7) totalScore += 12;
+      else if (ratio <= 0.9) totalScore += 8;
+      else if (ratio <= 1.05) totalScore += 4;
+      else if (ratio >= 2.5) totalScore -= 4;
+    }
+
+    // 4. Stock, popularité équilibrée et boost
+    if (row.stock_qty !== null && row.stock_qty !== undefined && row.stock_qty !== '') {
+      const qty = Number(row.stock_qty);
+      if (Number.isFinite(qty) && qty <= 0) {
+        totalScore -= 40;
+      }
+    }
+    if (Number(row.is_boosted || 0) === 1 || row.is_boosted === true) {
+      totalScore += 14;
+    }
+    totalScore += Math.min(18, Number(row.sales || 0) * 2.5 + Number(row.views || 0) / 20);
+
+    // Note bayésienne combinée (produit + boutique) pour le tri "Mieux notés"
+    const bayesianRating =
+      (prodAvg * prodRevCount + shopAvg * Math.min(5, shopRevCount) * 0.5 + 3.5 * 2) /
+      (prodRevCount + Math.min(5, shopRevCount) * 0.5 + 2);
+
+    return {
+      row,
+      totalScore,
+      effPrice: effPrice ?? 999999999,
+      bayesianRating,
+      totalReviews: prodRevCount + shopRevCount,
+    };
+  });
+
+  const cleanSort = String(sort || 'relevance').trim().toLowerCase();
+  if (cleanSort === 'price_asc') {
+    scored.sort((a, b) => a.effPrice - b.effPrice || b.totalScore - a.totalScore);
+  } else if (cleanSort === 'price_desc') {
+    scored.sort((a, b) => {
+      const pa = a.effPrice >= 999999999 ? -1 : a.effPrice;
+      const pb = b.effPrice >= 999999999 ? -1 : b.effPrice;
+      return pb - pa || b.totalScore - a.totalScore;
+    });
+  } else if (cleanSort === 'rating_desc') {
+    scored.sort(
+      (a, b) =>
+        b.bayesianRating - a.bayesianRating ||
+        b.totalReviews - a.totalReviews ||
+        b.totalScore - a.totalScore
+    );
+  } else if (cleanSort === 'recent') {
+    scored.sort(
+      (a, b) =>
+        String(b.row.created_at || '').localeCompare(String(a.row.created_at || '')) ||
+        b.totalScore - a.totalScore
+    );
+  } else if (cleanSort === 'popular') {
+    scored.sort(
+      (a, b) =>
+        Number(b.row.sales || 0) * 6 +
+        Number(b.row.views || 0) +
+        Number(b.row.reviews_count || 0) * 8 -
+        (Number(a.row.sales || 0) * 6 +
+          Number(a.row.views || 0) +
+          Number(a.row.reviews_count || 0) * 8) ||
+        b.totalScore - a.totalScore
+    );
+  } else {
+    scored.sort((a, b) => b.totalScore - a.totalScore);
+  }
+
+  return scored.map((x) => x.row);
+}
+
 
