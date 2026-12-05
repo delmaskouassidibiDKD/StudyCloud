@@ -1403,6 +1403,8 @@ export async function getEligibleSponsoredProductCandidates(
         targetingJson: String(camp.targeting_json || '{}'),
         recentUserImpressions,
         recentUserClicked,
+        flashEndAt: String(camp.flash_end_at || camp.end_date || ''),
+        flashDiscountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
       });
     }
   }

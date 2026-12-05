@@ -1813,11 +1813,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => obs.disconnect();
   }, [activeSection, catHasMore, isLoadingCatProducts, isLoadingMoreCatProducts, loadMoreCatProducts]);
 
-  // 2) MENU OFFRES (uniquement lorsque activeSection === 'offres')
+  // 2) MENU OFFRES (Phase 7 : algorithme dédié côté serveur sur TOUT D1 selon l'onglet actif + pagination stable)
   const [liveOfferProducts, setLiveOfferProducts] = useState<MarketplaceProductItem[]>([]);
   const [offerPage, setOfferPage] = useState(1);
   const [offerHasMore, setOfferHasMore] = useState(false);
-  const [offerUsedStrictPromo, setOfferUsedStrictPromo] = useState(false);
   const [isLoadingOfferProducts, setIsLoadingOfferProducts] = useState(false);
   const [isLoadingMoreOfferProducts, setIsLoadingMoreOfferProducts] = useState(false);
   const offerSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -1835,30 +1834,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       try {
         const qSearch = searchQuery.trim() || undefined;
-        let res = offerTab === 'all'
-          ? await StudyCloudAPI.getProducts({
-              userId: currentUserId,
-              onlyOffers: true,
-              search: qSearch,
-              sessionSeed: freshSession.seed,
-              seenIds: freshSession.seenIds,
-              page: 1,
-              limit: 16,
-            }).catch(() => null)
-          : null;
-        let usedStrict = Boolean(res?.success && Array.isArray(res.data) && res.data.length > 0);
-        if (!usedStrict) {
-          res = await StudyCloudAPI.getProducts({
-            userId: currentUserId,
-            search: qSearch,
-            sessionSeed: freshSession.seed,
-            seenIds: freshSession.seenIds,
-            page: 1,
-            limit: 16,
-          });
-        }
+        const effectiveSaleMode = offerTab === 'wholesale' ? 'wholesale' : saleModeFilter;
+        const res = await StudyCloudAPI.getProducts({
+          userId: currentUserId,
+          offerMode: offerTab,
+          saleMode: effectiveSaleMode,
+          sort: sortMode,
+          search: qSearch,
+          sessionSeed: freshSession.seed,
+          seenIds: freshSession.seenIds,
+          page: 1,
+          limit: 16,
+        });
         if (!alive) return;
-        setOfferUsedStrictPromo(usedStrict);
         if (res?.success && Array.isArray(res.data)) {
           const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
           setLiveOfferProducts(mapped);
@@ -1881,7 +1869,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [activeSection, offerTab, searchQuery]);
+  }, [activeSection, offerTab, saleModeFilter, sortMode, searchQuery]);
 
   const loadMoreOfferProducts = useCallback(async () => {
     if (activeSection !== 'offres' || isLoadingOfferProducts || isLoadingMoreOfferProducts || !offerHasMore) return;
@@ -1890,9 +1878,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const activeSession = offerFeedSessionRef.current;
     try {
       const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
+      const effectiveSaleMode = offerTab === 'wholesale' ? 'wholesale' : saleModeFilter;
       const res = await StudyCloudAPI.getProducts({
         userId: currentUserId,
-        onlyOffers: offerUsedStrictPromo || undefined,
+        offerMode: offerTab,
+        saleMode: effectiveSaleMode,
+        sort: sortMode,
         search: searchQuery.trim() || undefined,
         sessionSeed: activeSession.seed,
         seenIds: activeSession.seenIds,
@@ -1916,7 +1907,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     } finally {
       setIsLoadingMoreOfferProducts(false);
     }
-  }, [activeSection, isLoadingOfferProducts, isLoadingMoreOfferProducts, offerHasMore, offerPage, offerUsedStrictPromo, searchQuery]);
+  }, [activeSection, isLoadingOfferProducts, isLoadingMoreOfferProducts, offerHasMore, offerPage, offerTab, saleModeFilter, sortMode, searchQuery]);
 
   useEffect(() => {
     if (activeSection !== 'offres' || !offerSentinelRef.current || !offerHasMore || isLoadingOfferProducts || isLoadingMoreOfferProducts) return;
@@ -2775,28 +2766,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     [liveCatProducts, saleModeFilter, sortMode, getSponsoredProductRank]
   );
 
-  // Menu Offres : alimenté 100 % en direct par Cloudflare D1 (paginé au défilement)
-  const offerProducts = useMemo(() => {
-    let base = [...applySaleModeFilter(liveOfferProducts)];
-    if (offerTab === 'wholesale') {
-      base = base.filter(
-        (p) =>
-          p.sale_mode === 'wholesale_only' ||
-          p.sale_mode === 'normal_with_wholesale' ||
-          (Array.isArray(p.wholesale_params) && p.wholesale_params.length > 0) ||
-          Number(p.wholesale_price || 0) > 0
-      );
-    } else if (offerTab === 'boosted') {
-      const boosted = base.filter((p) => p.isBoosted || p.is_boosted || Boolean(liveAds.sponsoredProducts[p.id]));
-      base = boosted.length > 0 ? boosted : base;
-    } else if (offerTab === 'budget') {
-      base.sort((a, b) => (parseNumericPrice(a.price) ?? 999999999) - (parseNumericPrice(b.price) ?? 999999999));
-      return base;
-    } else if (offerTab === 'recent') {
-      return base;
-    }
-    return sortProducts(base);
-  }, [liveOfferProducts, offerTab, saleModeFilter, sortMode, liveAds.sponsoredProducts, getSponsoredProductRank]);
+  // Menu Offres : déjà filtré et classé sur TOUT le catalogue D1 côté Worker (Phase 7 + Phase 2) avant pagination
+  const offerProducts = useMemo(() => liveOfferProducts, [liveOfferProducts]);
 
   // Menu Favoris : alimenté 100 % en direct par Cloudflare D1
   const wishlistProducts = useMemo(
@@ -3835,11 +3806,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   };
 
   // Barre de tri / filtre compacte (sans compteur global d'articles, design épuré)
-  const renderSortFilterBar = (_count?: number) => (
+  const renderSortFilterBar = (_count?: number, label = 'Sélection StudyMarket') => (
     <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg bg-[#FFFFFF] dark:bg-[#131926] border border-stone-200/80 dark:border-slate-800">
       <div className="flex items-center gap-2 text-xs font-bold text-stone-800 dark:text-slate-200">
         <span className="w-1.5 h-1.5 rounded-full bg-stone-900 dark:bg-white" />
-        <span>Sélection StudyMarket</span>
+        <span>{label}</span>
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
@@ -5398,7 +5369,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setOfferTab(tab.id)}
+                    onClick={() => {
+                      if (tab.id === 'wholesale' && saleModeFilter === 'retail') {
+                        setSaleModeFilter('all');
+                      }
+                      setOfferTab(tab.id);
+                    }}
                     className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
                       active
                         ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
@@ -5412,7 +5388,18 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })}
             </div>
 
-            {renderSortFilterBar(offerProducts.length)}
+            {renderSortFilterBar(
+              offerProducts.length,
+              offerTab === 'wholesale'
+                ? 'Tarifs grossistes & paliers dégressifs'
+                : offerTab === 'boosted'
+                ? 'Produits vedettes & mieux notés'
+                : offerTab === 'budget'
+                ? 'Petits prix & meilleur rapport qualité/prix'
+                : offerTab === 'recent'
+                ? 'Dernières nouveautés publiées'
+                : 'Meilleurs bons plans & promos'
+            )}
 
             {isLoadingOfferProducts && offerProducts.length === 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">

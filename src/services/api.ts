@@ -2313,6 +2313,9 @@ export const StudyCloudAPI = {
           userId?: string;
           sellerId?: string;
           onlyOffers?: boolean;
+          offerMode?: 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
+          saleMode?: 'all' | 'wholesale' | 'retail';
+          sort?: 'recommended' | 'price_asc' | 'price_desc' | 'popular';
           excludeId?: string;
           contextProductId?: string;
           ids?: string[];
@@ -2332,6 +2335,9 @@ export const StudyCloudAPI = {
       if (params.userId) q.set('userId', params.userId);
       if (params.sellerId) q.set('sellerId', params.sellerId);
       if (params.onlyOffers) q.set('onlyOffers', '1');
+      if (params.offerMode) q.set('offerMode', params.offerMode);
+      if (params.saleMode && params.saleMode !== 'all') q.set('saleMode', params.saleMode);
+      if (params.sort && params.sort !== 'recommended') q.set('sort', params.sort);
       if (params.excludeId) q.set('excludeId', params.excludeId);
       if (params.contextProductId) q.set('contextProductId', params.contextProductId);
       if (Array.isArray(params.ids) && params.ids.length > 0) q.set('ids', params.ids.join(','));

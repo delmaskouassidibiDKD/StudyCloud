@@ -40,9 +40,13 @@ import {
   rankRecommendedForProduct,
   rankMarketplaceShops,
   rankShopPreviewProducts,
+  rankOffersProducts,
   computeCollectiveTrendScores,
   type CollectiveEngagementRow,
   type CollectiveSearchDemandRow,
+  type OfferMode,
+  type OfferSaleMode,
+  type OfferSortMode,
 } from './marketplaceRecommendation';
 import {
   handleSellerCenterRoutes,
@@ -17885,6 +17889,7 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
+              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -17955,6 +17960,23 @@ a:hover{transform:translateY(-2px)}
           const userId = url.searchParams.get('userId');
           const sellerId = url.searchParams.get('sellerId');
           const onlyOffers = url.searchParams.get('onlyOffers') === '1' || url.searchParams.get('onlyOffers') === 'true';
+          const rawOfferMode = (url.searchParams.get('offerMode') || '').trim().toLowerCase();
+          const offerMode: OfferMode | null =
+            rawOfferMode === 'all' ||
+            rawOfferMode === 'wholesale' ||
+            rawOfferMode === 'boosted' ||
+            rawOfferMode === 'budget' ||
+            rawOfferMode === 'recent'
+              ? (rawOfferMode as OfferMode)
+              : null;
+          const rawSaleMode = (url.searchParams.get('saleMode') || 'all').trim().toLowerCase();
+          const saleMode: OfferSaleMode =
+            rawSaleMode === 'wholesale' || rawSaleMode === 'retail' ? (rawSaleMode as OfferSaleMode) : 'all';
+          const rawSortMode = (url.searchParams.get('sort') || 'recommended').trim().toLowerCase();
+          const sortMode: OfferSortMode =
+            rawSortMode === 'price_asc' || rawSortMode === 'price_desc' || rawSortMode === 'popular'
+              ? (rawSortMode as OfferSortMode)
+              : 'recommended';
           const excludeId = (url.searchParams.get('excludeId') || '').trim();
           const idsParam = (url.searchParams.get('ids') || '').trim();
           const sessionSeed = (url.searchParams.get('seed') || '').trim().slice(0, 80);
@@ -17993,6 +18015,7 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
+              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -18063,7 +18086,7 @@ a:hover{transform:translateY(-2px)}
             query += ' AND products.id != ?';
             params.push(excludeId);
           }
-          if (onlyOffers) {
+          if (onlyOffers && !offerMode) {
             query += ' AND (COALESCE(products.compare_at_price, 0) > 0 OR COALESCE(products.promo_price, 0) > 0)';
           }
           if (idsParam) {
@@ -18158,9 +18181,11 @@ a:hover{transform:translateY(-2px)}
             else logPromise.catch(() => {});
           }
 
-          // ALGORITHME DE RECOMMANDATION ORGANIQUE (Phases 1 + 5 : Qualité + Activité perso + Intelligence collective + Filtrage collaboratif)
+          // ALGORITHME DE RECOMMANDATION ORGANIQUE (Phases 1 + 5 + 2) & MENU OFFRES DÉDIÉ (Phase 7)
+          const shouldApplyOfferRanking =
+            productsList.length > 0 && Boolean(offerMode) && !sellerId && !idsParam && !contextProductId;
           const shouldApplyOrganicRanking =
-            productsList.length > 0 && !sellerId && !idsParam && !search;
+            productsList.length > 0 && !offerMode && !sellerId && !idsParam && !search;
           const shouldApplyContextRanking =
             productsList.length > 0 && Boolean(contextProductId) && !idsParam && !search;
           const hasRealUser = Boolean(userId && userId !== 'default-user');
@@ -18170,7 +18195,7 @@ a:hover{transform:translateY(-2px)}
             communitySearches: CollectiveSearchDemandRow[];
           } = { communitySignals: [], communitySearches: [] };
 
-          if (shouldApplyOrganicRanking) {
+          if (shouldApplyOrganicRanking || shouldApplyOfferRanking) {
             try {
               const [
                 sellerVideosRes,
@@ -18240,55 +18265,101 @@ a:hover{transform:translateY(-2px)}
                 userFileKeywords.push(...words);
               });
 
-              productsList = rankMarketplaceProducts({
-                products: productsList,
-                userId: hasRealUser ? userId : null,
-                sessionSeed,
-                seenIds,
-                userProfile: userRes || null,
-                userMatiereNames,
-                userFileKeywords,
-                followedSellerIds: (followsRes?.results || []).map((f: any) => String(f.seller_id || '')).filter(Boolean),
-                interactions: prodInteractionsRes?.results || [],
-                cartProductIds: (cartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
-                orders: ordersRes?.results || [],
-                sellerVideos: sellerVideosRes?.results || [],
-                communitySignals: sharedCommunityData.communitySignals,
-                communitySearches: sharedCommunityData.communitySearches,
-              });
+              const followedSellerIds = (followsRes?.results || [])
+                .map((f: any) => String(f.seller_id || ''))
+                .filter(Boolean);
+              const cartProductIds = (cartRes?.results || [])
+                .map((c: any) => String(c.product_id || ''))
+                .filter(Boolean);
 
-              // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
-              // avec AdRank (Payant > Privilège gratuit), pacing journalier et frequency capping 24h
-              try {
-                const prodByIdMap = new Map<string, any>();
-                for (const p of productsList) {
-                  prodByIdMap.set(String(p.id), p);
-                }
+              const prodByIdMap = new Map<string, any>();
+              for (const p of productsList) {
+                prodByIdMap.set(String(p.id), p);
+              }
+
+              const interactedCats: string[] = [];
+              for (const inter of prodInteractionsRes?.results || []) {
+                const matched = prodByIdMap.get(String(inter?.product_id || ''));
+                if (matched?.category) interactedCats.push(String(matched.category));
+              }
+
+              const userAdContext = {
+                preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
+                preferredKeywords: userFileKeywords.slice(0, 15),
+                userCountry: String(userRes?.country || ''),
+                userFiliere: String(userRes?.filiere || ''),
+                userSchool: String(userRes?.school || ''),
+                activeCategory: category && category !== 'Tous' ? category : '',
+              };
+
+              if (shouldApplyOfferRanking && offerMode) {
+                // PHASE 7 : Algorithme dédié Menu Offres (all / wholesale / boosted / budget / recent) sur TOUT D1
                 const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
                   env.DB,
                   prodByIdMap,
                   hasRealUser ? userId : null
-                );
-                if (sponsoredCandidates.length > 0) {
-                  const interactedCats: string[] = [];
-                  for (const inter of prodInteractionsRes?.results || []) {
-                    const matched = prodByIdMap.get(String(inter?.product_id || ''));
-                    if (matched?.category) interactedCats.push(String(matched.category));
+                ).catch(() => []);
+
+                productsList = rankOffersProducts({
+                  products: productsList,
+                  offerMode,
+                  saleMode,
+                  sort: sortMode,
+                  userId: hasRealUser ? userId : null,
+                  sessionSeed,
+                  seenIds,
+                  userProfile: userRes || null,
+                  userMatiereNames,
+                  userFileKeywords,
+                  followedSellerIds,
+                  interactions: prodInteractionsRes?.results || [],
+                  cartProductIds,
+                  orders: ordersRes?.results || [],
+                  sellerVideos: sellerVideosRes?.results || [],
+                  communitySignals: sharedCommunityData.communitySignals,
+                  communitySearches: sharedCommunityData.communitySearches,
+                  sponsoredCandidates,
+                  userAdContext,
+                });
+              } else {
+                productsList = rankMarketplaceProducts({
+                  products: productsList,
+                  userId: hasRealUser ? userId : null,
+                  sessionSeed,
+                  seenIds,
+                  userProfile: userRes || null,
+                  userMatiereNames,
+                  userFileKeywords,
+                  followedSellerIds,
+                  interactions: prodInteractionsRes?.results || [],
+                  cartProductIds,
+                  orders: ordersRes?.results || [],
+                  sellerVideos: sellerVideosRes?.results || [],
+                  communitySignals: sharedCommunityData.communitySignals,
+                  communitySearches: sharedCommunityData.communitySearches,
+                });
+
+                // PHASE 2 : Injection native des produits sponsorisés (positions 2, 7, 13, 19…)
+                // avec AdRank (Payant > Privilège gratuit), pacing journalier et frequency capping 24h
+                try {
+                  const rankedByIdMap = new Map<string, any>();
+                  for (const p of productsList) {
+                    rankedByIdMap.set(String(p.id), p);
                   }
-                  productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
-                    sessionSeed,
-                    userContext: {
-                      preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
-                      preferredKeywords: userFileKeywords.slice(0, 15),
-                      userCountry: String(userRes?.country || ''),
-                      userFiliere: String(userRes?.filiere || ''),
-                      userSchool: String(userRes?.school || ''),
-                      activeCategory: category && category !== 'Tous' ? category : '',
-                    },
-                  });
+                  const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+                    env.DB,
+                    rankedByIdMap,
+                    hasRealUser ? userId : null
+                  );
+                  if (sponsoredCandidates.length > 0) {
+                    productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
+                      sessionSeed,
+                      userContext: userAdContext,
+                    });
+                  }
+                } catch (adInjectErr) {
+                  console.warn('[Products Native Ad Injection Warning]', adInjectErr);
                 }
-              } catch (adInjectErr) {
-                console.warn('[Products Native Ad Injection Warning]', adInjectErr);
               }
             } catch (algoErr) {
               console.warn('[Products Recommendation Algorithm Error]', algoErr);

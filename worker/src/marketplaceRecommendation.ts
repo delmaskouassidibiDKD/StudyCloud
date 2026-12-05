@@ -1120,6 +1120,8 @@ export interface SponsoredCampaignCandidate {
   targetingJson?: string;
   recentUserImpressions: number;
   recentUserClicked?: boolean;
+  flashEndAt?: string;
+  flashDiscountPct?: number;
 }
 
 export interface AdRankingUserContext {
@@ -2502,6 +2504,679 @@ export function rankMarketplaceShops(input: ShopRankingInput): any[] {
 
   return scored.map((x) => x.shop);
 }
+
+// ============================================================================
+// PHASE 7 : MOTEUR DÉDIÉ MENU OFFRES (5 ONGLETS CÔTÉ SERVEUR SUR TOUT D1)
+// ============================================================================
+
+export type OfferMode = 'all' | 'wholesale' | 'boosted' | 'budget' | 'recent';
+export type OfferSaleMode = 'all' | 'wholesale' | 'retail';
+export type OfferSortMode = 'recommended' | 'price_asc' | 'price_desc' | 'popular';
+
+export interface OffersRankingInput extends MarketplaceRankingInput {
+  offerMode: OfferMode;
+  saleMode?: OfferSaleMode;
+  sort?: OfferSortMode;
+  sponsoredCandidates?: SponsoredCampaignCandidate[];
+  userAdContext?: AdRankingUserContext;
+}
+
+export interface WholesaleMetrics {
+  isWholesale: boolean;
+  lowestWholesalePrice: number | null;
+  savingsPct: number;
+  tiersCount: number;
+  minOrderQty: number;
+}
+
+/**
+ * Détecte de manière fiable si un produit est éligible à la vente en gros
+ * et calcule l'économie réelle (%) entre le prix détail et le meilleur palier gros.
+ */
+export function computeWholesaleMetrics(prod: any): WholesaleMetrics {
+  const saleMode = normalizeText(prod?.sale_mode);
+  const directWholesalePrice = parseNumericPrice(prod?.wholesale_price);
+  const rawParams = safeParseJson<any[]>(prod?.wholesale_params_json, []);
+  const rawTiers = safeParseJson<any[]>(prod?.tiered_pricing_json, []);
+  const paramsArr = Array.isArray(rawParams) ? rawParams : [];
+  const tiersArr = Array.isArray(rawTiers) ? rawTiers : [];
+
+  const tierPrices: number[] = [];
+  const tierMinQtys: number[] = [];
+
+  if (directWholesalePrice) {
+    tierPrices.push(directWholesalePrice);
+  }
+  const directMoq = Number(prod?.min_order_qty || 0);
+  if (Number.isFinite(directMoq) && directMoq > 0) {
+    tierMinQtys.push(directMoq);
+  }
+
+  for (const entry of [...paramsArr, ...tiersArr]) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p =
+      parseNumericPrice(entry.price) ||
+      parseNumericPrice(entry.unitPrice) ||
+      parseNumericPrice(entry.unit_price) ||
+      parseNumericPrice(entry.wholesale_price) ||
+      parseNumericPrice(entry.wholesalePrice);
+    if (p) tierPrices.push(p);
+    const mq = Number(
+      entry.minQty ?? entry.min_qty ?? entry.minOrderQty ?? entry.min_order_qty ?? entry.min ?? entry.qty ?? 0
+    );
+    if (Number.isFinite(mq) && mq > 0) tierMinQtys.push(mq);
+  }
+
+  const isWholesale =
+    saleMode === 'wholesale_only' ||
+    saleMode === 'normal_with_wholesale' ||
+    Boolean(directWholesalePrice) ||
+    paramsArr.length > 0 ||
+    tiersArr.length > 0;
+
+  const lowestWholesalePrice = tierPrices.length > 0 ? Math.min(...tierPrices) : null;
+  const minOrderQty = tierMinQtys.length > 0 ? Math.min(...tierMinQtys) : directMoq > 0 ? directMoq : 1;
+  const tiersCount = Math.max(paramsArr.length, tiersArr.length, directWholesalePrice ? 1 : 0);
+
+  const retailPrice = parseNumericPrice(prod?.price);
+  let savingsPct = 0;
+  if (retailPrice && lowestWholesalePrice && lowestWholesalePrice < retailPrice) {
+    savingsPct = Math.min(90, Math.round(((retailPrice - lowestWholesalePrice) / retailPrice) * 100));
+  }
+
+  return {
+    isWholesale,
+    lowestWholesalePrice,
+    savingsPct,
+    tiersCount,
+    minOrderQty,
+  };
+}
+
+export function isWholesaleProduct(prod: any): boolean {
+  return computeWholesaleMetrics(prod).isWholesale;
+}
+
+function getEffectiveOfferPrice(prod: any, wholesale: WholesaleMetrics): number | null {
+  const basePrice = parseNumericPrice(prod?.price);
+  const promoPrice = parseNumericPrice(prod?.promo_price);
+  if (basePrice && promoPrice && promoPrice < basePrice) return promoPrice;
+  if (basePrice) return basePrice;
+  if (promoPrice) return promoPrice;
+  if (wholesale.lowestWholesalePrice) return wholesale.lowestWholesalePrice;
+  return null;
+}
+
+function computeOfferFlashUrgency(
+  prod: any,
+  flashInfo: { endAt?: string; discountPct?: number; isFlashCampaign: boolean } | undefined,
+  nowMs: number
+): { isActiveFlash: boolean; urgencyScore: number; flashDiscountPct: number } {
+  const candidatesEndIso: string[] = [];
+  let isActiveFlash = false;
+  let flashDiscountPct = 0;
+
+  if (flashInfo?.isFlashCampaign) {
+    isActiveFlash = true;
+    flashDiscountPct = Math.max(flashDiscountPct, Number(flashInfo.discountPct || 0));
+    if (flashInfo.endAt) candidatesEndIso.push(flashInfo.endAt);
+  }
+
+  const promoEndRaw = String(prod?.promo_end || '').trim();
+  if (promoEndRaw) {
+    const endTs = Date.parse(promoEndRaw.length <= 10 ? `${promoEndRaw}T23:59:59Z` : promoEndRaw);
+    if (Number.isFinite(endTs) && endTs > nowMs) {
+      isActiveFlash = true;
+      candidatesEndIso.push(promoEndRaw);
+    }
+  }
+
+  if (!isActiveFlash) {
+    return { isActiveFlash: false, urgencyScore: 0, flashDiscountPct: 0 };
+  }
+
+  let minHoursLeft = Infinity;
+  for (const raw of candidatesEndIso) {
+    const ts = Date.parse(raw.length <= 10 ? `${raw}T23:59:59Z` : raw);
+    if (Number.isFinite(ts) && ts > nowMs) {
+      const h = (ts - nowMs) / (1000 * 60 * 60);
+      if (h < minHoursLeft) minHoursLeft = h;
+    }
+  }
+
+  let urgencyScore = 8;
+  if (minHoursLeft <= 6) urgencyScore = 24;
+  else if (minHoursLeft <= 24) urgencyScore = 18;
+  else if (minHoursLeft <= 72) urgencyScore = 12;
+
+  return { isActiveFlash: true, urgencyScore, flashDiscountPct };
+}
+
+function applyOffersDiversity<T extends { product: any; sellerId: string; primaryCategory: string }>(
+  ordered: T[],
+  maxSellerRun = 2,
+  maxCatRun = 2
+): T[] {
+  if (ordered.length <= 2) return ordered;
+  const remaining = [...ordered];
+  const result: T[] = [];
+  const recentSellers: string[] = [];
+  const recentCategories: string[] = [];
+
+  const canPlace = (item: T, sellerLimit: number, catLimit: number): boolean => {
+    if (sellerLimit > 0 && item.sellerId) {
+      let run = 0;
+      for (let i = recentSellers.length - 1; i >= 0; i--) {
+        if (recentSellers[i] === item.sellerId) run++;
+        else break;
+      }
+      if (run >= sellerLimit) return false;
+    }
+    if (catLimit > 0 && item.primaryCategory) {
+      let run = 0;
+      for (let i = recentCategories.length - 1; i >= 0; i--) {
+        if (recentCategories[i] === item.primaryCategory) run++;
+        else break;
+      }
+      if (run >= catLimit) return false;
+    }
+    return true;
+  };
+
+  while (remaining.length > 0) {
+    const windowSize = Math.min(remaining.length, 30);
+    let pickIdx = -1;
+
+    // Passe 1 : diversité vendeur + catégorie
+    for (let i = 0; i < windowSize; i++) {
+      if (canPlace(remaining[i], Math.min(1, maxSellerRun), maxCatRun)) {
+        pickIdx = i;
+        break;
+      }
+    }
+    // Passe 2 : diversité souple
+    if (pickIdx === -1) {
+      for (let i = 0; i < windowSize; i++) {
+        if (canPlace(remaining[i], maxSellerRun, maxCatRun)) {
+          pickIdx = i;
+          break;
+        }
+      }
+    }
+    if (pickIdx === -1) pickIdx = 0;
+
+    const [chosen] = remaining.splice(pickIdx, 1);
+    result.push(chosen);
+    recentSellers.push(chosen.sellerId);
+    recentCategories.push(chosen.primaryCategory);
+  }
+
+  return result;
+}
+
+/**
+ * Classement intelligent dédié au menu Offres (Phase 7) sur TOUT le catalogue D1 avant pagination :
+ *  - 'all'       (Toutes les offres) : Offres Flash actives & urgentes > vraies réductions (%) >
+ *                                      paliers gros & aubaines catégorie + affinité perso + pubs natives
+ *  - 'wholesale' (Vente en gros)     : Filtre strict sur tout D1 + économie gros (%) + paliers + MOQ accessible + fiabilité
+ *  - 'boosted'   (Produits Vedettes) : Tier 1 campagnes sponsorisées (Payant > Privilège gratuit) +
+ *                                      Tier 2 étoiles bayésiennes, ventes, tendances collectives & vidéo
+ *  - 'budget'    (Petits prix)       : Vrais petits prix sur tout D1 + aubaines catégorie + promos + garde-fou qualité/stock
+ *  - 'recent'    (Nouveautés)        : Fraîcheur chronologique forte (created_at) + qualité + affinité douce + diversité vendeur
+ */
+export function rankOffersProducts(input: OffersRankingInput): any[] {
+  const {
+    products,
+    offerMode = 'all',
+    saleMode = 'all',
+    sort = 'recommended',
+    sponsoredCandidates = [],
+    userAdContext = {},
+    sessionSeed,
+    nowMs = Date.now(),
+    communitySignals = [],
+    userId = null,
+    sellerVideos = [],
+  } = input;
+
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const effectiveSeed = (sessionSeed && sessionSeed.trim()) || 'offers-default-seed';
+
+  // 1. Pré-filtre mode de vente (En gros / Détail) sur TOUT le catalogue D1 avant classement & pagination
+  let filteredPool = products;
+  if (offerMode === 'wholesale' || saleMode === 'wholesale') {
+    filteredPool = products.filter((p) => isWholesaleProduct(p));
+  } else if (saleMode === 'retail') {
+    filteredPool = products.filter((p) => normalizeText(p?.sale_mode) !== 'wholesale_only');
+  }
+
+  if (filteredPool.length === 0) return [];
+
+  // 2. Si l'utilisateur a choisi un tri manuel explicite (Prix ↑, Prix ↓, Populaires),
+  //    on l'applique sur TOUT le pool filtré avant pagination.
+  const cleanSort = normalizeText(sort || 'recommended') as OfferSortMode;
+  if (cleanSort === 'price_asc' || cleanSort === 'price_desc' || cleanSort === 'popular') {
+    const withMeta = filteredPool.map((prod) => {
+      const ws = computeWholesaleMetrics(prod);
+      const effPrice = getEffectiveOfferPrice(prod, ws);
+      const isOos =
+        prod?.stock_qty !== null &&
+        prod?.stock_qty !== undefined &&
+        prod?.stock_qty !== '' &&
+        Number.isFinite(Number(prod.stock_qty)) &&
+        Number(prod.stock_qty) <= 0;
+      const pop =
+        Number(prod?.sales || 0) * 6 +
+        Number(prod?.favorites_count || 0) * 3 +
+        Number(prod?.reviews_count || 0) * 4 +
+        Number(prod?.views || 0) * 0.25;
+      return { prod, effPrice, isOos, pop };
+    });
+
+    if (cleanSort === 'price_asc') {
+      withMeta.sort((a, b) => {
+        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+        return (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999) || b.pop - a.pop;
+      });
+    } else if (cleanSort === 'price_desc') {
+      withMeta.sort((a, b) => {
+        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+        return (b.effPrice ?? -1) - (a.effPrice ?? -1) || b.pop - a.pop;
+      });
+    } else {
+      withMeta.sort((a, b) => {
+        if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+        return b.pop - a.pop || (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999);
+      });
+    }
+    return withMeta.map((x) => x.prod);
+  }
+
+  // 3. Base organique Phases 1 + 5 (qualité, boutique, affinité perso, tendances collectives, collab, seenIds)
+  const organicRanked = rankMarketplaceProducts({
+    ...input,
+    products: filteredPool,
+    sessionSeed: effectiveSeed,
+    nowMs,
+  });
+
+  const organicScoreById = new Map<string, number>();
+  const qualityScoreById = new Map<string, number>();
+  const shopScoreById = new Map<string, number>();
+  for (const p of organicRanked) {
+    const pid = String(p.id || '');
+    organicScoreById.set(pid, Number(p._relevance_score || 0));
+    qualityScoreById.set(pid, Number(p._quality_score || 0));
+    shopScoreById.set(pid, Number(p._shop_quality_score || 0));
+  }
+
+  // 4. Signaux collectifs, vidéos, campagnes Flash & prix médians par catégorie sur tout le pool
+  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+
+  const videoProductIds = new Set<string>();
+  const videoSellerIds = new Set<string>();
+  for (const sv of sellerVideos) {
+    if (sv?.product_id) videoProductIds.add(String(sv.product_id));
+    if (sv?.seller_id) videoSellerIds.add(String(sv.seller_id));
+  }
+
+  const allowedIds = new Set(organicRanked.map((p) => String(p.id || '')));
+  const eligibleSponsoredForPool = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || '')));
+
+  const flashCampaignByProductId = new Map<string, { endAt?: string; discountPct?: number; isFlashCampaign: boolean }>();
+  for (const c of eligibleSponsoredForPool) {
+    if (c.adFormat === 'flash_deal') {
+      const pid = String(c.product.id);
+      const prev = flashCampaignByProductId.get(pid);
+      const disc = Math.max(0, Number(c.flashDiscountPct || 0));
+      if (!prev || disc > Number(prev.discountPct || 0)) {
+        flashCampaignByProductId.set(pid, {
+          endAt: c.flashEndAt,
+          discountPct: disc,
+          isFlashCampaign: true,
+        });
+      }
+    }
+  }
+
+  const wholesaleById = new Map<string, WholesaleMetrics>();
+  const effPriceById = new Map<string, number | null>();
+  const catPrices = new Map<string, number[]>();
+  const allValidPrices: number[] = [];
+
+  for (const p of organicRanked) {
+    const pid = String(p.id || '');
+    const ws = computeWholesaleMetrics(p);
+    wholesaleById.set(pid, ws);
+    const ep = getEffectiveOfferPrice(p, ws);
+    effPriceById.set(pid, ep);
+    if (ep && ep > 0) {
+      allValidPrices.push(ep);
+      const primaryCat = getProductCategories(p)[0] || 'autres';
+      const arr = catPrices.get(primaryCat) || [];
+      arr.push(ep);
+      catPrices.set(primaryCat, arr);
+    }
+  }
+
+  allValidPrices.sort((a, b) => a - b);
+  const globalMedianPrice =
+    allValidPrices.length > 0 ? allValidPrices[Math.floor(allValidPrices.length / 2)] : null;
+  const catMedianMap = new Map<string, number>();
+  for (const [cat, arr] of catPrices.entries()) {
+    arr.sort((a, b) => a - b);
+    if (arr.length >= 2) {
+      catMedianMap.set(cat, arr[Math.floor(arr.length / 2)]);
+    }
+  }
+
+  // Rang percentile de prix (0 = le moins cher du catalogue, 1 = le plus cher)
+  const priceSortedIds = organicRanked
+    .map((p) => ({ id: String(p.id || ''), price: effPriceById.get(String(p.id || '')) }))
+    .filter((x): x is { id: string; price: number } => Boolean(x.price && x.price > 0))
+    .sort((a, b) => a.price - b.price);
+  const pricePercentileById = new Map<string, number>();
+  const denom = Math.max(1, priceSortedIds.length - 1);
+  priceSortedIds.forEach((entry, idx) => {
+    pricePercentileById.set(entry.id, priceSortedIds.length === 1 ? 0 : idx / denom);
+  });
+
+  interface OfferScored {
+    product: any;
+    offerScore: number;
+    sellerId: string;
+    primaryCategory: string;
+    createdTs: number;
+    effPrice: number;
+    isOutOfStock: boolean;
+  }
+
+  const scoredItems: OfferScored[] = organicRanked.map((prod) => {
+    const pid = String(prod.id || '');
+    const sellerId = String(prod.seller_id || '');
+    const primaryCategory = getProductCategories(prod)[0] || 'autres';
+    const ws = wholesaleById.get(pid) || computeWholesaleMetrics(prod);
+    const effPrice = effPriceById.get(pid);
+    const catMedian = catMedianMap.get(primaryCategory) ?? globalMedianPrice;
+    const organicScore = organicScoreById.get(pid) || 0;
+    const qualityScore = qualityScoreById.get(pid) || 0;
+    const shopScore = shopScoreById.get(pid) || 0;
+    const trendScore = collectiveTrendMap.get(pid)?.score || 0;
+
+    const flashMeta = computeOfferFlashUrgency(prod, flashCampaignByProductId.get(pid), nowMs);
+    const discountPct = Math.max(computeRealDiscountPercent(prod), flashMeta.flashDiscountPct);
+
+    const stockRaw = prod?.stock_qty;
+    const stockNum =
+      stockRaw !== null && stockRaw !== undefined && stockRaw !== '' ? Number(stockRaw) : null;
+    const isOutOfStock = stockNum !== null && Number.isFinite(stockNum) && stockNum <= 0;
+
+    const avgRating = Number(prod?.avg_rating || 0);
+    const reviewsCount = Number(prod?.reviews_count || 0);
+    const shopAvg = Number(prod?.shop_avg_rating || 0);
+    const shopReviews = Number(prod?.shop_reviews_count || 0);
+    const isVerified = Number(prod?.shop_is_verified || 0) === 1 || prod?.shop_is_verified === true;
+    const sales = Math.max(0, Number(prod?.sales || 0));
+    const favorites = Math.max(0, Number(prod?.favorites_count || 0));
+    const hasVideo =
+      (typeof prod?.video_url === 'string' && prod.video_url.trim().length > 8) ||
+      videoProductIds.has(pid) ||
+      videoSellerIds.has(sellerId);
+    const images = safeParseJson<unknown[]>(prod?.image_urls_json, []);
+    const hasImage = Array.isArray(images) && images.some((u) => typeof u === 'string' && u.trim().length > 5);
+
+    // Note bayésienne fiable (évite qu'une seule note 5★ écrase 20 avis 4.8★)
+    const bayesianProdRating =
+      reviewsCount > 0 ? (avgRating * reviewsCount + 3.6 * 2) / (reviewsCount + 2) : 0;
+    const isPoorlyRated = reviewsCount >= 2 && avgRating > 0 && avgRating < 2.8;
+
+    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
+    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
+    const ageHours = createdTs > 0 ? Math.max(0, (nowMs - createdTs) / (1000 * 60 * 60)) : 24 * 90;
+    const ageDays = ageHours / 24;
+
+    let offerScore = 0;
+
+    if (offerMode === 'all') {
+      // ── ONGLET 1 : TOUTES LES OFFRES (Score Bon Plan Intelligent) ──
+      // 1. Ventes Flash actives & urgence fin proche
+      if (flashMeta.isActiveFlash) {
+        offerScore += 58 + flashMeta.urgencyScore;
+      }
+      // 2. Réductions réelles graduées (%)
+      if (discountPct >= 40) offerScore += 56;
+      else if (discountPct >= 25) offerScore += 44;
+      else if (discountPct >= 15) offerScore += 34;
+      else if (discountPct >= 5) offerScore += 22;
+      else if (discountPct > 0) offerScore += 14;
+
+      // 3. Avantage tarifs gros / paliers dégressifs
+      if (ws.isWholesale) {
+        offerScore += ws.savingsPct >= 15 ? 24 : ws.savingsPct > 0 ? 16 : 10;
+      }
+
+      // 4. Rapport qualité / prix relatif dans sa catégorie
+      if (effPrice && catMedian && catMedian > 0) {
+        const ratio = effPrice / catMedian;
+        if (ratio <= 0.65) offerScore += 22;
+        else if (ratio <= 0.85) offerScore += 14;
+        else if (ratio <= 1.0) offerScore += 6;
+      }
+
+      // 5. Personnalisation, qualité fiche/boutique & tendances collectives
+      offerScore += organicScore * 0.5;
+      if (isVerified) offerScore += 6;
+      if (isPoorlyRated) offerScore -= 22;
+      if (isOutOfStock) offerScore -= 65;
+    } else if (offerMode === 'wholesale') {
+      // ── ONGLET 2 : VENTE EN GROS (Score Grossiste D1) ──
+      offerScore += Math.min(38, ws.savingsPct * 1.15);
+      offerScore += Math.min(12, ws.tiersCount * 4);
+      if (ws.minOrderQty >= 2 && ws.minOrderQty <= 15) offerScore += 10;
+      else if (ws.minOrderQty <= 50) offerScore += 6;
+      else if (ws.minOrderQty <= 100) offerScore += 2;
+
+      if (discountPct > 0) offerScore += Math.min(20, discountPct * 0.6);
+      if (isVerified) offerScore += 10;
+      if (bayesianProdRating >= 4.2) offerScore += 16;
+      else if (bayesianProdRating >= 3.8) offerScore += 8;
+      if (shopReviews >= 2 && shopAvg >= 4.2) offerScore += 8;
+
+      offerScore += qualityScore * 0.35 + organicScore * 0.4 + trendScore * 0.4;
+      if (isPoorlyRated) offerScore -= 22;
+      if (isOutOfStock) {
+        offerScore -= 70;
+      } else if (stockNum !== null && ws.minOrderQty > 1 && stockNum < ws.minOrderQty) {
+        offerScore -= 35;
+      }
+    } else if (offerMode === 'boosted') {
+      // ── ONGLET 3 : PRODUITS VEDETTES (Tier 2 organique — Stars & Best-Sellers) ──
+      if (reviewsCount >= 1) {
+        const conf = Math.min(8, Math.log2(reviewsCount + 1) * 2.4);
+        if (bayesianProdRating >= 4.4) offerScore += 34 + conf;
+        else if (bayesianProdRating >= 4.0) offerScore += 22 + conf * 0.7;
+        else if (bayesianProdRating >= 3.6) offerScore += 10;
+        else if (isPoorlyRated) offerScore -= 30;
+      }
+      if (shopReviews >= 1 && shopAvg >= 4.2) {
+        offerScore += 12 + Math.min(6, Math.log2(shopReviews + 1) * 1.8);
+      }
+      if (isVerified) offerScore += 10;
+
+      offerScore += Math.min(34, Math.log1p(sales) * 12);
+      offerScore += Math.min(14, Math.log1p(favorites) * 5.2);
+      offerScore += trendScore * 0.85;
+      if (hasVideo) offerScore += 14;
+      if (discountPct >= 10) offerScore += 10;
+      offerScore += qualityScore * 0.35 + shopScore * 0.25 + organicScore * 0.3;
+      if (isOutOfStock) offerScore -= 75;
+    } else if (offerMode === 'budget') {
+      // ── ONGLET 4 : PETITS PRIX (Accessibilité Prix + Rapport Qualité/Prix) ──
+      if (!effPrice || effPrice <= 0) {
+        offerScore -= 120;
+      } else {
+        const pct = pricePercentileById.get(pid) ?? 0.5;
+        // Plus le prix est bas sur tout le catalogue, plus le score est élevé (0..56)
+        offerScore += (1 - pct) * 56;
+        // Bonus courbe logarithmique absolue (ex: 300 FCFA >> 5 000 FCFA >> 45 000 FCFA)
+        offerScore += Math.max(0, 32 - Math.log10(Math.max(100, effPrice)) * 6.5);
+
+        // Aubaine relative dans sa catégorie (un sac PC 2x moins cher que la moyenne de sa catégorie)
+        if (catMedian && catMedian > 0) {
+          const ratio = effPrice / catMedian;
+          if (ratio <= 0.55) offerScore += 22;
+          else if (ratio <= 0.8) offerScore += 14;
+          else if (ratio <= 1.0) offerScore += 6;
+          else if (ratio >= 2.2) offerScore -= 10;
+        }
+      }
+
+      if (discountPct > 0) offerScore += Math.min(22, discountPct * 0.65);
+      if (hasImage) offerScore += 6;
+      if (bayesianProdRating >= 4.0) offerScore += 10;
+      else if (isPoorlyRated) offerScore -= 30;
+      if (isOutOfStock) offerScore -= 80;
+
+      // Affinité utilisateur douce + micro-rotation (±3 pts, ne perturbe pas la hiérarchie petits prix)
+      offerScore += Math.max(-8, Math.min(16, organicScore * 0.14));
+      offerScore += (hashToUnit(`budget:${effectiveSeed}:${pid}`) - 0.5) * 6;
+    } else if (offerMode === 'recent') {
+      // ── ONGLET 5 : NOUVEAUTÉS (Fraîcheur Chronologique + Pertinence Douce) ──
+      if (ageHours < 6) offerScore += 115;
+      else if (ageHours < 24) offerScore += 102;
+      else if (ageHours < 72) offerScore += 86;
+      else if (ageDays < 7) offerScore += 68;
+      else if (ageDays < 14) offerScore += 48;
+      else if (ageDays < 30) offerScore += 28;
+      else offerScore += Math.max(0, 22 - Math.log1p(ageDays - 30) * 5);
+
+      // Tie-break continu chronologique pour que le plus récent reste devant à tranche égale
+      offerScore -= Math.min(14, ageHours * 0.015);
+
+      offerScore += qualityScore * 0.28;
+      if (discountPct > 0) offerScore += 10;
+      offerScore += Math.max(-6, Math.min(18, organicScore * 0.15));
+      if (isPoorlyRated) offerScore -= 18;
+      if (isOutOfStock) offerScore -= 60;
+    }
+
+    return {
+      product: {
+        ...prod,
+        _offer_score: Math.round(offerScore),
+        _offer_mode: offerMode,
+      },
+      offerScore,
+      sellerId,
+      primaryCategory,
+      createdTs,
+      effPrice: effPrice ?? 999999999,
+      isOutOfStock,
+    };
+  });
+
+  // 5. Tri principal selon le mode (articles en stock toujours devant les ruptures de stock)
+  scoredItems.sort((a, b) => {
+    if (a.isOutOfStock !== b.isOutOfStock) return a.isOutOfStock ? 1 : -1;
+    if (b.offerScore !== a.offerScore) return b.offerScore - a.offerScore;
+    if (offerMode === 'recent' && b.createdTs !== a.createdTs) return b.createdTs - a.createdTs;
+    if (offerMode === 'budget' && a.effPrice !== b.effPrice) return a.effPrice - b.effPrice;
+    return hashToUnit(`off:${effectiveSeed}:${b.product.id}`) - hashToUnit(`off:${effectiveSeed}:${a.product.id}`);
+  });
+
+  // 6. Mode 'boosted' : Tier 1 = campagnes sponsorisées actives (Payant > Privilège gratuit),
+  //    Tier 2 = meilleurs produits organiques vedettes (étoiles, ventes, vidéo) sans doublon.
+  if (offerMode === 'boosted') {
+    const scoredAdsByProd = new Map<
+      string,
+      { cand: SponsoredCampaignCandidate; score: number; priorityRank: number }
+    >();
+    for (const cand of eligibleSponsoredForPool) {
+      const pid = String(cand?.product?.id || '');
+      if (!pid) continue;
+      const evalRes = scoreSponsoredCandidate(cand, effectiveSeed, userAdContext);
+      if (!evalRes.eligible) continue;
+      const prev = scoredAdsByProd.get(pid);
+      if (!prev || evalRes.score > prev.score) {
+        scoredAdsByProd.set(pid, {
+          cand,
+          score: evalRes.score,
+          priorityRank: cand.isFreePrivileged || cand.priorityRank === 1 ? 1 : 0,
+        });
+      }
+    }
+
+    const tier1AdsRaw = Array.from(scoredAdsByProd.values())
+      .sort((a, b) => {
+        if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+        return b.score - a.score;
+      })
+      .map((entry) => {
+        const pid = String(entry.cand.product.id);
+        const enrichedProd = organicRanked.find((p) => String(p.id) === pid) || entry.cand.product;
+        return {
+          product: {
+            ...enrichedProd,
+            _offer_mode: 'boosted',
+            _ad_is_sponsored: true,
+            _ad_campaign_id: entry.cand.campaignId,
+            _ad_badge: entry.cand.badge || 'Sponsorisé',
+            _ad_priority_rank: entry.priorityRank,
+            _ad_is_free_privileged: entry.priorityRank === 1,
+            _ad_format: entry.cand.adFormat,
+          },
+          sellerId: String(entry.cand.sellerId || enrichedProd?.seller_id || ''),
+          primaryCategory: getProductCategories(enrichedProd)[0] || 'autres',
+          priorityRank: entry.priorityRank,
+        };
+      });
+
+    // Garder strictement les payants avant les privilèges gratuits tout en évitant le monopole d'un vendeur
+    const paidTier1 = applyOffersDiversity(
+      tier1AdsRaw.filter((x) => x.priorityRank === 0),
+      2,
+      3
+    );
+    const freeTier1 = applyOffersDiversity(
+      tier1AdsRaw.filter((x) => x.priorityRank === 1),
+      2,
+      3
+    );
+    const tier1 = [...paidTier1, ...freeTier1];
+    const tier1Ids = new Set(tier1.map((x) => String(x.product.id)));
+
+    const tier2Pool = scoredItems.filter((x) => !tier1Ids.has(String(x.product.id)));
+    const tier2InStock = applyOffersDiversity(tier2Pool.filter((x) => !x.isOutOfStock), 2, 2);
+    const tier2Oos = applyOffersDiversity(tier2Pool.filter((x) => x.isOutOfStock), 2, 2);
+    const tier2 = [...tier2InStock, ...tier2Oos];
+
+    return [...tier1.map((x) => x.product), ...tier2.map((x) => x.product)];
+  }
+
+  // 7. Diversité vendeur / catégorie pour 'all', 'wholesale', 'budget', 'recent'
+  //    (les articles en stock sont toujours diversifiés séparément devant les ruptures)
+  const catDiversity = offerMode === 'recent' ? 3 : 2;
+  const diversified = [
+    ...applyOffersDiversity(scoredItems.filter((x) => !x.isOutOfStock), 2, catDiversity),
+    ...applyOffersDiversity(scoredItems.filter((x) => x.isOutOfStock), 2, catDiversity),
+  ].map((x) => x.product);
+
+  // 8. Injection native des produits sponsorisés (Phase 2) adaptée à chaque onglet
+  if (eligibleSponsoredForPool.length > 0 && offerMode !== 'budget') {
+    const slotPositions =
+      offerMode === 'recent'
+        ? [2, 8, 14, 20, 26, 32, 38, 44]
+        : DEFAULT_NATIVE_AD_SLOTS;
+    return interleaveSponsoredProducts(diversified, eligibleSponsoredForPool, {
+      sessionSeed: effectiveSeed,
+      userContext: userAdContext,
+      slotPositions,
+    });
+  }
+
+  return diversified;
+}
+
 
 
 

@@ -731,6 +731,284 @@ test('Phase 6 rankShopPreviewProducts picks best-selling/top-rated specialty-mat
   assert.equal(previews.some((p) => p.id === 'oos-item'), false, 'Out-of-stock item must be pushed below in-stock items');
 });
 
+import {
+  rankOffersProducts,
+  computeWholesaleMetrics,
+  isWholesaleProduct,
+} from './marketplaceRecommendation';
+
+test('Phase 7 Offres (all): active flash deals & real discounts lead while keeping full catalog available', () => {
+  const flashProd = makeProduct({
+    id: 'flash-1',
+    seller_id: 's-flash',
+    title: 'Casque Bluetooth Pro',
+    price: '20000',
+    promo_price: '12000',
+    promo_end: '2026-12-05T16:00:00Z', // 4h left from NOW
+    category: 'Audio',
+  });
+  const bigDiscount = makeProduct({
+    id: 'disc-40',
+    seller_id: 's-disc',
+    title: 'Sac PC Imperméable',
+    price: '25000',
+    promo_price: '15000', // -40%
+    category: 'Sacs',
+  });
+  const plainProd = makeProduct({
+    id: 'plain-1',
+    seller_id: 's-plain',
+    title: 'Cahier 200 pages',
+    price: '1500',
+    category: 'Fournitures',
+  });
+  const oosDiscount = makeProduct({
+    id: 'oos-disc',
+    seller_id: 's-oos',
+    title: 'Tablette promo épuisée',
+    price: '80000',
+    promo_price: '40000',
+    stock_qty: 0,
+    category: 'Informatique',
+  });
+
+  const ranked = rankOffersProducts({
+    products: [plainProd, oosDiscount, bigDiscount, flashProd],
+    offerMode: 'all',
+    sessionSeed: 'off-all-seed',
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked.length, 4, 'Must keep entire catalog available without binary cutoff');
+  assert.equal(ranked[0].id, 'flash-1', 'Active urgent flash deal must rank #1');
+  assert.equal(ranked[1].id, 'disc-40', 'High real discount (-40%) must rank #2');
+  assert.equal(ranked[ranked.length - 1].id, 'oos-disc', 'Out-of-stock item must be pushed to the bottom');
+});
+
+test('Phase 7 Offres (wholesale): strictly filters wholesale items and prioritizes strong savings + accessible MOQ', () => {
+  const retailOnly = makeProduct({ id: 'ret-1', sale_mode: 'normal_only', price: '5000' });
+  const strongWholesale = makeProduct({
+    id: 'ws-strong',
+    seller_id: 's-ws1',
+    sale_mode: 'normal_with_wholesale',
+    price: '10000',
+    wholesale_price: '6500', // 35% savings
+    min_order_qty: 5,
+    wholesale_params_json: JSON.stringify([
+      { minQty: 5, price: 7500 },
+      { minQty: 15, price: 6500 },
+    ]),
+    shop_is_verified: 1,
+    avg_rating: 4.8,
+    reviews_count: 8,
+    stock_qty: 100,
+  });
+  const weakWholesale = makeProduct({
+    id: 'ws-weak',
+    seller_id: 's-ws2',
+    sale_mode: 'wholesale_only',
+    price: '10000',
+    wholesale_price: '9800', // 2% savings
+    min_order_qty: 200,
+    stock_qty: 50, // below MOQ!
+  });
+
+  assert.equal(isWholesaleProduct(retailOnly), false);
+  assert.equal(computeWholesaleMetrics(strongWholesale).savingsPct, 35);
+
+  const ranked = rankOffersProducts({
+    products: [retailOnly, weakWholesale, strongWholesale],
+    offerMode: 'wholesale',
+    sessionSeed: 'off-ws-seed',
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked.length, 2, 'Retail-only products must be excluded from wholesale tab');
+  assert.equal(ranked[0].id, 'ws-strong', 'Strong wholesale savings with accessible MOQ and stock must rank #1');
+  assert.equal(ranked[1].id, 'ws-weak');
+});
+
+test('Phase 7 Offres (boosted): paid ads > free-privileged ads > top-rated best-selling stars with zero duplicates', () => {
+  const paidAdProd = makeProduct({ id: 'ad-paid', seller_id: 's-paid', title: 'Clavier Mécanique' });
+  const freeAdProd = makeProduct({ id: 'ad-free', seller_id: 's-free', title: 'Lampe LED Bureau' });
+  const organicStar = makeProduct({
+    id: 'org-star',
+    seller_id: 's-star',
+    title: 'Calculatrice Casio Star',
+    avg_rating: 4.9,
+    reviews_count: 15,
+    sales: 32,
+    video_url: 'https://cdn.example.com/star.mp4',
+    shop_is_verified: 1,
+  });
+  const organicPlain = makeProduct({
+    id: 'org-plain',
+    seller_id: 's-plain',
+    title: 'Gomme simple',
+    avg_rating: 0,
+    reviews_count: 0,
+    sales: 0,
+  });
+
+  const ranked = rankOffersProducts({
+    products: [organicPlain, freeAdProd, organicStar, paidAdProd],
+    offerMode: 'boosted',
+    sessionSeed: 'off-boost-seed',
+    nowMs: NOW,
+    sponsoredCandidates: [
+      {
+        product: freeAdProd,
+        campaignId: 'camp-free',
+        sellerId: 's-free',
+        adFormat: 'sponsored_product',
+        badge: 'Sponsorisé',
+        priorityRank: 1,
+        isFreePrivileged: true,
+        dailyBudget: 5000,
+        spentToday: 0,
+        billingModel: 'pack_duration',
+        impressions: 100,
+        clicks: 8,
+        recentUserImpressions: 0,
+      },
+      {
+        product: paidAdProd,
+        campaignId: 'camp-paid',
+        sellerId: 's-paid',
+        adFormat: 'sponsored_product',
+        badge: 'Sponsorisé',
+        priorityRank: 0,
+        isFreePrivileged: false,
+        dailyBudget: 2000,
+        spentToday: 0,
+        billingModel: 'pack_duration',
+        impressions: 50,
+        clicks: 4,
+        recentUserImpressions: 0,
+      },
+    ],
+  });
+
+  assert.equal(ranked.length, 4, 'No duplicates between Tier 1 ads and Tier 2 organic stars');
+  assert.equal(ranked[0].id, 'ad-paid', 'Paid campaign must strictly outrank free-privileged campaign');
+  assert.equal(ranked[1].id, 'ad-free', 'Free-privileged active campaign must follow paid campaign');
+  assert.equal(ranked[2].id, 'org-star', 'Top-rated best-selling organic product must lead Tier 2');
+  assert.equal(ranked[3].id, 'org-plain');
+});
+
+test('Phase 7 Offres (budget): ranks genuine low prices ahead of expensive items and penalizes out-of-stock / bad quality', () => {
+  const cheapGood = makeProduct({
+    id: 'cheap-good',
+    seller_id: 's1',
+    price: '500',
+    avg_rating: 4.7,
+    reviews_count: 6,
+    category: 'Fournitures',
+  });
+  const midPrice = makeProduct({
+    id: 'mid-price',
+    seller_id: 's2',
+    price: '4500',
+    category: 'Fournitures',
+  });
+  const expensive = makeProduct({
+    id: 'expensive',
+    seller_id: 's3',
+    price: '65000',
+    category: 'Fournitures',
+  });
+  const cheapOos = makeProduct({
+    id: 'cheap-oos',
+    seller_id: 's4',
+    price: '200',
+    stock_qty: 0,
+    category: 'Fournitures',
+  });
+
+  const ranked = rankOffersProducts({
+    products: [expensive, cheapOos, midPrice, cheapGood],
+    offerMode: 'budget',
+    sessionSeed: 'off-budget-seed',
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'cheap-good', 'Genuine affordable in-stock product must rank #1');
+  assert.ok(
+    ranked.findIndex((p) => p.id === 'mid-price') < ranked.findIndex((p) => p.id === 'expensive'),
+    'Mid-priced product must outrank expensive product in budget tab'
+  );
+  assert.equal(ranked[ranked.length - 1].id, 'cheap-oos', 'Out-of-stock cheap product must sink to bottom');
+
+  const strictAsc = rankOffersProducts({
+    products: [expensive, midPrice, cheapGood],
+    offerMode: 'budget',
+    sort: 'price_asc',
+    sessionSeed: 'off-budget-seed',
+    nowMs: NOW,
+  });
+  assert.deepEqual(
+    strictAsc.map((p) => p.id),
+    ['cheap-good', 'mid-price', 'expensive'],
+    'Explicit sort=price_asc must sort strictly by ascending price'
+  );
+});
+
+test('Phase 7 Offres (recent): prioritizes truly new arrivals chronologically with seller diversity', () => {
+  const brandNewA = makeProduct({
+    id: 'new-2h-a',
+    seller_id: 'seller-A',
+    created_at: '2026-12-05T10:00:00Z', // 2h ago
+  });
+  const brandNewA2 = makeProduct({
+    id: 'new-2h-a2',
+    seller_id: 'seller-A',
+    created_at: '2026-12-05T09:50:00Z', // 2h10 ago
+  });
+  const brandNewA3 = makeProduct({
+    id: 'new-2h-a3',
+    seller_id: 'seller-A',
+    created_at: '2026-12-05T09:40:00Z', // 2h20 ago
+  });
+  const brandNewB = makeProduct({
+    id: 'new-3h-b',
+    seller_id: 'seller-B',
+    created_at: '2026-12-05T09:00:00Z', // 3h ago
+  });
+  const oldItem = makeProduct({
+    id: 'old-45d',
+    seller_id: 'seller-C',
+    created_at: '2026-10-20T12:00:00Z', // 46 days ago
+    sales: 40,
+    avg_rating: 5.0,
+    reviews_count: 10,
+  });
+
+  const ranked = rankOffersProducts({
+    products: [oldItem, brandNewA3, brandNewB, brandNewA2, brandNewA],
+    offerMode: 'recent',
+    sessionSeed: 'off-recent-seed',
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'new-2h-a', 'Newest product (2h ago) must rank #1');
+  assert.equal(ranked[1].id, 'new-3h-b', 'Diversity must bring another fresh seller into #2 before repeating seller-A');
+  assert.equal(ranked[ranked.length - 1].id, 'old-45d', '46-day-old product must stay below fresh arrivals in Nouveautés');
+
+  // Pagination determinism check
+  const rankedAgain = rankOffersProducts({
+    products: [oldItem, brandNewA3, brandNewB, brandNewA2, brandNewA],
+    offerMode: 'recent',
+    sessionSeed: 'off-recent-seed',
+    nowMs: NOW,
+  });
+  assert.deepEqual(
+    ranked.map((p) => p.id),
+    rankedAgain.map((p) => p.id),
+    'Same sessionSeed must produce deterministic pagination order'
+  );
+});
+
+
 
 
 
