@@ -600,5 +600,137 @@ test('Phase 5 collaborative filtering recommends products co-liked/co-ordered by
   assert.equal(pdpRanked[0].id, 'collab-bottle', `Co-bought/co-liked item must rank #1 in Produits recommandés, got ${pdpRanked[0].id}`);
 });
 
+import {
+  rankMarketplaceShops,
+  rankShopPreviewProducts,
+} from './marketplaceRecommendation';
+
+test('Phase 6 Boutiques recommandées prioritizes active shop ads, then top-rated/trending/complete shops over raw product count', () => {
+  const bulkUnratedShop = {
+    id: 'shop-bulk',
+    shop_name: 'Gros Dépôt',
+    shop_category: 'Fournitures scolaires',
+    shop_specialties: ['Fournitures scolaires'],
+    product_count: 50,
+    subscriber_count: 1,
+    avg_rating: 0,
+    reviews_count: 0,
+    is_verified: 0,
+  };
+  const starTrendingShop = {
+    id: 'shop-star',
+    shop_name: 'Librairie Excellence',
+    shop_category: 'Fournitures scolaires',
+    shop_specialties: ['Fournitures scolaires'],
+    shop_banner_url: 'https://cdn.example.com/banner.jpg',
+    shop_avatar_url: 'https://cdn.example.com/logo.png',
+    hours_json: JSON.stringify({ lundi: { open: '08:00', close: '18:00', isOpen: true } }),
+    shop_description: 'Boutique spécialisée avec livraison rapide et garantie.',
+    city: 'Abidjan',
+    country: "Côte d'Ivoire",
+    terms_of_sale: 'Livraison 24h',
+    return_policy: 'Retour 7 jours',
+    is_verified: 1,
+    product_count: 6,
+    subscriber_count: 42,
+    avg_rating: 4.9,
+    reviews_count: 18,
+  };
+  const paidAdShop = {
+    id: 'shop-paid-ad',
+    shop_name: 'Promo Campus',
+    shop_category: 'Informatique & PC',
+    shop_specialties: ['Informatique & PC'],
+    product_count: 3,
+    subscriber_count: 2,
+    avg_rating: 4.2,
+    reviews_count: 2,
+    is_verified: 0,
+  };
+
+  const productsBySeller = new Map<string, any[]>([
+    ['shop-bulk', [makeProduct({ id: 'b1', seller_id: 'shop-bulk', sales: 0 })]],
+    [
+      'shop-star',
+      [
+        makeProduct({
+          id: 'st1',
+          seller_id: 'shop-star',
+          category: 'Fournitures scolaires',
+          price: '10000',
+          promo_price: '7500',
+          sales: 24,
+        }),
+      ],
+    ],
+    ['shop-paid-ad', [makeProduct({ id: 'ad1', seller_id: 'shop-paid-ad', category: 'Informatique & PC' })]],
+  ]);
+
+  const communitySignals: CollectiveEngagementRow[] = [
+    { user_id: 'u1', product_id: 'st1', signal_type: 'order', created_at: '2026-12-05T08:00:00Z' },
+    { user_id: 'u2', product_id: 'st1', signal_type: 'cart_add', created_at: '2026-12-05T09:00:00Z' },
+    { user_id: 'u3', product_id: 'st1', signal_type: 'review', created_at: '2026-12-04T15:00:00Z' },
+    { user_id: 'u4', product_id: 'st1', signal_type: 'favorite', created_at: '2026-12-05T10:00:00Z' },
+  ];
+
+  const ranked = rankMarketplaceShops({
+    shops: [bulkUnratedShop, starTrendingShop, paidAdShop],
+    productsBySeller,
+    userId: 'visitor-1',
+    sessionSeed: 'shop-seed-1',
+    communitySignals,
+    videoSellerIds: new Set(['shop-star']),
+    featuredAdRankBySeller: new Map([['shop-paid-ad', 0]]),
+    nowMs: NOW,
+  });
+
+  assert.equal(ranked[0].id, 'shop-paid-ad', 'Paid featured shop ad must remain #1');
+  assert.equal(ranked[1].id, 'shop-star', 'Top-rated trending complete shop must outrank unrated bulk shop');
+  assert.equal(ranked[2].id, 'shop-bulk');
+});
+
+test('Phase 6 rankShopPreviewProducts picks best-selling/top-rated specialty-matched thumbnails over plain newest item', () => {
+  const prods = [
+    makeProduct({
+      id: 'newest-plain',
+      title: 'T-shirt basique',
+      category: 'Mode',
+      sales: 0,
+      avg_rating: 0,
+      reviews_count: 0,
+      created_at: '2026-12-05T11:55:00Z',
+    }),
+    makeProduct({
+      id: 'best-specialty-item',
+      title: 'Calculatrice Casio fx-991',
+      category: 'Fournitures scolaires',
+      price: '18000',
+      promo_price: '14000',
+      sales: 16,
+      avg_rating: 4.9,
+      reviews_count: 11,
+      created_at: '2026-11-20T10:00:00Z',
+    }),
+    makeProduct({
+      id: 'oos-item',
+      title: 'Règle graduée',
+      category: 'Fournitures scolaires',
+      stock_qty: 0,
+      sales: 20,
+      created_at: '2026-12-05T11:00:00Z',
+    }),
+  ];
+
+  const previews = rankShopPreviewProducts(prods, {
+    specialtyTerms: ['Fournitures scolaires'],
+    nowMs: NOW,
+    limit: 2,
+  });
+
+  assert.equal(previews[0].id, 'best-specialty-item', 'Best-rated specialty item must be thumbnail #1');
+  assert.equal(previews.some((p) => p.id === 'oos-item'), false, 'Out-of-stock item must be pushed below in-stock items');
+});
+
+
 
 

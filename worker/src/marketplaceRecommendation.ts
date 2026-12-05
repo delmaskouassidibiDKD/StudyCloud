@@ -2085,5 +2085,424 @@ export function rankRecommendedForProduct(
   return result.map((r) => r.prod);
 }
 
+// ============================================================================
+// PHASE 6 : ALGORITHME DU MENU "BOUTIQUES" (RECOMMANDÉES, SPÉCIALITÉS & MINIATURES)
+// ============================================================================
+
+export interface ShopRankingInput {
+  shops: any[];
+  productsBySeller: Map<string, any[]>;
+  userId?: string | null;
+  sessionSeed?: string | null;
+  specialtyTerms?: string[];
+  nowMs?: number;
+  userProfile?: {
+    country?: string | null;
+    city?: string | null;
+  } | null;
+  followedSellerIds?: string[];
+  userInteractions?: UserProductInteractionRow[];
+  userCartProductIds?: string[];
+  userOrders?: UserOrderRow[];
+  communitySignals?: CollectiveEngagementRow[];
+  communitySearches?: CollectiveSearchDemandRow[];
+  videoSellerIds?: Set<string>;
+  featuredAdRankBySeller?: Map<string, number>; // 0 = Payant, 1 = Privilège gratuit
+}
+
+function productMatchesAnyTerm(prod: any, termsNorm: string[]): boolean {
+  if (!prod || termsNorm.length === 0) return false;
+  const hay = normalizeSearchText(
+    `${prod.title || ''} ${prod.category || ''} ${prod.subcategory || ''} ${prod.categories_json || ''} ${prod.brand || ''} ${prod.description || ''}`
+  );
+  if (!hay) return false;
+  return termsNorm.some((term) => term.length >= 2 && (hasWordStartMatch(hay, term) || hay.includes(term)));
+}
+
+/**
+ * Sélectionne les meilleurs produits d'une boutique pour ses miniatures de carte (2 à 4 produits) :
+ * - Priorise les produits qui correspondent à la spécialité/catégorie active (si filtrée)
+ * - Priorise les articles avec photo réelle, meilleures étoiles, meilleures ventes,
+ *   dynamique collective récente (commandes/paniers/favoris/avis), vraies promos et vidéo
+ * - Pousse les ruptures de stock vers le bas
+ */
+export function rankShopPreviewProducts(
+  products: any[],
+  options: {
+    specialtyTerms?: string[];
+    communitySignals?: CollectiveEngagementRow[];
+    currentUserId?: string | null;
+    nowMs?: number;
+    limit?: number;
+  } = {}
+): any[] {
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const limit = Math.max(1, options.limit ?? 4);
+  const nowMs = options.nowMs ?? Date.now();
+  const termsNorm = (options.specialtyTerms || []).map(normalizeSearchText).filter((t) => t.length >= 2);
+  const trendMap = computeCollectiveTrendScores(options.communitySignals || [], nowMs, options.currentUserId);
+
+  const scored = products.map((prod) => {
+    const pid = String(prod?.id || '');
+    let score = 0;
+
+    // 1. Photo réelle obligatoire pour une belle miniature
+    const imgs = safeParseJson<unknown[]>(prod?.image_urls_json, []);
+    const hasImg = Array.isArray(imgs) && imgs.some((u) => typeof u === 'string' && u.trim().length > 5);
+    if (hasImg) score += 32;
+
+    // 2. Correspondance directe avec la spécialité / catégorie consultée
+    if (termsNorm.length > 0 && productMatchesAnyTerm(prod, termsNorm)) {
+      score += 48;
+    }
+
+    // 3. Étoiles & volume d'avis réels du produit
+    const avgRating = Number(prod?.avg_rating || 0);
+    const revCount = Number(prod?.reviews_count || 0);
+    if (revCount >= 1) {
+      if (avgRating >= 4.5) score += 18 + Math.min(4, Math.floor(Math.log2(revCount + 1)));
+      else if (avgRating >= 4.0) score += 11;
+      else if (avgRating >= 3.5) score += 5;
+      else if (avgRating > 0 && avgRating < 2.5 && revCount >= 2) score -= 14;
+    }
+
+    // 4. Ventes réelles, favoris & dynamique collective récente (autres acheteurs)
+    score += Math.min(24, Math.log1p(Math.max(0, Number(prod?.sales || 0))) * 9.5);
+    score += Math.min(10, Math.log1p(Math.max(0, Number(prod?.favorites_count || 0))) * 4.5);
+    score += Math.min(20, (trendMap.get(pid)?.score || 0) * 0.5);
+
+    // 5. Promo réelle & vidéo
+    const discountPct = computeRealDiscountPercent(prod);
+    if (discountPct > 0) score += Math.min(12, Math.round(discountPct / 3));
+    if (typeof prod?.video_url === 'string' && prod.video_url.trim().length > 8) score += 8;
+
+    // 6. Légère fraîcheur
+    const ageDays = getAgeDays(prod?.created_at, nowMs);
+    if (ageDays < 7) score += 5;
+    else if (ageDays < 30) score += 2;
+
+    // 7. Rupture de stock strictement après les articles disponibles
+    let isOutOfStock = false;
+    if (prod?.stock_qty !== null && prod?.stock_qty !== undefined && prod?.stock_qty !== '') {
+      const qty = Number(prod.stock_qty);
+      if (Number.isFinite(qty) && qty <= 0) {
+        isOutOfStock = true;
+        score -= 45;
+      }
+    }
+
+    return { prod, score, isOutOfStock };
+  });
+
+  scored.sort((a, b) => {
+    if (a.isOutOfStock !== b.isOutOfStock) return a.isOutOfStock ? 1 : -1;
+    if (b.score !== a.score) return b.score - a.score;
+    return String(b.prod?.created_at || '').localeCompare(String(a.prod?.created_at || ''));
+  });
+
+  return scored.slice(0, limit).map((x) => x.prod);
+}
+
+/**
+ * Classement intelligent du menu "Boutiques" ("Boutiques recommandées" & chaque spécialité/catégorie) :
+ * 1. Priorité stricte aux campagnes publicitaires Boutique actives (Payantes > Privilèges gratuits)
+ * 2. Note globale en étoiles de la boutique & volume d'avis clients vérifiés
+ * 3. Dynamique collective récente des AUTRES utilisateurs (commandes, paniers, avis, favoris, clics, recherches populaires, abonnés)
+ * 4. Affinité personnalisée avec l'utilisateur actif (catégories consultées/aimées, collaboratif, boutiques suivies, pays/ville)
+ * 5. Qualité & sérieux de la vitrine (logo, bannière, horaires, vidéos, promos, badge vérifié, catalogue actif équilibré)
+ * 6. Pertinence spécialité quand une catégorie de gauche est sélectionnée + rotation douce par session
+ */
+export function rankMarketplaceShops(input: ShopRankingInput): any[] {
+  const {
+    shops,
+    productsBySeller,
+    userId,
+    sessionSeed,
+    specialtyTerms = [],
+    nowMs = Date.now(),
+    userProfile,
+    followedSellerIds = [],
+    userInteractions = [],
+    userCartProductIds = [],
+    userOrders = [],
+    communitySignals = [],
+    communitySearches = [],
+    videoSellerIds = new Set<string>(),
+    featuredAdRankBySeller = new Map<string, number>(),
+  } = input;
+
+  if (!Array.isArray(shops) || shops.length === 0) return [];
+
+  const effectiveSeed =
+    (sessionSeed && sessionSeed.trim()) ||
+    `shops:${userId || 'guest'}:${Math.floor(nowMs / (1000 * 60 * 30))}`;
+  const termsNorm = specialtyTerms.map(normalizeSearchText).filter((t) => t.length >= 2);
+  const isSpecialtyMode = termsNorm.length > 0;
+
+  // Index produit -> produit & produit -> vendeur
+  const productById = new Map<string, any>();
+  const sellerByProductId = new Map<string, string>();
+  for (const [sid, list] of productsBySeller.entries()) {
+    for (const p of list || []) {
+      const pid = String(p?.id || '');
+      if (!pid) continue;
+      productById.set(pid, p);
+      sellerByProductId.set(pid, sid);
+    }
+  }
+
+  // 1. Affinité personnelle de l'utilisateur (catégories, vendeurs, graines collaboratives)
+  const followedSet = new Set(followedSellerIds.map((id) => String(id)));
+  const userCatAffinity = new Map<string, number>();
+  const userSellerAffinity = new Map<string, number>();
+  const userSeedProductWeights = new Map<string, number>();
+
+  const absorbProdForUser = (pid: string, w: number) => {
+    if (!pid || w <= 0) return;
+    userSeedProductWeights.set(pid, Math.min(22, (userSeedProductWeights.get(pid) || 0) + w));
+    const prod = productById.get(pid);
+    const sid = sellerByProductId.get(pid) || String(prod?.seller_id || '');
+    if (sid) {
+      userSellerAffinity.set(sid, (userSellerAffinity.get(sid) || 0) + w);
+    }
+    if (prod) {
+      for (const cat of getProductCategories(prod)) {
+        userCatAffinity.set(cat, (userCatAffinity.get(cat) || 0) + w);
+      }
+    }
+  };
+
+  for (const inter of userInteractions) {
+    const pid = String(inter?.product_id || '');
+    const type = normalizeText(inter?.interaction_type || 'view');
+    if (!pid || type === 'impression') continue;
+    const baseW = INTERACTION_WEIGHTS[type] ?? 1.0;
+    const decay = Math.max(0.2, Math.exp(-getAgeDays(inter?.created_at, nowMs) / 14));
+    absorbProdForUser(pid, baseW * decay);
+  }
+  for (const pid of userCartProductIds) {
+    absorbProdForUser(String(pid), 5.0);
+  }
+  for (const ord of userOrders) {
+    const pid = String(ord?.product_id || '');
+    const sid = String(ord?.seller_id || '');
+    const decay = Math.max(0.25, Math.exp(-getAgeDays(ord?.created_at, nowMs) / 30));
+    if (pid) absorbProdForUser(pid, 8.0 * decay);
+    else if (sid) userSellerAffinity.set(sid, (userSellerAffinity.get(sid) || 0) + 6.0 * decay);
+  }
+
+  const maxUserCatAff = Math.max(1, ...Array.from(userCatAffinity.values()));
+  const maxUserSellerAff = Math.max(1, ...Array.from(userSellerAffinity.values()));
+
+  // 2. Dynamique collective récente & filtrage collaboratif (agrégés par boutique)
+  const productTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+  const collabProductMap = computeCollaborativeScoresForUser(userSeedProductWeights, communitySignals, nowMs, userId);
+
+  // Comptage d'acheteurs uniques récents par boutique (exclut l'utilisateur actif)
+  const excludedUid = String(userId || '').trim();
+  const uniqueShopUsers = new Map<string, Set<string>>();
+  for (const sig of communitySignals) {
+    const uid = String(sig?.user_id || '').trim();
+    const pid = String(sig?.product_id || '').trim();
+    if (!uid || !pid || (excludedUid && uid === excludedUid)) continue;
+    if (normalizeText(sig?.signal_type) === 'impression') continue;
+    const sid = sellerByProductId.get(pid);
+    if (!sid) continue;
+    let set = uniqueShopUsers.get(sid);
+    if (!set) {
+      set = new Set<string>();
+      uniqueShopUsers.set(sid, set);
+    }
+    set.add(uid);
+  }
+
+  const uCountry = normalizeSearchText(userProfile?.country);
+  const uCity = normalizeSearchText(userProfile?.city);
+
+  const scored = shops.map((sh) => {
+    const sid = String(sh?.id || '');
+    const shopProds = productsBySeller.get(sid) || [];
+    const productCount = Math.max(Number(sh?.product_count || 0), shopProds.length);
+    const subscriberCount = Math.max(0, Number(sh?.subscriber_count || 0));
+
+    // A. Étoiles globales de la boutique & avis clients vérifiés
+    let ratingScore = 0;
+    const avgRating = Number(sh?.avg_rating ?? sh?.shop_avg_rating ?? 0);
+    const reviewsCount = Number(sh?.reviews_count ?? sh?.shop_reviews_count ?? 0);
+    if (reviewsCount >= 1) {
+      const conf = Math.min(8, Math.floor(Math.log2(reviewsCount + 1) * 2.2));
+      if (avgRating >= 4.6) ratingScore = 24 + conf;
+      else if (avgRating >= 4.2) ratingScore = 16 + Math.min(5, conf);
+      else if (avgRating >= 3.8) ratingScore = 8 + Math.min(2, conf);
+      else if (avgRating > 0 && avgRating < 2.8 && reviewsCount >= 3) ratingScore = -22;
+    }
+
+    // B. Dynamique collective récente des AUTRES utilisateurs sur les produits de la boutique
+    let rawShopTrend = 0;
+    let shopTotalSales = 0;
+    let promoProductsCount = 0;
+    let hasDirectProductVideo = false;
+    let bestCollabProdScore = 0;
+    let sumTopCollab = 0;
+    let shopSearchDemand = 0;
+    const shopCatSet = new Set<string>();
+
+    for (const p of shopProds) {
+      const pid = String(p?.id || '');
+      const t = productTrendMap.get(pid);
+      if (t) rawShopTrend += t.rawWeight;
+      shopTotalSales += Math.max(0, Number(p?.sales || 0));
+      if (computeRealDiscountPercent(p) > 0) promoProductsCount++;
+      if (typeof p?.video_url === 'string' && p.video_url.trim().length > 8) hasDirectProductVideo = true;
+      const cScore = collabProductMap.get(pid) || 0;
+      if (cScore > bestCollabProdScore) bestCollabProdScore = cScore;
+      sumTopCollab += cScore;
+      const pDemand = computeCollectiveSearchDemandScore(p, communitySearches, nowMs);
+      if (pDemand > shopSearchDemand) shopSearchDemand = pDemand;
+      for (const c of getProductCategories(p)) shopCatSet.add(c);
+    }
+
+    // Demande de recherche sur le nom / spécialités de la boutique elle-même
+    const shopNameNorm = normalizeSearchText(sh?.shop_name);
+    const shopSpecsList: string[] = Array.isArray(sh?.shop_specialties)
+      ? sh.shop_specialties.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const shopMetaNorm = normalizeSearchText(`${shopNameNorm} ${sh?.shop_category || ''} ${shopSpecsList.join(' ')}`);
+    for (const sRow of communitySearches) {
+      const qn = normalizeSearchText(sRow?.query_norm);
+      const cnt = Number(sRow?.search_count || 0);
+      if (qn.length < 2 || cnt <= 0) continue;
+      if (hasWordStartMatch(shopNameNorm, qn) || hasWordStartMatch(shopMetaNorm, qn)) {
+        const ageDays = sRow?.last_searched_at ? getAgeDays(sRow.last_searched_at, nowMs) : 3;
+        const decay = Math.max(0.25, Math.exp(-ageDays / 10));
+        shopSearchDemand = Math.max(shopSearchDemand, Math.min(18, Math.log1p(cnt) * 6.5 * decay));
+      }
+    }
+
+    const recentUniqueShoppers = uniqueShopUsers.get(sid)?.size || 0;
+    const collectiveTrendScore =
+      Math.min(28, Math.log1p(rawShopTrend) * 8.2) +
+      Math.min(10, recentUniqueShoppers * 2.5);
+    const salesAndFollowersScore =
+      Math.min(16, Math.log1p(shopTotalSales) * 5.2) +
+      Math.min(12, Math.log1p(subscriberCount) * 4.2);
+    const searchDemandScore = Math.min(16, shopSearchDemand * 0.8);
+
+    // C. Affinité personnalisée avec l'utilisateur actif (plus forte en mode "Recommandées")
+    let affinityScore = 0;
+    const affFactor = isSpecialtyMode ? 0.55 : 1.0;
+
+    if (followedSet.has(sid)) {
+      affinityScore += 18 * affFactor;
+    }
+
+    const sellerAff = userSellerAffinity.get(sid) || 0;
+    if (sellerAff > 0) {
+      affinityScore += Math.min(16, (sellerAff / maxUserSellerAff) * 16) * affFactor;
+    }
+
+    // Affinité catégories (produits de la boutique + spécialités déclarées)
+    let bestCatMatch = 0;
+    for (const cat of shopCatSet) {
+      const w = userCatAffinity.get(cat) || 0;
+      if (w > 0) bestCatMatch = Math.max(bestCatMatch, (w / maxUserCatAff) * 32);
+    }
+    for (const [uCat, w] of userCatAffinity.entries()) {
+      if (uCat.length >= 3 && shopMetaNorm.includes(uCat)) {
+        bestCatMatch = Math.max(bestCatMatch, (w / maxUserCatAff) * 26);
+      }
+    }
+    affinityScore += bestCatMatch * affFactor;
+
+    // Filtrage collaboratif boutique (« d'autres acheteurs proches de vous aiment cette boutique »)
+    const shopCollabScore = Math.min(22, bestCollabProdScore * 0.4 + Math.min(8, sumTopCollab * 0.12));
+    affinityScore += shopCollabScore * affFactor;
+
+    // Proximité géographique (pays / ville)
+    const sCountry = normalizeSearchText(sh?.country);
+    const sCity = normalizeSearchText(sh?.city);
+    if (uCountry && sCountry && (sCountry.includes(uCountry) || uCountry.includes(sCountry))) {
+      affinityScore += 10;
+    }
+    if (uCity && sCity && (sCity.includes(uCity) || uCity.includes(sCity))) {
+      affinityScore += 6;
+    }
+
+    // D. Qualité & complétude de la vitrine (logo, bannière, horaires, vidéos, promos, vérifiée, catalogue équilibré)
+    const rawCompleteness = computeShopCompletenessScore({
+      shop_banner_url: sh?.shop_banner_url,
+      shop_avatar_url: sh?.shop_avatar_url,
+      shop_hours_json: sh?.hours_json,
+      shop_description: sh?.shop_description,
+      shop_city: sh?.city,
+      shop_country: sh?.country,
+      shop_category: sh?.shop_category,
+      shop_terms_of_sale: sh?.terms_of_sale,
+      shop_return_policy: sh?.return_policy,
+      seller_phone: sh?.shop_phone,
+      seller_whatsapp: sh?.shop_whatsapp,
+      shop_promo_banner_text: sh?.promo_banner_text,
+      shop_is_verified: sh?.is_verified,
+      shop_avg_rating: 0, // déjà comptabilisé proprement dans ratingScore ci-dessus
+      shop_reviews_count: 0,
+    });
+    let storefrontQuality = Math.min(28, rawCompleteness * 0.65);
+    if (videoSellerIds.has(sid) || hasDirectProductVideo) storefrontQuality += 10;
+    if (promoProductsCount > 0) storefrontQuality += Math.min(8, 4 + promoProductsCount * 2);
+    // Taille catalogue logarithmique : valorise un catalogue actif sans laisser la quantité écraser la qualité
+    storefrontQuality += Math.min(12, Math.log1p(productCount) * 4.5);
+
+    // E. Pertinence spécialité quand une catégorie de gauche est sélectionnée
+    let specialtyScore = 0;
+    if (isSpecialtyMode) {
+      const primarySpecNorm = normalizeSearchText(shopSpecsList[0] || sh?.shop_category || '');
+      const allSpecsNorm = normalizeSearchText(`${sh?.shop_category || ''} ${shopSpecsList.join(' ')}`);
+      if (primarySpecNorm && termsNorm.some((t) => primarySpecNorm.includes(t) || t.includes(primarySpecNorm))) {
+        specialtyScore += 22;
+      } else if (allSpecsNorm && termsNorm.some((t) => allSpecsNorm.includes(t))) {
+        specialtyScore += 12;
+      }
+      const matchingProds = shopProds.filter((p) => productMatchesAnyTerm(p, termsNorm));
+      if (matchingProds.length > 0) {
+        specialtyScore += Math.min(18, Math.log1p(matchingProds.length) * 8);
+      }
+    }
+
+    // F. Rotation douce déterministe par session (±10 pts, stable pendant la pagination)
+    const sessionJitter = (hashToUnit(`shop:${effectiveSeed}:${sid}`) - 0.5) * 20;
+
+    const totalScore =
+      ratingScore +
+      collectiveTrendScore +
+      salesAndFollowersScore +
+      searchDemandScore +
+      affinityScore +
+      storefrontQuality +
+      specialtyScore +
+      sessionJitter;
+
+    const adRank = featuredAdRankBySeller.has(sid) ? Number(featuredAdRankBySeller.get(sid)) : 2;
+
+    return {
+      shop: {
+        ...sh,
+        _shop_rank_score: Math.round(totalScore),
+      },
+      adRank,
+      totalScore,
+    };
+  });
+
+  scored.sort((a, b) => {
+    // Priorité stricte : Campagnes Boutique payantes (0) > Privilège gratuites (1) > Organiques (2)
+    if (a.adRank !== b.adRank) return a.adRank - b.adRank;
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    return hashToUnit(`${effectiveSeed}:tie:${b.shop.id}`) - hashToUnit(`${effectiveSeed}:tie:${a.shop.id}`);
+  });
+
+  return scored.map((x) => x.shop);
+}
+
+
 
 

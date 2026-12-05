@@ -38,6 +38,8 @@ import {
   scoreMarketplaceSearchProducts,
   rankInShopCrossSellProducts,
   rankRecommendedForProduct,
+  rankMarketplaceShops,
+  rankShopPreviewProducts,
   computeCollectiveTrendScores,
   type CollectiveEngagementRow,
   type CollectiveSearchDemandRow,
@@ -16753,11 +16755,15 @@ a:hover{transform:translateY(-2px)}
         await ensureShopAndProductTables(env.DB);
         await ensureModerationAndSupportTables(env.DB);
         await ensureSellerCenterTables(env.DB);
-        const search = (url.searchParams.get('search') || '').trim();
-        const specialty = (url.searchParams.get('specialty') || '').trim();
+        const search = (url.searchParams.get('search') || '').trim().slice(0, 80);
+        const specialty = (url.searchParams.get('specialty') || '').trim().slice(0, 80);
+        const reqUserId = (url.searchParams.get('userId') || '').trim().slice(0, 120);
+        const sessionSeed = (url.searchParams.get('seed') || '').trim().slice(0, 80);
         const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
         const limit = Math.max(1, Math.min(48, parseInt(url.searchParams.get('limit') || '16', 10) || 16));
+        const hasRealUser = Boolean(reqUserId && reqUserId !== 'default-user');
 
+        let specialtyMatchTerms: string[] = [];
         let sql = `
           SELECT
             sp.user_id AS id,
@@ -16779,6 +16785,7 @@ a:hover{transform:translateY(-2px)}
             sp.display_order_mode,
             sp.banner_fit_mode,
             sp.banner_pos_y,
+            sp.updated_at,
             COALESCE(sp.is_verified, 0) AS is_verified,
             COALESCE(u.school, '') AS school,
             (SELECT COUNT(*) FROM products p
@@ -16808,18 +16815,46 @@ a:hover{transform:translateY(-2px)}
               String(x.name || '').toLowerCase() === specialty.toLowerCase() ||
               String(x.short_label || '').toLowerCase() === specialty.toLowerCase()
           );
-          const matchTerms = Array.from(
+          const rawKeywords = Array.isArray(matchedSpec?.keywords)
+            ? matchedSpec.keywords
+            : typeof matchedSpec?.keywords_json === 'string'
+              ? (() => {
+                  try {
+                    const parsed = JSON.parse(matchedSpec.keywords_json);
+                    return Array.isArray(parsed) ? parsed : [];
+                  } catch {
+                    return [];
+                  }
+                })()
+              : [];
+          specialtyMatchTerms = Array.from(
             new Set(
-              [specialty, matchedSpec?.name, matchedSpec?.short_label]
+              [specialty, matchedSpec?.name, matchedSpec?.short_label, ...rawKeywords.slice(0, 6)]
                 .map((t) => String(t || '').trim())
-                .filter(Boolean)
+                .filter((t) => t.length >= 2)
             )
-          );
+          ).slice(0, 8);
           const conds: string[] = [];
-          for (const term of matchTerms) {
+          for (const term of specialtyMatchTerms) {
+            const lk = `%${term}%`;
             conds.push("LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?)");
             conds.push("LOWER(COALESCE(sp.shop_specialties_json, '')) LIKE LOWER(?)");
-            bindParams.push(`%${term}%`, `%${term}%`);
+            conds.push(
+              `EXISTS (
+                SELECT 1 FROM products p2
+                WHERE p2.seller_id = sp.user_id
+                  AND COALESCE(p2.moderation_status, 'active') = 'active'
+                  AND COALESCE(p2.status, 'published') = 'published'
+                  AND COALESCE(p2.visibility, 'public') = 'public'
+                  AND (
+                    LOWER(COALESCE(p2.category, '')) LIKE LOWER(?)
+                    OR LOWER(COALESCE(p2.subcategory, '')) LIKE LOWER(?)
+                    OR LOWER(COALESCE(p2.categories_json, '')) LIKE LOWER(?)
+                    OR LOWER(COALESCE(p2.title, '')) LIKE LOWER(?)
+                  )
+              )`
+            );
+            bindParams.push(lk, lk, lk, lk, lk, lk);
           }
           if (conds.length > 0) {
             sql += ` AND (${conds.join(' OR ')})`;
@@ -16828,29 +16863,208 @@ a:hover{transform:translateY(-2px)}
         sql += ` ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC, datetime(sp.updated_at) DESC`;
 
         const { results } = await env.DB.prepare(sql).bind(...bindParams).all().catch(() => ({ results: [] }));
-        const allShops = (results || [])
+        let allShops = (results || [])
           .filter((s: any) => Number(s.product_count || 0) > 0 || search || (specialty && specialty !== 'all'))
           .map((sh: any) => ({
             ...sh,
             shop_specialties: normalizeShopSpecialtiesInput(sh.shop_specialties_json, sh.shop_category),
           }));
+
+        // PHASE 6 : Enrichissement & classement intelligent des boutiques (Étoiles + Tendances collectives + Recherches + Affinité + Vitrine + Pubs)
+        const productsBySeller = new Map<string, any[]>();
+        let communitySignalsForShops: CollectiveEngagementRow[] = [];
+
+        if (allShops.length > 0) {
+          try {
+            const [
+              allShopProdsRes,
+              revRowsRes,
+              sellerVideosRes,
+              communityRes,
+              activeAdsRes,
+              userProfileRes,
+              userFollowsRes,
+              userInteractionsRes,
+              userCartRes,
+              userOrdersRes,
+            ] = await Promise.all([
+              env.DB.prepare(
+                `SELECT id, seller_id, title, description, price, promo_price, compare_at_price, original_price,
+                        currency, image_urls_json, category, subcategory, categories_json, brand,
+                        sales, favorites_count, stock_qty, video_url, created_at
+                 FROM products
+                 WHERE COALESCE(moderation_status, 'active') = 'active'
+                   AND COALESCE(status, 'published') = 'published'
+                   AND COALESCE(visibility, 'public') = 'public'
+                 ORDER BY datetime(created_at) DESC
+                 LIMIT 2500`
+              ).all<any>().catch(() => ({ results: [] })),
+              env.DB.prepare(
+                `SELECT pr.product_id, pr.user_id, pr.rating, pr.created_at, p.seller_id
+                 FROM product_reviews pr
+                 LEFT JOIN products p ON p.id = pr.product_id
+                 WHERE COALESCE(pr.user_id, '') != ''
+                 ORDER BY datetime(pr.created_at) DESC`
+              ).all<any>().catch(() => ({ results: [] })),
+              env.DB.prepare(
+                `SELECT DISTINCT seller_id
+                 FROM seller_videos
+                 WHERE status = 'published' AND COALESCE(TRIM(video_url), '') != ''`
+              ).all<any>().catch(() => ({ results: [] })),
+              loadMarketplaceCommunitySignals(env.DB),
+              getActiveStudyMarketAds(env.DB, {
+                userId: hasRealUser ? reqUserId : null,
+                sessionSeed,
+              }).catch(() => null),
+              hasRealUser
+                ? env.DB.prepare('SELECT country FROM users WHERE id = ?').bind(reqUserId).first<any>().catch(() => null)
+                : Promise.resolve(null),
+              hasRealUser
+                ? env.DB.prepare('SELECT seller_id FROM seller_follows WHERE user_id = ?').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+                : Promise.resolve({ results: [] }),
+              hasRealUser
+                ? env.DB.prepare(
+                    `SELECT product_id, interaction_type, created_at
+                     FROM user_product_interactions
+                     WHERE user_id = ?
+                     ORDER BY datetime(created_at) DESC
+                     LIMIT 120`
+                  ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+                : Promise.resolve({ results: [] }),
+              hasRealUser
+                ? env.DB.prepare('SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+                : Promise.resolve({ results: [] }),
+              hasRealUser
+                ? env.DB.prepare(
+                    `SELECT product_id, seller_id, created_at
+                     FROM marketplace_orders
+                     WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                     ORDER BY datetime(created_at) DESC
+                     LIMIT 40`
+                  ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+                : Promise.resolve({ results: [] }),
+            ]);
+
+            communitySignalsForShops = communityRes.communitySignals;
+
+            // Agrégation fiable des étoiles par produit & par boutique (1 avis unique / utilisateur, zéro auto-note vendeur)
+            const seenPairs = new Set<string>();
+            const prodRatings = new Map<string, { sum: number; count: number }>();
+            const shopRatings = new Map<string, { sum: number; count: number }>();
+            for (const r of revRowsRes?.results || []) {
+              const pid = String(r.product_id || '');
+              const uid = String(r.user_id || '').trim();
+              const sid = String(r.seller_id || '').trim();
+              if (!pid || !uid) continue;
+              if (sid && uid === sid) continue;
+              const key = `${pid}::${uid}`;
+              if (seenPairs.has(key)) continue;
+              seenPairs.add(key);
+              const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+              const pCur = prodRatings.get(pid) || { sum: 0, count: 0 };
+              pCur.sum += rating;
+              pCur.count += 1;
+              prodRatings.set(pid, pCur);
+              if (sid) {
+                const sCur = shopRatings.get(sid) || { sum: 0, count: 0 };
+                sCur.sum += rating;
+                sCur.count += 1;
+                shopRatings.set(sid, sCur);
+              }
+            }
+
+            const eligibleShopIds = new Set(allShops.map((s: any) => String(s.id)));
+            for (const p of allShopProdsRes?.results || []) {
+              const sid = String(p.seller_id || '');
+              if (!sid || !eligibleShopIds.has(sid)) continue;
+              const pStat = prodRatings.get(String(p.id));
+              const enrichedProd = {
+                ...p,
+                avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
+                reviews_count: pStat ? pStat.count : 0,
+              };
+              const list = productsBySeller.get(sid) || [];
+              list.push(enrichedProd);
+              productsBySeller.set(sid, list);
+            }
+
+            allShops = allShops.map((sh: any) => {
+              const sStat = shopRatings.get(String(sh.id));
+              return {
+                ...sh,
+                avg_rating: sStat && sStat.count > 0 ? Number((sStat.sum / sStat.count).toFixed(1)) : 0,
+                reviews_count: sStat ? sStat.count : 0,
+              };
+            });
+
+            const videoSellerIds = new Set<string>(
+              (sellerVideosRes?.results || []).map((v: any) => String(v.seller_id || '')).filter(Boolean)
+            );
+            const featuredAdRankBySeller = new Map<string, number>();
+            for (const fShop of activeAdsRes?.featuredShops || []) {
+              const fSid = String((fShop as any)?.sellerId || (fShop as any)?.seller_id || '').trim();
+              if (!fSid) continue;
+              const rank = (fShop as any)?.isFreePrivileged || Number((fShop as any)?.priorityRank) === 1 ? 1 : 0;
+              const prev = featuredAdRankBySeller.get(fSid);
+              if (prev === undefined || rank < prev) {
+                featuredAdRankBySeller.set(fSid, rank);
+              }
+            }
+
+            allShops = rankMarketplaceShops({
+              shops: allShops,
+              productsBySeller,
+              userId: hasRealUser ? reqUserId : null,
+              sessionSeed,
+              specialtyTerms: specialtyMatchTerms,
+              userProfile: userProfileRes || null,
+              followedSellerIds: (userFollowsRes?.results || []).map((f: any) => String(f.seller_id || '')).filter(Boolean),
+              userInteractions: userInteractionsRes?.results || [],
+              userCartProductIds: (userCartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
+              userOrders: userOrdersRes?.results || [],
+              communitySignals: communityRes.communitySignals,
+              communitySearches: communityRes.communitySearches,
+              videoSellerIds,
+              featuredAdRankBySeller,
+            });
+          } catch (shopRankErr) {
+            console.warn('[Marketplace Shops Ranking Warning]', shopRankErr);
+          }
+        }
+
         const total = allShops.length;
         const offset = (page - 1) * limit;
         const pageShops = allShops.slice(offset, offset + limit);
 
-        // Charger un aperçu de 4 produits par boutique de cette page uniquement
+        // Sélection intelligente des 4 meilleurs produits vitrine par boutique (pour les 2 miniatures de carte)
         const enriched = await Promise.all(
           pageShops.map(async (sh: any) => {
+            const cachedProds = productsBySeller.get(String(sh.id));
+            if (cachedProds && cachedProds.length > 0) {
+              const bestPreviews = rankShopPreviewProducts(cachedProds, {
+                specialtyTerms: specialtyMatchTerms,
+                communitySignals: communitySignalsForShops,
+                currentUserId: hasRealUser ? reqUserId : null,
+                limit: 4,
+              });
+              return { ...sh, preview_products: bestPreviews };
+            }
             const pRes = await env.DB.prepare(
-              `SELECT id, title, price, currency, image_urls_json, category, created_at
+              `SELECT id, title, price, promo_price, currency, image_urls_json, category, sales, favorites_count, stock_qty, video_url, created_at
                FROM products
                WHERE seller_id = ?
                  AND COALESCE(moderation_status, 'active') = 'active'
                  AND COALESCE(status, 'published') = 'published'
                  AND COALESCE(visibility, 'public') = 'public'
-               ORDER BY created_at DESC LIMIT 4`
+               ORDER BY COALESCE(sales, 0) DESC, created_at DESC LIMIT 8`
             ).bind(sh.id).all().catch(() => ({ results: [] }));
-            return { ...sh, preview_products: pRes.results || [] };
+            const bestPreviews = rankShopPreviewProducts(pRes.results || [], {
+              specialtyTerms: specialtyMatchTerms,
+              communitySignals: communitySignalsForShops,
+              currentUserId: hasRealUser ? reqUserId : null,
+              limit: 4,
+            });
+            return { ...sh, preview_products: bestPreviews };
           })
         );
 

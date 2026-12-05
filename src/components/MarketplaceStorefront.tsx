@@ -2080,27 +2080,47 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   );
 
   const [liveDirectoryShops, setLiveDirectoryShops] = useState<NormalizedShopEntry[]>([]);
+  const [recommendedFallbackShops, setRecommendedFallbackShops] = useState<NormalizedShopEntry[]>([]);
   const [shopsPage, setShopsPage] = useState(1);
   const [shopsHasMore, setShopsHasMore] = useState(false);
   const [isLoadingDirectoryShops, setIsLoadingDirectoryShops] = useState(false);
   const [isLoadingMoreDirectoryShops, setIsLoadingMoreDirectoryShops] = useState(false);
   const shopsSentinelRef = useRef<HTMLDivElement | null>(null);
+  const shopsSessionRef = useRef<MarketplaceFeedSession>(createFreshMarketplaceFeedSession());
+
+  const effectiveRequestedShopSpecialty =
+    shopViewMode === 'favorite_shops'
+      ? 'all'
+      : shopViewMode === 'expanded_shops'
+      ? expandedShopSpecialty
+      : activeShopSpecialty;
 
   useEffect(() => {
     if (activeSection !== 'boutiques' || selectedShop) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       setIsLoadingDirectoryShops(true);
+      setLiveDirectoryShops([]);
       setShopsPage(1);
+      const freshSession = createFreshMarketplaceFeedSession();
+      shopsSessionRef.current = freshSession;
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       StudyCloudAPI.getMarketplaceShops({
         search: shopSearch.trim() || undefined,
+        specialty: effectiveRequestedShopSpecialty !== 'all' ? effectiveRequestedShopSpecialty : undefined,
+        userId: currentUserId,
+        sessionSeed: freshSession.seed,
         page: 1,
         limit: 16,
       })
         .then((res) => {
           if (!alive) return;
           if (res?.success && Array.isArray(res.shops)) {
-            setLiveDirectoryShops(res.shops.map(mapApiShopToEntry));
+            const mapped = res.shops.map(mapApiShopToEntry);
+            setLiveDirectoryShops(mapped);
+            if (effectiveRequestedShopSpecialty === 'all' && !shopSearch.trim()) {
+              setRecommendedFallbackShops(mapped);
+            }
             setShopsHasMore(Boolean(res.pagination?.hasMore));
           } else {
             setLiveDirectoryShops([]);
@@ -2121,15 +2141,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [activeSection, selectedShop, shopSearch, mapApiShopToEntry]);
+  }, [activeSection, selectedShop, shopSearch, effectiveRequestedShopSpecialty, mapApiShopToEntry]);
 
   const loadMoreDirectoryShops = useCallback(async () => {
     if (activeSection !== 'boutiques' || selectedShop || isLoadingDirectoryShops || isLoadingMoreDirectoryShops || !shopsHasMore) return;
     setIsLoadingMoreDirectoryShops(true);
     const nextPage = shopsPage + 1;
     try {
+      const currentUserId = localStorage.getItem('unifolder_user_id') || undefined;
       const res = await StudyCloudAPI.getMarketplaceShops({
         search: shopSearch.trim() || undefined,
+        specialty: effectiveRequestedShopSpecialty !== 'all' ? effectiveRequestedShopSpecialty : undefined,
+        userId: currentUserId,
+        sessionSeed: shopsSessionRef.current.seed,
         page: nextPage,
         limit: 16,
       });
@@ -2149,7 +2173,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     } finally {
       setIsLoadingMoreDirectoryShops(false);
     }
-  }, [activeSection, selectedShop, isLoadingDirectoryShops, isLoadingMoreDirectoryShops, shopsHasMore, shopsPage, shopSearch, mapApiShopToEntry]);
+  }, [activeSection, selectedShop, isLoadingDirectoryShops, isLoadingMoreDirectoryShops, shopsHasMore, shopsPage, shopSearch, effectiveRequestedShopSpecialty, mapApiShopToEntry]);
 
   useEffect(() => {
     if (activeSection !== 'boutiques' || selectedShop || !shopsSentinelRef.current || !shopsHasMore || isLoadingDirectoryShops || isLoadingMoreDirectoryShops) return;
@@ -6195,7 +6219,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               ? null
               : effectiveShopSpecialties.find((s) => s.id === activeShopSpecialty) || null;
 
-          const favoriteShops = shopsList.filter((shop) => favoriteShopIds.includes(shop.id));
+          const favoriteShops = (() => {
+            const byId = new Map<string, NormalizedShopEntry>();
+            for (const s of recommendedFallbackShops) byId.set(s.id, s);
+            for (const s of shopsList) byId.set(s.id, s);
+            return Array.from(byId.values()).filter((shop) => favoriteShopIds.includes(shop.id));
+          })();
 
           const searchFilteredShops = normalizedShopQ
             ? shopsList.filter((shop) => {
@@ -6214,6 +6243,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
           const splitRightShops =
             activeShopSpecialty === 'all'
+              ? searchFilteredShops
+              : liveDirectoryShops.length > 0
               ? searchFilteredShops
               : searchFilteredShops.filter((shop) => shopMatchesSpecialty(shop, activeShopSpecialty));
 
@@ -6483,13 +6514,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                             </button>
                           </div>
 
-                          {shopsList.length > 0 && (
+                          {(recommendedFallbackShops.length > 0 || shopsList.length > 0) && (
                             <div className="space-y-2">
                               <h3 className="text-xs sm:text-sm font-black text-stone-900 dark:text-white px-0.5">
                                 Boutiques recommandées pour vous
                               </h3>
                               <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-3">
-                                {shopsList.map((shop, idx) => renderShopCard(shop, idx, true))}
+                                {(recommendedFallbackShops.length > 0 ? recommendedFallbackShops : shopsList).map((shop, idx) =>
+                                  renderShopCard(shop, idx, true)
+                                )}
                               </div>
                             </div>
                           )}
@@ -6529,7 +6562,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           const baseFullShops = isFavoritesView
             ? favoriteShops
             : activeExpandedSpecialtyObj
-            ? shopsList.filter((shop) => shopMatchesSpecialty(shop, activeExpandedSpecialtyObj.id))
+            ? liveDirectoryShops.length > 0
+              ? shopsList
+              : shopsList.filter((shop) => shopMatchesSpecialty(shop, activeExpandedSpecialtyObj.id))
             : shopsList;
 
           const fullDisplayedShops = normalizedShopQ

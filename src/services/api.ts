@@ -2354,10 +2354,19 @@ export const StudyCloudAPI = {
     return request<{ success: boolean; data: any }>(`/api/products/${encodeURIComponent(id)}?_t=${Date.now()}`);
   },
 
-  async getMarketplaceShops(params?: { search?: string; specialty?: string; page?: number; limit?: number }) {
+  async getMarketplaceShops(params?: {
+    search?: string;
+    specialty?: string;
+    userId?: string;
+    sessionSeed?: string;
+    page?: number;
+    limit?: number;
+  }) {
     const q = new URLSearchParams();
     if (params?.search?.trim()) q.set('search', params.search.trim());
     if (params?.specialty && params.specialty !== 'all') q.set('specialty', params.specialty);
+    if (params?.userId?.trim()) q.set('userId', params.userId.trim());
+    if (params?.sessionSeed?.trim()) q.set('seed', params.sessionSeed.trim());
     if (params?.page) q.set('page', String(params.page));
     if (params?.limit) q.set('limit', String(params.limit));
     q.set('_t', String(Date.now()));
