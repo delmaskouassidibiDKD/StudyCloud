@@ -31,7 +31,6 @@ import {
   Calculator,
   Headphones,
   BookOpen,
-  GraduationCap,
   Briefcase,
   Laptop,
   Smartphone,
@@ -3002,27 +3001,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               <span className="truncate">{sellerName}</span>
             </button>
 
-            <div className="flex items-center gap-1 pt-0.5">
-              {realReviewsCount > 0 ? (
-                <>
-                  <div className="flex items-center gap-0.5">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <Star
-                        key={s}
-                        className={`w-3 h-3 ${s <= Math.round(realAvgRating) ? 'fill-amber-400 text-amber-400' : 'text-stone-300 dark:text-slate-600'}`}
-                      />
-                    ))}
-                  </div>
-                  <span className="text-[10px] font-semibold text-stone-500 dark:text-slate-400">
-                    {realAvgRating.toFixed(1)} ({realReviewsCount})
-                  </span>
-                </>
-              ) : (
-                <span className="text-[10px] font-medium text-stone-400">
-                  {item.views ? `${item.views} vue${item.views > 1 ? 's' : ''}` : 'Nouveau'}
+            {realReviewsCount > 0 && (
+              <div className="flex items-center gap-1 pt-0.5">
+                <div className="flex items-center gap-0.5">
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <Star
+                      key={s}
+                      className={`w-3 h-3 ${s <= Math.round(realAvgRating) ? 'fill-amber-400 text-amber-400' : 'text-stone-300 dark:text-slate-600'}`}
+                    />
+                  ))}
+                </div>
+                <span className="text-[10px] font-semibold text-stone-500 dark:text-slate-400">
+                  {realAvgRating.toFixed(1)} ({realReviewsCount})
                 </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -5484,7 +5477,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       >
                         <MapPin className="w-2 h-2 sm:w-2.5 sm:h-2.5 text-stone-400 shrink-0" />
                         <span className="truncate">
-                          {[shop.school, shop.country].filter(Boolean).join(' • ') || 'StudyCloud'}
+                          {[shop.city, shop.country].filter(Boolean).join(', ') || 'Boutique StudyMarket'}
                         </span>
                       </p>
                     </div>
@@ -5627,7 +5620,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               })(),
               city: selectedShopLiveProfile?.city || activeShopObj?.city || '',
               country: selectedShopLiveProfile?.country || activeShopObj?.country || '',
-              school: activeShopObj?.school || '',
               hoursText: liveHoursText,
               description: selectedShopLiveProfile?.shop_description || activeShopObj?.description || '',
               termsOfSale: selectedShopLiveProfile?.terms_of_sale || activeShopObj?.termsOfSale || '',
@@ -5841,7 +5833,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           <span className="inline-flex items-center gap-1">
                             <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0" />
                             <span>
-                              {[resolvedShop.city, resolvedShop.country, resolvedShop.school, resolvedShop.hoursText]
+                              {[resolvedShop.city, resolvedShop.country, resolvedShop.hoursText]
                                 .filter(Boolean)
                                 .join(' · ') || 'Boutique StudyMarket'}
                             </span>

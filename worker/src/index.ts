@@ -1540,17 +1540,11 @@ function renderProductSharePageHtml(product: any, sellerShop: any, sellerUser: a
   const sellerAvatar = product.seller_avatar_url || sellerShop?.shop_avatar_url || '';
   const sellerInitials = sellerName.substring(0, 2).toUpperCase();
 
-  let sellerSubtitle = '';
-  if (product.seller_school && product.seller_filiere) {
-    sellerSubtitle = `${product.seller_school} - ${product.seller_filiere}`;
-  } else if (product.seller_school) {
-    sellerSubtitle = product.seller_school;
-  } else if (product.seller_filiere) {
-    sellerSubtitle = product.seller_filiere;
-  } else {
-    sellerSubtitle = "Boutique Officielle StudyCloud";
-  }
-  sellerSubtitle = escapeHtml(sellerSubtitle);
+  const shopLocation = [sellerShop?.city || product.shop_city, sellerShop?.country || product.shop_country || product.seller_country]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .join(', ');
+  const sellerSubtitle = escapeHtml(shopLocation || 'Boutique Officielle StudyMarket');
 
   // Message WhatsApp pré-rempli pour la commande
   const autoMessage = `Bonjour ! Je suis intéressé(e) par votre produit : *${product.title}* (${product.price}).\n\nLien vers le produit : ${productShareUrl}`;
@@ -19302,7 +19296,7 @@ a:hover{transform:translateY(-2px)}
         const title = escapeHtml(product.title || 'Produit StudyCloud');
         const price = escapeHtml(product.price || 'Prix sur demande');
         const category = escapeHtml(product.category || 'Documents & Services');
-        const seller = escapeHtml(product.seller_name || 'Vendeur Étudiant');
+        const seller = escapeHtml(product.seller_name || 'Boutique StudyMarket');
 
         const svg = `<svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
   <defs>

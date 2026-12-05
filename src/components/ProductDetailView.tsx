@@ -20,7 +20,6 @@ import {
   PanelLeftOpen,
   BadgeCheck,
   Phone,
-  GraduationCap,
   Heart,
   Star,
   MessageCircle,
@@ -418,8 +417,6 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const currentShopTerms = liveShopProfile?.terms_of_sale || (product as any).shop_terms_of_sale || '';
   const currentShopVerified = Number(liveShopProfile?.is_verified ?? (product as any).shop_is_verified ?? 0) === 1;
   const currentShopSubscribers = Number(liveShopProfile?.subscriber_count ?? (product as any).shop_subscriber_count ?? 0);
-  const currentSellerSchool = product.sellerSchool || product.seller_school || '';
-  const currentSellerFiliere = product.sellerFiliere || product.seller_filiere || '';
   const isCurrentSellerSubscribed = currentSellerId
     ? followedSellerIds.includes(currentSellerId)
     : isSubscribed;
@@ -2801,12 +2798,6 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       )}
                       {currentShopSubscribers > 0 && (
                         <span>{currentShopSubscribers} abonné{currentShopSubscribers > 1 ? 's' : ''}</span>
-                      )}
-                      {(currentSellerSchool || currentSellerFiliere) && (
-                        <span className="inline-flex items-center gap-1 truncate">
-                          <GraduationCap className="w-3.5 h-3.5 shrink-0" />
-                          {[currentSellerSchool, currentSellerFiliere].filter(Boolean).join(' • ')}
-                        </span>
                       )}
                     </div>
                   </div>
