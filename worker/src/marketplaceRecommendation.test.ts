@@ -366,3 +366,117 @@ test('Search matches title AND description, ranks title above description, and r
   assert.equal(byRating[0].id, 'title-top-rated-good-price', 'rating_desc must place highest rated first');
 });
 
+import {
+  isComplementaryProduct,
+  rankInShopCrossSellProducts,
+  rankRecommendedForProduct,
+} from './marketplaceRecommendation';
+
+test('Phase 4 Dans la boutique ranks same-category/bestseller/promo first and pushes the currently open product to the end', () => {
+  const current = makeProduct({
+    id: 'open-calc',
+    seller_id: 'shop-1',
+    title: 'Calculatrice scientifique Trio',
+    category: 'Fournitures',
+    price: '2000',
+  });
+  const shopCatalog = [
+    current,
+    makeProduct({
+      id: 'unrelated-oos',
+      seller_id: 'shop-1',
+      title: 'Chaussures de sport',
+      category: 'Mode',
+      price: '25000',
+      stock_qty: 0,
+    }),
+    makeProduct({
+      id: 'same-cat-bestseller-promo',
+      seller_id: 'shop-1',
+      title: 'Kit géométrie complet',
+      category: 'Fournitures',
+      price: '3000',
+      promo_price: '2000',
+      sales: 18,
+      avg_rating: 4.8,
+      reviews_count: 9,
+    }),
+    makeProduct({
+      id: 'plain-item',
+      seller_id: 'shop-1',
+      title: 'Lampe de bureau',
+      category: 'Maison',
+      price: '12000',
+      sales: 0,
+    }),
+  ];
+
+  const ranked = rankInShopCrossSellProducts(shopCatalog, current);
+  assert.equal(ranked[0].id, 'same-cat-bestseller-promo', 'Best-selling promo item in same category must rank #1');
+  assert.equal(ranked[ranked.length - 1].id, 'open-calc', 'Currently open product must be placed at the end');
+});
+
+test('Phase 4 Produits recommandés prioritizes other shops and blends direct alternatives with complementary products', () => {
+  const current = makeProduct({
+    id: 'open-calc',
+    seller_id: 'shop-1',
+    title: 'Calculatrice scientifique Casio',
+    category: 'Fournitures',
+    price: '15000',
+  });
+
+  const compBook = makeProduct({
+    id: 'comp-annales',
+    seller_id: 'shop-3',
+    title: 'Annales BAC Mathématiques corrigées',
+    category: 'Livres & PDF',
+    price: '5000',
+    avg_rating: 4.7,
+    reviews_count: 6,
+    shop_avg_rating: 4.8,
+    shop_reviews_count: 15,
+  });
+
+  assert.equal(isComplementaryProduct(current, compBook), true, 'Annales should be recognized as complementary to calculator');
+
+  const candidates = [
+    current,
+    makeProduct({
+      id: 'same-shop-item',
+      seller_id: 'shop-1',
+      title: 'Calculatrice scientifique Bis',
+      category: 'Fournitures',
+      price: '14000',
+    }),
+    makeProduct({
+      id: 'other-shop-direct-alt',
+      seller_id: 'shop-2',
+      title: 'Calculatrice scientifique programmable',
+      category: 'Fournitures',
+      price: '13500',
+      avg_rating: 4.9,
+      reviews_count: 12,
+      shop_avg_rating: 4.7,
+      shop_reviews_count: 20,
+    }),
+    compBook,
+    makeProduct({
+      id: 'other-shop-unrelated',
+      seller_id: 'shop-4',
+      title: 'Parfum floral 100ml',
+      category: 'Beauté',
+      price: '35000',
+    }),
+  ];
+
+  const ranked = rankRecommendedForProduct(candidates, current, { sessionSeed: 'pdp-test-1' });
+  assert.equal(ranked.some((p) => p.id === 'open-calc'), false, 'Current product must be excluded');
+  assert.equal(ranked[0].id, 'other-shop-direct-alt', 'Direct alternative from another top-rated shop must rank #1');
+  const idxComp = ranked.findIndex((p) => p.id === 'comp-annales');
+  const idxUnrelated = ranked.findIndex((p) => p.id === 'other-shop-unrelated');
+  const idxSameShop = ranked.findIndex((p) => p.id === 'same-shop-item');
+  assert.ok(idxComp < idxUnrelated, 'Complementary product should outrank unrelated item');
+  assert.ok(idxComp < idxSameShop, 'Other-shop complementary item should outrank same-shop duplicate');
+});
+
+

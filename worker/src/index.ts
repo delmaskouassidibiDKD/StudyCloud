@@ -36,6 +36,8 @@ import {
   hasWordStartMatch,
   scoreCategorySuggestionMatch,
   scoreMarketplaceSearchProducts,
+  rankInShopCrossSellProducts,
+  rankRecommendedForProduct,
 } from './marketplaceRecommendation';
 import {
   handleSellerCenterRoutes,
@@ -17586,6 +17588,7 @@ a:hover{transform:translateY(-2px)}
             : [];
           const pageParam = url.searchParams.get('page');
           const limitParam = url.searchParams.get('limit');
+          const contextProductId = (url.searchParams.get('contextProductId') || '').trim();
           const page = pageParam ? Math.max(1, parseInt(pageParam, 10)) : null;
           const limit = limitParam ? Math.max(1, Math.min(100, parseInt(limitParam, 10))) : 24;
 
@@ -17892,6 +17895,36 @@ a:hover{transform:translateY(-2px)}
               }
             } catch (algoErr) {
               console.warn('[Products Recommendation Algorithm Error]', algoErr);
+            }
+          }
+
+          // PHASE 4 : Tri contextuel Fiche Produit ("Dans la boutique" & "Produits recommandés")
+          if (productsList.length > 0 && contextProductId && !idsParam && !search) {
+            try {
+              const ctxFromList = productsList.find((p: any) => String(p.id) === contextProductId) || null;
+              const contextProd =
+                ctxFromList ||
+                (await env.DB.prepare(
+                  `SELECT id, seller_id, title, description, category, subcategory, categories_json,
+                          brand, price, promo_price, shop_category_id, shop_category_name
+                   FROM products
+                   WHERE id = ?`
+                )
+                  .bind(contextProductId)
+                  .first<any>()
+                  .catch(() => null));
+
+              if (contextProd) {
+                if (sellerId) {
+                  // Panneau droit "Dans la boutique" : même catégorie / complémentaires + meilleures ventes & promos, produit ouvert en fin
+                  productsList = rankInShopCrossSellProducts(productsList, contextProd);
+                } else {
+                  // Bas de fiche "Produits recommandés" : alternatives directes + complémentaires + affinité perso + priorité autres boutiques
+                  productsList = rankRecommendedForProduct(productsList, contextProd, { sessionSeed });
+                }
+              }
+            } catch (ctxRankErr) {
+              console.warn('[Context Product Ranking Warning]', ctxRankErr);
             }
           }
 

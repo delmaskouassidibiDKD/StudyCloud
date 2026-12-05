@@ -423,7 +423,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     ? followedSellerIds.includes(currentSellerId)
     : isSubscribed;
 
-  // Charger EN DIRECT depuis D1 le profil boutique, ses produits (page 1), ses rayons, annonces et vidéos
+  // Charger EN DIRECT depuis D1 le profil boutique, ses produits triés intelligemment (page 1), ses rayons, annonces et vidéos
   useEffect(() => {
     if (!currentSellerId) return;
     let alive = true;
@@ -435,7 +435,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
     Promise.all([
       StudyCloudAPI.getShopProfile(currentSellerId).catch(() => null),
-      StudyCloudAPI.getProducts({ sellerId: currentSellerId, page: 1, limit: 12 }).catch(() => null),
+      StudyCloudAPI.getProducts({
+        sellerId: currentSellerId,
+        contextProductId: product.id,
+        page: 1,
+        limit: 12,
+      }).catch(() => null),
       StudyCloudAPI.getMarketplaceCategories(currentSellerId).catch(() => null),
       StudyCloudAPI.getShopAnnouncements(currentSellerId).catch(() => null),
       StudyCloudAPI.getShopVideos(currentSellerId).catch(() => null),
@@ -463,14 +468,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [currentSellerId]);
+  }, [currentSellerId, product.id]);
 
   const loadMoreShopProducts = useCallback(async () => {
     if (!currentSellerId || isLoadingShopProducts || isLoadingMoreShopProducts || !shopProductsHasMore) return;
     setIsLoadingMoreShopProducts(true);
     const nextPage = shopProductsPage + 1;
     try {
-      const res = await StudyCloudAPI.getProducts({ sellerId: currentSellerId, page: nextPage, limit: 12 });
+      const res = await StudyCloudAPI.getProducts({
+        sellerId: currentSellerId,
+        contextProductId: product.id,
+        page: nextPage,
+        limit: 12,
+      });
       if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
         const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
         setLiveShopProducts((prev) => {
@@ -487,7 +497,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     } finally {
       setIsLoadingMoreShopProducts(false);
     }
-  }, [currentSellerId, isLoadingShopProducts, isLoadingMoreShopProducts, shopProductsHasMore, shopProductsPage]);
+  }, [currentSellerId, product.id, isLoadingShopProducts, isLoadingMoreShopProducts, shopProductsHasMore, shopProductsPage]);
 
   useEffect(() => {
     if (!shopSentinelRef.current || !shopProductsHasMore || isLoadingMoreShopProducts || isLoadingShopProducts) return;
@@ -501,7 +511,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => obs.disconnect();
   }, [shopProductsHasMore, isLoadingMoreShopProducts, isLoadingShopProducts, loadMoreShopProducts]);
 
-  // Charger EN DIRECT depuis D1 les produits recommandés (algorithme organique + profil utilisateur + autres boutiques)
+  // Charger EN DIRECT depuis D1 les produits recommandés (alternatives directes + complémentaires + affinité perso + autres boutiques)
   useEffect(() => {
     let alive = true;
     setIsLoadingSimilar(true);
@@ -511,55 +521,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     StudyCloudAPI.getProducts({
       userId: activeUserId,
       sessionSeed: recSeed,
-      category: product.category || undefined,
+      contextProductId: product.id,
       excludeId: product.id,
       page: 1,
       limit: 12,
     })
-      .then(async (res) => {
+      .then((res) => {
         if (!alive) return;
-        let list = res?.success && Array.isArray(res.data) ? res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean) : [];
-        let more = Boolean(res?.pagination?.hasMore);
-        // Éviter de dupliquer les articles déjà affichés dans le panneau "Dans la boutique" lorsque d'autres boutiques existent
-        const fromOtherShops = list.filter(
-          (x: any) => String(x.sellerId || x.seller_id || '') !== String(currentSellerId || '')
-        );
-        if (fromOtherShops.length >= 4) {
-          list = fromOtherShops;
-        } else {
-          const fallback = await StudyCloudAPI.getProducts({
-            userId: activeUserId,
-            sessionSeed: recSeed,
-            excludeId: product.id,
-            page: 1,
-            limit: 14,
-          }).catch(() => null);
-          if (!alive) return;
-          if (fallback?.success && Array.isArray(fallback.data)) {
-            const seen = new Set(fromOtherShops.map((x: any) => x.id));
-            const extraOther = fallback.data
-              .map(mapApiRowToMarketplaceProduct)
-              .filter(
-                (x: any) =>
-                  x &&
-                  !seen.has(x.id) &&
-                  String(x.sellerId || x.seller_id || '') !== String(currentSellerId || '')
-              );
-            const merged = [...fromOtherShops, ...extraOther];
-            if (merged.length > 0) {
-              list = merged.slice(0, 12);
-            } else {
-              const seenAll = new Set(list.map((x: any) => x.id));
-              const extraAny = fallback.data
-                .map(mapApiRowToMarketplaceProduct)
-                .filter((x: any) => x && !seenAll.has(x.id));
-              list = [...list, ...extraAny].slice(0, 12);
-            }
-            more = Boolean(fallback.pagination?.hasMore);
-          }
-        }
+        const list = res?.success && Array.isArray(res.data) ? res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean) : [];
         setLiveSimilarProducts(list);
-        setSimilarHasMore(more);
+        setSimilarHasMore(Boolean(res?.pagination?.hasMore));
       })
       .catch(() => {
         if (alive) setLiveSimilarProducts([]);
@@ -570,7 +541,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [product.id, product.category, currentSellerId]);
+  }, [product.id]);
 
   const loadMoreSimilarProducts = useCallback(async () => {
     if (isLoadingSimilar || !similarHasMore) return;
@@ -578,8 +549,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     setIsLoadingSimilar(true);
     try {
       const activeUserId = localStorage.getItem('unifolder_user_id') || undefined;
+      const recSeed = `rec:${product.id}:${Math.floor(Date.now() / (1000 * 60 * 15))}`;
       const res = await StudyCloudAPI.getProducts({
         userId: activeUserId,
+        sessionSeed: recSeed,
+        contextProductId: product.id,
         excludeId: product.id,
         page: nextPage,
         limit: 10,

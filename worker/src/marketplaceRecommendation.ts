@@ -1408,4 +1408,337 @@ export function scoreMarketplaceSearchProducts(
   return scored.map((x) => x.row);
 }
 
+// ============================================================================
+// PHASE 4 : RECOMMANDATIONS CONTEXTUELLES FICHE PRODUIT
+// - Dans la boutique (cross-sell, même catégorie, meilleures ventes, promos, produit ouvert en fin)
+// - Produits recommandés (alternatives directes + produits complémentaires + affinité perso + autres boutiques)
+// ============================================================================
+
+const COMPLEMENTARY_CLUSTERS: Array<{ source: string[]; complements: string[] }> = [
+  {
+    source: ['calculatrice', 'geometrie', 'regle', 'compas', 'equerre', 'rapporteur', 'fourniture', 'scolaire', 'stylo', 'cahier', 'trousse'],
+    complements: ['cahier', 'trousse', 'stylo', 'geometrie', 'calculatrice', 'annales', 'livre', 'manuel', 'sac', 'classeur', 'agenda', 'fourniture'],
+  },
+  {
+    source: ['livre', 'manuel', 'annales', 'dictionnaire', 'roman', 'pdf', 'cours', 'document', 'fascicule'],
+    complements: ['cahier', 'stylo', 'surligneur', 'classeur', 'calculatrice', 'agenda', 'sac', 'fourniture', 'livre', 'annales'],
+  },
+  {
+    source: ['ordinateur', 'laptop', 'pc', 'macbook', 'tablette', 'ipad', 'informatique'],
+    complements: ['souris', 'clavier', 'sac', 'sacoche', 'cle usb', 'disque', 'casque', 'ecouteur', 'chargeur', 'support', 'adaptateur', 'hub', 'accessoire'],
+  },
+  {
+    source: ['telephone', 'smartphone', 'iphone', 'samsung', 'tecno', 'infinix', 'redmi', 'xiaomi'],
+    complements: ['coque', 'ecouteur', 'airpods', 'casque', 'chargeur', 'powerbank', 'batterie', 'cable', 'verre', 'montre', 'accessoire'],
+  },
+  {
+    source: ['vetement', 'chemise', 't-shirt', 'tshirt', 'pantalon', 'jean', 'robe', 'veste', 'mode', 'habit', 'pull'],
+    complements: ['chaussure', 'basket', 'sneaker', 'sac', 'ceinture', 'montre', 'lunette', 'casquette', 'parfum', 'bijou', 'accessoire'],
+  },
+  {
+    source: ['chaussure', 'basket', 'sneaker', 'sandale', 'botte', 'talon'],
+    complements: ['chaussette', 'sac', 'pantalon', 'vetement', 't-shirt', 'montre', 'ceinture', 'mode', 'accessoire'],
+  },
+  {
+    source: ['beaute', 'cosmetique', 'creme', 'savon', 'parfum', 'maquillage', 'cheveux', 'soin'],
+    complements: ['parfum', 'creme', 'lotion', 'brosse', 'trousse', 'accessoire', 'bijou', 'miroir', 'soin', 'beaute'],
+  },
+  {
+    source: ['bureau', 'chaise', 'lampe', 'maison', 'chambre', 'rangement'],
+    complements: ['lampe', 'rangement', 'organiseur', 'multiprise', 'support', 'carnet', 'horloge', 'decoration'],
+  },
+];
+
+function buildProductTextBlob(prod: any): string {
+  return normalizeSearchText(
+    `${prod?.title || ''} ${prod?.category || ''} ${prod?.subcategory || ''} ${prod?.categories_json || ''} ${prod?.brand || ''} ${prod?.shop_category_name || ''} ${prod?.resolved_shop_category_name || ''}`
+  );
+}
+
+export function isComplementaryProduct(currentProd: any, candidateProd: any): boolean {
+  if (!currentProd || !candidateProd) return false;
+  const srcBlob = buildProductTextBlob(currentProd);
+  const candBlob = buildProductTextBlob(candidateProd);
+  if (!srcBlob || !candBlob) return false;
+
+  for (const cluster of COMPLEMENTARY_CLUSTERS) {
+    const srcMatches = cluster.source.some((kw) => srcBlob.includes(kw));
+    if (!srcMatches) continue;
+    if (cluster.complements.some((kw) => candBlob.includes(kw))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Trie intelligemment les produits de la section "Dans la boutique" (panneau droit fiche produit) :
+ * - Met en priorité les autres articles de la même catégorie ou complémentaires dans cette boutique
+ * - Valorise les meilleures ventes, les meilleures notes et les vraies promotions
+ * - Pousse les ruptures de stock vers le bas
+ * - Place le produit déjà ouvert tout à la fin pour encourager l'ajout d'autres articles au panier
+ */
+export function rankInShopCrossSellProducts(
+  shopProducts: any[],
+  currentProduct: any
+): any[] {
+  if (!Array.isArray(shopProducts) || shopProducts.length <= 1 || !currentProduct) {
+    return Array.isArray(shopProducts) ? shopProducts : [];
+  }
+
+  const currentId = String(currentProduct.id || '');
+  const curPrimaryCat = normalizeSearchText(currentProduct.category);
+  const curSubCat = normalizeSearchText(currentProduct.subcategory);
+  const curShopCatId = String(currentProduct.shop_category_id || '').trim();
+  const curBrand = normalizeSearchText(currentProduct.brand);
+  const curTokens = new Set(tokenize(`${currentProduct.title || ''} ${currentProduct.subcategory || ''}`).slice(0, 10));
+  const curPrice = parseNumericPrice(currentProduct.promo_price) || parseNumericPrice(currentProduct.price);
+  const nowMs = Date.now();
+
+  const scored = shopProducts.map((prod) => {
+    const pid = String(prod.id || '');
+    const isCurrent = pid !== '' && pid === currentId;
+    if (isCurrent) {
+      return { prod, score: -10000, isCurrent: true };
+    }
+
+    let score = 0;
+    const pCats = getProductCategories(prod).map(normalizeSearchText);
+    const pPrimaryCat = normalizeSearchText(prod.category);
+    const pSubCat = normalizeSearchText(prod.subcategory);
+    const pShopCatId = String(prod.shop_category_id || '').trim();
+    const pBrand = normalizeSearchText(prod.brand);
+
+    // 1. Proximité de rayon / catégorie dans la boutique
+    if (curShopCatId && pShopCatId && curShopCatId === pShopCatId) score += 28;
+    if (curSubCat && (pSubCat === curSubCat || pCats.includes(curSubCat))) score += 30;
+    else if (curPrimaryCat && (pPrimaryCat === curPrimaryCat || pCats.includes(curPrimaryCat))) score += 22;
+
+    // 2. Produit complémentaire dans la même boutique
+    if (isComplementaryProduct(currentProduct, prod)) {
+      score += 18;
+    }
+
+    // 3. Mots-clés ou marque en commun
+    if (curBrand && pBrand && curBrand === pBrand) score += 10;
+    let sharedKw = 0;
+    for (const tk of tokenize(`${prod.title || ''} ${prod.subcategory || ''}`).slice(0, 10)) {
+      if (curTokens.has(tk)) {
+        sharedKw++;
+        if (sharedKw >= 3) break;
+      }
+    }
+    score += sharedKw * 6;
+
+    // 4. Meilleures ventes, promos réelles, vidéo et étoiles du produit
+    score += Math.min(28, Number(prod.sales || 0) * 4 + Number(prod.favorites_count || 0) * 1.5);
+    const discountPct = computeRealDiscountPercent(prod);
+    if (discountPct > 0) {
+      score += Math.min(14, Math.round(discountPct / 2.5));
+    }
+    if (typeof prod.video_url === 'string' && prod.video_url.trim().length > 8) {
+      score += 10;
+    }
+
+    const avgRating = Number(prod.avg_rating || 0);
+    const revCount = Number(prod.reviews_count || 0);
+    if (revCount >= 1) {
+      if (avgRating >= 4.5) score += 16;
+      else if (avgRating >= 4.0) score += 10;
+      else if (avgRating >= 3.5) score += 4;
+      else if (avgRating > 0 && avgRating < 2.5 && revCount >= 2) score -= 12;
+    }
+
+    // 5. Prix accessible / complémentaire au panier
+    const pPrice = parseNumericPrice(prod.promo_price) || parseNumericPrice(prod.price);
+    if (curPrice && pPrice && pPrice <= curPrice * 1.6) {
+      score += 6;
+    }
+
+    // 6. Fraîcheur et disponibilité stock
+    const ageDays = getAgeDays(prod.created_at, nowMs);
+    if (ageDays < 7) score += 6;
+    else if (ageDays < 30) score += 3;
+
+    if (prod.stock_qty !== null && prod.stock_qty !== undefined && prod.stock_qty !== '') {
+      const qty = Number(prod.stock_qty);
+      if (Number.isFinite(qty) && qty <= 0) {
+        score -= 45;
+      }
+    }
+
+    return { prod, score, isCurrent: false };
+  });
+
+  scored.sort((a, b) => {
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? 1 : -1;
+    if (b.score !== a.score) return b.score - a.score;
+    return String(b.prod.created_at || '').localeCompare(String(a.prod.created_at || ''));
+  });
+
+  return scored.map((x) => x.prod);
+}
+
+/**
+ * Recommandations intelligentes sous une fiche produit ("Produits recommandés") :
+ * Combine 3 signaux complémentaires tout en privilégiant les AUTRES boutiques (zéro doublon avec "Dans la boutique") :
+ *  1. Alternatives directes (même catégorie/sous-catégorie, gamme de prix proche/compétitive, promos)
+ *  2. Produits complémentaires (utiles avec l'article consulté : ex. calculatrice -> géométrie, cahiers, annales)
+ *  3. Affinité personnelle de l'acheteur + étoiles produit + étoiles globales boutique + diversité vendeur
+ */
+export function rankRecommendedForProduct(
+  candidates: any[],
+  currentProduct: any,
+  options: { sessionSeed?: string | null } = {}
+): any[] {
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+  if (!currentProduct) return candidates;
+
+  const currentId = String(currentProduct.id || '');
+  const currentSellerId = String(currentProduct.seller_id || currentProduct.sellerId || '');
+  const curPrimaryCat = normalizeSearchText(currentProduct.category);
+  const curSubCat = normalizeSearchText(currentProduct.subcategory);
+  const curCats = new Set(getProductCategories(currentProduct).map(normalizeSearchText));
+  const curBrand = normalizeSearchText(currentProduct.brand);
+  const curTokens = new Set(
+    tokenize(`${currentProduct.title || ''} ${currentProduct.subcategory || ''} ${currentProduct.brand || ''}`).slice(0, 12)
+  );
+  const curPrice = parseNumericPrice(currentProduct.promo_price) || parseNumericPrice(currentProduct.price);
+  const seed = (options.sessionSeed && options.sessionSeed.trim()) || `pdp:${currentId}`;
+
+  const pool = candidates
+    .filter((p) => String(p.id || '') !== currentId)
+    .map((prod) => {
+      const pid = String(prod.id || '');
+      const sellerId = String(prod.seller_id || prod.sellerId || '');
+      const isDifferentShop = Boolean(currentSellerId && sellerId && sellerId !== currentSellerId);
+      const pCats = getProductCategories(prod).map(normalizeSearchText);
+      const pPrimaryCat = normalizeSearchText(prod.category);
+      const pSubCat = normalizeSearchText(prod.subcategory);
+      const pBrand = normalizeSearchText(prod.brand);
+
+      // 1. Alternatives directes
+      let directAltScore = 0;
+      const sameSub = Boolean(curSubCat && (pSubCat === curSubCat || pCats.includes(curSubCat)));
+      const samePrimary = Boolean(
+        curPrimaryCat && (pPrimaryCat === curPrimaryCat || pCats.includes(curPrimaryCat) || pCats.some((c) => curCats.has(c)))
+      );
+      if (sameSub) directAltScore += 32;
+      if (samePrimary) directAltScore += 30;
+      if (curBrand && pBrand && curBrand === pBrand) directAltScore += 12;
+
+      let sharedKw = 0;
+      for (const tk of tokenize(`${prod.title || ''} ${prod.subcategory || ''} ${prod.description || ''}`).slice(0, 14)) {
+        if (curTokens.has(tk)) {
+          sharedKw++;
+          if (sharedKw >= 4) break;
+        }
+      }
+      directAltScore += sharedKw * 6;
+
+      // Proximité / compétitivité prix par rapport au produit consulté
+      const pPrice = parseNumericPrice(prod.promo_price) || parseNumericPrice(prod.price);
+      if (curPrice && pPrice && pPrice > 0) {
+        const ratio = pPrice / curPrice;
+        if (ratio >= 0.45 && ratio <= 1.05) directAltScore += 18;
+        else if (ratio > 1.05 && ratio <= 1.75) directAltScore += 12;
+        else if (ratio >= 0.25 && ratio <= 2.4) directAltScore += 5;
+      }
+
+      // 2. Produits complémentaires (synergie d'usage)
+      const complementary = isComplementaryProduct(currentProduct, prod);
+      const complementaryScore = complementary ? (samePrimary ? 16 : 34) : 0;
+
+      // 3. Qualité produit + étoiles produit + étoiles globales boutique + affinité organique utilisateur
+      let qualityAndRatings = 0;
+      const organicRel = Number(prod._relevance_score || 0);
+      qualityAndRatings += Math.max(-20, Math.min(40, organicRel * 0.35));
+
+      const prodAvg = Number(prod.avg_rating || 0);
+      const prodRevCount = Number(prod.reviews_count || 0);
+      if (prodRevCount >= 1) {
+        if (prodAvg >= 4.5) qualityAndRatings += 14;
+        else if (prodAvg >= 4.0) qualityAndRatings += 8;
+        else if (prodAvg < 2.5 && prodRevCount >= 2) qualityAndRatings -= 12;
+      }
+
+      const shopAvg = Number(prod.shop_avg_rating || 0);
+      const shopRevCount = Number(prod.shop_reviews_count || 0);
+      if (shopRevCount >= 1) {
+        if (shopAvg >= 4.5) qualityAndRatings += 10;
+        else if (shopAvg >= 4.0) qualityAndRatings += 6;
+        else if (shopAvg < 2.8 && shopRevCount >= 3) qualityAndRatings -= 8;
+      }
+
+      const discountPct = computeRealDiscountPercent(prod);
+      if (discountPct > 0) qualityAndRatings += Math.min(10, Math.round(discountPct / 3));
+
+      if (prod.stock_qty !== null && prod.stock_qty !== undefined && prod.stock_qty !== '') {
+        const qty = Number(prod.stock_qty);
+        if (Number.isFinite(qty) && qty <= 0) qualityAndRatings -= 45;
+      }
+
+      // 4. Priorité forte aux AUTRES boutiques (pour ne pas répéter "Dans la boutique")
+      const otherShopBonus = isDifferentShop ? 45 : -20;
+
+      // Légère rotation déterministe par session
+      const jitter = (hashToUnit(`pdp-rec:${seed}:${pid}`) - 0.5) * 10;
+
+      const totalScore = directAltScore + complementaryScore + qualityAndRatings + otherShopBonus + jitter;
+      const bucket: 'alternative' | 'complementary' | 'discovery' =
+        samePrimary || sameSub || sharedKw >= 2
+          ? 'alternative'
+          : complementary
+            ? 'complementary'
+            : 'discovery';
+
+      return { prod, sellerId, totalScore, bucket, isDifferentShop };
+    });
+
+  // Trier par score décroissant puis assurer un bon mélange (alternatives + complémentaires + diversité vendeurs)
+  pool.sort((a, b) => b.totalScore - a.totalScore);
+
+  const result: typeof pool = [];
+  const usedIds = new Set<string>();
+  const recentSellers: string[] = [];
+
+  const pickBest = (preferredBucket?: 'alternative' | 'complementary' | 'discovery') => {
+    const windowSize = 36;
+    let scanned = 0;
+    for (const c of pool) {
+      const id = String(c.prod.id);
+      if (usedIds.has(id)) continue;
+      if (preferredBucket && c.bucket !== preferredBucket) continue;
+      scanned++;
+      const lastSeller = recentSellers[recentSellers.length - 1] || '';
+      if (!lastSeller || c.sellerId !== lastSeller || scanned >= windowSize) {
+        return c;
+      }
+    }
+    return null;
+  };
+
+  while (result.length < pool.length) {
+    const pos = result.length;
+    // Pattern équilibré : tous les 3 articles on glisse un produit complémentaire s'il y en a un pertinent
+    let chosen: (typeof pool)[number] | null = null;
+    if (pos > 0 && (pos + 1) % 3 === 0) {
+      chosen = pickBest('complementary');
+    }
+    if (!chosen) {
+      chosen = pickBest();
+    }
+    if (!chosen) {
+      chosen = pool.find((c) => !usedIds.has(String(c.prod.id))) || null;
+    }
+    if (!chosen) break;
+    usedIds.add(String(chosen.prod.id));
+    recentSellers.push(chosen.sellerId);
+    result.push(chosen);
+  }
+
+  return result.map((r) => r.prod);
+}
+
+
 

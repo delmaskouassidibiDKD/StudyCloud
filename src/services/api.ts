@@ -2314,6 +2314,7 @@ export const StudyCloudAPI = {
           sellerId?: string;
           onlyOffers?: boolean;
           excludeId?: string;
+          contextProductId?: string;
           ids?: string[];
           sessionSeed?: string;
           seenIds?: string[];
@@ -2332,6 +2333,7 @@ export const StudyCloudAPI = {
       if (params.sellerId) q.set('sellerId', params.sellerId);
       if (params.onlyOffers) q.set('onlyOffers', '1');
       if (params.excludeId) q.set('excludeId', params.excludeId);
+      if (params.contextProductId) q.set('contextProductId', params.contextProductId);
       if (Array.isArray(params.ids) && params.ids.length > 0) q.set('ids', params.ids.join(','));
       if (params.sessionSeed && params.sessionSeed.trim()) q.set('seed', params.sessionSeed.trim());
       if (Array.isArray(params.seenIds) && params.seenIds.length > 0) {
