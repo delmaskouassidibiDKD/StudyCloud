@@ -96,6 +96,7 @@ import {
   WarmEssentialsStudioScene,
   ProgressiveProductImage,
   ProductCardSkeleton,
+  ProductCardVariantStrip,
 } from './marketplace/MarketplaceVisualPrimitives';
 import {
   MarketplaceUtilityDrawer,
@@ -2888,6 +2889,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const realAvgRating = Number(item.avg_rating || 0);
     const sellerName = item.sellerName || item.seller_name || 'Boutique StudyCloud';
     const sellerId = String(item.sellerId || item.seller_id || sellerName);
+    const isShopVerified = Number(item.shop_is_verified || 0) === 1;
     const dkdInfo = getProductCardDkdSummary(item);
     const currSym = getCurrencySymbol(item.currency);
     const showUnitSuffix = dkdInfo.saleMode === 'wholesale_only' || (dkdInfo.unitName && dkdInfo.unitName !== 'Pièce');
@@ -3035,11 +3037,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 setSelectedShop({ id: sellerId, name: sellerName });
                 navigateSection('boutiques');
               }}
-              className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-medium text-stone-500 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white truncate max-w-full text-left cursor-pointer"
-              title={`Visiter la boutique ${sellerName}`}
+              className="flex items-center gap-1 min-w-0 max-w-full text-[10.5px] sm:text-[11px] font-medium text-stone-500 dark:text-slate-400 hover:text-stone-950 dark:hover:text-white text-left cursor-pointer"
+              title={`Visiter la boutique ${sellerName}${isShopVerified ? ' · Certifiée' : ''}`}
             >
               <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="truncate">{sellerName}</span>
+              <span className="truncate min-w-0">{sellerName}</span>
+              {isShopVerified && (
+                <BadgeCheck
+                  className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0"
+                  aria-label="Boutique certifiée"
+                />
+              )}
             </button>
 
             {realReviewsCount > 0 && (
@@ -3093,28 +3101,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               </div>
             )}
 
-            {(dkdInfo.colors.length > 0 || dkdInfo.sizesCount > 0) && (
-              <div className="flex items-center gap-1 mt-1 flex-wrap">
-                {dkdInfo.colors.slice(0, 5).map((c) => (
-                  <span
-                    key={c.name}
-                    title={c.name}
-                    className="w-3 h-3 rounded-full border border-black/20 dark:border-white/25 shrink-0"
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
-                {dkdInfo.colors.length > 5 && (
-                  <span className="text-[9px] font-bold text-stone-500 dark:text-slate-400">
-                    +{dkdInfo.colors.length - 5}
-                  </span>
-                )}
-                {dkdInfo.sizesCount > 0 && (
-                  <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-slate-300">
-                    {dkdInfo.sizesCount} taille{dkdInfo.sizesCount > 1 ? 's' : ''}
-                  </span>
-                )}
-              </div>
-            )}
+            <ProductCardVariantStrip dkdInfo={dkdInfo} />
           </div>
 
           <div className="flex items-center gap-1.5">

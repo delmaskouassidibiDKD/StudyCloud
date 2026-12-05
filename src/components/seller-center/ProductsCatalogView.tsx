@@ -784,7 +784,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
                                 )}
                                 {dkdSum.colors.length > 0 && (
                                   <span className="inline-flex items-center gap-0.5">
-                                    {dkdSum.colors.slice(0, 4).map((c) => (
+                                    {dkdSum.colors.slice(0, 2).map((c) => (
                                       <span
                                         key={c.name}
                                         title={c.name}
@@ -792,6 +792,11 @@ export const ProductsCatalogView: React.FC<Props> = ({
                                         style={{ backgroundColor: c.hex }}
                                       />
                                     ))}
+                                    {dkdSum.colors.length > 2 && (
+                                      <span className="text-[9px] font-black text-orange-400">
+                                        +{dkdSum.colors.length - 2}
+                                      </span>
+                                    )}
                                   </span>
                                 )}
                                 {dkdSum.sizesCount > 0 && (

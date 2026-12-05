@@ -53,6 +53,7 @@ import {
   findUnitByName,
   getProductCardDkdSummary,
 } from './seller-center/dkdMarketCatalog';
+import { ProductCardVariantStrip } from './marketplace/MarketplaceVisualPrimitives';
 
 interface ProductReviewItem {
   id: string;
@@ -1209,10 +1210,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               {item.title}
             </h4>
             {(item.sellerName || item.seller_name) && (
-              <p className="inline-flex items-center gap-1 max-w-full text-[10.5px] font-medium text-stone-500 dark:text-slate-400 truncate">
+              <div className="flex items-center gap-1 min-w-0 max-w-full text-[10.5px] font-medium text-stone-500 dark:text-slate-400">
                 <Store className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="truncate">{item.sellerName || item.seller_name}</span>
-              </p>
+                <span className="truncate min-w-0">{item.sellerName || item.seller_name}</span>
+                {Number(item.shop_is_verified || 0) === 1 && (
+                  <BadgeCheck
+                    className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0"
+                    aria-label="Boutique certifiée"
+                  />
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -1244,21 +1251,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 Min. {tileDkd.wholesaleMinOrder} {tileDkd.wholesaleUnitAbbr}
               </div>
             )}
-            {tileDkd.colors.length > 0 && (
-              <div className="flex items-center gap-1 mt-1">
-                {tileDkd.colors.slice(0, 5).map((c) => (
-                  <span
-                    key={c.name}
-                    title={c.name}
-                    className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
-                {tileDkd.colors.length > 5 && (
-                  <span className="text-[9px] font-bold text-stone-400">+{tileDkd.colors.length - 5}</span>
-                )}
-              </div>
-            )}
+            <ProductCardVariantStrip dkdInfo={tileDkd} compact />
           </div>
           <div className="flex items-center gap-1.5">
             {onOpenClipTok && (
@@ -2163,10 +2156,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         )}
 
         {mode === 'desktop' && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-stone-600 dark:text-slate-300 truncate">
+          <span
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-stone-600 dark:text-slate-300 min-w-0 max-w-[230px]"
+            title={currentShopVerified ? `${currentSellerName} · Boutique certifiée` : currentSellerName}
+          >
             <Store className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span className="truncate max-w-[180px]">{currentSellerName}</span>
-            <BadgeCheck className="w-3.5 h-3.5 text-stone-800 dark:text-slate-200 shrink-0" />
+            <span className="truncate min-w-0">{currentSellerName}</span>
+            {currentShopVerified && (
+              <BadgeCheck
+                className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0"
+                aria-label="Boutique certifiée"
+              />
+            )}
           </span>
         )}
       </div>

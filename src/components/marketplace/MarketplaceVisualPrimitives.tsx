@@ -24,6 +24,7 @@ import {
   getCategoryFallbackGradient,
   getCategoryMonogram,
 } from './marketplaceTypes';
+import type { ProductCardDkdSummary } from '../seller-center/dkdMarketCatalog';
 
 export const ShopSpecialtyMiniIcon: React.FC<{ id: ShopSpecialtyId; className?: string }> = React.memo(
   ({ id, className = 'w-3.5 h-3.5' }) => {
@@ -290,3 +291,108 @@ export const ProductCardSkeleton: React.FC<{ idx?: number }> = React.memo(({ idx
     </div>
   </div>
 ));
+
+/**
+ * Ligne compacte unique de variantes pour les cartes produits (détail & gros) :
+ * - Affiche au maximum 2 variantes (couleurs, tailles ou unités) sur 1 seule ligne sans jamais allonger la carte
+ * - Ajoute un petit indicateur "+N" discret dès qu'il existe d'autres variantes ou paliers
+ */
+export const ProductCardVariantStrip: React.FC<{
+  dkdInfo: ProductCardDkdSummary;
+  compact?: boolean;
+}> = React.memo(({ dkdInfo, compact = false }) => {
+  const colors = Array.isArray(dkdInfo.colors) ? dkdInfo.colors : [];
+  const sizes = Array.isArray(dkdInfo.sizes) ? dkdInfo.sizes : [];
+  const units = Array.isArray(dkdInfo.units) ? dkdInfo.units : [];
+  const isWholesale = dkdInfo.saleMode !== 'normal_only';
+
+  const visibleColors = colors.slice(0, 2);
+  const extraColors = Math.max(0, colors.length - 2);
+
+  const visibleSizes = sizes.slice(0, 2);
+  const extraSizes = Math.max(0, sizes.length - 2);
+
+  const showUnits = colors.length === 0 && sizes.length === 0 && units.length > 1;
+  const visibleUnits = showUnits ? units.slice(0, 2) : [];
+  const extraUnits = showUnits ? Math.max(0, units.length - 2) : 0;
+
+  const extraWholesaleTiers =
+    isWholesale && dkdInfo.tiersCount > 2 ? dkdInfo.tiersCount - 2 : 0;
+  const extraWholesaleUnits =
+    isWholesale && !showUnits && units.length > 2 ? units.length - 2 : 0;
+
+  if (
+    visibleColors.length === 0 &&
+    visibleSizes.length === 0 &&
+    visibleUnits.length === 0 &&
+    extraWholesaleTiers === 0
+  ) {
+    return null;
+  }
+
+  const dotCls = compact
+    ? 'w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/25 shrink-0'
+    : 'w-3 h-3 rounded-full border border-black/20 dark:border-white/25 shrink-0';
+
+  const pillCls = compact
+    ? 'inline-flex items-center px-1.5 py-[1px] rounded bg-stone-100 dark:bg-slate-800 text-[8.5px] font-bold text-stone-600 dark:text-slate-300 truncate min-w-0 max-w-[66px]'
+    : 'inline-flex items-center px-1.5 py-[1px] rounded bg-stone-100 dark:bg-slate-800 text-[9px] font-bold text-stone-600 dark:text-slate-300 truncate min-w-0 max-w-[74px]';
+
+  const plusCls = compact
+    ? 'inline-flex items-center justify-center px-1 py-[1px] rounded bg-orange-50 dark:bg-orange-500/15 border border-orange-200/80 dark:border-orange-500/30 text-[8.5px] font-black text-[#C2410C] dark:text-orange-300 shrink-0 leading-none'
+    : 'inline-flex items-center justify-center px-1.5 py-[1px] rounded bg-orange-50 dark:bg-orange-500/15 border border-orange-200/80 dark:border-orange-500/30 text-[9px] font-black text-[#C2410C] dark:text-orange-300 shrink-0 leading-none';
+
+  const totalExtraOther = extraSizes + extraUnits + extraWholesaleUnits + (extraColors === 0 && extraSizes === 0 ? extraWholesaleTiers : 0);
+
+  return (
+    <div className="flex items-center gap-1 mt-1 flex-nowrap overflow-hidden min-w-0 h-[18px]">
+      {visibleColors.length > 0 && (
+        <div className="flex items-center gap-1 shrink-0">
+          {visibleColors.map((c) => (
+            <span
+              key={c.name}
+              title={c.name}
+              className={dotCls}
+              style={{ backgroundColor: c.hex }}
+            />
+          ))}
+          {extraColors > 0 && (
+            <span
+              className={plusCls}
+              title={`${extraColors} autre${extraColors > 1 ? 's' : ''} couleur${extraColors > 1 ? 's' : ''}`}
+            >
+              +{extraColors}
+            </span>
+          )}
+        </div>
+      )}
+
+      {visibleSizes.length > 0 && (
+        <span
+          className={pillCls}
+          title={sizes.join(', ')}
+        >
+          {visibleSizes.join(' · ')}
+        </span>
+      )}
+
+      {visibleUnits.length > 0 && (
+        <span
+          className={pillCls}
+          title={units.join(', ')}
+        >
+          {visibleUnits.join(' · ')}
+        </span>
+      )}
+
+      {totalExtraOther > 0 && (
+        <span
+          className={plusCls}
+          title={`+${totalExtraOther} autre${totalExtraOther > 1 ? 's' : ''} variante${totalExtraOther > 1 ? 's' : ''}`}
+        >
+          +{totalExtraOther}
+        </span>
+      )}
+    </div>
+  );
+});

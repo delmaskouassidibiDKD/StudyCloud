@@ -264,8 +264,11 @@ export interface ProductCardDkdSummary {
   wholesaleMinOrder: number;
   wholesaleUnitAbbr: string;
   colors: Array<{ name: string; hex: string }>;
+  sizes: string[];
   sizesCount: number;
+  units: string[];
   unitsCount: number;
+  tiersCount: number;
   hasTiers: boolean;
 }
 
@@ -339,16 +342,32 @@ export function getProductCardDkdSummary(product: PricingCapableProduct): Produc
     res.sizes.forEach((s) => sizeSet.add(s));
   }
 
-  const unitsCount = Math.max(
-    Array.isArray(product.units) ? product.units.length : 0,
-    uParams.length,
-    wParams.length,
-    1
-  );
+  const unitNamesSet = new Set<string>();
+  if (Array.isArray(product.units)) {
+    product.units.forEach((u) => {
+      const clean = String(u || '').trim();
+      if (clean) unitNamesSet.add(clean);
+    });
+  }
+  wParams.forEach((w) => {
+    const clean = String(w?.unit || '').trim();
+    if (clean) unitNamesSet.add(clean);
+  });
+  uParams.forEach((u) => {
+    const clean = String(u?.unit || '').trim();
+    if (clean) unitNamesSet.add(clean);
+  });
+  const unitsList = Array.from(unitNamesSet);
+  const unitsCount = Math.max(unitsList.length, uParams.length, wParams.length, 1);
+
+  const wTiersTotal = wParams.reduce((acc, w) => acc + (Array.isArray(w?.tiers) ? w.tiers.length : 0), 0);
+  const uTiersTotal = uParams.reduce((acc, u) => acc + (Array.isArray(u?.tiers) ? u.tiers.length : 0), 0);
+  const legacyTiersTotal = Array.isArray(product.tiered_pricing) ? product.tiered_pricing.length : 0;
+  const tiersCount = Math.max(wTiersTotal, uTiersTotal, legacyTiersTotal);
   const hasTiers =
-    wParams.some((w) => (w.tiers?.length || 0) > 0) ||
+    wTiersTotal > 0 ||
     uParams.some((u) => (u.tiers?.length || 0) > 1) ||
-    (Array.isArray(product.tiered_pricing) && product.tiered_pricing.length > 0);
+    legacyTiersTotal > 0;
 
   return {
     saleMode,
@@ -359,8 +378,11 @@ export function getProductCardDkdSummary(product: PricingCapableProduct): Produc
     wholesaleMinOrder,
     wholesaleUnitAbbr,
     colors: Array.from(colorSet.entries()).map(([name, hex]) => ({ name, hex })),
+    sizes: Array.from(sizeSet),
     sizesCount: sizeSet.size,
+    units: unitsList,
     unitsCount,
+    tiersCount,
     hasTiers,
   };
 }

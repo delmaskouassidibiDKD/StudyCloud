@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ArrowRight, Check, Package, Plus, Star, Video } from 'lucide-react';
+import { ArrowRight, BadgeCheck, Check, Package, Plus, Star, Store, Video } from 'lucide-react';
 import {
   getRealProductPromo,
   type MarketplaceProductItem,
@@ -310,13 +310,26 @@ export const MarketplaceHorizontalShelf: React.FC<MarketplaceHorizontalShelfProp
 
                   {/* Bloc texte : Titre 2 lignes + Note + Prix gras + Prix barré & badge -XX% vert */}
                   <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <h4
                         className="text-[12px] sm:text-[12.5px] font-semibold text-stone-900 dark:text-slate-100 line-clamp-2 leading-snug min-h-[32px]"
                         title={item.title}
                       >
                         {item.title}
                       </h4>
+
+                      {(item.sellerName || item.seller_name) && (
+                        <div className="flex items-center gap-1 min-w-0 max-w-full text-[10px] font-medium text-stone-500 dark:text-slate-400">
+                          <Store className="w-2.5 h-2.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <span className="truncate min-w-0">{item.sellerName || item.seller_name}</span>
+                          {Number(item.shop_is_verified || 0) === 1 && (
+                            <BadgeCheck
+                              className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0"
+                              aria-label="Boutique certifiée"
+                            />
+                          )}
+                        </div>
+                      )}
 
                       {reviewsCount > 0 && (
                         <div className="inline-flex items-center gap-1 text-[10.5px] font-bold text-stone-700 dark:text-slate-300">
