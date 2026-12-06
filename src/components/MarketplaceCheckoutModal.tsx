@@ -858,7 +858,7 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
       )}
 
       <div
-        className="fixed inset-0 z-[100020] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+        className="fixed inset-0 z-[100060] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
         style={{ paddingBottom: 'var(--sc-kb-h, 0px)' }}
         onClick={onClose}
       >

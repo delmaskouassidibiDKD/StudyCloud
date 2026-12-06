@@ -2390,6 +2390,30 @@ export const StudyCloudAPI = {
     }>(`/api/marketplace/shops?${q.toString()}`);
   },
 
+  async getMarketplaceVideoFeed(params?: {
+    sellerId?: string;
+    search?: string;
+    userId?: string;
+    sessionSeed?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const q = new URLSearchParams();
+    if (params?.sellerId?.trim()) q.set('sellerId', params.sellerId.trim());
+    if (params?.search?.trim()) q.set('search', params.search.trim());
+    if (params?.userId?.trim()) q.set('userId', params.userId.trim());
+    if (params?.sessionSeed?.trim()) q.set('seed', params.sessionSeed.trim());
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    q.set('_t', String(Date.now()));
+    return request<{
+      success: boolean;
+      videoShops: any[];
+      videos: any[];
+      pagination?: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/api/marketplace/video-feed?${q.toString()}`);
+  },
+
   async getMarketplaceSearchSuggest(queryText: string) {
     const q = new URLSearchParams();
     q.set('q', queryText.trim());
@@ -2518,7 +2542,7 @@ export const StudyCloudAPI = {
   },
 
   async toggleSellerFollow(userId: string, sellerId: string, action?: 'follow' | 'unfollow') {
-    return request<{ success: boolean; isFollowing: boolean }>('/api/seller-follows', {
+    return request<{ success: boolean; isFollowing: boolean; subscriberCount?: number }>('/api/seller-follows', {
       method: 'POST',
       body: JSON.stringify({ userId, sellerId, action }),
     });

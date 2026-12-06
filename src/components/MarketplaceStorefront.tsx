@@ -122,6 +122,7 @@ interface MarketplaceStorefrontProps {
   isCartViewOpen: boolean;
   setIsCartViewOpen: (v: boolean) => void;
   followedSellerIds: string[];
+  onToggleFollowSeller?: (sellerId: string) => Promise<{ isFollowing: boolean; subscriberCount?: number } | void> | void;
   isSidebarHidden?: boolean;
   clipTokUnreadCount?: number;
   onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
@@ -146,6 +147,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   isCartViewOpen,
   setIsCartViewOpen,
   followedSellerIds,
+  onToggleFollowSeller,
   isSidebarHidden = false,
   clipTokUnreadCount = 0,
   onOpenClipTok,
@@ -2210,7 +2212,43 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const [selectedShopHasMore, setSelectedShopHasMore] = useState(false);
   const [isLoadingSelectedShop, setIsLoadingSelectedShop] = useState(false);
   const [isLoadingMoreSelectedShop, setIsLoadingMoreSelectedShop] = useState(false);
+  const [isTogglingShopFollow, setIsTogglingShopFollow] = useState(false);
+  const [localFollowOverrides, setLocalFollowOverrides] = useState<Record<string, boolean>>({});
+  const [localSubCountOverrides, setLocalSubCountOverrides] = useState<Record<string, number>>({});
   const selectedShopSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const handleToggleStorefrontFollow = useCallback(
+    async (sellerId: string) => {
+      if (!sellerId || isTogglingShopFollow) return;
+      const currentUid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
+      if (!currentUid || currentUid === 'default-user' || currentUid === sellerId) return;
+      setIsTogglingShopFollow(true);
+      try {
+        if (onToggleFollowSeller) {
+          const res = await onToggleFollowSeller(sellerId);
+          if (res && typeof res.isFollowing === 'boolean') {
+            setLocalFollowOverrides((prev) => ({ ...prev, [sellerId]: res.isFollowing }));
+            if (typeof res.subscriberCount === 'number') {
+              setLocalSubCountOverrides((prev) => ({ ...prev, [sellerId]: res.subscriberCount! }));
+            }
+            return;
+          }
+        }
+        const res = await StudyCloudAPI.toggleSellerFollow(currentUid, sellerId);
+        if (res?.success) {
+          setLocalFollowOverrides((prev) => ({ ...prev, [sellerId]: res.isFollowing }));
+          if (typeof res.subscriberCount === 'number') {
+            setLocalSubCountOverrides((prev) => ({ ...prev, [sellerId]: res.subscriberCount! }));
+          }
+        }
+      } catch {
+        // silencieux
+      } finally {
+        setIsTogglingShopFollow(false);
+      }
+    },
+    [isTogglingShopFollow, onToggleFollowSeller]
+  );
 
   useEffect(() => {
     if (activeSection !== 'boutiques' || !selectedShop?.id) {
@@ -5688,6 +5726,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           {[shop.city, shop.country].filter(Boolean).join(', ') || 'Boutique StudyMarket'}
                         </span>
                       </p>
+                      <p
+                        className={`text-stone-500 dark:text-slate-400 flex items-center gap-1.5 truncate mt-0.5 font-semibold ${
+                          compactInSplit ? 'text-[8px] sm:text-[9.5px]' : 'text-[9px] sm:text-[10px]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-0.5 shrink-0">
+                          <Users className="w-2.5 h-2.5 text-stone-400 shrink-0" />
+                          <span>
+                            {Number(shop.subscriberCount || 0).toLocaleString('fr-FR')} abonné
+                            {Number(shop.subscriberCount || 0) > 1 ? 's' : ''}
+                          </span>
+                        </span>
+                        <span className="opacity-45">•</span>
+                        <span className="truncate">
+                          {Number(shop.count || shop.products.length)} art.
+                        </span>
+                      </p>
                     </div>
                   </div>
 
@@ -5836,8 +5891,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               themeAccent: selectedShopLiveProfile?.theme_accent || activeShopObj?.themeAccent || '#EA580C',
               displayOrderMode: selectedShopLiveProfile?.display_order_mode || activeShopObj?.displayOrderMode || 'newest',
               isVerified: Number(selectedShopLiveProfile?.is_verified ?? (activeShopObj?.isVerified ? 1 : 0)) === 1,
-              subscriberCount: Number(selectedShopLiveProfile?.subscriber_count ?? activeShopObj?.subscriberCount ?? 0),
-              isFollowed: followedSellerIds.includes(selectedShop.id),
+              subscriberCount:
+                localSubCountOverrides[selectedShop.id] !== undefined
+                  ? localSubCountOverrides[selectedShop.id]
+                  : Number(selectedShopLiveProfile?.subscriber_count ?? activeShopObj?.subscriberCount ?? 0),
+              isFollowed:
+                localFollowOverrides[selectedShop.id] !== undefined
+                  ? localFollowOverrides[selectedShop.id]
+                  : followedSellerIds.includes(selectedShop.id),
             };
 
             const rawShopProducts = applySaleModeFilter(selectedShopProducts);
@@ -6046,21 +6107,20 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 .join(' · ') || 'Boutique StudyMarket'}
                             </span>
                           </span>
-                          {resolvedShop.subscriberCount > 0 && (
-                            <span className="inline-flex items-center gap-1">
-                              <Users className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-                              <span>
-                                {resolvedShop.subscriberCount} abonné{resolvedShop.subscriberCount > 1 ? 's' : ''}
-                              </span>
+                          <span className="inline-flex items-center gap-1 font-bold text-stone-800 dark:text-slate-200">
+                            <Users className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                            <span>
+                              {Number(resolvedShop.subscriberCount || 0).toLocaleString('fr-FR')} abonné
+                              {Number(resolvedShop.subscriberCount || 0) > 1 ? 's' : ''}
                             </span>
-                          )}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Actions droites : Recherche produits dans la boutique (PC) + ClipTok */}
+                    {/* Actions droites : Recherche produits dans la boutique (PC) + S'abonner + ClipTok */}
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <div className="hidden md:flex items-center w-64 lg:w-72 bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-2.5 py-2 transition-colors">
+                      <div className="hidden md:flex items-center w-60 lg:w-68 bg-[#FFFFFF] dark:bg-[#161e2e] border border-stone-200 dark:border-slate-700 focus-within:border-stone-900 dark:focus-within:border-white rounded-lg px-2.5 py-2 transition-colors">
                         <Search className="w-3.5 h-3.5 text-stone-400 shrink-0 mr-2" />
                         <input
                           type="text"
@@ -6080,6 +6140,31 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {selectedShop.id && (
+                        <button
+                          type="button"
+                          disabled={isTogglingShopFollow}
+                          onClick={() => handleToggleStorefrontFollow(selectedShop.id)}
+                          className={`px-3.5 py-2 rounded-lg text-xs font-extrabold flex items-center gap-1.5 border transition cursor-pointer active:scale-95 disabled:opacity-60 ${
+                            resolvedShop.isFollowed
+                              ? 'bg-stone-900 dark:bg-white text-white dark:text-stone-950 border-stone-900 dark:border-white'
+                              : 'bg-white dark:bg-[#161e2e] text-stone-900 dark:text-white border-stone-300 dark:border-slate-600 hover:border-orange-500 hover:text-orange-600'
+                          }`}
+                        >
+                          {resolvedShop.isFollowed ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                              <span>Abonné</span>
+                            </>
+                          ) : (
+                            <>
+                              <Users className="w-3.5 h-3.5" />
+                              <span>S&apos;abonner</span>
+                            </>
+                          )}
+                        </button>
+                      )}
 
                       {onOpenClipTok && selectedShop.id && (
                         <button

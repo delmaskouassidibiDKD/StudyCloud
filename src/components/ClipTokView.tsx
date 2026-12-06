@@ -41,8 +41,15 @@ import {
   Trash2,
   CheckSquare,
   Ban,
+  BadgeCheck,
+  MapPin,
+  Flame,
+  Video,
+  ArrowRight,
+  Package,
 } from 'lucide-react';
 import {
+  StudyCloudAPI,
   ClipTokConversation,
   ClipTokMessage,
   ClipTokContact,
@@ -62,6 +69,9 @@ import {
   forwardClipTokMessages,
 } from '../services/api';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
+import { ProductDetailView } from './ProductDetailView';
+import { MarketplaceCheckoutModal, type CheckoutProductItem } from './MarketplaceCheckoutModal';
+import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
 import { useBackHandler } from '../services/backNavigation';
 import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
 import {
@@ -92,6 +102,13 @@ import {
   type ContextMenuState,
   type ForwardContactItem,
 } from './cliptok/ClipTokMessageActions';
+import { ClipTokMarketProductCard } from './cliptok/ClipTokMarketProductCard';
+import { ClipTokShopStorefrontPanel } from './cliptok/ClipTokShopStorefrontPanel';
+import {
+  ClipTokNetworkVideoFeed,
+  type ClipTokVideoFeedRow,
+  type ClipTokVideoShopItem,
+} from './cliptok/ClipTokNetworkVideoFeed';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
 export interface ClipTokInitialTarget {
@@ -112,6 +129,10 @@ interface ClipTokViewProps {
   sellerQuickReplies?: Array<{ id: string; shortcut: string; title: string; body: string }>;
   productsList: MarketplaceProductItem[];
   initialTarget?: ClipTokInitialTarget | null;
+  cartItemIds?: string[];
+  followedSellerIds?: string[];
+  setFollowedSellerIds?: React.Dispatch<React.SetStateAction<string[]>>;
+  onToggleCartItem?: (productId: string, productTitle?: string) => void;
   onClose: () => void;
   onUnreadChange?: (count: number) => void;
   onConversationsCountChange?: (count: number) => void;
@@ -294,6 +315,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   sellerQuickReplies = [],
   productsList,
   initialTarget,
+  cartItemIds: propCartItemIds,
+  followedSellerIds: propFollowedSellerIds,
+  setFollowedSellerIds: propSetFollowedSellerIds,
+  onToggleCartItem: propOnToggleCartItem,
   onClose,
   onUnreadChange,
   onConversationsCountChange,
@@ -479,12 +504,430 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     };
   }, []);
 
-  // Bouton retour mobile : ferme modales actions -> sélection multiple -> image zoomée -> emoji -> nouveau chat -> conversation -> ClipTok
+  // =========================================================================
+  // 1) REDIMENSIONNEMENT PANNEAU GAUCHE/DROITE (STYLE WHATSAPP DESKTOP — IMAGE 1)
+  // =========================================================================
+  const rootContainerRef = useRef<HTMLDivElement | null>(null);
+  const [leftPaneWidth, setLeftPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('cliptok_left_pane_width') || 0);
+      if (saved >= 290 && saved <= 960) return saved;
+    } catch {}
+    return embedded ? 330 : 385;
+  });
+  const [isResizingPane, setIsResizingPane] = useState(false);
+
+  const handleStartPaneResize = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsResizingPane(true);
+    const startRect = rootContainerRef.current?.getBoundingClientRect();
+    const railW = 64;
+    const minW = 290;
+    const maxW = startRect ? Math.max(380, Math.min(960, Math.floor(startRect.width - railW - 300))) : 820;
+
+    const onMove = (ev: MouseEvent) => {
+      if (!startRect) return;
+      const next = Math.max(minW, Math.min(maxW, Math.round(ev.clientX - startRect.left - railW)));
+      setLeftPaneWidth(next);
+    };
+    const onUp = (ev: MouseEvent) => {
+      setIsResizingPane(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (startRect) {
+        const finalW = Math.max(minW, Math.min(maxW, Math.round(ev.clientX - startRect.left - railW)));
+        setLeftPaneWidth(finalW);
+        try {
+          localStorage.setItem('cliptok_left_pane_width', String(finalW));
+        } catch {}
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, []);
+
+  // =========================================================================
+  // 2) COMMERCE INTÉGRÉ DANS CLIPTOK (BOUTIQUES D1, CATALOGUE, RÉSEAU VIDÉO, FICHE PRODUIT & COMMANDE)
+  // =========================================================================
+  const cliptokFeedSeedRef = useRef<string>(
+    `ct_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const [openedShop, setOpenedShop] = useState<{ id: string; name: string } | null>(null);
+  const [inClipTokDetailProduct, setInClipTokDetailProduct] = useState<MarketplaceProductItem | null>(null);
+  const [inClipTokCheckoutItems, setInClipTokCheckoutItems] = useState<CheckoutProductItem[] | null>(null);
+
+  const [internalFollowedIds, setInternalFollowedIds] = useState<string[]>(propFollowedSellerIds || []);
+  const [internalCartIds, setInternalCartIds] = useState<string[]>(propCartItemIds || []);
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('studymarket_wishlist_ids');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (Array.isArray(propFollowedSellerIds)) setInternalFollowedIds(propFollowedSellerIds);
+  }, [propFollowedSellerIds]);
+
+  useEffect(() => {
+    if (Array.isArray(propCartItemIds)) setInternalCartIds(propCartItemIds);
+  }, [propCartItemIds]);
+
+  // Charger les abonnements boutiques D1 si ClipTok est ouvert en mode autonome (ex. Tableau de bord vendeur)
+  useEffect(() => {
+    if (!isOpen || Array.isArray(propFollowedSellerIds) || !myUserId || myUserId === 'default-user') return;
+    StudyCloudAPI.getSellerFollows(myUserId)
+      .then((res) => {
+        if (res?.success && Array.isArray(res.followedSellerIds)) {
+          setInternalFollowedIds(res.followedSellerIds);
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, propFollowedSellerIds, myUserId]);
+
+  const effectiveFollowedIds = propFollowedSellerIds ?? internalFollowedIds;
+  const effectiveCartIds = propCartItemIds ?? internalCartIds;
+
+  const handleToggleWishlistInClipTok = useCallback((productId: string) => {
+    setWishlistIds((prev) => {
+      const next = prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId];
+      try {
+        localStorage.setItem('studymarket_wishlist_ids', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleToggleCartInClipTok = useCallback(
+    (item: MarketplaceProductItem | string, title?: string) => {
+      const pid = typeof item === 'string' ? item : item.id;
+      const pTitle = typeof item === 'string' ? title || 'Produit' : item.title;
+      if (propOnToggleCartItem) {
+        propOnToggleCartItem(pid, pTitle);
+        return;
+      }
+      setInternalCartIds((prev) => {
+        const exists = prev.includes(pid);
+        const next = exists ? prev.filter((x) => x !== pid) : [...prev, pid];
+        if (triggerToast) triggerToast(exists ? `« ${pTitle} » retiré du panier.` : `« ${pTitle} » ajouté au panier.`);
+        return next;
+      });
+    },
+    [propOnToggleCartItem, triggerToast]
+  );
+
+  const handleToggleFollowInClipTok = useCallback(
+    async (sellerId: string): Promise<{ isFollowing: boolean; subscriberCount?: number } | void> => {
+      const uid = myUserId || (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || '' : '');
+      if (!uid || uid === 'default-user') {
+        if (triggerToast) triggerToast('Connectez-vous pour vous abonner à une boutique.');
+        return;
+      }
+      if (uid === sellerId) {
+        if (triggerToast) triggerToast('Vous ne pouvez pas vous abonner à votre propre boutique.');
+        return;
+      }
+      try {
+        const res = await StudyCloudAPI.toggleSellerFollow(uid, sellerId);
+        if (res?.success) {
+          const updateFn = (prev: string[]) =>
+            res.isFollowing ? Array.from(new Set([...prev, sellerId])) : prev.filter((id) => id !== sellerId);
+          setInternalFollowedIds(updateFn);
+          if (propSetFollowedSellerIds) propSetFollowedSellerIds(updateFn);
+          if (typeof res.subscriberCount === 'number') {
+            setLiveShops((prev) =>
+              prev.map((sh) => (String(sh.id) === sellerId ? { ...sh, subscriber_count: res.subscriberCount } : sh))
+            );
+            setVideoShops((prev) =>
+              prev.map((sh) => (String(sh.id) === sellerId ? { ...sh, subscriber_count: res.subscriberCount } : sh))
+            );
+          }
+          if (triggerToast) triggerToast(res.isFollowing ? 'Abonné à la boutique !' : 'Désabonné de la boutique.');
+          return { isFollowing: res.isFollowing, subscriberCount: res.subscriberCount };
+        }
+      } catch (err: any) {
+        if (triggerToast) triggerToast(err?.message || 'Impossible de modifier votre abonnement.');
+      }
+    },
+    [myUserId, propSetFollowedSellerIds, triggerToast]
+  );
+
+  const toCheckoutProductItem = useCallback((item: any): CheckoutProductItem => {
+    return {
+      id: item.id,
+      title: item.title,
+      price: item.price,
+      currency: item.currency || 'FCFA',
+      imageUrl: item.imageUrl || item.imageUrls?.[0],
+      imageUrls: item.imageUrls || (item.imageUrl ? [item.imageUrl] : []),
+      sellerId: item.sellerId || item.seller_id,
+      seller_id: item.seller_id || item.sellerId,
+      sellerName: item.sellerName || item.seller_name || item.shop_name,
+      seller_name: item.seller_name || item.sellerName || item.shop_name,
+      shop_name: item.shop_name || item.sellerName || item.seller_name,
+      stock_qty: item.stock_qty,
+      min_order_qty: item.min_order_qty,
+      wholesale_price: item.wholesale_price,
+      tiered_pricing: item.tiered_pricing,
+      variants: item.variants,
+      sale_mode: item.sale_mode,
+      unit: item.unit,
+      units: item.units,
+      unit_pricing: item.unit_pricing,
+      wholesale_params: item.wholesale_params,
+      product_label: item.product_label,
+      initialOrderMode: item.initialOrderMode,
+      initialUnitIndex: item.initialUnitIndex,
+      initialQuantity: item.initialQuantity,
+      initialColor: item.initialColor,
+      initialSize: item.initialSize,
+    };
+  }, []);
+
+  const handleOpenProductInClipTok = useCallback(
+    (item: MarketplaceProductItem) => {
+      setInClipTokDetailProduct(item);
+      if (myUserId && item.id) {
+        StudyCloudAPI.trackProductInteraction(myUserId, item.id, 'view').catch(() => {});
+      }
+    },
+    [myUserId]
+  );
+
+  const handleOrderProductInClipTok = useCallback(
+    (item: any) => {
+      setInClipTokCheckoutItems([toCheckoutProductItem(item)]);
+    },
+    [toCheckoutProductItem]
+  );
+
+  // Onglet Boutiques (D1 live, algorithme StudyMarket, cartes carrées enrichies)
+  const [liveShops, setLiveShops] = useState<any[]>([]);
+  const [isLoadingLiveShops, setIsLoadingLiveShops] = useState(false);
+  const [liveShopsPage, setLiveShopsPage] = useState(1);
+  const [liveShopsHasMore, setLiveShopsHasMore] = useState(false);
+  const [isLoadingMoreShops, setIsLoadingMoreShops] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || railTab !== 'boutiques') return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setIsLoadingLiveShops(true);
+      setLiveShopsPage(1);
+      StudyCloudAPI.getMarketplaceShops({
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: 1,
+        limit: 24,
+      })
+        .then((res) => {
+          if (!alive) return;
+          if (res?.success && Array.isArray(res.shops)) {
+            setLiveShops(res.shops);
+            setLiveShopsHasMore(Boolean(res.pagination?.hasMore));
+          } else {
+            setLiveShops([]);
+            setLiveShopsHasMore(false);
+          }
+        })
+        .catch(() => {
+          if (alive) setLiveShopsHasMore(false);
+        })
+        .finally(() => {
+          if (alive) setIsLoadingLiveShops(false);
+        });
+    }, searchTerm ? 220 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, railTab, searchTerm, myUserId]);
+
+  const loadMoreLiveShops = useCallback(async () => {
+    if (isLoadingLiveShops || isLoadingMoreShops || !liveShopsHasMore) return;
+    setIsLoadingMoreShops(true);
+    const nextPage = liveShopsPage + 1;
+    try {
+      const res = await StudyCloudAPI.getMarketplaceShops({
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: nextPage,
+        limit: 24,
+      });
+      if (res?.success && Array.isArray(res.shops) && res.shops.length > 0) {
+        setLiveShops((prev) => {
+          const seen = new Set(prev.map((s) => String(s.id)));
+          return [...prev, ...res.shops.filter((s: any) => !seen.has(String(s.id)))];
+        });
+        setLiveShopsPage(nextPage);
+        setLiveShopsHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setLiveShopsHasMore(false);
+      }
+    } finally {
+      setIsLoadingMoreShops(false);
+    }
+  }, [isLoadingLiveShops, isLoadingMoreShops, liveShopsHasMore, liveShopsPage, searchTerm, myUserId]);
+
+  // Onglet Catalogue (D1 live, algorithme accueil StudyMarket, produits uniquement, recherche + pagination)
+  const [catalogProducts, setCatalogProducts] = useState<MarketplaceProductItem[]>([]);
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogHasMore, setCatalogHasMore] = useState(false);
+  const [isLoadingMoreCatalog, setIsLoadingMoreCatalog] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || railTab !== 'produits') return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setIsLoadingCatalog(true);
+      setCatalogPage(1);
+      StudyCloudAPI.getProducts({
+        surface: 'home',
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: 1,
+        limit: 24,
+      })
+        .then((res) => {
+          if (!alive) return;
+          if (res?.success && Array.isArray(res.data)) {
+            setCatalogProducts(res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean));
+            setCatalogHasMore(Boolean(res.pagination?.hasMore));
+          } else {
+            setCatalogProducts([]);
+            setCatalogHasMore(false);
+          }
+        })
+        .catch(() => {
+          if (alive) setCatalogHasMore(false);
+        })
+        .finally(() => {
+          if (alive) setIsLoadingCatalog(false);
+        });
+    }, searchTerm ? 220 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, railTab, searchTerm, myUserId]);
+
+  const loadMoreCatalogProducts = useCallback(async () => {
+    if (isLoadingCatalog || isLoadingMoreCatalog || !catalogHasMore) return;
+    setIsLoadingMoreCatalog(true);
+    const nextPage = catalogPage + 1;
+    try {
+      const res = await StudyCloudAPI.getProducts({
+        surface: 'home',
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: nextPage,
+        limit: 24,
+      });
+      if (res?.success && Array.isArray(res.data) && res.data.length > 0) {
+        const mapped = res.data.map(mapApiRowToMarketplaceProduct).filter(Boolean);
+        setCatalogProducts((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...mapped.filter((p) => !seen.has(p.id))];
+        });
+        setCatalogPage(nextPage);
+        setCatalogHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setCatalogHasMore(false);
+      }
+    } finally {
+      setIsLoadingMoreCatalog(false);
+    }
+  }, [isLoadingCatalog, isLoadingMoreCatalog, catalogHasMore, catalogPage, searchTerm, myUserId]);
+
+  // Onglet Réseau (Boutiques ayant des produits vidéo + Flux vidéo continu façon Facebook / Suggestions & Publicités)
+  const [videoShops, setVideoShops] = useState<ClipTokVideoShopItem[]>([]);
+  const [networkVideos, setNetworkVideos] = useState<ClipTokVideoFeedRow[]>([]);
+  const [selectedVideoShopId, setSelectedVideoShopId] = useState<string | null>(null);
+  const [isLoadingVideoFeed, setIsLoadingVideoFeed] = useState(false);
+  const [videoFeedPage, setVideoFeedPage] = useState(1);
+  const [videoFeedHasMore, setVideoFeedHasMore] = useState(false);
+  const [isLoadingMoreVideoFeed, setIsLoadingMoreVideoFeed] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || railTab !== 'reseau') return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setIsLoadingVideoFeed(true);
+      setVideoFeedPage(1);
+      StudyCloudAPI.getMarketplaceVideoFeed({
+        sellerId: selectedVideoShopId || undefined,
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: 1,
+        limit: 20,
+      })
+        .then((res) => {
+          if (!alive) return;
+          if (res?.success) {
+            setVideoShops(Array.isArray(res.videoShops) ? res.videoShops : []);
+            setNetworkVideos(Array.isArray(res.videos) ? res.videos : []);
+            setVideoFeedHasMore(Boolean(res.pagination?.hasMore));
+          }
+        })
+        .catch(() => {
+          if (alive) setVideoFeedHasMore(false);
+        })
+        .finally(() => {
+          if (alive) setIsLoadingVideoFeed(false);
+        });
+    }, searchTerm ? 220 : 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, railTab, selectedVideoShopId, searchTerm, myUserId]);
+
+  const loadMoreNetworkVideos = useCallback(async () => {
+    if (isLoadingVideoFeed || isLoadingMoreVideoFeed || !videoFeedHasMore) return;
+    setIsLoadingMoreVideoFeed(true);
+    const nextPage = videoFeedPage + 1;
+    try {
+      const res = await StudyCloudAPI.getMarketplaceVideoFeed({
+        sellerId: selectedVideoShopId || undefined,
+        search: searchTerm.trim() || undefined,
+        userId: myUserId || undefined,
+        sessionSeed: cliptokFeedSeedRef.current,
+        page: nextPage,
+        limit: 20,
+      });
+      if (res?.success && Array.isArray(res.videos) && res.videos.length > 0) {
+        setNetworkVideos((prev) => {
+          const seen = new Set(prev.map((v) => String(v.video_entry_id || v.id)));
+          return [...prev, ...res.videos.filter((v: any) => !seen.has(String(v.video_entry_id || v.id)))];
+        });
+        setVideoFeedPage(nextPage);
+        setVideoFeedHasMore(Boolean(res.pagination?.hasMore));
+      } else {
+        setVideoFeedHasMore(false);
+      }
+    } finally {
+      setIsLoadingMoreVideoFeed(false);
+    }
+  }, [isLoadingVideoFeed, isLoadingMoreVideoFeed, videoFeedHasMore, videoFeedPage, selectedVideoShopId, searchTerm, myUserId]);
+
+  // Bouton retour mobile : ferme commande -> fiche produit -> vitrine boutique -> modales actions -> sélection -> conversation -> ClipTok
   useBackHandler(
     isOpen &&
       (!embedded ||
         Boolean(
-          contextMenu ||
+          inClipTokCheckoutItems ||
+            inClipTokDetailProduct ||
+            openedShop ||
+            contextMenu ||
             shareModalMessages.length > 0 ||
             deleteModalMessages.length > 0 ||
             selectedMsgIds.length > 0 ||
@@ -494,7 +937,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             (activeConvId && isMobileViewport)
         )),
     () => {
-      if (deleteModalMessages.length > 0) {
+      if (inClipTokCheckoutItems) {
+        setInClipTokCheckoutItems(null);
+      } else if (inClipTokDetailProduct) {
+        setInClipTokDetailProduct(null);
+      } else if (openedShop) {
+        setOpenedShop(null);
+      } else if (deleteModalMessages.length > 0) {
         setDeleteModalMessages([]);
       } else if (shareModalMessages.length > 0) {
         setShareModalMessages([]);
@@ -1864,15 +2313,20 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   return (
     <div
+      ref={rootContainerRef}
       id={embedded ? 'cliptok-messenger-embedded' : 'cliptok-messenger-modal'}
       className={
         embedded
           ? `relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border shadow-2xl flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-colors duration-200 ${
+              isResizingPane ? 'select-none cursor-col-resize' : ''
+            } ${
               isLight ? 'bg-[#F7F5FC] text-slate-900 border-purple-200' : 'bg-[#0B0812] text-[#F8F5FF] border-[#A855F7]/25'
             }`
           : `fixed inset-0 ${
               isSidebarHidden ? 'md:left-0' : 'md:left-64'
             } z-[100005] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left,background-color] duration-300 pt-[env(safe-area-inset-top)] md:pt-0 ${
+              isResizingPane ? 'select-none cursor-col-resize' : ''
+            } ${
               isLight ? 'bg-[#F7F5FC] text-slate-900' : 'bg-[#0B0812] text-[#F8F5FF]'
             }`
       }
@@ -1920,9 +2374,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           {(
             [
               { id: 'chats', label: 'Discussions', Icon: MessageCircle, badge: totalUnread },
-              { id: 'boutiques', label: 'Boutiques', Icon: Store, badge: marketShops.length },
-              { id: 'produits', label: 'Produits', Icon: ShoppingBag, badge: 0 },
-              { id: 'reseau', label: 'Réseau & Clients', Icon: Users, badge: 0 },
+              { id: 'boutiques', label: 'Boutiques', Icon: Store, badge: liveShops.length || marketShops.length },
+              { id: 'produits', label: 'Catalogue', Icon: ShoppingBag, badge: 0 },
+              { id: 'reseau', label: 'Réseau Vidéo', Icon: Video, badge: videoShops.length },
             ] as const
           ).map((item) => {
             const Icon = item.Icon;
@@ -1931,7 +2385,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setRailTab(item.id)}
+                onClick={() => {
+                  setRailTab(item.id);
+                  setSearchTerm('');
+                  if (item.id === 'chats' || item.id === 'reseau') {
+                    setOpenedShop(null);
+                  }
+                }}
                 className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
                   active
                     ? isLight
@@ -1974,14 +2434,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       </aside>
 
       {/* =================================================================== */}
-      {/* COLONNE LISTE                                                       */}
+      {/* COLONNE LISTE (REDIMENSIONNABLE SUR DESKTOP COMME WHATSAPP)         */}
       {/* =================================================================== */}
       <section
+        style={!isMobileViewport ? { width: `${leftPaneWidth}px` } : undefined}
         className={`${
-          activeConvId ? 'hidden md:flex' : 'flex'
-        } flex-col w-full ${
-          embedded ? 'md:w-[295px] xl:w-[360px]' : 'md:w-[345px] lg:w-[385px]'
-        } shrink-0 h-full md:border-r relative overflow-hidden transition-colors ${
+          activeConvId || openedShop || (isMobileViewport && railTab === 'reseau') ? 'hidden md:flex' : 'flex'
+        } flex-col w-full shrink-0 h-full md:border-r relative overflow-hidden transition-colors ${
           isLight ? 'bg-[#FAF8FE] border-purple-200/80' : 'bg-[#100C1A]/95 border-[#A855F7]/20'
         }`}
       >
@@ -2107,7 +2566,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   railTab === 'boutiques'
                     ? 'Rechercher une boutique...'
                     : railTab === 'produits'
-                    ? 'Rechercher un produit à partager...'
+                    ? 'Rechercher un produit du catalogue...'
+                    : railTab === 'reseau'
+                    ? 'Rechercher une boutique ou une vidéo...'
                     : 'Rechercher un contact ou une discussion'
                 }
                 className={`flex-1 bg-transparent text-xs sm:text-[13px] font-medium outline-none min-w-0 ${
@@ -2262,7 +2723,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <button
                       key={conv.id}
                       type="button"
-                      onClick={() => setActiveConvId(conv.id)}
+                      onClick={() => {
+                        setOpenedShop(null);
+                        setActiveConvId(conv.id);
+                      }}
                       className={`w-full p-3 rounded-2xl flex items-center gap-3 text-left transition-all cursor-pointer border ${
                         isSelected
                           ? isLight
@@ -2357,174 +2821,424 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           </>
         )}
 
-        {/* ---- CONTENU ONGLET BOUTIQUES ---- */}
+        {/* ---- CONTENU ONGLET BOUTIQUES (IMAGE 2 : CARTES CARRÉES IDENTIQUES STUDYMARKET + PLUS D'INFOS) ---- */}
         {railTab === 'boutiques' && (
-          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-4 space-y-2">
-            {marketShops
-              .filter((s) => !searchTerm.trim() || s.name.toLowerCase().includes(searchTerm.toLowerCase()))
-              .map((shop) => (
-                <button
-                  key={shop.id}
-                  type="button"
-                  onClick={() =>
-                    handleStartConversation({
-                      id: shop.id,
-                      name: shop.name,
-                      avatar: shop.avatar,
-                      phone: shop.phone,
-                      role: 'boutique',
-                      product: shop.sampleProduct,
-                    })
-                  }
-                  className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
-                    isLight
-                      ? 'bg-white hover:bg-purple-50/70 border-purple-200/80 shadow-xs'
-                      : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20 hover:border-[#C084FC]/50'
-                  }`}
+          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-5 space-y-3">
+            {isLoadingLiveShops && liveShops.length === 0 ? (
+              <div className={`py-12 flex flex-col items-center justify-center gap-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <Loader2 className="w-6 h-6 animate-spin text-[#C026D3]" />
+                <span className="text-xs font-semibold">Chargement des boutiques StudyMarket...</span>
+              </div>
+            ) : liveShops.length === 0 ? (
+              <div className={`py-12 text-center space-y-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <Store className="w-8 h-8 mx-auto opacity-50" />
+                <p className="text-xs font-bold">
+                  {searchTerm ? `Aucune boutique trouvée pour « ${searchTerm} »` : 'Aucune boutique disponible.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="grid gap-2.5"
+                  style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(168px, 1fr))' }}
                 >
-                  <div
-                    className={`w-12 h-12 rounded-full overflow-hidden flex items-center justify-center font-black text-white bg-gradient-to-br ${getGradientForId(
-                      shop.id
-                    )} shrink-0`}
+                  {liveShops.map((sh) => {
+                    const sId = String(sh.id || '');
+                    const sName = String(sh.shop_name || 'Boutique StudyMarket');
+                    const sAvatar = String(sh.shop_avatar_url || '');
+                    const sCity = String(sh.city || '');
+                    const sCountry = String(sh.country || '');
+                    const sVerified = Number(sh.is_verified || 0) === 1;
+                    const sSubs = Number(sh.subscriber_count || 0);
+                    const sProds = Number(sh.product_count || 0);
+                    const sRating = Number(sh.avg_rating || 0);
+                    const sReviews = Number(sh.reviews_count || 0);
+                    const sAccent = String(sh.theme_accent || '#EA580C');
+                    const sCat = String(sh.shop_category || '');
+                    const previews: any[] = Array.isArray(sh.preview_products) ? sh.preview_products.slice(0, 2) : [];
+                    const isOpened = openedShop?.id === sId;
+
+                    const extractThumb = (p: any): string => {
+                      if (!p) return '';
+                      if (p.imageUrl) return String(p.imageUrl);
+                      if (Array.isArray(p.imageUrls) && p.imageUrls[0]) return String(p.imageUrls[0]);
+                      if (p.image_urls_json) {
+                        try {
+                          const arr = typeof p.image_urls_json === 'string' ? JSON.parse(p.image_urls_json) : p.image_urls_json;
+                          if (Array.isArray(arr) && arr[0]) return String(arr[0]);
+                        } catch {}
+                      }
+                      return '';
+                    };
+
+                    return (
+                      <div
+                        key={sId}
+                        onClick={() => setOpenedShop({ id: sId, name: sName })}
+                        className={`group rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-all cursor-pointer min-w-0 ${
+                          isOpened
+                            ? isLight
+                              ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-400/40 shadow-md'
+                              : 'bg-[#211839] border-[#E879F9] ring-2 ring-[#C026D3]/35 shadow-lg'
+                            : isLight
+                            ? 'bg-white border-stone-200/85 hover:border-orange-300 hover:shadow-md'
+                            : 'bg-[#161126] border-[#A855F7]/25 hover:border-[#C084FC]/60 hover:bg-[#1C1530]'
+                        }`}
+                      >
+                        {/* En-tête identique StudyMarket + infos enrichies */}
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <div className="w-9 h-9 rounded-lg bg-stone-900 text-white font-black text-[11px] flex items-center justify-center overflow-hidden shrink-0">
+                              {sAvatar ? (
+                                <img src={sAvatar} alt={sName} className="w-full h-full object-cover" />
+                              ) : (
+                                getInitials(sName)
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1 min-w-0">
+                                <h3 className={`text-xs font-black truncate leading-tight ${isLight ? 'text-stone-950' : 'text-white'}`}>
+                                  {sName}
+                                </h3>
+                                {sVerified && <BadgeCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />}
+                              </div>
+                              <p className={`text-[9.5px] flex items-center gap-0.5 truncate mt-0.5 ${isLight ? 'text-stone-500' : 'text-[#A79BC2]'}`}>
+                                <MapPin className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                                <span className="truncate">{[sCity, sCountry].filter(Boolean).join(', ') || sCat || 'StudyMarket'}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Infos enrichies D1 : abonnés + articles + note */}
+                          <div className={`flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[9.5px] font-bold ${isLight ? 'text-slate-600' : 'text-[#C4B5FD]'}`}>
+                            <span className="inline-flex items-center gap-0.5">
+                              <Users className="w-2.5 h-2.5 text-[#D946EF]" />
+                              {sSubs.toLocaleString('fr-FR')} abonné{sSubs > 1 ? 's' : ''}
+                            </span>
+                            <span className="opacity-40">•</span>
+                            <span>{sProds} art.</span>
+                            {sReviews > 0 && (
+                              <>
+                                <span className="opacity-40">•</span>
+                                <span className="inline-flex items-center gap-0.5 text-amber-400">
+                                  <Star className="w-2.5 h-2.5 fill-amber-400" />
+                                  {sRating.toFixed(1)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 2 aperçus carrés produits identiques au menu Boutique StudyMarket */}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {previews.map((p, pIdx) => {
+                            const thumb = extractThumb(p);
+                            return (
+                              <div
+                                key={p.id || pIdx}
+                                className={`aspect-square rounded-lg border p-1 flex items-center justify-center overflow-hidden ${
+                                  isLight ? 'bg-[#F5F4F2] border-stone-100' : 'bg-[#211A38] border-[#A855F7]/15'
+                                }`}
+                              >
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt={p.title || sName}
+                                    loading="lazy"
+                                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                  />
+                                ) : (
+                                  <Package className="w-4 h-4 opacity-35" />
+                                )}
+                              </div>
+                            );
+                          })}
+                          {previews.length < 2 &&
+                            Array.from({ length: 2 - previews.length }).map((_, fillIdx) => (
+                              <div
+                                key={`empty-${fillIdx}`}
+                                className={`aspect-square rounded-lg border border-dashed flex items-center justify-center ${
+                                  isLight ? 'bg-stone-50 border-stone-200' : 'bg-[#1A142D] border-[#A855F7]/20'
+                                }`}
+                              >
+                                <Store className="w-4 h-4 opacity-30" />
+                              </div>
+                            ))}
+                        </div>
+
+                        {/* Boutons "Voir la boutique" (ouvre DANS ClipTok) + "Discuter" */}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenedShop({ id: sId, name: sName });
+                            }}
+                            style={{ backgroundColor: sAccent, color: '#ffffff' }}
+                            className="flex-1 min-w-0 py-1.5 px-2 rounded-lg hover:brightness-110 font-extrabold text-[10.5px] flex items-center justify-center gap-1 transition cursor-pointer active:scale-95"
+                          >
+                            <span className="truncate">Voir la boutique</span>
+                            <ArrowRight className="w-3 h-3 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenedShop(null);
+                              setRailTab('chats');
+                              handleStartConversation({
+                                id: sId,
+                                name: sName,
+                                avatar: sAvatar,
+                                phone: String(sh.shop_phone || sh.shop_whatsapp || ''),
+                                role: 'boutique',
+                              });
+                            }}
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 ${
+                              isLight
+                                ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
+                                : 'bg-[#22193B] hover:bg-[#2F2252] border-[#C084FC]/40 text-[#E879F9]'
+                            }`}
+                            title={`Discuter avec ${sName}`}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {liveShopsHasMore && (
+                  <button
+                    type="button"
+                    disabled={isLoadingMoreShops}
+                    onClick={loadMoreLiveShops}
+                    className={`w-full py-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-purple-50 border-purple-200 text-purple-700'
+                        : 'bg-[#171128] hover:bg-[#21193A] border-[#A855F7]/30 text-[#E9D5FF]'
+                    }`}
                   >
-                    {shop.avatar ? (
-                      <img src={shop.avatar} alt={shop.name} className="w-full h-full object-cover" />
-                    ) : (
-                      getInitials(shop.name)
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className={`text-sm font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{shop.name}</div>
-                    <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
-                      {shop.productCount} produit{shop.productCount > 1 ? 's' : ''}
-                      {shop.phone ? ` • ${shop.phone}` : ''}
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-xl bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white text-[10.5px] font-extrabold shrink-0">
-                    Discuter
-                  </span>
-                </button>
-              ))}
+                    {isLoadingMoreShops ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                    <span>Charger plus de boutiques</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
 
-        {/* ---- CONTENU ONGLET PRODUITS (PARTAGER UN PRODUIT EN 1 CLIC) ---- */}
+        {/* ---- CONTENU ONGLET CATALOGUE (IMAGE 3 : PRODUITS ACCUEIL STUDYMARKET UNIQUEMENT, MÊME ALGORITHME) ---- */}
         {railTab === 'produits' && (
-          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-4 space-y-2">
-            {productsList
-              .filter(
-                (p) =>
-                  !searchTerm.trim() ||
-                  p.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                  (p.sellerName || '').toLowerCase().includes(searchTerm.toLowerCase())
-              )
-              .slice(0, 40)
-              .map((item) => {
-                const img = item.imageUrls?.[0] || item.imageUrl || '';
-                const sId = String(item.sellerId || item.seller_id || '').trim();
-                const sName = item.sellerName || item.seller_name || 'Boutique StudyCloud';
-                return (
-                  <div
-                    key={item.id}
-                    className={`p-2.5 rounded-2xl border flex items-center gap-3 ${
-                      isLight ? 'bg-white border-purple-200/80 shadow-xs' : 'bg-[#161126] border-[#A855F7]/20'
-                    }`}
-                  >
-                    <div
-                      onClick={() => onSelectProduct && onSelectProduct(item)}
-                      className={`w-12 h-12 rounded-xl p-1 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ${
-                        isLight ? 'bg-purple-50' : 'bg-[#221A38]'
-                      }`}
-                    >
-                      {img ? (
-                        <img src={img} alt={item.title} className="w-full h-full object-contain" />
-                      ) : (
-                        <ShoppingBag className="w-5 h-5 text-[#C084FC]" />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className={`text-xs font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{item.title}</div>
-                      <div className={`text-[11px] font-black ${isLight ? 'text-purple-700' : 'text-[#F0ABFC]'}`}>{item.price}</div>
-                      <div className={`text-[10px] truncate ${isLight ? 'text-slate-500' : 'text-[#9B8FB8]'}`}>{sName}</div>
-                    </div>
-                    {(sId || (embedded && activeConvId)) && (
-                      <button
-                        type="button"
-                        onClick={() => {
+          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-5 space-y-3">
+            {isLoadingCatalog && catalogProducts.length === 0 ? (
+              <div className={`py-12 flex flex-col items-center justify-center gap-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <Loader2 className="w-6 h-6 animate-spin text-[#C026D3]" />
+                <span className="text-xs font-semibold">Chargement du catalogue StudyMarket...</span>
+              </div>
+            ) : catalogProducts.length === 0 ? (
+              <div className={`py-12 text-center space-y-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <ShoppingBag className="w-8 h-8 mx-auto opacity-50" />
+                <p className="text-xs font-bold">
+                  {searchTerm ? `Aucun produit trouvé pour « ${searchTerm} »` : 'Aucun produit dans le catalogue.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="grid gap-2.5"
+                  style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(168px, 1fr))' }}
+                >
+                  {catalogProducts.map((item) => {
+                    const sId = String(item.sellerId || item.seller_id || '').trim();
+                    const sName = item.sellerName || item.seller_name || 'Boutique StudyMarket';
+                    return (
+                      <ClipTokMarketProductCard
+                        key={item.id}
+                        item={item}
+                        isLight={isLight}
+                        isInCart={effectiveCartIds.includes(item.id)}
+                        isFavorite={wishlistIds.includes(item.id)}
+                        onSelectProduct={handleOpenProductInClipTok}
+                        onOrderProduct={handleOrderProductInClipTok}
+                        onVisitShop={(sh) => setOpenedShop(sh)}
+                        onToggleCart={handleToggleCartInClipTok}
+                        onToggleFavorite={handleToggleWishlistInClipTok}
+                        onChatSeller={(prod) => {
+                          setOpenedShop(null);
                           if (embedded && activeConvId) {
-                            setAttachedProduct(item);
+                            setAttachedProduct(prod);
                             setRailTab('chats');
-                            if (triggerToast) triggerToast(`Fiche « ${item.title} » prête à être envoyée.`);
+                            if (triggerToast) triggerToast(`Fiche « ${prod.title} » prête à être envoyée.`);
                           } else if (sId) {
+                            setRailTab('chats');
                             handleStartConversation({
                               id: sId,
                               name: sName,
-                              avatar: item.sellerAvatarUrl || item.seller_avatar_url || '',
-                              phone: item.sellerPhone || item.seller_phone || '',
+                              avatar: prod.sellerAvatarUrl || prod.seller_avatar_url || '',
+                              phone: prod.sellerPhone || prod.seller_phone || '',
                               role: 'boutique',
-                              product: item,
+                              product: prod,
                             });
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white text-[10.5px] font-extrabold shrink-0 cursor-pointer hover:brightness-110 transition"
-                      >
-                        {embedded && activeConvId ? 'Partager' : 'Écrire'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                      />
+                    );
+                  })}
+                </div>
+
+                {catalogHasMore && (
+                  <button
+                    type="button"
+                    disabled={isLoadingMoreCatalog}
+                    onClick={loadMoreCatalogProducts}
+                    className={`w-full py-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-purple-50 border-purple-200 text-purple-700'
+                        : 'bg-[#171128] hover:bg-[#21193A] border-[#A855F7]/30 text-[#E9D5FF]'
+                    }`}
+                  >
+                    {isLoadingMoreCatalog ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                    <span>Charger plus de produits</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
 
-        {/* ---- CONTENU ONGLET RÉSEAU / CONTACTS CLIENTS ---- */}
+        {/* ---- CONTENU ONGLET RÉSEAU (IMAGE 4 : SUGGESTIONS/PUBLICITÉS + BOUTIQUES AVEC VIDÉOS PRODUITS) ---- */}
         {railTab === 'reseau' && (
-          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-4 space-y-2">
-            {contacts.length === 0 ? (
-              <div className={`py-10 text-center text-xs ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>Aucun contact trouvé.</div>
+          <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-5 space-y-2">
+            {/* Bouton principal Suggestions & Recommandés (par défaut avant clic sur une boutique) */}
+            <button
+              type="button"
+              onClick={() => {
+                setOpenedShop(null);
+                setSelectedVideoShopId(null);
+              }}
+              className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
+                !selectedVideoShopId
+                  ? 'bg-gradient-to-r from-[#7C3AED]/25 via-[#C026D3]/20 to-[#EC4899]/20 border-[#E879F9]/70 shadow-md'
+                  : isLight
+                  ? 'bg-white hover:bg-purple-50 border-purple-200/80'
+                  : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20'
+              }`}
+            >
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white flex items-center justify-center shrink-0 shadow-md">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className={`text-xs sm:text-sm font-black truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                  Pour vous · Suggestions
+                </div>
+                <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-[#C4B5FD]'}`}>
+                  Vidéos recommandées &amp; produits en publicité
+                </div>
+              </div>
+              <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+            </button>
+
+            <div className={`px-1 pt-2 pb-1 flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider ${isLight ? 'text-slate-500' : 'text-[#9B8FB8]'}`}>
+              <span>Boutiques avec vidéos</span>
+              <span>{videoShops.length}</span>
+            </div>
+
+            {isLoadingVideoFeed && videoShops.length === 0 ? (
+              <div className={`py-10 flex flex-col items-center justify-center gap-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <Loader2 className="w-5 h-5 animate-spin text-[#C026D3]" />
+                <span className="text-xs font-semibold">Chargement des boutiques vidéo...</span>
+              </div>
+            ) : videoShops.length === 0 ? (
+              <div className={`py-10 px-4 text-center space-y-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                <Video className="w-7 h-7 mx-auto opacity-50" />
+                <p className="text-xs font-semibold">
+                  Aucune boutique n&apos;a encore associé de vidéo à ses produits.
+                </p>
+              </div>
             ) : (
-              contacts.map((contact) => (
-                <button
-                  key={contact.id}
-                  type="button"
-                  onClick={() =>
-                    handleStartConversation({
-                      id: contact.id,
-                      name: contact.name,
-                      avatar: contact.avatar,
-                      phone: contact.phone,
-                      role: contact.role,
-                    })
-                  }
-                  className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
-                    isLight
-                      ? 'bg-white hover:bg-purple-50/70 border-purple-200/80 shadow-xs'
-                      : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20'
-                  }`}
-                >
+              videoShops.map((shop) => {
+                const isSelected = selectedVideoShopId === shop.id;
+                const sSubs = Number(shop.subscriber_count || 0);
+                const vCount = Number(shop.video_count || 1);
+                return (
                   <div
-                    className={`w-11 h-11 rounded-full overflow-hidden flex items-center justify-center font-black text-white bg-gradient-to-br ${getGradientForId(
-                      contact.id
-                    )} shrink-0`}
+                    key={shop.id}
+                    onClick={() => {
+                      setOpenedShop(null);
+                      setSelectedVideoShopId(shop.id);
+                    }}
+                    className={`w-full p-2.5 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
+                      isSelected
+                        ? isLight
+                          ? 'bg-purple-100/90 border-purple-400 shadow-sm'
+                          : 'bg-[#261C42] border-[#E879F9]/70 shadow-md'
+                        : isLight
+                        ? 'bg-white hover:bg-purple-50/70 border-purple-200/80 shadow-xs'
+                        : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20'
+                    }`}
                   >
-                    {contact.avatar ? (
-                      <img src={contact.avatar} alt={contact.name} className="w-full h-full object-cover" />
-                    ) : (
-                      getInitials(contact.name)
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className={`text-xs sm:text-sm font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                      {contact.name} {contact.isSelf ? '(vous)' : ''}
+                    <div className="relative shrink-0">
+                      <div
+                        className={`w-11 h-11 rounded-full p-[2px] bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899]`}
+                      >
+                        <div className="w-full h-full rounded-full overflow-hidden flex items-center justify-center font-black text-xs text-white bg-[#181229]">
+                          {shop.shop_avatar_url ? (
+                            <img src={shop.shop_avatar_url} alt={shop.shop_name} className="w-full h-full object-cover" />
+                          ) : (
+                            getInitials(shop.shop_name)
+                          )}
+                        </div>
+                      </div>
+                      <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-[#EA580C] border-2 border-[#161126] text-white flex items-center justify-center">
+                        <Video className="w-2.5 h-2.5" />
+                      </span>
                     </div>
-                    <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
-                      {contact.role === 'boutique' ? 'Boutique StudyMarket' : 'Client StudyCloud'}
-                      {contact.phone ? ` • ${contact.phone}` : ''}
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className={`text-xs sm:text-[13px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                          {shop.shop_name}
+                        </span>
+                        {Number(shop.is_verified || 0) === 1 && (
+                          <BadgeCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                        )}
+                        {shop.has_active_ad && (
+                          <span className="px-1.5 py-[1px] rounded bg-orange-500/20 text-orange-400 text-[8.5px] font-black uppercase shrink-0">
+                            Pub
+                          </span>
+                        )}
+                      </div>
+                      <div className={`text-[10.5px] truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                        {vCount} vidéo{vCount > 1 ? 's' : ''} • {sSubs.toLocaleString('fr-FR')} abonné{sSubs > 1 ? 's' : ''}
+                      </div>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenedShop(null);
+                        setRailTab('chats');
+                        handleStartConversation({
+                          id: shop.id,
+                          name: shop.shop_name,
+                          avatar: shop.shop_avatar_url || '',
+                          phone: shop.shop_phone || '',
+                          role: 'boutique',
+                        });
+                      }}
+                      className={`p-2 rounded-xl transition cursor-pointer shrink-0 ${
+                        isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-[#E879F9]'
+                      }`}
+                      title={`Discuter avec ${shop.shop_name}`}
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                    </button>
                   </div>
-                  <MessageCircle className="w-4 h-4 text-[#D946EF] shrink-0" />
-                </button>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -2696,38 +3410,85 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           </div>
         )}
 
-        {/* ---- BARRE DE NAVIGATION BASSE FLOTTANTE MOBILE ---- */}
+        {/* Espace bas mobile pour ne pas masquer les derniers éléments derrière la barre flottante */}
+        <div className="md:hidden h-2 shrink-0" />
+      </section>
+
+      {/* =================================================================== */}
+      {/* LIGNE DE REDIMENSIONNEMENT GAUCHE/DROITE (STYLE WHATSAPP — IMAGE 1) */}
+      {/* =================================================================== */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Redimensionner le panneau gauche"
+        onMouseDown={handleStartPaneResize}
+        onDoubleClick={() => {
+          const def = embedded ? 330 : 385;
+          setLeftPaneWidth(def);
+          try {
+            localStorage.setItem('cliptok_left_pane_width', String(def));
+          } catch {}
+        }}
+        title="Glisser pour agrandir ou réduire (double-clic pour réinitialiser)"
+        className={`hidden md:flex items-center justify-center w-[8px] -mx-[4px] z-30 cursor-col-resize select-none group shrink-0 transition-colors ${
+          isResizingPane ? 'bg-[#C026D3]/30' : 'hover:bg-[#A855F7]/20'
+        }`}
+      >
+        <div
+          className={`w-[2px] rounded-full transition-all duration-150 ${
+            isResizingPane
+              ? 'h-full bg-gradient-to-b from-[#A855F7] via-[#D946EF] to-[#EC4899]'
+              : isLight
+              ? 'h-16 bg-purple-300/90 group-hover:h-32 group-hover:bg-purple-600'
+              : 'h-16 bg-[#A855F7]/45 group-hover:h-32 group-hover:bg-[#E879F9]'
+          }`}
+        />
+      </div>
+
+      {/* =================================================================== */}
+      {/* BARRE DE NAVIGATION BASSE FLOTTANTE MOBILE (ACTIVE SUR TOUS LES ONGLETS) */}
+      {/* =================================================================== */}
+      {!activeConvId && !openedShop && (
         <nav
           className={`md:hidden ${
             embedded ? 'absolute' : 'fixed'
-          } bottom-3 left-3 right-3 z-30 backdrop-blur-xl border rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
-            isLight ? 'bg-white/95 border-purple-200' : 'bg-[#191426]/95 border-[#A855F7]/25'
+          } bottom-3 left-3 right-3 z-[100012] backdrop-blur-xl border rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
+            railTab === 'reseau'
+              ? 'bg-[#120D20]/90 border-[#C084FC]/35'
+              : isLight
+              ? 'bg-white/95 border-purple-200'
+              : 'bg-[#191426]/95 border-[#A855F7]/25'
           }`}
         >
           {(
             [
               { id: 'chats', label: 'Chats', Icon: MessageCircle },
               { id: 'boutiques', label: 'Boutiques', Icon: Store },
-              { id: 'produits', label: 'Produits', Icon: ShoppingBag },
-              { id: 'reseau', label: 'Réseau', Icon: Users },
+              { id: 'produits', label: 'Catalogue', Icon: ShoppingBag },
+              { id: 'reseau', label: 'Réseau', Icon: Video },
               { id: 'profil', label: 'Profil', Icon: User },
             ] as const
           ).map((nav) => {
             const Icon = nav.Icon;
             const active = railTab === nav.id;
+            const darkStyle = railTab === 'reseau' || !isLight;
             return (
               <button
                 key={nav.id}
                 type="button"
-                onClick={() => setRailTab(nav.id)}
+                onClick={() => {
+                  setRailTab(nav.id);
+                  setSearchTerm('');
+                  if (nav.id === 'chats' || nav.id === 'reseau') setOpenedShop(null);
+                }}
                 className={`flex-1 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
                   active
-                    ? isLight
-                      ? 'bg-purple-100 text-purple-700 shadow-inner'
-                      : 'bg-[#2C2343] text-[#D946EF] shadow-inner'
-                    : isLight
-                    ? 'text-slate-500 hover:text-purple-700'
-                    : 'text-[#A79BC2] hover:text-white'
+                    ? darkStyle
+                      ? 'bg-[#2C2343] text-[#E879F9] shadow-inner'
+                      : 'bg-purple-100 text-purple-700 shadow-inner'
+                    : darkStyle
+                    ? 'text-[#B4A7CF] hover:text-white'
+                    : 'text-slate-500 hover:text-purple-700'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -2736,24 +3497,24 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             );
           })}
         </nav>
-      </section>
+      )}
 
       {/* =================================================================== */}
-      {/* DESKTOP PANE 3 / MOBILE CHAT ROOM : ZONE DE CONVERSATION ACTIVE     */}
+      {/* DESKTOP PANE 3 / MOBILE : VITRINE BOUTIQUE, RÉSEAU VIDÉO OU CHAT    */}
       {/* =================================================================== */}
       <main
         className={`${
-          activeConvId ? 'flex' : 'hidden md:flex'
+          activeConvId || openedShop || (isMobileViewport && railTab === 'reseau') ? 'flex' : 'hidden md:flex'
         } flex-1 flex-col h-full min-w-0 relative overflow-hidden`}
         style={
-          isMobileViewport && activeConvId
+          isMobileViewport && (activeConvId || openedShop)
             ? {
                 ...(isLight ? CLIPTOK_CHAT_WALLPAPER_LIGHT_STYLE : CLIPTOK_CHAT_WALLPAPER_STYLE),
                 position: 'fixed',
                 left: 0,
                 right: 0,
-                top: 'var(--sc-vv-top, 0px)',
-                height: 'var(--sc-vv-h, 100dvh)',
+                top: activeConvId && !openedShop ? 'var(--sc-vv-top, 0px)' : '0px',
+                height: activeConvId && !openedShop ? 'var(--sc-vv-h, 100dvh)' : '100dvh',
                 zIndex: 100010,
                 transition: 'height 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1)',
               }
@@ -2762,7 +3523,74 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             : CLIPTOK_CHAT_WALLPAPER_STYLE
         }
       >
-        {activeConversation ? (
+        {openedShop ? (
+          <ClipTokShopStorefrontPanel
+            shopId={openedShop.id}
+            initialShopName={openedShop.name}
+            myUserId={myUserId}
+            isLight={isLight}
+            cartItemIds={effectiveCartIds}
+            wishlistIds={wishlistIds}
+            followedSellerIds={effectiveFollowedIds}
+            sessionSeed={cliptokFeedSeedRef.current}
+            onBack={() => setOpenedShop(null)}
+            onSelectProduct={handleOpenProductInClipTok}
+            onOrderProduct={handleOrderProductInClipTok}
+            onToggleCart={handleToggleCartInClipTok}
+            onToggleFavorite={handleToggleWishlistInClipTok}
+            onToggleFollow={handleToggleFollowInClipTok}
+            onOpenShopVideoFeed={(sellerId) => {
+              setOpenedShop(null);
+              setSelectedVideoShopId(sellerId);
+              setRailTab('reseau');
+            }}
+            onChatWithShop={(shop) => {
+              setOpenedShop(null);
+              setRailTab('chats');
+              handleStartConversation({
+                id: shop.id,
+                name: shop.name,
+                avatar: shop.avatar,
+                phone: shop.phone,
+                role: 'boutique',
+                product: shop.product,
+              });
+            }}
+          />
+        ) : railTab === 'reseau' && !(isMobileViewport && activeConvId) ? (
+          <div className="flex-1 h-full w-full pb-[70px] md:pb-0 bg-[#07050C]">
+            <ClipTokNetworkVideoFeed
+              videos={networkVideos}
+              videoShops={videoShops}
+              selectedShopId={selectedVideoShopId}
+              loading={isLoadingVideoFeed}
+              hasMore={videoFeedHasMore}
+              loadingMore={isLoadingMoreVideoFeed}
+              isLight={isLight}
+              myUserId={myUserId}
+              followedSellerIds={effectiveFollowedIds}
+              onSelectShopFilter={(sid) => setSelectedVideoShopId(sid)}
+              onLoadMore={loadMoreNetworkVideos}
+              onOpenShopStorefront={(sh) => setOpenedShop(sh)}
+              onSelectProduct={handleOpenProductInClipTok}
+              onOrderProduct={handleOrderProductInClipTok}
+              onToggleFollow={handleToggleFollowInClipTok}
+              triggerToast={triggerToast}
+              onChatWithShop={(shop) => {
+                setOpenedShop(null);
+                setRailTab('chats');
+                handleStartConversation({
+                  id: shop.id,
+                  name: shop.name,
+                  avatar: shop.avatar,
+                  phone: shop.phone,
+                  role: 'boutique',
+                  product: shop.product,
+                });
+              }}
+            />
+          </div>
+        ) : activeConversation ? (
           <>
             {/* En-tête de la discussion active (ou Barre d'actions Multi-Sélection identique Image 3) */}
             {selectedMsgIds.length > 0 ? (
@@ -3282,9 +4110,35 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                               </div>
                             ) : (
                               <>
-                                {/* Carte produit attachée */}
+                                {/* Carte produit attachée (cliquable -> ouvre la fiche produit DANS ClipTok) */}
                                 {msg.product_title && (
-                                  <div className="p-2 rounded-xl bg-black/25 border border-white/15 flex items-center gap-2.5">
+                                  <div
+                                    onClick={(e) => {
+                                      if (!msg.product_id) return;
+                                      e.stopPropagation();
+                                      const matched = [...catalogProducts, ...productsList].find(
+                                        (p) => p.id === msg.product_id
+                                      );
+                                      handleOpenProductInClipTok(
+                                        matched ||
+                                          ({
+                                            id: msg.product_id,
+                                            title: msg.product_title,
+                                            price: msg.product_price || '0 FCFA',
+                                            imageUrl: msg.product_image || '',
+                                            imageUrls: msg.product_image ? [msg.product_image] : [],
+                                            sellerId: activeConversation?.peerId || '',
+                                            sellerName: activeConversation?.peerName || 'Boutique',
+                                            description: '',
+                                            category: '',
+                                            date: '',
+                                          } as MarketplaceProductItem)
+                                      );
+                                    }}
+                                    className={`p-2 rounded-xl bg-black/25 border border-white/15 flex items-center gap-2.5 ${
+                                      msg.product_id ? 'cursor-pointer hover:bg-black/35 transition' : ''
+                                    }`}
+                                  >
                                     {msg.product_image && (
                                       <img
                                         src={msg.product_image}
@@ -4084,6 +4938,94 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         isLight={cliptokTheme === 'light'}
         onClose={() => setDeleteModalMessages([])}
         onDelete={handleDeleteMessages}
+      />
+
+      {/* =================================================================== */}
+      {/* FICHE PRODUIT STUDYMARKET OUVERTE DIRECTEMENT DANS CLIPTOK          */}
+      {/* =================================================================== */}
+      {inClipTokDetailProduct && (
+        <ProductDetailView
+          product={inClipTokDetailProduct}
+          productsList={catalogProducts.length > 0 ? catalogProducts : productsList}
+          isSidebarHidden={isSidebarHidden}
+          cartItemIds={effectiveCartIds}
+          followedSellerIds={effectiveFollowedIds}
+          isSubscribed={effectiveFollowedIds.includes(
+            String(inClipTokDetailProduct.sellerId || inClipTokDetailProduct.seller_id || '')
+          )}
+          setIsSubscribed={() => {}}
+          setFollowedSellerIds={propSetFollowedSellerIds || setInternalFollowedIds}
+          shopName={me?.shopName || me?.name || ''}
+          shopPhone={me?.phone || ''}
+          shopAvatarUrl={myResolvedAvatar || ''}
+          zIndexClassName="z-[100040]"
+          onClose={() => setInClipTokDetailProduct(null)}
+          onSelectProduct={(next) => handleOpenProductInClipTok(next)}
+          onToggleCart={(pid, title) => handleToggleCartInClipTok(pid, title)}
+          onOrderProduct={(payload) => handleOrderProductInClipTok(payload)}
+          onReport={() => triggerToast?.('Utilisez StudyMarket pour suivre un signalement détaillé.')}
+          onVisitShop={(sh) => {
+            setInClipTokDetailProduct(null);
+            setOpenedShop(sh);
+          }}
+          onOpenClipTok={(target) => {
+            setInClipTokDetailProduct(null);
+            setOpenedShop(null);
+            setRailTab('chats');
+            handleStartConversation({
+              id: target.targetUserId,
+              name: target.targetName,
+              avatar: target.targetAvatar,
+              phone: target.targetPhone,
+              role: target.targetRole || 'boutique',
+              product: target.product,
+            });
+          }}
+          triggerToast={triggerToast || (() => {})}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* PAGE DE COMMANDE STUDYMARKET OUVERTE DIRECTEMENT DANS CLIPTOK       */}
+      {/* =================================================================== */}
+      <MarketplaceCheckoutModal
+        open={Boolean(inClipTokCheckoutItems && inClipTokCheckoutItems.length > 0)}
+        items={inClipTokCheckoutItems || []}
+        onClose={() => setInClipTokCheckoutItems(null)}
+        onViewProductDetails={(prod) => {
+          setInClipTokCheckoutItems(null);
+          const matched = [...catalogProducts, ...productsList].find((p) => p.id === prod.id);
+          const targetProd: MarketplaceProductItem =
+            matched ||
+            ({
+              id: prod.id,
+              sellerId: prod.sellerId || prod.seller_id,
+              seller_id: prod.seller_id || prod.sellerId,
+              sellerName: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+              seller_name: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+              shop_name: prod.shop_name || prod.sellerName || prod.seller_name || 'Boutique',
+              title: prod.title,
+              description: '',
+              price: prod.price || '0 FCFA',
+              currency: prod.currency || 'FCFA',
+              category: '',
+              date: new Date().toLocaleDateString('fr-FR'),
+              imageUrl: prod.imageUrl || prod.imageUrls?.[0],
+              imageUrls: prod.imageUrls || (prod.imageUrl ? [prod.imageUrl] : []),
+              stock_qty: prod.stock_qty,
+              sale_mode: prod.sale_mode,
+              unit: prod.unit,
+              units: prod.units,
+              unit_pricing: prod.unit_pricing,
+              wholesale_params: prod.wholesale_params,
+              product_label: prod.product_label,
+            } as MarketplaceProductItem);
+          handleOpenProductInClipTok(targetProd);
+        }}
+        onSuccess={() => {
+          setInClipTokCheckoutItems(null);
+          if (triggerToast) triggerToast('Commande confirmée avec succès !');
+        }}
       />
     </div>
   );

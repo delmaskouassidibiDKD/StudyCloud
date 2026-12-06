@@ -627,6 +627,17 @@ interface ResolvedIdentity {
   isShop: boolean;
 }
 
+function isGenericPlaceholderName(name: string): boolean {
+  const n = String(name || '').trim().toLowerCase();
+  return !n || n === 'client studycloud' || n === 'contact studycloud' || n === 'utilisateur studycloud';
+}
+
+function emailToFallbackName(email?: string): string {
+  const raw = String(email || '').trim();
+  if (!raw || !raw.includes('@')) return '';
+  return raw.split('@')[0].replace(/[._-]+/g, ' ').trim();
+}
+
 async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<string, ResolvedIdentity>> {
   const result = new Map<string, ResolvedIdentity>();
   const uniqueIds = Array.from(new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean)));
@@ -634,9 +645,37 @@ async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<
 
   const placeholders = uniqueIds.map(() => '?').join(',');
   const [usersRes, shopRes, storesRes] = await Promise.all([
-    db.prepare(`SELECT id, name, avatar_url, phone, is_seller, shop_name FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
+    db
+      .prepare(`SELECT id, name, email, avatar_url, phone FROM users WHERE id IN (${placeholders})`)
+      .bind(...uniqueIds)
+      .all()
+      .catch(async () =>
+        db
+          .prepare(`SELECT id, name, email, avatar_url FROM users WHERE id IN (${placeholders})`)
+          .bind(...uniqueIds)
+          .all()
+          .catch(() => ({ results: [] }))
+      ),
+    db
+      .prepare(
+        `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`
+      )
+      .bind(...uniqueIds)
+      .all()
+      .catch(async () =>
+        db
+          .prepare(
+            `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id IN (${placeholders})`
+          )
+          .bind(...uniqueIds)
+          .all()
+          .catch(() => ({ results: [] }))
+      ),
+    db
+      .prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`)
+      .bind(...uniqueIds)
+      .all()
+      .catch(() => ({ results: [] })),
   ]);
 
   const userById = new Map<string, any>();
@@ -665,14 +704,17 @@ async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<
       stores[0] ||
       null;
 
-    const isShop = Boolean(sp || stores.length > 0 || Number(u?.is_seller || 0) === 1 || String(u?.shop_name || '').trim());
+    const shopName = String(activeStore?.name || sp?.shop_name || '').trim();
+    const isShop = Boolean(shopName || sp || stores.length > 0);
     const shopLogo = sanitizeClipTokAvatarUrl(activeStore?.logo_url) || sanitizeClipTokAvatarUrl(sp?.shop_avatar_url) || '';
     const accountAvatar = sanitizeClipTokAvatarUrl(u?.avatar_url) || '';
     const bestAvatar = isShop ? shopLogo || accountAvatar : accountAvatar;
 
-    const shopName = String(activeStore?.name || sp?.shop_name || u?.shop_name || '').trim();
-    const accountName = String(u?.name || '').trim();
-    const displayName = shopName || accountName || 'Client StudyCloud';
+    const rawAccountName = String(u?.name || '').trim();
+    const accountName = !isGenericPlaceholderName(rawAccountName)
+      ? rawAccountName
+      : emailToFallbackName(u?.email);
+    const displayName = (!isGenericPlaceholderName(shopName) ? shopName : '') || accountName || 'Utilisateur StudyCloud';
     const phone = String(sp?.shop_phone || sp?.shop_whatsapp || u?.phone || '').trim();
 
     result.set(uid, {
@@ -783,8 +825,15 @@ function formatConversationForActor(
 
   const peerId = isA ? String(row.participant_b) : String(row.participant_a);
   const livePeer = identitiesMap?.get(peerId);
-  const rawPeerName = livePeer?.displayName || (isA ? String(row.participant_b_name || '') : String(row.participant_a_name || ''));
-  const peerAvatar = livePeer?.avatar || sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
+  const storedPeerName = isA ? String(row.participant_b_name || '') : String(row.participant_a_name || '');
+  const rawPeerName =
+    (livePeer && !isGenericPlaceholderName(livePeer.displayName) ? livePeer.displayName : '') ||
+    (!isGenericPlaceholderName(storedPeerName) ? storedPeerName : '') ||
+    livePeer?.displayName ||
+    storedPeerName ||
+    'Utilisateur StudyCloud';
+  const peerAvatar =
+    livePeer?.avatar || sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
   const peerPhone = livePeer?.phone || (isA ? String(row.participant_b_phone || '') : String(row.participant_a_phone || ''));
   const peerRole = livePeer
     ? livePeer.isShop
@@ -1069,23 +1118,33 @@ export async function handleClipTokRoutes(
     const usersRes = q
       ? await db
           .prepare(
-            `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
-             FROM users
-             WHERE id != 'default-user'
-               AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(COALESCE(shop_name, '')) LIKE ? OR LOWER(COALESCE(phone, '')) LIKE ? OR LOWER(COALESCE(email, '')) LIKE ?)
-             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 40`
+            `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
+                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
+             FROM users u
+             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
+             WHERE u.id != 'default-user'
+               AND (
+                 LOWER(COALESCE(u.name, '')) LIKE ?
+                 OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?
+                 OR LOWER(COALESCE(u.phone, '')) LIKE ?
+                 OR LOWER(COALESCE(sp.shop_phone, '')) LIKE ?
+                 OR LOWER(COALESCE(u.email, '')) LIKE ?
+               )
+             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
+             LIMIT 60`
           )
-          .bind(likePattern, likePattern, likePattern, likePattern)
+          .bind(likePattern, likePattern, likePattern, likePattern, likePattern)
           .all()
           .catch(() => ({ results: [] }))
       : await db
           .prepare(
-            `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
-             FROM users
-             WHERE id != 'default-user'
-             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 40`
+            `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
+                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
+             FROM users u
+             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
+             WHERE u.id != 'default-user'
+             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
+             LIMIT 60`
           )
           .all()
           .catch(() => ({ results: [] }));
@@ -1099,15 +1158,16 @@ export async function handleClipTokRoutes(
     const contacts = userRows.map((u: any) => {
       const uid = String(u.id);
       const resolved = identitiesMap.get(uid);
+      const fallbackName = String(u.shop_name || u.name || emailToFallbackName(u.email) || 'Utilisateur StudyCloud').trim();
       return {
         id: uid,
-        name: resolved?.displayName || String(u.shop_name || u.name || 'Utilisateur StudyCloud').trim(),
+        name: resolved?.displayName || fallbackName,
         ownerName: String(u.name || '').trim(),
-        avatar: resolved?.avatar || sanitizeClipTokAvatarUrl(u.avatar_url),
-        phone: resolved?.phone || String(u.phone || '').trim(),
+        avatar: resolved?.avatar || sanitizeClipTokAvatarUrl(u.shop_avatar_url) || sanitizeClipTokAvatarUrl(u.avatar_url),
+        phone: resolved?.phone || String(u.shop_phone || u.phone || '').trim(),
         school: String(u.school || '').trim(),
         filiere: String(u.filiere || '').trim(),
-        role: resolved?.isShop || Number(u.is_seller || 0) === 1 || u.shop_name ? 'boutique' : 'client',
+        role: resolved?.isShop || Boolean(String(u.shop_name || '').trim()) ? 'boutique' : 'client',
         isSelf: uid === actor.userId,
       };
     });

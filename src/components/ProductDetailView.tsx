@@ -99,6 +99,7 @@ interface ProductDetailViewProps {
   onOpenClipTok?: (target: ClipTokInitialTarget) => void;
   onVisitShop?: (shop: { id: string; name: string }) => void;
   triggerToast: (msg: string) => void;
+  zIndexClassName?: string;
 }
 
 const parseNumericPrice = (priceStr?: string): number | null => {
@@ -160,6 +161,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onOpenClipTok,
   onVisitShop,
   triggerToast,
+  zIndexClassName = 'z-[100000]',
 }) => {
   // Produit 100 % vivant chargé en direct depuis Cloudflare D1 (jamais figé en local)
   const [liveProduct, setLiveProduct] = useState<MarketplaceProductItem>(initialProduct);
@@ -2377,7 +2379,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       ref={modalScrollRef}
       className={`fixed inset-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[100000] bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`}
+      } ${zIndexClassName} bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`}
     >
       {/* ===================== HEADER PLAT UNIFORME ===================== */}
       <header className="sticky top-0 z-40 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
@@ -3047,7 +3049,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       {/* ===================== VISIONNEUSE PLEIN ÉCRAN AVEC ZOOM INTERACTIF ===================== */}
       {isLightboxOpen && currentPhoto && (
         <div
-          className="fixed inset-0 z-[100020] bg-[#090B10]/96 backdrop-blur-md flex flex-col select-none animate-fadeIn"
+          className="fixed inset-0 z-[100055] bg-[#090B10]/96 backdrop-blur-md flex flex-col select-none animate-fadeIn"
           onWheel={handleLightboxWheel}
         >
           <div className="px-3 sm:px-6 py-3 flex items-center justify-between gap-3 border-b border-white/10 bg-black/40 z-20">
@@ -3206,7 +3208,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       {/* Lecteur Vidéo de démonstration de l'article (<= 60s) */}
       {isVideoModalOpen && hasProductVideo && (
         <div
-          className="fixed inset-0 z-[100020] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-6 animate-fadeIn"
+          className="fixed inset-0 z-[100055] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-6 animate-fadeIn"
           onClick={() => setIsVideoModalOpen(false)}
         >
           <div

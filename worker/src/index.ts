@@ -17178,6 +17178,491 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
+      // Flux Vidéo Produits & Boutiques Vidéo EN DIRECT D1 (GET /api/marketplace/video-feed)
+      // - Retourne toutes les boutiques ayant des produits associés à une vidéo (classées via rankMarketplaceShops)
+      // - Retourne le flux continu de vidéos produits (Suggestions & Publicités par défaut, ou vidéos d'une boutique ciblée)
+      // ----------------------------------------------------------------------
+      if (path === '/api/marketplace/video-feed' && method === 'GET') {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+
+        const sellerIdFilter = (url.searchParams.get('sellerId') || '').trim().slice(0, 120);
+        const search = (url.searchParams.get('search') || '').trim().slice(0, 80);
+        const reqUserId = (url.searchParams.get('userId') || '').trim().slice(0, 120);
+        const sessionSeed = (url.searchParams.get('seed') || '').trim().slice(0, 80);
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const limit = Math.max(1, Math.min(40, parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+        const hasRealUser = Boolean(reqUserId && reqUserId !== 'default-user');
+
+        const [
+          videoProductsRes,
+          sellerVideosRes,
+          shopsRes,
+          revRowsRes,
+          communityRes,
+          activeAdsRes,
+          userProfileRes,
+          userFollowsRes,
+          userInteractionsRes,
+          userCartRes,
+          userOrdersRes,
+        ] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+              p.id, p.seller_id, p.seller_name, p.seller_school, p.seller_filiere,
+              p.seller_country, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
+              p.title, p.description, p.price, p.currency, p.category, p.subcategory,
+              p.categories_json, p.shop_category_id, p.shop_category_name,
+              p.image_urls_json, p.views, p.sales, p.is_boosted,
+              p.boost_formula, p.boost_views_target, p.boost_end_date,
+              p.created_at, p.updated_at, p.sku, p.brand,
+              p.origin_country, p.condition_state, p.warranty, p.prep_delay, p.origin_type,
+              p.promo_price, p.promo_start, p.promo_end,
+              p.compare_at_price, p.original_price, p.wholesale_price, p.min_order_qty,
+              p.stock_qty, p.low_stock_threshold, p.video_url, p.favorites_count,
+              p.variants_json, p.tiered_pricing_json, p.dimensions_json, p.custom_specs_json,
+              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
+              p.product_label, p.diff_prices,
+              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
+              COALESCE(sp.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(sp.shop_description, '') AS shop_description,
+              COALESCE(sp.city, '') AS shop_city,
+              COALESCE(sp.country, '') AS shop_country,
+              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(sp.is_verified, 0) AS shop_is_verified,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = p.seller_id) AS shop_subscriber_count
+            FROM products p
+            LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+            WHERE COALESCE(p.moderation_status, 'active') = 'active'
+              AND COALESCE(p.status, 'published') = 'published'
+              AND COALESCE(p.visibility, 'public') = 'public'
+              AND COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND COALESCE(TRIM(p.video_url), '') != ''
+            ORDER BY COALESCE(p.is_boosted, 0) DESC, datetime(p.created_at) DESC
+            LIMIT 400`
+          ).all<any>().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT
+              sv.id AS video_id, sv.seller_id, sv.title AS video_title, sv.description AS video_description,
+              sv.video_url, sv.thumbnail_url, sv.duration_sec, sv.product_id, sv.product_title,
+              COALESCE(sv.views, 0) AS video_views, sv.created_at AS video_created_at,
+              p.id AS linked_prod_id, p.seller_name, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
+              p.title AS prod_title, p.description AS prod_description, p.price, p.currency, p.category,
+              p.subcategory, p.categories_json, p.image_urls_json, p.views AS prod_views, p.sales,
+              p.is_boosted, p.promo_price, p.compare_at_price, p.original_price, p.wholesale_price,
+              p.min_order_qty, p.stock_qty, p.favorites_count, p.variants_json, p.tiered_pricing_json,
+              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
+              p.product_label, p.diff_prices, p.created_at AS prod_created_at,
+              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name, 'Boutique') AS shop_name,
+              COALESCE(sp.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(sp.shop_description, '') AS shop_description,
+              COALESCE(sp.city, '') AS shop_city,
+              COALESCE(sp.country, '') AS shop_country,
+              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(sp.is_verified, 0) AS shop_is_verified,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sv.seller_id) AS shop_subscriber_count
+            FROM seller_videos sv
+            LEFT JOIN products p ON p.id = sv.product_id
+              AND COALESCE(p.moderation_status, 'active') = 'active'
+              AND COALESCE(p.status, 'published') = 'published'
+              AND COALESCE(p.visibility, 'public') = 'public'
+            LEFT JOIN shop_profiles sp ON sp.user_id = sv.seller_id
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sv.seller_id
+            WHERE sv.status = 'published'
+              AND COALESCE(TRIM(sv.video_url), '') != ''
+              AND COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+            ORDER BY datetime(sv.created_at) DESC
+            LIMIT 400`
+          ).all<any>().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT
+              sp.user_id AS id, sp.shop_name, sp.shop_category,
+              COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
+              sp.shop_avatar_url, sp.shop_banner_url, sp.shop_description,
+              sp.shop_phone, sp.shop_whatsapp, sp.city, sp.country,
+              sp.theme_accent, sp.updated_at, COALESCE(sp.is_verified, 0) AS is_verified,
+              (SELECT COUNT(*) FROM products p
+               WHERE p.seller_id = sp.user_id
+                 AND COALESCE(p.moderation_status, 'active') = 'active'
+                 AND COALESCE(p.status, 'published') = 'published'
+                 AND COALESCE(p.visibility, 'public') = 'public') AS product_count,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+            FROM shop_profiles sp
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+            WHERE COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND COALESCE(TRIM(sp.shop_name), '') != ''`
+          ).all<any>().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
+             FROM product_reviews pr
+             LEFT JOIN products p ON p.id = pr.product_id
+             WHERE COALESCE(pr.user_id, '') != ''`
+          ).all<any>().catch(() => ({ results: [] })),
+          loadMarketplaceCommunitySignals(env.DB),
+          getActiveStudyMarketAds(env.DB, {
+            userId: hasRealUser ? reqUserId : null,
+          }).catch(() => null),
+          hasRealUser
+            ? env.DB.prepare('SELECT country, filiere, school FROM users WHERE id = ?').bind(reqUserId).first<any>().catch(() => null)
+            : Promise.resolve(null),
+          hasRealUser
+            ? env.DB.prepare('SELECT seller_id FROM seller_follows WHERE user_id = ?').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+            : Promise.resolve({ results: [] }),
+          hasRealUser
+            ? env.DB.prepare(
+                `SELECT product_id, interaction_type, created_at
+                 FROM user_product_interactions
+                 WHERE user_id = ?
+                 ORDER BY datetime(created_at) DESC
+                 LIMIT 120`
+              ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+            : Promise.resolve({ results: [] }),
+          hasRealUser
+            ? env.DB.prepare('SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50').bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+            : Promise.resolve({ results: [] }),
+          hasRealUser
+            ? env.DB.prepare(
+                `SELECT product_id, seller_id, created_at
+                 FROM marketplace_orders
+                 WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                 ORDER BY datetime(created_at) DESC
+                 LIMIT 40`
+              ).bind(reqUserId).all<any>().catch(() => ({ results: [] }))
+            : Promise.resolve({ results: [] }),
+        ]);
+
+        // Agrégation notes produits & boutiques
+        const seenPairs = new Set<string>();
+        const prodRatings = new Map<string, { sum: number; count: number }>();
+        const shopRatings = new Map<string, { sum: number; count: number }>();
+        for (const r of revRowsRes?.results || []) {
+          const pid = String(r.product_id || '');
+          const uid = String(r.user_id || '').trim();
+          const sid = String(r.seller_id || '').trim();
+          if (!pid || !uid || (sid && uid === sid)) continue;
+          const pairKey = `${pid}::${uid}`;
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+          const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+          const pCur = prodRatings.get(pid) || { sum: 0, count: 0 };
+          pCur.sum += rating;
+          pCur.count += 1;
+          prodRatings.set(pid, pCur);
+          if (sid) {
+            const sCur = shopRatings.get(sid) || { sum: 0, count: 0 };
+            sCur.sum += rating;
+            sCur.count += 1;
+            shopRatings.set(sid, sCur);
+          }
+        }
+
+        // Indexer les vidéos seller_videos par product_id pour enrichir durée/vues/miniature
+        const sellerVideoByProdUrl = new Map<string, any>();
+        for (const sv of sellerVideosRes?.results || []) {
+          const k = `${String(sv.seller_id || '')}::${String(sv.video_url || '').trim()}`;
+          sellerVideoByProdUrl.set(k, sv);
+        }
+
+        const dedupedKeys = new Set<string>();
+        const combinedVideos: any[] = [];
+
+        // 1) Produits ayant un video_url associé
+        for (const p of videoProductsRes?.results || []) {
+          const sid = String(p.seller_id || '').trim();
+          const vUrl = String(p.video_url || '').trim();
+          if (!sid || !vUrl) continue;
+          const dedupKey = `${sid}::${vUrl}`;
+          if (dedupedKeys.has(dedupKey)) continue;
+          dedupedKeys.add(dedupKey);
+
+          const svMatch = sellerVideoByProdUrl.get(dedupKey);
+          const pStat = prodRatings.get(String(p.id));
+          combinedVideos.push({
+            ...p,
+            video_entry_id: svMatch?.video_id || `prod_vid_${p.id}`,
+            seller_video_id: svMatch?.video_id || '',
+            video_title: svMatch?.video_title || p.title,
+            video_description: svMatch?.video_description || p.description || '',
+            thumbnail_url: svMatch?.thumbnail_url || '',
+            video_duration_sec: Number(svMatch?.duration_sec || 0),
+            video_views: Number(svMatch?.video_views || p.views || 0),
+            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
+            reviews_count: pStat ? pStat.count : 0,
+          });
+        }
+
+        // 2) Vidéos seller_videos publiées (liées à un produit ou présentation boutique) non encore présentes
+        for (const sv of sellerVideosRes?.results || []) {
+          const sid = String(sv.seller_id || '').trim();
+          const vUrl = String(sv.video_url || '').trim();
+          if (!sid || !vUrl) continue;
+          const dedupKey = `${sid}::${vUrl}`;
+          if (dedupedKeys.has(dedupKey)) continue;
+          dedupedKeys.add(dedupKey);
+
+          const prodId = String(sv.linked_prod_id || sv.product_id || '').trim();
+          const pStat = prodId ? prodRatings.get(prodId) : null;
+          combinedVideos.push({
+            id: prodId || `sv_${sv.video_id}`,
+            has_linked_product: Boolean(sv.linked_prod_id),
+            seller_id: sid,
+            seller_name: sv.shop_name || sv.seller_name || 'Boutique',
+            seller_phone: sv.seller_phone || '',
+            seller_whatsapp: sv.seller_whatsapp || '',
+            seller_avatar_url: sv.shop_avatar_url || sv.seller_avatar_url || '',
+            title: sv.prod_title || sv.product_title || sv.video_title || 'Présentation boutique',
+            description: sv.prod_description || sv.video_description || '',
+            price: sv.price || '',
+            currency: sv.currency || 'FCFA',
+            category: sv.category || sv.shop_category || '',
+            subcategory: sv.subcategory || '',
+            categories_json: sv.categories_json || '[]',
+            image_urls_json: sv.image_urls_json || '[]',
+            views: Number(sv.prod_views || sv.video_views || 0),
+            sales: Number(sv.sales || 0),
+            is_boosted: Number(sv.is_boosted || 0),
+            promo_price: sv.promo_price,
+            compare_at_price: sv.compare_at_price,
+            original_price: sv.original_price,
+            wholesale_price: sv.wholesale_price,
+            min_order_qty: sv.min_order_qty,
+            stock_qty: sv.stock_qty,
+            favorites_count: Number(sv.favorites_count || 0),
+            variants_json: sv.variants_json,
+            tiered_pricing_json: sv.tiered_pricing_json,
+            sale_mode: sv.sale_mode,
+            unit: sv.unit,
+            units_json: sv.units_json,
+            unit_pricing_json: sv.unit_pricing_json,
+            wholesale_params_json: sv.wholesale_params_json,
+            product_label: sv.product_label,
+            diff_prices: sv.diff_prices,
+            video_url: vUrl,
+            created_at: sv.video_created_at || sv.prod_created_at || new Date().toISOString(),
+            shop_name: sv.shop_name || 'Boutique',
+            shop_category: sv.shop_category || '',
+            shop_avatar_url: sv.shop_avatar_url || '',
+            shop_banner_url: sv.shop_banner_url || '',
+            shop_description: sv.shop_description || '',
+            shop_city: sv.shop_city || '',
+            shop_country: sv.shop_country || '',
+            shop_theme_accent: sv.shop_theme_accent || '#f97316',
+            shop_is_verified: Number(sv.shop_is_verified || 0),
+            shop_subscriber_count: Number(sv.shop_subscriber_count || 0),
+            video_entry_id: sv.video_id,
+            seller_video_id: sv.video_id,
+            video_title: sv.video_title || sv.prod_title || 'Vidéo produit',
+            video_description: sv.video_description || sv.prod_description || '',
+            thumbnail_url: sv.thumbnail_url || '',
+            video_duration_sec: Number(sv.duration_sec || 0),
+            video_views: Number(sv.video_views || 0),
+            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
+            reviews_count: pStat ? pStat.count : 0,
+          });
+        }
+
+        // Regrouper les vidéos par boutique pour construire la liste des boutiques vidéo (classées via rankMarketplaceShops)
+        const videosBySeller = new Map<string, any[]>();
+        for (const v of combinedVideos) {
+          const sid = String(v.seller_id || '').trim();
+          if (!sid) continue;
+          const list = videosBySeller.get(sid) || [];
+          list.push(v);
+          videosBySeller.set(sid, list);
+        }
+
+        const followedIds = (userFollowsRes?.results || []).map((f: any) => String(f.seller_id || '')).filter(Boolean);
+        const featuredAdRankBySeller = new Map<string, number>();
+        for (const fShop of activeAdsRes?.featuredShops || []) {
+          const fSid = String((fShop as any)?.sellerId || (fShop as any)?.seller_id || '').trim();
+          if (!fSid) continue;
+          const rank = (fShop as any)?.isFreePrivileged || Number((fShop as any)?.priorityRank) === 1 ? 1 : 0;
+          const prev = featuredAdRankBySeller.get(fSid);
+          if (prev === undefined || rank < prev) featuredAdRankBySeller.set(fSid, rank);
+        }
+
+        const shopsById = new Map<string, any>();
+        for (const sh of shopsRes?.results || []) {
+          shopsById.set(String(sh.id), sh);
+        }
+
+        let rawVideoShops: any[] = [];
+        for (const [sid, vList] of videosBySeller.entries()) {
+          const sh = shopsById.get(sid);
+          const sample = vList[0];
+          const sStat = shopRatings.get(sid);
+          const firstThumb = (() => {
+            if (sample?.thumbnail_url) return sample.thumbnail_url;
+            try {
+              const arr = typeof sample?.image_urls_json === 'string' ? JSON.parse(sample.image_urls_json || '[]') : [];
+              if (Array.isArray(arr) && arr[0]) return String(arr[0]);
+            } catch {}
+            return '';
+          })();
+          rawVideoShops.push({
+            id: sid,
+            shop_name: sh?.shop_name || sample?.shop_name || sample?.seller_name || 'Boutique StudyMarket',
+            shop_category: sh?.shop_category || sample?.shop_category || '',
+            shop_specialties: normalizeShopSpecialtiesInput(sh?.shop_specialties_json, sh?.shop_category),
+            shop_avatar_url: sh?.shop_avatar_url || sample?.shop_avatar_url || '',
+            shop_banner_url: sh?.shop_banner_url || sample?.shop_banner_url || '',
+            shop_description: sh?.shop_description || sample?.shop_description || '',
+            shop_phone: sh?.shop_phone || sample?.seller_phone || '',
+            city: sh?.city || sample?.shop_city || '',
+            country: sh?.country || sample?.shop_country || '',
+            theme_accent: sh?.theme_accent || sample?.shop_theme_accent || '#f97316',
+            is_verified: Number(sh?.is_verified ?? sample?.shop_is_verified ?? 0),
+            product_count: Number(sh?.product_count || vList.length),
+            subscriber_count: Number(sh?.subscriber_count ?? sample?.shop_subscriber_count ?? 0),
+            video_count: vList.length,
+            latest_thumbnail: firstThumb,
+            has_active_ad: featuredAdRankBySeller.has(sid) || vList.some((x) => Number(x.is_boosted || 0) === 1),
+            avg_rating: sStat && sStat.count > 0 ? Number((sStat.sum / sStat.count).toFixed(1)) : 0,
+            reviews_count: sStat ? sStat.count : 0,
+            updated_at: sh?.updated_at || sample?.created_at || new Date().toISOString(),
+          });
+        }
+
+        if (search) {
+          const ql = search.toLowerCase();
+          rawVideoShops = rawVideoShops.filter(
+            (sh) =>
+              String(sh.shop_name || '').toLowerCase().includes(ql) ||
+              String(sh.shop_category || '').toLowerCase().includes(ql) ||
+              String(sh.city || '').toLowerCase().includes(ql) ||
+              (videosBySeller.get(sh.id) || []).some((v) =>
+                `${v.title || ''} ${v.video_title || ''}`.toLowerCase().includes(ql)
+              )
+          );
+        }
+
+        let rankedVideoShops = rawVideoShops;
+        if (rankedVideoShops.length > 0) {
+          try {
+            rankedVideoShops = rankMarketplaceShops({
+              shops: rankedVideoShops,
+              productsBySeller: videosBySeller,
+              userId: hasRealUser ? reqUserId : null,
+              sessionSeed,
+              userProfile: userProfileRes || null,
+              followedSellerIds: followedIds,
+              userInteractions: userInteractionsRes?.results || [],
+              userCartProductIds: (userCartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
+              userOrders: userOrdersRes?.results || [],
+              communitySignals: communityRes.communitySignals,
+              communitySearches: communityRes.communitySearches,
+              videoSellerIds: new Set(rankedVideoShops.map((s) => String(s.id))),
+              featuredAdRankBySeller,
+            });
+          } catch {}
+        }
+
+        // Filtrer les vidéos par boutique (si sélectionnée) et par recherche
+        let candidateVideos = sellerIdFilter
+          ? combinedVideos.filter((v) => String(v.seller_id) === sellerIdFilter)
+          : [...combinedVideos];
+
+        if (search) {
+          const ql = search.toLowerCase();
+          candidateVideos = candidateVideos.filter((v) =>
+            `${v.title || ''} ${v.video_title || ''} ${v.shop_name || ''} ${v.category || ''}`
+              .toLowerCase()
+              .includes(ql)
+          );
+        }
+
+        // Classement algorithmique StudyMarket + mise en avant des produits en publicité / sponsorisés
+        let rankedVideos = candidateVideos;
+        if (rankedVideos.length > 0) {
+          try {
+            const baseUserAdCtx = {
+              country: userProfileRes?.country || '',
+              filiere: userProfileRes?.filiere || '',
+              school: userProfileRes?.school || '',
+              followedSellerIds: followedIds,
+              preferredCategories: [] as string[],
+              preferredSellerIds: [] as string[],
+            };
+            rankedVideos = rankMarketplaceProducts({
+              products: rankedVideos,
+              userId: hasRealUser ? reqUserId : null,
+              sessionSeed,
+              userProfile: userProfileRes || null,
+              followedSellerIds: followedIds,
+              interactions: userInteractionsRes?.results || [],
+              cartProductIds: (userCartRes?.results || []).map((c: any) => String(c.product_id || '')).filter(Boolean),
+              orders: userOrdersRes?.results || [],
+              communitySignals: communityRes.communitySignals,
+              communitySearches: communityRes.communitySearches,
+            });
+
+            // Injection & mise en avant des campagnes publicitaires actives dans le flux Suggestions
+            const videoByIdMap = new Map<string, any>();
+            for (const v of rankedVideos) videoByIdMap.set(String(v.id), v);
+            const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+              env.DB,
+              videoByIdMap,
+              hasRealUser ? reqUserId : null
+            ).catch(() => []);
+            if (sponsoredCandidates.length > 0) {
+              rankedVideos = interleaveSponsoredProducts(rankedVideos, sponsoredCandidates, {
+                sessionSeed,
+                userContext: baseUserAdCtx,
+              });
+            }
+
+            // En mode Suggestions (global), remonter aussi les produits is_boosted s'il n'y a pas de campagne CPC active
+            if (!sellerIdFilter && sponsoredCandidates.length === 0) {
+              const boosted = rankedVideos.filter((v) => Number(v.is_boosted || 0) === 1);
+              const organic = rankedVideos.filter((v) => Number(v.is_boosted || 0) !== 1);
+              if (boosted.length > 0 && organic.length > 0) {
+                const mixed: any[] = [];
+                let bIdx = 0;
+                let oIdx = 0;
+                // Position 0 (ou 1) : produit en publicité, puis intercaler tous les 3 éléments
+                while (bIdx < boosted.length || oIdx < organic.length) {
+                  if (bIdx < boosted.length && (mixed.length === 0 || mixed.length % 3 === 0)) {
+                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
+                  } else if (oIdx < organic.length) {
+                    mixed.push(organic[oIdx++]);
+                  } else if (bIdx < boosted.length) {
+                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
+                  }
+                }
+                rankedVideos = mixed;
+              }
+            }
+          } catch (vidRankErr) {
+            console.warn('[Video Feed Ranking Warning]', vidRankErr);
+          }
+        }
+
+        const total = rankedVideos.length;
+        const offset = (page - 1) * limit;
+        const pageVideos = rankedVideos.slice(offset, offset + limit);
+
+        return jsonResponse(
+          {
+            success: true,
+            videoShops: rankedVideoShops,
+            videos: pageVideos,
+            pagination: { page, limit, total, hasMore: offset + limit < total },
+          },
+          200,
+          origin
+        );
+      }
+
+      // ----------------------------------------------------------------------
       // ----------------------------------------------------------------------
       // Autocomplétion temps réel EN DIRECT depuis D1 (GET /api/marketplace/search-suggest)
       // Retourne : produits (avec miniature), boutiques et catégories correspondants
@@ -20322,7 +20807,9 @@ a:hover{transform:translateY(-2px)}
             await env.DB.prepare('INSERT OR IGNORE INTO seller_follows (id, user_id, seller_id, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)').bind(crypto.randomUUID(), userId, sellerId).run();
             isFollowing = true;
           }
-          return jsonResponse({ success: true, isFollowing }, 200, origin);
+          const cntRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?').bind(sellerId).first<any>().catch(() => null);
+          const subscriberCount = Number(cntRow?.cnt || 0);
+          return jsonResponse({ success: true, isFollowing, subscriberCount }, 200, origin);
         }
       }
 

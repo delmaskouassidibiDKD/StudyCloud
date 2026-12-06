@@ -2057,6 +2057,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             isCartViewOpen={isCartViewOpen}
             setIsCartViewOpen={setIsCartViewOpen}
             followedSellerIds={followedSellerIds}
+            onToggleFollowSeller={async (sellerId) => {
+              const uid = localStorage.getItem('unifolder_user_id') || '';
+              if (!uid || uid === 'default-user') {
+                triggerToast('Connectez-vous pour vous abonner à une boutique.');
+                return;
+              }
+              if (uid === sellerId) {
+                triggerToast('Vous ne pouvez pas vous abonner à votre propre boutique.');
+                return;
+              }
+              const res = await StudyCloudAPI.toggleSellerFollow(uid, sellerId);
+              if (res?.success) {
+                setFollowedSellerIds((prev) =>
+                  res.isFollowing
+                    ? Array.from(new Set([...prev, sellerId]))
+                    : prev.filter((id) => id !== sellerId)
+                );
+                triggerToast(res.isFollowing ? 'Abonné à la boutique !' : 'Désabonné de la boutique.');
+                return { isFollowing: res.isFollowing, subscriberCount: res.subscriberCount };
+              }
+            }}
             isSidebarHidden={isSidebarHidden}
             clipTokUnreadCount={clipTokUnreadCount}
             onOpenClipTok={handleOpenClipTok}
@@ -2934,6 +2955,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         isSidebarHidden={isSidebarHidden}
         productsList={productsList}
         initialTarget={clipTokTarget}
+        cartItemIds={cartItemIds}
+        followedSellerIds={followedSellerIds}
+        setFollowedSellerIds={setFollowedSellerIds}
+        onToggleCartItem={toggleCartItem}
         onClose={() => {
           setIsClipTokOpen(false);
           setClipTokTarget(null);
