@@ -22,6 +22,10 @@ import {
   Paperclip,
   Loader2,
   ZoomIn,
+  Smile,
+  Mic,
+  Camera,
+  Zap,
 } from 'lucide-react';
 import {
   ClipTokConversation,
@@ -49,13 +53,23 @@ export interface ClipTokInitialTarget {
 interface ClipTokViewProps {
   isOpen: boolean;
   isSidebarHidden?: boolean;
+  embedded?: boolean;
+  actorUserId?: string;
+  sellerQuickReplies?: Array<{ id: string; shortcut: string; title: string; body: string }>;
   productsList: MarketplaceProductItem[];
   initialTarget?: ClipTokInitialTarget | null;
   onClose: () => void;
   onUnreadChange?: (count: number) => void;
+  onConversationsCountChange?: (count: number) => void;
   onSelectProduct?: (item: MarketplaceProductItem) => void;
   triggerToast?: (msg: string) => void;
 }
+
+const CLIPTOK_QUICK_EMOJIS = [
+  '😀', '😂', '😍', '🥰', '🙏', '👍', '👏', '🔥',
+  '❤️', '🎉', '🤝', '📦', '🛍️', '💰', '✨', '💯',
+  '✅', '👌', '😅', '😢', '😮', '🚚', '💳', '📞',
+];
 
 type ClipTokRailTab = 'chats' | 'boutiques' | 'produits' | 'reseau' | 'profil';
 type ChatFilter = 'all' | 'unread' | 'favorites' | 'boutiques';
@@ -151,10 +165,14 @@ const CLIPTOK_CHAT_WALLPAPER_STYLE: React.CSSProperties = {
 export const ClipTokView: React.FC<ClipTokViewProps> = ({
   isOpen,
   isSidebarHidden = false,
+  embedded = false,
+  actorUserId,
+  sellerQuickReplies = [],
   productsList,
   initialTarget,
   onClose,
   onUnreadChange,
+  onConversationsCountChange,
   onSelectProduct,
   triggerToast,
 }) => {
@@ -181,26 +199,62 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   const [attachedProduct, setAttachedProduct] = useState<MarketplaceProductItem | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileTextInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Bouton retour mobile : ferme image zoomée -> ferme modal nouveau chat -> ferme conversation active -> ferme ClipTok
+  const myUserId = actorUserId || me?.id || '';
+
+  // Suivi responsive mobile + ouverture clavier virtuel fluide
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const updateViewport = () => setIsMobileViewport(mq.matches);
+    updateViewport();
+    mq.addEventListener?.('change', updateViewport);
+
+    const handleKbChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ kbH?: number }>).detail;
+      const open = Number(detail?.kbH || 0) > 60;
+      setIsKeyboardOpen(open);
+      if (open) {
+        window.requestAnimationFrame(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        });
+      }
+    };
+    window.addEventListener('sc-keyboard-change', handleKbChange);
+    return () => {
+      mq.removeEventListener?.('change', updateViewport);
+      window.removeEventListener('sc-keyboard-change', handleKbChange);
+    };
+  }, []);
+
+  // Bouton retour mobile : ferme image zoomée -> emoji -> modal nouveau chat -> conversation active -> ferme ClipTok
   useBackHandler(
-    isOpen,
+    isOpen && (!embedded || Boolean(zoomedImageUrl || isNewChatModalOpen || showEmojiPicker || (activeConvId && isMobileViewport))),
     () => {
       if (zoomedImageUrl) {
         setZoomedImageUrl(null);
+      } else if (showEmojiPicker) {
+        setShowEmojiPicker(false);
       } else if (isNewChatModalOpen) {
         setIsNewChatModalOpen(false);
-      } else if (activeConvId && typeof window !== 'undefined' && window.innerWidth < 768) {
+      } else if (activeConvId && isMobileViewport) {
         setActiveConvId(null);
-      } else {
+      } else if (!embedded) {
         onClose();
       }
     },
-    'cliptok-overlay'
+    embedded ? 'cliptok-embedded-overlay' : 'cliptok-overlay'
   );
 
   // Boutiques uniques extraites de la Marketplace pour démarrer facilement des discussions
@@ -251,6 +305,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         setConversations(res.conversations);
         setErrorMsg(null);
         if (onUnreadChange) onUnreadChange(res.totalUnread);
+        if (onConversationsCountChange) onConversationsCountChange(res.conversations.length);
       } catch (err: any) {
         if (!silent) {
           setErrorMsg(err?.message || 'Connectez-vous pour utiliser ClipTok.');
@@ -259,7 +314,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         if (!silent) setIsLoadingConvs(false);
       }
     },
-    [onUnreadChange]
+    [onUnreadChange, onConversationsCountChange]
   );
 
   // Charger les messages d'une conversation
@@ -565,43 +620,59 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     );
   }, [messages, inChatSearch]);
 
+  const hasDraftContent = Boolean(draftText.trim() || pendingImage || attachedProduct);
+
+  const handleInsertEmoji = (emoji: string) => {
+    setDraftText((prev) => `${prev}${emoji}`);
+    if (isMobileViewport) {
+      mobileTextInputRef.current?.focus();
+    } else {
+      textInputRef.current?.focus();
+    }
+  };
+
+  const handleVoicePlaceholder = () => {
+    if (triggerToast) {
+      triggerToast('Les messages vocaux arrivent très bientôt sur ClipTok Business.');
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
     <div
-      id="cliptok-messenger-modal"
-      className={`fixed inset-0 ${
-        isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[100005] bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left] duration-300 pt-[env(safe-area-inset-top)] md:pt-0`}
+      id={embedded ? 'cliptok-messenger-embedded' : 'cliptok-messenger-modal'}
+      className={
+        embedded
+          ? 'relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-[#A855F7]/25 shadow-2xl bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn'
+          : `fixed inset-0 ${
+              isSidebarHidden ? 'md:left-0' : 'md:left-64'
+            } z-[100005] bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left] duration-300 pt-[env(safe-area-inset-top)] md:pt-0`
+      }
       style={{
         backgroundImage:
           'radial-gradient(circle at 12% 0%, rgba(168, 85, 247, 0.18) 0%, transparent 42%), radial-gradient(circle at 92% 95%, rgba(236, 72, 153, 0.14) 0%, transparent 40%)',
       }}
     >
       {/* =================================================================== */}
-      {/* DESKTOP PANE 1 : RAIL D'ICÔNES GAUCHE (EXACT STYLE IMAGE 6 + THEME 5) */}
+      {/* DESKTOP PANE 1 : RAIL D'ICÔNES GAUCHE                               */}
       {/* =================================================================== */}
       <aside className="hidden md:flex flex-col items-center justify-between w-[64px] shrink-0 bg-[#090710] border-r border-[#A855F7]/20 py-3.5 z-20">
         <div className="flex flex-col items-center gap-3 w-full">
-          {/* Retour StudyMarket */}
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-10 h-10 rounded-2xl bg-[#181226] hover:bg-[#251C3B] border border-[#A855F7]/30 text-[#E9D5FF] flex items-center justify-center transition cursor-pointer shadow-sm"
-            title="Retour à StudyMarket"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-
-          {/* Logo ClipTok */}
-          <div
-            className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] flex items-center justify-center shadow-[0_6px_20px_-4px_rgba(192,38,211,0.7)]"
-            title="ClipTok Messagerie"
-          >
-            <MessageCircle className="w-5 h-5 text-white fill-white/20" />
-          </div>
-
-          <div className="w-7 h-px bg-[#A855F7]/20 my-0.5" />
+          {/* Retour StudyMarket (masqué en mode intégré Tableau de bord vendeur) */}
+          {!embedded && (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-10 h-10 rounded-2xl bg-[#181226] hover:bg-[#251C3B] border border-[#A855F7]/30 text-[#E9D5FF] flex items-center justify-center transition cursor-pointer shadow-sm"
+                title="Retour à StudyMarket"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="w-7 h-px bg-[#A855F7]/20 my-0.5" />
+            </>
+          )}
 
           {/* Icônes navigation rail */}
           {(
@@ -662,64 +733,72 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       <section
         className={`${
           activeConvId ? 'hidden md:flex' : 'flex'
-        } flex-col w-full md:w-[345px] lg:w-[385px] shrink-0 h-full bg-[#100C1A]/95 md:border-r border-[#A855F7]/20 relative overflow-hidden`}
+        } flex-col w-full ${
+          embedded ? 'md:w-[295px] xl:w-[360px]' : 'md:w-[345px] lg:w-[385px]'
+        } shrink-0 h-full bg-[#100C1A]/95 md:border-r border-[#A855F7]/20 relative overflow-hidden`}
       >
-        {/* ---- EN-TÊTE MOBILE (EXACT STYLE IMAGE 5) ---- */}
-        <div className="md:hidden px-4 pt-3.5 pb-2 flex items-center justify-between gap-2">
+        {/* ---- EN-TÊTE MOBILE (NAVIGATION + PROFIL) ---- */}
+        <div className="md:hidden px-4 pt-3 pb-1 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-9 h-9 rounded-full bg-[#1A1429] border border-[#A855F7]/30 flex items-center justify-center text-[#E9D5FF] active:scale-95 transition cursor-pointer"
-              title="Retour à StudyMarket"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-9 h-9 rounded-full bg-[#1A1429] border border-[#A855F7]/30 flex items-center justify-center text-[#E9D5FF] active:scale-95 transition cursor-pointer"
+                title="Retour à StudyMarket"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setRailTab('profil')}
               className="w-9 h-9 rounded-full bg-[#1F1733] border border-[#A855F7]/40 flex items-center justify-center text-[11px] font-black text-[#E9D5FF] overflow-hidden cursor-pointer"
+              title="Mon profil ClipTok Business"
             >
               {me?.avatar ? (
                 <img src={me.avatar} alt={me.name} className="w-full h-full object-cover" />
               ) : (
-                `${getInitials(me?.name || 'DK')}..`
+                getInitials(me?.name || 'DK')
               )}
             </button>
           </div>
 
-          <span className="px-3 py-1 rounded-full bg-gradient-to-r from-[#A855F7]/25 to-[#EC4899]/25 border border-[#C084FC]/40 text-[11px] font-black tracking-wider uppercase text-[#F0ABFC]">
-            ClipTok
-          </span>
-
           <button
             type="button"
-            onClick={() => setIsNewChatModalOpen(true)}
-            className="w-9 h-9 rounded-full bg-[#1B142C] border border-[#A855F7]/50 text-[#D946EF] flex items-center justify-center active:scale-95 transition cursor-pointer shadow-[0_0_12px_rgba(168,85,247,0.3)]"
-            title="Nouvelle discussion"
+            onClick={() => loadConversations(false)}
+            className="w-9 h-9 rounded-full bg-[#1A1429] border border-[#A855F7]/25 text-[#B4A7CF] active:text-white flex items-center justify-center active:scale-95 transition cursor-pointer"
+            title="Actualiser"
           >
-            <SquarePen className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
           </button>
         </div>
 
-        {/* ---- TITRE PRINCIPAL ("Discussion" sur mobile / "Discussions" sur desktop) ---- */}
-        <div className="px-4 pt-1 md:pt-4 pb-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-[26px] md:text-2xl font-black tracking-tight text-white leading-none">
-              {railTab === 'chats'
-                ? 'Discussions'
-                : railTab === 'boutiques'
-                ? 'Boutiques'
-                : railTab === 'produits'
-                ? 'Catalogue'
-                : railTab === 'reseau'
-                ? 'Réseau'
-                : 'Mon Profil'}
-            </h1>
-            <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#A855F7]/25 to-[#EC4899]/25 border border-[#C084FC]/40 text-[10px] font-black text-[#F0ABFC]">
+        {/* ---- MARQUE CLIPTOK BUSINESS (STYLE WHATSAPP BUSINESS AU-DESSUS DE DISCUSSIONS) ---- */}
+        <div className="px-4 pt-2 md:pt-4 pb-1 select-none">
+          <div className="flex flex-col leading-none">
+            <span className="text-[28px] md:text-[30px] font-black tracking-tight leading-none bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899] bg-clip-text text-transparent">
               ClipTok
             </span>
+            <span className="text-[11px] font-bold tracking-[0.16em] uppercase text-[#C4B5FD]/85 mt-0.5 pl-0.5">
+              Business
+            </span>
           </div>
+        </div>
+
+        {/* ---- TITRE SECTION ("Discussions", "Boutiques", etc.) ---- */}
+        <div className="px-4 pt-1 pb-2.5 flex items-center justify-between gap-2">
+          <h1 className="text-[19px] md:text-[20px] font-extrabold tracking-tight text-white leading-tight">
+            {railTab === 'chats'
+              ? 'Discussions'
+              : railTab === 'boutiques'
+              ? 'Boutiques'
+              : railTab === 'produits'
+              ? 'Catalogue'
+              : railTab === 'reseau'
+              ? 'Réseau'
+              : 'Mon Profil'}
+          </h1>
 
           <div className="hidden md:flex items-center gap-1.5">
             <button
@@ -729,14 +808,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsNewChatModalOpen(true)}
-              className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white flex items-center justify-center shadow-[0_6px_18px_-4px_rgba(192,38,211,0.65)] hover:brightness-110 active:scale-95 transition cursor-pointer"
-              title="Démarrer une nouvelle discussion"
-            >
-              <Plus className="w-5 h-5 stroke-[2.5]" />
             </button>
           </div>
         </div>
@@ -803,20 +874,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               })}
             </div>
 
-            {/* Bandeau horizontal Avatars Contacts Actifs (SIGNATURE IMAGE 5 !) */}
+            {/* Bandeau horizontal Avatars Contacts Actifs */}
+            {quickCircleContacts.length > 0 && (
             <div className="px-4 pb-3 flex items-center gap-3.5 overflow-x-auto no-scrollbar shrink-0">
-              {/* Cercle "Nouveau" en pointillés */}
-              <button
-                type="button"
-                onClick={() => setIsNewChatModalOpen(true)}
-                className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer group"
-              >
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 border-dashed border-[#A855F7]/50 group-hover:border-[#EC4899] bg-[#181229] flex items-center justify-center text-[#D8B4FE] group-hover:text-white transition">
-                  <Plus className="w-5 h-5" />
-                </div>
-                <span className="text-[11px] font-semibold text-[#B4A7CF] max-w-[56px] truncate">Nouveau</span>
-              </button>
-
               {quickCircleContacts.map((person) => (
                 <button
                   key={`quick-${person.id}`}
@@ -856,6 +916,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </button>
               ))}
             </div>
+            )}
 
             {/* En-tête "Messages" + "X non lus" (SIGNATURE IMAGE 5) */}
             <div className="px-4 pb-2 flex items-center justify-between text-xs">
@@ -886,7 +947,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   <div className="space-y-1">
                     <p className="text-sm font-extrabold text-white">Aucune discussion pour le moment</p>
                     <p className="text-xs text-[#A79BC2] leading-relaxed">
-                      Touchez une boutique ci-dessus ou cliquez sur <strong>Nouveau</strong> pour discuter directement avec un client ou un vendeur.
+                      Touchez un contact ci-dessus ou explorez les boutiques et clients pour démarrer une discussion.
                     </p>
                   </div>
                   <button
@@ -954,7 +1015,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 min-w-0 text-xs text-[#ABA0C6] truncate">
-                            {conv.lastMessageSenderId === me?.id && (
+                            {conv.lastMessageSenderId === myUserId && (
                               <CheckCheck className="w-3.5 h-3.5 text-[#C084FC] shrink-0" />
                             )}
                             <span className={`truncate ${hasUnread ? 'text-[#F3E8FF] font-semibold' : ''}`}>
@@ -1060,22 +1121,28 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       <div className="text-[11px] font-black text-[#F0ABFC]">{item.price}</div>
                       <div className="text-[10px] text-[#9B8FB8] truncate">{sName}</div>
                     </div>
-                    {sId && (
+                    {(sId || (embedded && activeConvId)) && (
                       <button
                         type="button"
-                        onClick={() =>
-                          handleStartConversation({
-                            id: sId,
-                            name: sName,
-                            avatar: item.sellerAvatarUrl || item.seller_avatar_url || '',
-                            phone: item.sellerPhone || item.seller_phone || '',
-                            role: 'boutique',
-                            product: item,
-                          })
-                        }
+                        onClick={() => {
+                          if (embedded && activeConvId) {
+                            setAttachedProduct(item);
+                            setRailTab('chats');
+                            if (triggerToast) triggerToast(`Fiche « ${item.title} » prête à être envoyée.`);
+                          } else if (sId) {
+                            handleStartConversation({
+                              id: sId,
+                              name: sName,
+                              avatar: item.sellerAvatarUrl || item.seller_avatar_url || '',
+                              phone: item.sellerPhone || item.seller_phone || '',
+                              role: 'boutique',
+                              product: item,
+                            });
+                          }
+                        }}
                         className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white text-[10.5px] font-extrabold shrink-0 cursor-pointer hover:brightness-110 transition"
                       >
-                        Écrire
+                        {embedded && activeConvId ? 'Partager' : 'Écrire'}
                       </button>
                     )}
                   </div>
@@ -1121,7 +1188,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       {contact.name} {contact.isSelf ? '(vous)' : ''}
                     </div>
                     <div className="text-[11px] text-[#A79BC2] truncate">
-                      {contact.role === 'boutique' ? 'Boutique vérifiée' : 'Client StudyCloud'}
+                      {contact.role === 'boutique' ? 'Boutique StudyMarket' : 'Client StudyCloud'}
                       {contact.phone ? ` • ${contact.phone}` : ''}
                     </div>
                   </div>
@@ -1176,30 +1243,24 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white font-extrabold text-xs shadow-lg cursor-pointer hover:brightness-110 transition"
-            >
-              Retourner sur StudyMarket
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white font-extrabold text-xs shadow-lg cursor-pointer hover:brightness-110 transition"
+              >
+                Retourner sur StudyMarket
+              </button>
+            )}
           </div>
         )}
 
-        {/* ---- BOUTON FLOTTANT VIOLET "+" MOBILE (EXACT IMAGE 5) ---- */}
-        {railTab === 'chats' && (
-          <button
-            type="button"
-            onClick={() => setIsNewChatModalOpen(true)}
-            className="md:hidden fixed bottom-[86px] right-5 z-30 w-14 h-14 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white flex items-center justify-center shadow-[0_8px_28px_rgba(192,38,211,0.65)] active:scale-95 transition cursor-pointer"
-            title="Nouvelle discussion"
-          >
-            <Plus className="w-6 h-6 stroke-[2.5]" />
-          </button>
-        )}
-
-        {/* ---- BARRE DE NAVIGATION BASSE FLOTTANTE MOBILE (EXACT IMAGE 5) ---- */}
-        <nav className="md:hidden fixed bottom-3 left-3 right-3 z-30 bg-[#191426]/95 backdrop-blur-xl border border-[#A855F7]/25 rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
+        {/* ---- BARRE DE NAVIGATION BASSE FLOTTANTE MOBILE ---- */}
+        <nav
+          className={`md:hidden ${
+            embedded ? 'absolute' : 'fixed'
+          } bottom-3 left-3 right-3 z-30 bg-[#191426]/95 backdrop-blur-xl border border-[#A855F7]/25 rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.65)]`}
+        >
           {(
             [
               { id: 'chats', label: 'Chats', Icon: MessageCircle },
@@ -1236,13 +1297,26 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       <main
         className={`${
           activeConvId ? 'flex' : 'hidden md:flex'
-        } flex-1 flex-col h-full min-w-0 relative`}
-        style={CLIPTOK_CHAT_WALLPAPER_STYLE}
+        } flex-1 flex-col h-full min-w-0 relative overflow-hidden`}
+        style={
+          isMobileViewport && activeConvId
+            ? {
+                ...CLIPTOK_CHAT_WALLPAPER_STYLE,
+                position: 'fixed',
+                left: 0,
+                right: 0,
+                top: 'var(--sc-vv-top, 0px)',
+                height: 'var(--sc-vv-h, 100dvh)',
+                zIndex: 100010,
+                transition: 'height 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }
+            : CLIPTOK_CHAT_WALLPAPER_STYLE
+        }
       >
         {activeConversation ? (
           <>
             {/* En-tête de la discussion active */}
-            <header className="px-3 sm:px-5 py-3 bg-[#130E20]/95 backdrop-blur-md border-b border-[#A855F7]/20 flex items-center justify-between gap-2 z-20">
+            <header className="px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 bg-[#130E20]/95 backdrop-blur-md border-b border-[#A855F7]/20 flex items-center justify-between gap-2 z-20 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -1282,7 +1356,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       : activeConversation.peerPhone
                       ? `${activeConversation.peerRole === 'boutique' ? 'Boutique' : 'Client'} • ${activeConversation.peerPhone}`
                       : activeConversation.peerRole === 'boutique'
-                      ? 'Boutique vérifiée StudyMarket'
+                      ? 'Boutique StudyMarket'
                       : 'Client StudyCloud'}
                   </p>
                 </div>
@@ -1315,20 +1389,22 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   <Search className="w-4 h-4" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1D1630] hover:bg-[#2A2044] border border-[#A855F7]/30 text-xs font-bold text-[#E9D5FF] cursor-pointer transition"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>Fermer</span>
-                </button>
+                {!embedded && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1D1630] hover:bg-[#2A2044] border border-[#A855F7]/30 text-xs font-bold text-[#E9D5FF] cursor-pointer transition"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Fermer</span>
+                  </button>
+                )}
               </div>
             </header>
 
             {/* Recherche dans la conversation */}
             {showInChatSearch && (
-              <div className="px-4 py-2 bg-[#161126] border-b border-[#A855F7]/20 flex items-center gap-2 z-10">
+              <div className="px-4 py-2 bg-[#161126] border-b border-[#A855F7]/20 flex items-center gap-2 z-10 shrink-0">
                 <Search className="w-4 h-4 text-[#C084FC]" />
                 <input
                   type="text"
@@ -1350,42 +1426,12 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               </div>
             )}
 
-            {/* Bandeau Produit Épinglé (si ouvert depuis une fiche produit) */}
-            {activeConversation.productTitle && (
-              <div className="px-4 py-2 bg-[#1A132D]/95 border-b border-[#A855F7]/25 flex items-center justify-between gap-3 z-10">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {activeConversation.productImage ? (
-                    <img
-                      src={activeConversation.productImage}
-                      alt={activeConversation.productTitle}
-                      className="w-9 h-9 rounded-lg object-contain bg-[#241B3E] p-0.5 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-9 h-9 rounded-lg bg-[#2A1E46] flex items-center justify-center shrink-0">
-                      <ShoppingBag className="w-4 h-4 text-[#E879F9]" />
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-extrabold text-white truncate">
-                      {activeConversation.productTitle}
-                    </div>
-                    {activeConversation.productPrice && (
-                      <div className="text-[10.5px] font-black text-[#F0ABFC]">
-                        {activeConversation.productPrice}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-[#C4B5FD] px-2 py-0.5 rounded-full bg-[#A855F7]/20 border border-[#A855F7]/30 shrink-0">
-                  Produit concerné
-                </span>
-              </div>
-            )}
-
             {/* Fil des messages */}
             <div
-              className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5"
-              style={{ paddingBottom: 'calc(1rem + var(--sc-kb-h, 0px))' }}
+              className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5"
+              onClick={() => {
+                if (showEmojiPicker) setShowEmojiPicker(false);
+              }}
             >
               {isLoadingMsgs && messages.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-[#A79BC2] gap-2">
@@ -1408,7 +1454,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               ) : (
                 visibleMessages.map((msg, idx) => {
-                  const isMine = msg.sender_id === me?.id;
+                  const isMine = msg.sender_id === myUserId || (Boolean(me?.id) && msg.sender_id === me?.id);
                   const prevDateChip = idx > 0 ? formatDateChip(visibleMessages[idx - 1].created_at) : '';
                   const currentDateChip = formatDateChip(msg.created_at);
                   const showDateChip = idx === 0 || currentDateChip !== prevDateChip;
@@ -1498,62 +1544,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Zone de saisie + aperçu pièce jointe (suit fidèlement le clavier mobile) */}
-            <div
-              data-kb-self-managed="true"
-              className="shrink-0 z-20 will-change-transform"
-              style={{
-                transform: 'translateY(calc(-1 * var(--sc-kb-h, 0px)))',
-                transition: 'transform 0.18s cubic-bezier(0.2, 0, 0, 1)',
-              }}
-            >
-            {/* Prévisualisation image ou produit avant envoi */}
-            {(pendingImage || attachedProduct) && (
-              <div className="px-4 py-2 bg-[#161026] border-t border-[#A855F7]/25 flex items-center gap-3 flex-wrap">
-                {pendingImage && (
-                  <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
-                    <img
-                      src={pendingImage.base64}
-                      alt={pendingImage.name}
-                      className="w-11 h-11 rounded-lg object-cover"
-                    />
-                    <span className="text-[11px] font-semibold text-[#E9D5FF] max-w-[140px] truncate">
-                      {pendingImage.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPendingImage(null)}
-                      className="absolute top-1 right-1 p-0.5 rounded-full bg-black/60 text-white hover:bg-rose-600 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
-
-                {attachedProduct && (
-                  <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
-                    <ShoppingBag className="w-4 h-4 text-[#F0ABFC] shrink-0" />
-                    <div className="text-[11px] leading-tight">
-                      <div className="font-extrabold text-white max-w-[160px] truncate">{attachedProduct.title}</div>
-                      <div className="text-[#F0ABFC] font-bold">{attachedProduct.price}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setAttachedProduct(null)}
-                      className="absolute top-1 right-1 p-0.5 rounded-full bg-black/60 text-white hover:bg-rose-600 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Barre de saisie en bas (style Image 6 en violet ClipTok + compatible clavier mobile) */}
-            <form
-              onSubmit={handleSendMessage}
-              className="px-3 sm:px-5 py-3 bg-[#130E20]/95 border-t border-[#A855F7]/20 flex items-center gap-2 sm:gap-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-            >
+            {/* Zone de saisie + aperçu pièce jointe (suit fluidement le clavier mobile) */}
+            <div data-kb-self-managed="true" className="shrink-0 z-20 relative">
+              {/* Inputs fichiers cachés partagés Desktop & Mobile */}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1561,40 +1554,236 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 onChange={handlePickImage}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-10 h-10 rounded-full bg-[#1E1733] hover:bg-[#2B2147] border border-[#A855F7]/30 text-[#D8B4FE] flex items-center justify-center shrink-0 transition cursor-pointer"
-                title="Joindre une photo (JPG, PNG, WEBP)"
-              >
-                <ImageIcon className="w-4 h-4" />
-              </button>
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handlePickImage}
+                className="hidden"
+              />
 
-              <div className="flex-1 flex items-center bg-[#1D1630] border border-[#A855F7]/25 focus-within:border-[#C084FC]/70 rounded-full px-4 py-2.5 transition">
-                <input
-                  ref={textInputRef}
-                  type="text"
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  onFocus={() => {
-                    window.setTimeout(() => {
-                      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-                    }, 220);
-                  }}
-                  placeholder="Écrire un message sur ClipTok..."
-                  className="flex-1 bg-transparent text-xs sm:text-sm text-white placeholder-[#8B7FA8] outline-none min-w-0"
-                />
-              </div>
+              {/* Barre Réponses rapides vendeur (uniquement si configurées dans le tableau de bord) */}
+              {sellerQuickReplies.length > 0 && (
+                <div className="px-3 sm:px-4 py-1.5 bg-[#140F22]/90 border-t border-[#A855F7]/15 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {sellerQuickReplies.map((qr) => (
+                    <button
+                      key={qr.id}
+                      type="button"
+                      onClick={() => setDraftText(qr.body)}
+                      className="px-2.5 py-1 rounded-full bg-[#241B3E] hover:bg-[#312454] border border-[#A855F7]/35 text-[#E9D5FF] text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Zap className="w-3 h-3 text-[#E879F9]" />
+                      <span>{qr.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
-              <button
-                type="submit"
-                disabled={isSending || (!draftText.trim() && !pendingImage && !attachedProduct)}
-                className="w-11 h-11 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_-4px_rgba(192,38,211,0.7)] active:scale-95 transition cursor-pointer"
-                title="Envoyer"
+              {/* Sélecteur d'emojis compact */}
+              {showEmojiPicker && (
+                <div className="px-3 sm:px-4 pb-1.5">
+                  <div className="p-2.5 rounded-2xl bg-[#1A1429]/95 backdrop-blur-xl border border-[#A855F7]/30 shadow-2xl grid grid-cols-8 gap-1 max-w-sm">
+                    {CLIPTOK_QUICK_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => handleInsertEmoji(emoji)}
+                        className="h-9 rounded-xl hover:bg-white/10 active:scale-90 text-lg flex items-center justify-center transition cursor-pointer"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Prévisualisation image ou produit avant envoi */}
+              {(pendingImage || attachedProduct) && (
+                <div className="px-4 py-2 bg-[#161026]/95 border-t border-[#A855F7]/25 flex items-center gap-3 flex-wrap">
+                  {pendingImage && (
+                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
+                      <img
+                        src={pendingImage.base64}
+                        alt={pendingImage.name}
+                        className="w-11 h-11 rounded-lg object-cover"
+                      />
+                      <span className="text-[11px] font-semibold text-[#E9D5FF] max-w-[140px] truncate">
+                        {pendingImage.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPendingImage(null)}
+                        className="absolute top-1 right-1 p-0.5 rounded-full bg-black/60 text-white hover:bg-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {attachedProduct && (
+                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
+                      <ShoppingBag className="w-4 h-4 text-[#F0ABFC] shrink-0" />
+                      <div className="text-[11px] leading-tight">
+                        <div className="font-extrabold text-white max-w-[160px] truncate">{attachedProduct.title}</div>
+                        <div className="text-[#F0ABFC] font-bold">{attachedProduct.price}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedProduct(null)}
+                        className="absolute top-1 right-1 p-0.5 rounded-full bg-black/60 text-white hover:bg-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ---- BARRE DE SAISIE ORDINATEUR (IDENTIQUE IMAGE 3) ---- */}
+              <form
+                onSubmit={handleSendMessage}
+                className="hidden md:block px-4 py-3 bg-transparent"
               >
-                {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              </button>
-            </form>
+                <div className="w-full flex items-center gap-2 bg-[#201A2E]/95 border border-white/10 focus-within:border-[#C084FC]/55 rounded-full px-3.5 py-2 shadow-[0_6px_24px_rgba(0,0,0,0.4)] transition">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmojiPicker(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="p-1.5 rounded-full text-[#C8C0DA] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+                    title="Joindre une photo ou un fichier"
+                  >
+                    <Paperclip className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowEmojiPicker((prev) => !prev)}
+                    className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                      showEmojiPicker
+                        ? 'text-[#E879F9] bg-[#A855F7]/20'
+                        : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
+                    }`}
+                    title="Emojis"
+                  >
+                    <Smile className="w-5 h-5" />
+                  </button>
+
+                  <input
+                    ref={textInputRef}
+                    type="text"
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    onFocus={() => setShowEmojiPicker(false)}
+                    placeholder="Entrez un message"
+                    className="flex-1 bg-transparent text-[14px] text-white placeholder-[#9B93B3] outline-none min-w-0 py-1 px-1"
+                  />
+
+                  {hasDraftContent ? (
+                    <button
+                      type="submit"
+                      disabled={isSending}
+                      className="w-9 h-9 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition cursor-pointer"
+                      title="Envoyer"
+                    >
+                      {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleVoicePlaceholder}
+                      className="p-1.5 rounded-full text-[#C8C0DA] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+                      title="Message vocal (bientôt disponible)"
+                    >
+                      <Mic className="w-5 h-5" />
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              {/* ---- BARRE DE SAISIE TÉLÉPHONE (IDENTIQUE IMAGE 4 + CLAVIER FLUIDE) ---- */}
+              <form
+                onSubmit={handleSendMessage}
+                className={`md:hidden px-2.5 pt-2 flex items-end gap-2 bg-transparent ${
+                  isKeyboardOpen ? 'pb-2' : 'pb-[max(0.625rem,env(safe-area-inset-bottom))]'
+                }`}
+              >
+                <div className="flex-1 min-w-0 flex items-center gap-1 bg-[#1F1A2C]/95 border border-white/10 focus-within:border-[#C084FC]/55 rounded-full px-2.5 py-1.5 min-h-[46px] shadow-[0_4px_18px_rgba(0,0,0,0.4)] transition">
+                  <button
+                    type="button"
+                    onClick={() => setShowEmojiPicker((prev) => !prev)}
+                    className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                      showEmojiPicker ? 'text-[#E879F9]' : 'text-[#A79BC2] active:text-white'
+                    }`}
+                    title="Emojis"
+                  >
+                    <Smile className="w-[22px] h-[22px]" />
+                  </button>
+
+                  <input
+                    ref={mobileTextInputRef}
+                    type="text"
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    onFocus={() => {
+                      setShowEmojiPicker(false);
+                      window.setTimeout(() => {
+                        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                      }, 220);
+                    }}
+                    placeholder="Message"
+                    className="flex-1 min-w-0 bg-transparent text-[15px] text-white placeholder-[#8E86A8] outline-none py-1 px-0.5"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmojiPicker(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="p-1.5 rounded-full text-[#A79BC2] active:text-white transition cursor-pointer shrink-0"
+                    title="Joindre une photo ou un fichier"
+                  >
+                    <Paperclip className="w-[21px] h-[21px]" />
+                  </button>
+
+                  {!draftText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmojiPicker(false);
+                        cameraInputRef.current?.click();
+                      }}
+                      className="p-1.5 rounded-full text-[#A79BC2] active:text-white transition cursor-pointer shrink-0"
+                      title="Prendre une photo"
+                    >
+                      <Camera className="w-[21px] h-[21px]" />
+                    </button>
+                  )}
+                </div>
+
+                {hasDraftContent ? (
+                  <button
+                    type="submit"
+                    disabled={isSending}
+                    className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
+                    title="Envoyer"
+                  >
+                    {isSending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleVoicePlaceholder}
+                    className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
+                    title="Message vocal (bientôt disponible)"
+                  >
+                    <Mic className="w-5 h-5" />
+                  </button>
+                )}
+              </form>
             </div>
           </>
         ) : (
@@ -1605,30 +1794,29 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 <MessageCircle className="w-10 h-10 text-white" />
               </div>
               <div className="space-y-2">
-                <h2 className="text-2xl font-black text-white tracking-tight">
-                  ClipTok <span className="text-[#E879F9]">StudyMarket</span>
-                </h2>
+                <div className="flex flex-col items-center leading-none">
+                  <h2 className="text-3xl font-black tracking-tight bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899] bg-clip-text text-transparent">
+                    ClipTok
+                  </h2>
+                  <span className="text-[11px] font-bold tracking-[0.2em] uppercase text-[#C4B5FD]/85 mt-1">
+                    Business
+                  </span>
+                </div>
                 <p className="text-sm text-[#B4A7CF] leading-relaxed">
                   Discutez en direct avec vos clients et les boutiques StudyCloud, partagez des photos et finalisez vos commandes rapidement.
                 </p>
               </div>
-              <div className="flex items-center justify-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setIsNewChatModalOpen(true)}
-                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white font-extrabold text-xs shadow-lg hover:brightness-110 transition cursor-pointer flex items-center gap-2"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Nouvelle discussion</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2.5 rounded-2xl bg-[#1C1530] hover:bg-[#261D40] border border-[#A855F7]/30 text-[#E9D5FF] font-bold text-xs transition cursor-pointer"
-                >
-                  Retour au marché
-                </button>
-              </div>
+              {!embedded && (
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2.5 rounded-2xl bg-[#1C1530] hover:bg-[#261D40] border border-[#A855F7]/30 text-[#E9D5FF] font-bold text-xs transition cursor-pointer"
+                  >
+                    Retour au marché
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1706,7 +1894,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="text-xs font-extrabold text-white truncate">{s.name}</div>
                       <div className="text-[10.5px] text-[#E879F9] font-semibold truncate">
-                        Boutique vérifiée • {s.productCount} article{s.productCount > 1 ? 's' : ''}
+                        Boutique StudyMarket • {s.productCount} article{s.productCount > 1 ? 's' : ''}
                       </div>
                     </div>
                   </button>

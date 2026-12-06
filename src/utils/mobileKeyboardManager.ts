@@ -108,14 +108,19 @@ export function initMobileKeyboardManager(): void {
     const rawVvH = window.visualViewport?.height
       ? Math.round(window.visualViewport.height)
       : window.innerHeight;
+    const vvTop = Math.max(0, Math.round(window.visualViewport?.offsetTop || 0));
     const vvH = Math.max(220, Math.min(rawVvH, window.innerHeight - kbH));
 
     root.style.setProperty('--sc-kb-h', `${kbH}px`);
     root.style.setProperty('--sc-vv-h', `${vvH}px`);
+    root.style.setProperty('--sc-vv-top', `${vvTop}px`);
     root.dataset.kbOpen = kbH > 60 ? '1' : '0';
 
     if (kbH !== lastKbH) {
       lastKbH = kbH;
+      try {
+        window.dispatchEvent(new CustomEvent('sc-keyboard-change', { detail: { kbH, vvH, vvTop } }));
+      } catch {}
       if (kbH > 60 && isEditableElement(document.activeElement)) {
         const activeEl = document.activeElement;
         window.requestAnimationFrame(() => ensureElementVisibleAboveKeyboard(activeEl));
