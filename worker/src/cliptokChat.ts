@@ -495,9 +495,26 @@ export async function ensureClipTokTables(db: any): Promise<void> {
 
   await db
     .prepare(
+      `CREATE TABLE IF NOT EXISTS cliptok_delmas_conversations (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT DEFAULT 'Nouvelle discussion',
+        language TEXT DEFAULT 'fr',
+        is_pinned INTEGER DEFAULT 0,
+        last_message_preview TEXT DEFAULT '',
+        message_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(
       `CREATE TABLE IF NOT EXISTS cliptok_delmas_messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
+        conversation_id TEXT DEFAULT '',
         sender TEXT NOT NULL,
         content TEXT DEFAULT '',
         attachments_json TEXT DEFAULT '[]',
@@ -517,6 +534,7 @@ export async function ensureClipTokTables(db: any): Promise<void> {
       `CREATE TABLE IF NOT EXISTS cliptok_delmas_files (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
+        conversation_id TEXT DEFAULT '',
         file_name TEXT NOT NULL,
         file_type TEXT DEFAULT 'document',
         mime_type TEXT DEFAULT '',
@@ -559,6 +577,8 @@ export async function ensureClipTokTables(db: any): Promise<void> {
     'ALTER TABLE cliptok_messages ADD COLUMN deleted_for_a INTEGER DEFAULT 0',
     'ALTER TABLE cliptok_messages ADD COLUMN deleted_for_b INTEGER DEFAULT 0',
     "ALTER TABLE cliptok_messages ADD COLUMN forwarded_from_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_delmas_messages ADD COLUMN conversation_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_delmas_files ADD COLUMN conversation_id TEXT DEFAULT ''",
   ];
   for (const sql of msgAlters) await safeAlter(db, sql);
 
@@ -567,6 +587,9 @@ export async function ensureClipTokTables(db: any): Promise<void> {
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_msg_conv ON cliptok_messages(conversation_id, created_at)').run().catch(() => {});
   await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_cliptok_storage_user_msg ON cliptok_user_storage_entries(user_id, message_id)').run().catch(() => {});
   await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_storage_user ON cliptok_user_storage_entries(user_id)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_conv_user ON cliptok_delmas_conversations(user_id, is_pinned, updated_at)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_msg_conv ON cliptok_delmas_messages(user_id, conversation_id, created_at)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_file_conv ON cliptok_delmas_files(user_id, conversation_id, created_at)').run().catch(() => {});
 
   cliptokSchemaReady = true;
 }
@@ -778,11 +801,167 @@ async function ensureConversationEncryptionKey(db: any, conv: any): Promise<stri
   return freshKey;
 }
 
+const CLIPTOK_RATE_STORE_KEY = '__cliptokRateLimitStore';
+
+function checkClipTokRateLimit(userId: string, scope: string, maxPerMinute: number): boolean {
+  const g: Record<string, { count: number; resetAt: number }> =
+    ((globalThis as any)[CLIPTOK_RATE_STORE_KEY] = (globalThis as any)[CLIPTOK_RATE_STORE_KEY] || {});
+  const now = Date.now();
+  const key = `${scope}:${userId}`;
+  const entry = g[key];
+  if (!entry || entry.resetAt <= now) {
+    g[key] = { count: 1, resetAt: now + 60_000 };
+    return true;
+  }
+  if (entry.count >= maxPerMinute) return false;
+  entry.count += 1;
+  return true;
+}
+
+function safeParseJsonField<T>(raw: any, fallback: T): T {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseNumericFcfa(val: any): number {
+  if (typeof val === 'number') return Number.isFinite(val) && val > 0 ? val : 0;
+  const s = String(val || '').trim();
+  if (!s) return 0;
+  // Extraire uniquement le premier groupe numérique réel (gère "45 000 FCFA", "2,500", "2000")
+  const cleaned = s.replace(/\u00A0/g, ' ').replace(/(\d)\s+(?=\d)/g, '$1');
+  const m = cleaned.match(/\d+(?:[.,]\d+)?/);
+  if (!m) return 0;
+  const n = parseFloat(m[0].replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function sanitizeDelmasCatalogText(raw: any, maxLen = 280): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]*\]\]/gi, '')
+    .replace(/<\/?(?:script|iframe|object|embed|style|system|assistant|user)[^>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function resolveExactProductPricing(p: any): {
+  effectivePrice: number;
+  retailPrice: number;
+  promoPrice: number;
+  compareAtPrice: number;
+  wholesaleMinPrice: number;
+  hasDiscount: boolean;
+  discountPercent: number;
+  displayPrice: string;
+  wholesaleSummary: string;
+} {
+  const retailRaw = parseNumericFcfa(p?.price);
+  const promoRaw = parseNumericFcfa(p?.promo_price);
+  const compareRaw = parseNumericFcfa(p?.compare_at_price);
+  const wsDirect = parseNumericFcfa(p?.wholesale_price);
+
+  const unitPricing = safeParseJsonField<any[]>(p?.unit_pricing_json ?? p?.unit_pricing, []);
+  const tieredPricing = safeParseJsonField<any[]>(p?.tiered_pricing_json ?? p?.tiered_pricing, []);
+  const wholesaleParams = safeParseJsonField<any[]>(p?.wholesale_params_json ?? p?.wholesale_params, []);
+
+  const unitPrices: number[] = [];
+  if (Array.isArray(unitPricing)) {
+    for (const u of unitPricing) {
+      const up = parseNumericFcfa(u?.price ?? u?.unit_price ?? u?.retail_price);
+      if (up > 0) unitPrices.push(up);
+    }
+  }
+
+  const tierEntries: Array<{ minQty: number; maxQty?: number; price: number }> = [];
+  const collectTiers = (arr: any[]) => {
+    if (!Array.isArray(arr)) return;
+    for (const t of arr) {
+      const tp = parseNumericFcfa(t?.price ?? t?.unit_price ?? t?.unitPrice ?? t?.wholesale_price);
+      const minQ = Math.max(1, Number(t?.min_qty ?? t?.minQty ?? t?.min ?? 1));
+      const maxQ = t?.max_qty ?? t?.maxQty ?? t?.max;
+      if (tp > 0) {
+        tierEntries.push({ minQty: minQ, maxQty: maxQ ? Number(maxQ) : undefined, price: tp });
+      }
+      if (Array.isArray(t?.tiers)) collectTiers(t.tiers);
+    }
+  };
+  collectTiers(tieredPricing);
+  collectTiers(wholesaleParams);
+
+  const retailPrice = retailRaw > 0 ? retailRaw : unitPrices.length > 0 ? Math.min(...unitPrices) : 0;
+  const wsCandidates = [...tierEntries.map((t) => t.price), ...(wsDirect > 0 ? [wsDirect] : [])];
+  const wholesaleMinPrice = wsCandidates.length > 0 ? Math.min(...wsCandidates) : 0;
+
+  const activeRetail = promoRaw > 0 && (retailPrice === 0 || promoRaw < retailPrice) ? promoRaw : retailPrice;
+  const effectivePrice =
+    p?.sale_mode === 'wholesale_only'
+      ? wholesaleMinPrice || activeRetail
+      : activeRetail || wholesaleMinPrice;
+
+  let hasDiscount = false;
+  let discountPercent = 0;
+  if (promoRaw > 0 && retailPrice > promoRaw) {
+    hasDiscount = true;
+    discountPercent = Math.round(((retailPrice - promoRaw) / retailPrice) * 100);
+  } else if (compareRaw > 0 && effectivePrice > 0 && compareRaw > effectivePrice) {
+    hasDiscount = true;
+    discountPercent = Math.round(((compareRaw - effectivePrice) / compareRaw) * 100);
+  } else if (wholesaleMinPrice > 0 && retailPrice > wholesaleMinPrice) {
+    hasDiscount = true;
+    discountPercent = Math.round(((retailPrice - wholesaleMinPrice) / retailPrice) * 100);
+  } else if (tierEntries.length >= 2) {
+    const maxTier = Math.max(...tierEntries.map((t) => t.price));
+    const minTier = Math.min(...tierEntries.map((t) => t.price));
+    if (maxTier > minTier) {
+      hasDiscount = true;
+      discountPercent = Math.round(((maxTier - minTier) / maxTier) * 100);
+    }
+  }
+
+  const fmt = (n: number) => `${Math.round(n).toLocaleString('fr-FR').replace(/\u202F|\u00A0/g, ' ')} FCFA`;
+  const displayPrice =
+    effectivePrice > 0
+      ? p?.sale_mode === 'wholesale_only'
+        ? `Dès ${fmt(effectivePrice)}`
+        : fmt(effectivePrice)
+      : 'Prix sur demande';
+
+  let wholesaleSummary = '';
+  if (tierEntries.length > 0) {
+    const sorted = [...tierEntries].sort((a, b) => a.minQty - b.minQty);
+    wholesaleSummary = sorted
+      .slice(0, 3)
+      .map((t) => `${t.minQty}${t.maxQty ? `-${t.maxQty}` : '+'} pcs : ${fmt(t.price)}/pcs`)
+      .join(' | ');
+  } else if (wholesaleMinPrice > 0) {
+    const minQ = Math.max(1, Number(p?.min_order_qty || 1));
+    wholesaleSummary = `Gros dès ${minQ} pcs : ${fmt(wholesaleMinPrice)}/pcs`;
+  }
+
+  return {
+    effectivePrice,
+    retailPrice,
+    promoPrice: promoRaw,
+    compareAtPrice: compareRaw,
+    wholesaleMinPrice,
+    hasDiscount,
+    discountPercent,
+    displayPrice,
+    wholesaleSummary,
+  };
+}
+
 async function resolveClipTokActor(
   request: Request,
-  url: URL,
+  _url: URL,
   ctx: ClipTokContext,
-  bodyUserId?: string
+  _bodyUserId?: string
 ): Promise<{
   userId: string;
   userName: string;
@@ -792,27 +971,13 @@ async function resolveClipTokActor(
   isShop: boolean;
   shopName: string;
 } | null> {
+  // SÉCURITÉ STRICTE : Vérification cryptographique JWT obligatoire (aucune usurpation possible via x-user-id / ?userId=)
   let user: any = null;
   try {
     user = await ctx.getAuthUser(request);
   } catch {}
 
-  let uid = String(user?.id || '').trim();
-  if (!uid && ctx.extractUserId) {
-    try {
-      uid = String((await ctx.extractUserId()) || '').trim();
-    } catch {}
-  }
-  if (!uid) {
-    const claimed = String(bodyUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '').trim();
-    if (claimed && claimed !== 'default-user') {
-      if (ctx.db) {
-        const activeSess = await ctx.db.prepare('SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1').bind(claimed).first().catch(() => null);
-        if (activeSess) return null;
-      }
-      uid = claimed;
-    }
-  }
+  const uid = String(user?.userId || user?.id || '').trim();
   if (!uid || uid === 'default-user') return null;
 
   let userEmail = String(user?.email || '').trim();
@@ -1062,6 +1227,7 @@ export async function handleClipTokRoutes(
     );
     headers.set('Accept-Ranges', 'bytes');
     headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Referrer-Policy', 'no-referrer');
     if (!isEncryptedBlob && !rawCt.startsWith('video/')) {
       headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     }
@@ -1977,7 +2143,10 @@ export async function handleClipTokRoutes(
     const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const emoji = String(body?.emoji || '').trim().slice(0, 12);
+    const emoji = String(body?.emoji || '')
+      .replace(/[<>"'`\u0000-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 12);
     const msg = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(msgId).first().catch(() => null);
     if (!msg) return errorResponse('Message introuvable.', 404, origin);
 
@@ -2302,103 +2471,473 @@ export async function handleClipTokRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // 12. ASSISTANT DELMAS CLIPTOK : HISTORIQUE D1 + FICHIERS R2 (FACTURÉS AU STOCKAGE) + CATALOGUE LIVE
+  // 12. ASSISTANT DELMAS CLIPTOK : MULTI-SESSIONS D1 + FICHIERS R2 (STOCKAGE PAYANT) + CATALOGUE READ-ONLY EXACT
   // --------------------------------------------------------------------------
-  if (path === '/api/cliptok/delmas/messages' && method === 'GET') {
+  const formatDelmasMsgRow = (r: any) => ({
+    id: String(r.id),
+    conversationId: String(r.conversation_id || ''),
+    sender: r.sender === 'user' ? 'user' : 'ai',
+    content: String(r.content || ''),
+    attachments: safeParseJsonField<any[]>(r.attachments_json, []),
+    products: safeParseJsonField<any[]>(r.products_json, []),
+    shops: safeParseJsonField<any[]>(r.shops_json, []),
+    tokens: Number(r.tokens || 0) || undefined,
+    credits: Number(r.credits || 0) || undefined,
+    credits_deducted: Number(r.credits || 0) || undefined,
+    modelUsed: String(r.model_used || ''),
+    language: String(r.language || 'fr'),
+    createdAt: r.created_at ? new Date(String(r.created_at)).getTime() || Date.now() : Date.now(),
+    createdAtIso: String(r.created_at || ''),
+  });
+
+  const formatDelmasFileRow = (f: any) => ({
+    id: String(f.id),
+    conversationId: String(f.conversation_id || ''),
+    fileName: String(f.file_name || 'Fichier'),
+    fileType: String(f.file_type || 'document'),
+    mimeType: String(f.mime_type || ''),
+    sizeBytes: Number(f.size_bytes || 0),
+    r2Key: String(f.r2_key || ''),
+    url: String(f.file_url || ''),
+    extractedText: String(f.extracted_text || ''),
+    createdAt: String(f.created_at || ''),
+  });
+
+  // 12a. Lister toutes les conversations Delmas de l'utilisateur (avec migration auto des anciens messages)
+  if (path === '/api/cliptok/delmas/conversations' && method === 'GET') {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const [msgsRes, filesRes] = await Promise.all([
-      db
-        .prepare(
-          `SELECT id, user_id, sender, content, attachments_json, products_json, shops_json,
-                  tokens, credits, model_used, language, created_at
-           FROM cliptok_delmas_messages
-           WHERE user_id = ?
-           ORDER BY datetime(created_at) ASC, rowid ASC
-           LIMIT 200`
-        )
+    // Migrer automatiquement les éventuels anciens messages sans conversation_id dans une discussion dédiée
+    const orphanCountRow: any = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = ''")
+      .bind(actor.userId)
+      .first()
+      .catch(() => null);
+    if (Number(orphanCountRow?.cnt || 0) > 0) {
+      const legacyConvId = `dconv_legacy_${actor.userId.slice(0, 12)}`;
+      const lastLegacy: any = await db
+        .prepare("SELECT content, created_at FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = '' ORDER BY datetime(created_at) DESC LIMIT 1")
         .bind(actor.userId)
-        .all()
-        .catch(() => ({ results: [] })),
-      db
+        .first()
+        .catch(() => null);
+      const preview = String(lastLegacy?.content || '').replace(/\[\[(?:PRODUCT|SHOP):[^\]]+\]\]/g, '').trim().slice(0, 90);
+      const ts = String(lastLegacy?.created_at || new Date().toISOString());
+      await db
         .prepare(
-          `SELECT id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
-           FROM cliptok_delmas_files
-           WHERE user_id = ?
-           ORDER BY datetime(created_at) DESC
-           LIMIT 100`
+          `INSERT OR IGNORE INTO cliptok_delmas_conversations
+           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+           VALUES (?, ?, 'Discussion précédente', 'fr', 0, ?, ?, ?, ?)`
         )
-        .bind(actor.userId)
-        .all()
-        .catch(() => ({ results: [] })),
-    ]);
+        .bind(legacyConvId, actor.userId, preview, Number(orphanCountRow.cnt || 0), ts, ts)
+        .run()
+        .catch(() => {});
+      await db
+        .prepare("UPDATE cliptok_delmas_messages SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''")
+        .bind(legacyConvId, actor.userId)
+        .run()
+        .catch(() => {});
+      await db
+        .prepare("UPDATE cliptok_delmas_files SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''")
+        .bind(legacyConvId, actor.userId)
+        .run()
+        .catch(() => {});
+    }
+
+    const res = await db
+      .prepare(
+        `SELECT id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at
+         FROM cliptok_delmas_conversations
+         WHERE user_id = ?
+         ORDER BY COALESCE(is_pinned, 0) DESC, datetime(updated_at) DESC
+         LIMIT 80`
+      )
+      .bind(actor.userId)
+      .all()
+      .catch(() => ({ results: [] }));
+
+    const conversations = (res.results || []).map((c: any) => ({
+      id: String(c.id),
+      title: String(c.title || 'Nouvelle discussion'),
+      language: String(c.language || 'fr'),
+      isPinned: Number(c.is_pinned || 0) === 1,
+      lastMessagePreview: String(c.last_message_preview || ''),
+      messageCount: Number(c.message_count || 0),
+      createdAt: c.created_at ? new Date(String(c.created_at)).getTime() || Date.now() : Date.now(),
+      updatedAt: c.updated_at ? new Date(String(c.updated_at)).getTime() || Date.now() : Date.now(),
+    }));
+
+    return jsonResponse({ success: true, conversations }, 200, origin);
+  }
+
+  // 12b. Créer une nouvelle conversation Delmas
+  if (path === '/api/cliptok/delmas/conversations' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_conv', 40)) {
+      return errorResponse('Trop de requêtes. Veuillez patienter un instant.', 429, origin);
+    }
+
+    const body: any = await request.json().catch(() => ({}));
+    const id = `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const title = sanitizeDelmasCatalogText(body?.title || 'Nouvelle discussion', 90) || 'Nouvelle discussion';
+    const language = String(body?.language || 'fr').replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'fr';
+    const nowIso = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO cliptok_delmas_conversations
+         (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
+      )
+      .bind(id, actor.userId, title, language, nowIso, nowIso)
+      .run();
 
     return jsonResponse(
       {
         success: true,
-        messages: msgsRes.results || [],
-        files: filesRes.results || [],
+        conversation: {
+          id,
+          title,
+          language,
+          isPinned: false,
+          lastMessagePreview: '',
+          messageCount: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
       },
       200,
       origin
     );
   }
 
-  if (path === '/api/cliptok/delmas/messages' && method === 'POST') {
-    const body: any = await request.json().catch(() => ({}));
-    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+  // 12c. Renommer / épingler / supprimer une conversation Delmas précise
+  const delmasConvSingleMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)$/);
+  if (delmasConvSingleMatch && method === 'PATCH') {
+    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const list = Array.isArray(body?.messages) ? body.messages.slice(0, 10) : [];
-    if (list.length === 0) return jsonResponse({ success: true, saved: 0 }, 200, origin);
+    const existing: any = await db
+      .prepare('SELECT id, title, language, is_pinned FROM cliptok_delmas_conversations WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(convId, actor.userId)
+      .first()
+      .catch(() => null);
+    if (!existing) return errorResponse('Conversation introuvable.', 404, origin);
 
-    const nowIso = new Date().toISOString();
-    let saved = 0;
-    for (const m of list) {
-      const id = String(m?.id || `dm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`);
-      const sender = String(m?.sender === 'ai' ? 'ai' : 'user');
-      const content = String(m?.content || '').slice(0, 40000);
-      const attachmentsJson = JSON.stringify(Array.isArray(m?.attachments) ? m.attachments.slice(0, 10) : []);
-      const productsJson = JSON.stringify(Array.isArray(m?.products) ? m.products.slice(0, 8) : []);
-      const shopsJson = JSON.stringify(Array.isArray(m?.shops) ? m.shops.slice(0, 6) : []);
-      const tokens = Math.max(0, Math.round(Number(m?.tokens || 0)));
-      const credits = Math.max(0, Number(m?.credits || 0));
-      const modelUsed = String(m?.modelUsed || m?.model_used || '').slice(0, 120);
-      const language = String(m?.language || 'fr').slice(0, 16);
-      const createdAt = String(m?.createdAtIso || nowIso);
+    const body: any = await request.json().catch(() => ({}));
+    const nextTitle =
+      body?.title !== undefined
+        ? sanitizeDelmasCatalogText(body.title, 90) || String(existing.title || 'Discussion')
+        : String(existing.title || 'Discussion');
+    const nextPinned =
+      body?.isPinned !== undefined ? (body.isPinned ? 1 : 0) : Number(existing.is_pinned || 0);
+    const nextLang =
+      body?.language !== undefined
+        ? String(body.language).replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'fr'
+        : String(existing.language || 'fr');
 
-      await db
-        .prepare(
-          `INSERT OR REPLACE INTO cliptok_delmas_messages
-           (id, user_id, sender, content, attachments_json, products_json, shops_json, tokens, credits, model_used, language, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(id, actor.userId, sender, content, attachmentsJson, productsJson, shopsJson, tokens, credits, modelUsed, language, createdAt)
-        .run();
+    await db
+      .prepare(
+        `UPDATE cliptok_delmas_conversations
+         SET title = ?, is_pinned = ?, language = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .bind(nextTitle, nextPinned, nextLang, new Date().toISOString(), convId, actor.userId)
+      .run();
 
-      const d1Bytes =
-        new TextEncoder().encode(content + attachmentsJson + productsJson + shopsJson + modelUsed).byteLength + 128;
-      await recordUserStorageEntry(db, {
-        userId: actor.userId,
-        messageId: id,
-        conversationId: `delmas_${actor.userId}`,
-        role: 'sender',
-        r2Key: '',
-        r2Bytes: 0,
-        d1Bytes,
-      });
-      saved++;
+    return jsonResponse({ success: true, id: convId, title: nextTitle, isPinned: nextPinned === 1, language: nextLang }, 200, origin);
+  }
+
+  if (delmasConvSingleMatch && method === 'DELETE') {
+    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const filesRes = await db
+      .prepare('SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?')
+      .bind(actor.userId, convId)
+      .all()
+      .catch(() => ({ results: [] }));
+    const bucket = ctx.bucket;
+    if (bucket) {
+      for (const f of filesRes.results || []) {
+        const k = String((f as any)?.r2_key || '').trim();
+        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+          await bucket.delete(k).catch(() => {});
+        }
+      }
     }
+
+    await Promise.all([
+      db.prepare('DELETE FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?').bind(actor.userId, convId).run().catch(() => {}),
+      db.prepare('DELETE FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?').bind(actor.userId, convId).run().catch(() => {}),
+      db.prepare('DELETE FROM cliptok_delmas_conversations WHERE user_id = ? AND id = ?').bind(actor.userId, convId).run().catch(() => {}),
+      db
+        .prepare('DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id = ?')
+        .bind(actor.userId, `delmas_${convId}`)
+        .run()
+        .catch(() => {}),
+    ]);
 
     if (ctx.recalculateUserStorage) {
       const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
       if (ctx.waitUntil) ctx.waitUntil(p);
     }
 
-    return jsonResponse({ success: true, saved }, 200, origin);
+    return jsonResponse({ success: true }, 200, origin);
   }
 
+  // 12d. Charger messages + fichiers d'une conversation Delmas (produits/boutiques déjà parsés !)
+  const delmasConvMsgsMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)\/messages$/);
+  if ((delmasConvMsgsMatch || path === '/api/cliptok/delmas/messages') && method === 'GET') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    const convId = delmasConvMsgsMatch
+      ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120)
+      : String(url.searchParams.get('conversationId') || '').trim().slice(0, 120);
+
+    const [msgsRes, filesRes] = await Promise.all([
+      convId
+        ? db
+            .prepare(
+              `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
+                      tokens, credits, model_used, language, created_at
+               FROM cliptok_delmas_messages
+               WHERE user_id = ? AND conversation_id = ?
+               ORDER BY datetime(created_at) ASC, rowid ASC
+               LIMIT 250`
+            )
+            .bind(actor.userId, convId)
+            .all()
+            .catch(() => ({ results: [] }))
+        : db
+            .prepare(
+              `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
+                      tokens, credits, model_used, language, created_at
+               FROM cliptok_delmas_messages
+               WHERE user_id = ?
+               ORDER BY datetime(created_at) ASC, rowid ASC
+               LIMIT 250`
+            )
+            .bind(actor.userId)
+            .all()
+            .catch(() => ({ results: [] })),
+      convId
+        ? db
+            .prepare(
+              `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
+               FROM cliptok_delmas_files
+               WHERE user_id = ? AND conversation_id = ?
+               ORDER BY datetime(created_at) DESC
+               LIMIT 100`
+            )
+            .bind(actor.userId, convId)
+            .all()
+            .catch(() => ({ results: [] }))
+        : db
+            .prepare(
+              `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
+               FROM cliptok_delmas_files
+               WHERE user_id = ?
+               ORDER BY datetime(created_at) DESC
+               LIMIT 100`
+            )
+            .bind(actor.userId)
+            .all()
+            .catch(() => ({ results: [] })),
+    ]);
+
+    return jsonResponse(
+      {
+        success: true,
+        messages: (msgsRes.results || []).map(formatDelmasMsgRow),
+        files: (filesRes.results || []).map(formatDelmasFileRow),
+      },
+      200,
+      origin
+    );
+  }
+
+  // 12e. Enregistrer les messages d'une conversation Delmas (anti-écrasement inter-utilisateurs + facturation stockage D1)
+  if ((delmasConvMsgsMatch || path === '/api/cliptok/delmas/messages') && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_save', 60)) {
+      return errorResponse('Trop de requêtes. Veuillez patienter un instant.', 429, origin);
+    }
+
+    const body: any = await request.json().catch(() => ({}));
+    const rawConvId = delmasConvMsgsMatch
+      ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120)
+      : String(body?.conversationId || '').trim().slice(0, 120);
+    const convId = rawConvId || `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const list = Array.isArray(body?.messages) ? body.messages.slice(0, 12) : [];
+    if (list.length === 0) return jsonResponse({ success: true, saved: 0, conversationId: convId }, 200, origin);
+
+    const nowIso = new Date().toISOString();
+
+    // S'assurer que la conversation appartient bien à actor.userId (anti-IDOR)
+    const existingConv: any = await db
+      .prepare('SELECT id, user_id, title, message_count FROM cliptok_delmas_conversations WHERE id = ? LIMIT 1')
+      .bind(convId)
+      .first()
+      .catch(() => null);
+    if (existingConv && String(existingConv.user_id) !== actor.userId) {
+      return errorResponse('Accès refusé à cette conversation.', 403, origin);
+    }
+
+    let totalIncomingBytes = 0;
+    const preparedRows: Array<any> = [];
+    for (const m of list) {
+      const rawId = String(m?.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+      const id = rawId ? `${actor.userId.slice(0, 8)}_${rawId}` : `dm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+      const sender = m?.sender === 'ai' ? 'ai' : 'user';
+      const content = String(m?.content || '').slice(0, 45000);
+      const attachmentsJson = JSON.stringify(Array.isArray(m?.attachments) ? m.attachments.slice(0, 10) : []);
+      const productsJson = JSON.stringify(Array.isArray(m?.products) ? m.products.slice(0, 12) : []);
+      const shopsJson = JSON.stringify(Array.isArray(m?.shops) ? m.shops.slice(0, 8) : []);
+      const tokens = Math.max(0, Math.round(Number(m?.tokens || 0)));
+      const credits = Math.max(0, Number(m?.credits || m?.credits_deducted || 0));
+      const modelUsed = String(m?.modelUsed || m?.model_used || '').slice(0, 120);
+      const language = String(m?.language || 'fr').replace(/[^a-zA-Z-]/g, '').slice(0, 12) || 'fr';
+      const createdAt =
+        typeof m?.createdAt === 'number' && Number.isFinite(m.createdAt)
+          ? new Date(m.createdAt).toISOString()
+          : String(m?.createdAtIso || nowIso);
+      const d1Bytes =
+        new TextEncoder().encode(content + attachmentsJson + productsJson + shopsJson + modelUsed).byteLength + 160;
+      totalIncomingBytes += d1Bytes;
+      preparedRows.push({
+        id,
+        sender,
+        content,
+        attachmentsJson,
+        productsJson,
+        shopsJson,
+        tokens,
+        credits,
+        modelUsed,
+        language,
+        createdAt,
+        d1Bytes,
+      });
+    }
+
+    if (ctx.checkStorageQuota && totalIncomingBytes > 0) {
+      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
+      if (!quota.allowed) {
+        return jsonResponse(
+          {
+            success: false,
+            error: quota.error || 'Espace de stockage StudyCloud saturé. Libérez de l’espace ou augmentez votre stockage pour enregistrer vos discussions.',
+            quotaExceeded: true,
+          },
+          403,
+          origin
+        );
+      }
+    }
+
+    if (!existingConv) {
+      const autoTitle =
+        sanitizeDelmasCatalogText(body?.conversationTitle || preparedRows[0]?.content || 'Nouvelle discussion', 72) ||
+        'Nouvelle discussion';
+      const lang = preparedRows[0]?.language || 'fr';
+      await db
+        .prepare(
+          `INSERT INTO cliptok_delmas_conversations
+           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
+        )
+        .bind(convId, actor.userId, autoTitle, lang, nowIso, nowIso)
+        .run();
+    }
+
+    let saved = 0;
+    for (const r of preparedRows) {
+      await db
+        .prepare(
+          `INSERT INTO cliptok_delmas_messages
+           (id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json, tokens, credits, model_used, language, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             content = excluded.content,
+             attachments_json = excluded.attachments_json,
+             products_json = excluded.products_json,
+             shops_json = excluded.shops_json,
+             tokens = excluded.tokens,
+             credits = excluded.credits,
+             model_used = excluded.model_used
+           WHERE cliptok_delmas_messages.user_id = excluded.user_id`
+        )
+        .bind(
+          r.id,
+          actor.userId,
+          convId,
+          r.sender,
+          r.content,
+          r.attachmentsJson,
+          r.productsJson,
+          r.shopsJson,
+          r.tokens,
+          r.credits,
+          r.modelUsed,
+          r.language,
+          r.createdAt
+        )
+        .run();
+
+      await recordUserStorageEntry(db, {
+        userId: actor.userId,
+        messageId: r.id,
+        conversationId: `delmas_${convId}`,
+        role: 'sender',
+        r2Key: '',
+        r2Bytes: 0,
+        d1Bytes: r.d1Bytes,
+      });
+      saved++;
+    }
+
+    const lastMsg = preparedRows[preparedRows.length - 1];
+    const cleanPreview = String(lastMsg?.content || '')
+      .replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]+\]\]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 110);
+    const countRow: any = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?')
+      .bind(actor.userId, convId)
+      .first()
+      .catch(() => null);
+    const desiredTitle = body?.conversationTitle
+      ? sanitizeDelmasCatalogText(body.conversationTitle, 72)
+      : undefined;
+
+    await db
+      .prepare(
+        `UPDATE cliptok_delmas_conversations
+         SET title = COALESCE(NULLIF(?, ''), title),
+             last_message_preview = ?,
+             message_count = ?,
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+      .bind(desiredTitle || '', cleanPreview, Number(countRow?.cnt || saved), nowIso, convId, actor.userId)
+      .run()
+      .catch(() => {});
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true, saved, conversationId: convId }, 200, origin);
+  }
+
+  // 12f. Supprimer tout l'historique Delmas de l'utilisateur
   if (path === '/api/cliptok/delmas/messages' && method === 'DELETE') {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
@@ -2412,16 +2951,19 @@ export async function handleClipTokRoutes(
     if (bucket) {
       for (const f of filesRes.results || []) {
         const k = String((f as any)?.r2_key || '').trim();
-        if (k) await bucket.delete(k).catch(() => {});
+        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+          await bucket.delete(k).catch(() => {});
+        }
       }
     }
 
     await Promise.all([
       db.prepare('DELETE FROM cliptok_delmas_messages WHERE user_id = ?').bind(actor.userId).run().catch(() => {}),
       db.prepare('DELETE FROM cliptok_delmas_files WHERE user_id = ?').bind(actor.userId).run().catch(() => {}),
+      db.prepare('DELETE FROM cliptok_delmas_conversations WHERE user_id = ?').bind(actor.userId).run().catch(() => {}),
       db
-        .prepare('DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id = ?')
-        .bind(actor.userId, `delmas_${actor.userId}`)
+        .prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id LIKE 'delmas_%'")
+        .bind(actor.userId)
         .run()
         .catch(() => {}),
     ]);
@@ -2434,9 +2976,44 @@ export async function handleClipTokRoutes(
     return jsonResponse({ success: true }, 200, origin);
   }
 
+  // 12g. Supprimer un fichier Delmas précis (R2 + D1 + recalcul stockage)
+  const delmasDeleteFileMatch = path.match(/^\/api\/cliptok\/delmas\/files\/([^/]+)$/);
+  if (delmasDeleteFileMatch && method === 'DELETE') {
+    const fileId = decodeURIComponent(delmasDeleteFileMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const row: any = await db
+      .prepare('SELECT id, r2_key FROM cliptok_delmas_files WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(fileId, actor.userId)
+      .first()
+      .catch(() => null);
+    if (!row) return errorResponse('Fichier introuvable.', 404, origin);
+
+    const k = String(row.r2_key || '').trim();
+    if (k && ctx.bucket && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+      await ctx.bucket.delete(k).catch(() => {});
+    }
+    await Promise.all([
+      db.prepare('DELETE FROM cliptok_delmas_files WHERE id = ? AND user_id = ?').bind(fileId, actor.userId).run().catch(() => {}),
+      db.prepare('DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?').bind(actor.userId, fileId).run().catch(() => {}),
+    ]);
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  // 12h. Upload sécurisé de fichiers/images/vocaux Delmas vers R2 (magic-bytes + allowlist + quota stockage StudyCloud)
   if (path === '/api/cliptok/delmas/upload' && method === 'POST') {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_upload', 30)) {
+      return errorResponse('Trop de téléversements. Veuillez patienter une minute.', 429, origin);
+    }
 
     const formData = await request.formData().catch(() => null);
     if (!formData) return errorResponse('Fichier invalide.', 400, origin);
@@ -2445,16 +3022,33 @@ export async function handleClipTokRoutes(
       return errorResponse('Aucun fichier reçu.', 400, origin);
     }
 
-    const fileName = String(formData.get('fileName') || file.name || 'fichier').slice(0, 160);
+    const fileName = sanitizeAttachmentFileName(String(formData.get('fileName') || file.name || 'fichier'), 'bin');
     const ext = getFileExtension(fileName);
-    if (ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
-      return errorResponse(`Type de fichier bloqué (.${ext.toUpperCase()}) par sécurité.`, 400, origin);
+    const ALLOWED_DELMAS_AUDIO_EXT = new Set(['mp3', 'wav', 'ogg', 'm4a', 'webm', 'aac', 'opus', 'flac']);
+    const isAllowedExt =
+      ALLOWED_IMAGE_EXTENSIONS.has(ext) ||
+      ALLOWED_DOC_EXTENSIONS.has(ext) ||
+      ALLOWED_DELMAS_AUDIO_EXT.has(ext);
+
+    if ((ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) || !isAllowedExt) {
+      return errorResponse(
+        `Type de fichier bloqué (.${(ext || 'inconnu').toUpperCase()}) par sécurité. Seuls les images, audio, PDF, Word, Excel, PowerPoint et texte sont autorisés.`,
+        400,
+        origin
+      );
     }
 
     const rawBuf = await file.arrayBuffer();
-    const sizeBytes = rawBuf.byteLength;
-    if (sizeBytes <= 0 || sizeBytes > 20 * 1024 * 1024) {
-      return errorResponse('Fichier vide ou supérieur à 20 Mo.', 400, origin);
+    const bytes = new Uint8Array(rawBuf);
+    const sizeBytes = bytes.byteLength;
+    if (sizeBytes <= 0 || sizeBytes > 15 * 1024 * 1024) {
+      return errorResponse('Fichier vide ou supérieur à 15 Mo.', 400, origin);
+    }
+
+    // Inspection stricte des octets magiques (anti-exécutables, anti-HTML/SVG/script renommés)
+    const magicDanger = hasDangerousMagicBytes(bytes);
+    if (magicDanger) {
+      return errorResponse(magicDanger, 400, origin);
     }
 
     if (ctx.checkStorageQuota) {
@@ -2472,12 +3066,18 @@ export async function handleClipTokRoutes(
       }
     }
 
-    const mimeType = String(formData.get('mimeType') || file.type || 'application/octet-stream').slice(0, 120);
+    const convId = String(formData.get('conversationId') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+    const rawMime = String(formData.get('mimeType') || file.type || 'application/octet-stream').toLowerCase().trim().slice(0, 120);
+    const mimeType =
+      rawMime.includes('html') || rawMime.includes('svg') || rawMime.includes('javascript')
+        ? 'application/octet-stream'
+        : rawMime;
+
     const fileType = String(
       formData.get('fileType') ||
-        (mimeType.startsWith('image/')
+        (ALLOWED_IMAGE_EXTENSIONS.has(ext)
           ? 'image'
-          : mimeType.startsWith('audio/')
+          : ALLOWED_DELMAS_AUDIO_EXT.has(ext)
           ? 'audio'
           : ext === 'pdf'
           ? 'pdf'
@@ -2501,16 +3101,16 @@ export async function handleClipTokRoutes(
     await db
       .prepare(
         `INSERT INTO cliptok_delmas_files
-         (id, user_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(fileId, actor.userId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, extractedText, nowIso)
+      .bind(fileId, actor.userId, convId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, extractedText, nowIso)
       .run();
 
     await recordUserStorageEntry(db, {
       userId: actor.userId,
       messageId: fileId,
-      conversationId: `delmas_${actor.userId}`,
+      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
       role: 'sender',
       r2Key,
       r2Bytes: sizeBytes,
@@ -2527,6 +3127,7 @@ export async function handleClipTokRoutes(
         success: true,
         file: {
           id: fileId,
+          conversationId: convId,
           fileName,
           fileType,
           mimeType,
@@ -2542,66 +3143,134 @@ export async function handleClipTokRoutes(
     );
   }
 
+  // 12i. Téléchargement strictement authentifié & isolé (anti-traversal, anti-XSS/sniffing)
   const delmasFileMatch = path.match(/^\/api\/cliptok\/delmas\/file\/(.+)$/);
   if (delmasFileMatch && method === 'GET') {
-    const r2Key = decodeURIComponent(delmasFileMatch[1]);
+    let r2Key = '';
+    try {
+      r2Key = decodeURIComponent(delmasFileMatch[1]);
+    } catch {
+      return errorResponse('Fichier invalide.', 400, origin);
+    }
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const row = await db
-      .prepare('SELECT user_id, mime_type, file_name FROM cliptok_delmas_files WHERE r2_key = ? LIMIT 1')
-      .bind(r2Key)
-      .first()
-      .catch(() => null);
-    if (!row || String((row as any).user_id) !== actor.userId) {
+    if (
+      !r2Key ||
+      !r2Key.startsWith(`cliptok-delmas/${actor.userId}/`) ||
+      r2Key.includes('..') ||
+      r2Key.includes('\\')
+    ) {
       return errorResponse('Accès refusé.', 403, origin);
     }
+
+    const row: any = await db
+      .prepare('SELECT user_id, mime_type, file_name FROM cliptok_delmas_files WHERE r2_key = ? AND user_id = ? LIMIT 1')
+      .bind(r2Key, actor.userId)
+      .first()
+      .catch(() => null);
+    if (!row) return errorResponse('Accès refusé.', 403, origin);
 
     const obj = ctx.bucket ? await ctx.bucket.get(r2Key) : null;
     if (!obj) return errorResponse('Fichier introuvable.', 404, origin);
 
+    const rawCt = String(row.mime_type || obj.httpMetadata?.contentType || 'application/octet-stream').toLowerCase();
+    const safeInline =
+      rawCt === 'image/jpeg' ||
+      rawCt === 'image/png' ||
+      rawCt === 'image/webp' ||
+      rawCt === 'image/gif' ||
+      rawCt.startsWith('audio/');
+    const safeFileName = sanitizeAttachmentFileName(row.file_name || 'fichier').replace(/"/g, '');
+
     const headers = new Headers();
-    headers.set('Content-Type', String((row as any).mime_type || obj.httpMetadata?.contentType || 'application/octet-stream'));
+    headers.set('Content-Type', safeInline ? rawCt : 'application/octet-stream');
+    headers.set('Content-Disposition', safeInline ? 'inline' : `attachment; filename="${safeFileName}"`);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    headers.set('Referrer-Policy', 'no-referrer');
     headers.set('Cache-Control', 'private, max-age=3600');
     if (origin) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
+      headers.set('Vary', 'Origin');
     }
     return new Response(obj.body, { status: 200, headers });
   }
 
+  // 12j. Recherche intelligente LECTURE SEULE dans le catalogue StudyMarket (prix exacts, budgets, promos, gros, boutiques)
   if (path === '/api/cliptok/delmas/catalog-match' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_catalog', 45)) {
+      return errorResponse('Trop de recherches simultanées. Veuillez patienter un instant.', 429, origin);
+    }
+
     const body: any = await request.json().catch(() => ({}));
-    const rawQuery = String(body?.query || '').trim();
-    const limit = Math.max(1, Math.min(8, Number(body?.limit || 6)));
+    const rawQuery = sanitizeDelmasCatalogText(body?.query || '', 400);
+    const limit = Math.max(1, Math.min(10, Number(body?.limit || 8)));
     const qLower = rawQuery.toLowerCase();
+    const qNorm = qLower
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    // Détection stricte d'intention : shopping vs purement non-shopping (traduction, exercice, grammaire...)
+    const nonShoppingOnlySignals =
+      /^(traduis|traduire|translate|resous|resoudre|calcule|calculer|explique moi le cours|definis|corrige cet exercice|ecris un|redige|resume ce)\b/i;
 
     const shoppingSignals =
-      /\b(produit|produits|acheter|achat|commander|commande|prix|fcfa|moins cher|pas cher|abordable|budget|boutique|boutiques|vendeur|magasin|en gros|grossiste|trouve|trouver|cherche|chercher|recommande|conseille|catalogue|stock|livraison|vendre|vente|calculatrice|cahier|livre|stylo|sac|chaussure|telephone|téléphone|iphone|samsung|pc|ordinateur|robe|vetement|vêtement|montre|parfum|formation|cours|pdf|ecouteur|écouteur|accessoire|instrument|geometrique|géométrique)\b/i;
-    const nonShoppingOnlySignals =
-      /^(traduis|traduire|translate|résous|resous|calcule|explique|définis|definis|corrige|écris|ecris|rédige|redige|résume|resume)\b/i;
+      /\b(produit|produits|article|articles|acheter|achat|commander|commande|prix|fcfa|cfa|cout|coute|tarif|moins cher|pas cher|abordable|budget|boutique|boutiques|vendeur|vendeurs|magasin|en gros|grossiste|carton|palier|promo|promotion|reduction|reduire|reduit|solde|soldes|remise|rabais|offre|offres|trouve|trouver|cherche|chercher|recommande|conseille|catalogue|stock|livraison|vendre|vente|calculatrice|cahier|livre|stylo|sac|chaussure|telephone|iphone|samsung|pc|ordinateur|robe|vetement|montre|parfum|formation|cours|ecouteur|accessoire|instrument|geometrique|delmas)\b/i;
 
-    const wantCheapest = /(moins cher|pas cher|petit prix|abordable|budget|économique|economique|prix bas|meilleur prix)/i.test(qLower);
-    const wantExpensive = /(plus cher|haut de gamme|luxe|premium)/i.test(qLower);
-    const wantWholesale = /(en gros|grossiste|carton|quantité|quantite|paliers|revendeur)/i.test(qLower);
-    const wantShopFocus = /(boutique|boutiques|vendeur|magasin|certifiée|certifiee)/i.test(qLower);
+    const wantCheapest = /(moins cher|pas cher|petit prix|abordable|economique|prix bas|meilleur prix|bas prix)/i.test(qNorm);
+    const wantExpensive = /(plus cher|haut de gamme|luxe|premium)/i.test(qNorm);
+    const wantWholesale = /(en gros|grossiste|carton|quantite|paliers|revendeur)/i.test(qNorm);
+    const wantDiscount = /(reduire|reduction|reduit|promo|promotion|solde|soldes|remise|rabais|degressif|baisse de prix|moins cher)/i.test(qNorm);
+    const wantShopFocus = /(boutique|boutiques|vendeur|vendeurs|magasin|certifiee|certifiees)/i.test(qNorm);
+    const wantBrowseAll = /(tous les produits|tout le catalogue|qu est ce que vous vendez|disponible sur studymarket|quels produits|produits disponibles|meilleurs produits|moins chers)/i.test(qNorm);
+
+    // Extraction intelligente de budget ("moins de 5000", "budget 10 000", "entre 2000 et 8000", "< 3000")
+    let maxBudget: number | null = null;
+    let minBudget: number | null = null;
+    const betweenMatch = qNorm.match(/entre\s+(\d[\d\s]*)\s+et\s+(\d[\d\s]*)/);
+    if (betweenMatch) {
+      const a = parseNumericFcfa(betweenMatch[1]);
+      const b = parseNumericFcfa(betweenMatch[2]);
+      if (a > 0 && b > 0) {
+        minBudget = Math.min(a, b);
+        maxBudget = Math.max(a, b);
+      }
+    } else {
+      const maxMatch = qNorm.match(/(?:moins de|maximum|max|budget(?: de)?|inferieur a|<=?|<)\s*(\d[\d\s]{1,9})/);
+      if (maxMatch) {
+        const b = parseNumericFcfa(maxMatch[1]);
+        if (b >= 50) maxBudget = b;
+      }
+      const minMatch = qNorm.match(/(?:plus de|minimum|min|a partir de|superieur a|>=?|>)\s*(\d[\d\s]{1,9})/);
+      if (minMatch) {
+        const b = parseNumericFcfa(minMatch[1]);
+        if (b >= 50) minBudget = b;
+      }
+    }
 
     const stopWords = new Set([
       'bonjour', 'bonsoir', 'salut', 'merci', 'svp', 'stp', 'je', 'tu', 'il', 'elle', 'nous', 'vous', 'ils',
       'veux', 'voudrais', 'cherche', 'chercher', 'trouve', 'trouver', 'moi', 'un', 'une', 'des', 'les', 'le', 'la',
-      'du', 'de', 'dans', 'pour', 'avec', 'sans', 'sur', 'pas', 'plus', 'moins', 'cher', 'chère', 'chere', 'prix',
-      'produit', 'produits', 'acheter', 'commander', 'boutique', 'boutiques', 'vendeur', 'est', 'que', 'qui', 'quoi',
-      'peux', 'peut', 'donne', 'propose', 'proposer', 'recommande', 'conseil', 'conseils', 'meilleur', 'bon', 'bonne',
-      'très', 'tres', 'bien', 'tout', 'tous', 'toutes', 'quel', 'quelle', 'quels', 'quelles', 'comment', 'avoir',
-      'fais', 'faire', 'ici', 'studycloud', 'studymarket', 'cliptok', 'delmas', 'en', 'gros', 'aux', 'au', 'et', 'ou',
+      'du', 'de', 'dans', 'pour', 'avec', 'sans', 'sur', 'pas', 'plus', 'moins', 'cher', 'chere', 'chers', 'prix',
+      'produit', 'produits', 'article', 'articles', 'acheter', 'achat', 'commander', 'commande',
+      'boutique', 'boutiques', 'vendeur', 'vendeurs', 'magasin', 'est', 'sont', 'que', 'qui', 'quoi', 'dont',
+      'peux', 'peut', 'donne', 'propose', 'proposer', 'recommande', 'conseil', 'conseille', 'conseils',
+      'meilleur', 'meilleurs', 'bon', 'bonne', 'bonnes', 'tres', 'bien', 'tout', 'tous', 'toutes',
+      'quel', 'quelle', 'quels', 'quelles', 'comment', 'avoir', 'fais', 'faire', 'ici',
+      'studycloud', 'studymarket', 'cliptok', 'en', 'gros', 'aux', 'au', 'et', 'ou', 'fcfa', 'cfa',
+      'reduire', 'reduction', 'reduit', 'promo', 'promotion', 'solde', 'soldes', 'remise', 'rabais',
+      'budget', 'disponible', 'disponibles', 'actuellement', 'entre', 'maximum', 'minimum', 'max', 'min',
+      'voir', 'montre', 'affiche', 'afficher', 'explique', 'details', 'detail', 'infos', 'information',
     ]);
 
-    const tokens = qLower
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
+    const tokens = qNorm
       .replace(/[^a-z0-9\s]+/g, ' ')
       .split(/\s+/)
-      .filter((w) => w.length >= 2 && !stopWords.has(w))
+      .filter((w) => w.length >= 2 && !stopWords.has(w) && !/^\d+$/.test(w))
       .slice(0, 8);
 
     const [prodsRes, shopsRes] = await Promise.all([
@@ -2610,9 +3279,9 @@ export async function handleClipTokRoutes(
           `SELECT p.id, p.seller_id, p.seller_name, p.seller_phone, p.seller_avatar_url,
                   p.title, p.description, p.price, p.currency, p.category, p.subcategory,
                   p.image_urls_json, p.views, p.sales, p.is_boosted, p.promo_price, p.compare_at_price,
-                  p.wholesale_price, p.min_order_qty, p.stock_qty, p.video_url,
+                  p.wholesale_price, p.min_order_qty, p.stock_qty, p.condition_state, p.warranty, p.brand,
                   p.variants_json, p.tiered_pricing_json, p.sale_mode, p.unit, p.units_json,
-                  p.unit_pricing_json, p.wholesale_params_json, p.product_label, p.created_at,
+                  p.unit_pricing_json, p.wholesale_params_json, p.product_label, p.avg_rating, p.reviews_count, p.created_at,
                   COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
                   COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
                   COALESCE(sp.is_verified, 0) AS shop_is_verified,
@@ -2626,7 +3295,7 @@ export async function handleClipTokRoutes(
              AND COALESCE(sp.is_blocked, 0) = 0
              AND COALESCE(umr.shop_blocked, 0) = 0
            ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC
-           LIMIT 160`
+           LIMIT 200`
         )
         .all()
         .catch(() => ({ results: [] })),
@@ -2647,7 +3316,7 @@ export async function handleClipTokRoutes(
              AND COALESCE(umr.shop_blocked, 0) = 0
              AND COALESCE(TRIM(sp.shop_name), '') != ''
            ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
-           LIMIT 40`
+           LIMIT 50`
         )
         .all()
         .catch(() => ({ results: [] })),
@@ -2656,75 +3325,158 @@ export async function handleClipTokRoutes(
     const allProds: any[] = prodsRes.results || [];
     const allShops: any[] = (shopsRes.results || []).filter((s: any) => Number(s.product_count || 0) > 0);
 
-    const parsePrice = (val: any): number => {
-      const cleaned = String(val || '').replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
-      const n = parseFloat(cleaned);
-      return Number.isFinite(n) && n > 0 ? n : 999999999;
-    };
-
     const norm = (s: any) =>
       String(s || '')
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '');
 
-    let scoredProds = allProds.map((p) => {
-      const hay = norm(`${p.title} ${p.description} ${p.category} ${p.subcategory} ${p.shop_name} ${p.product_label}`);
-      let score = 0;
+    const stemMatch = (text: string, token: string): boolean => {
+      if (text.includes(token)) return true;
+      if (token.length >= 4 && text.includes(token.slice(0, token.length - 1))) return true;
+      return false;
+    };
+
+    const enrichedProds = allProds.map((rawP) => {
+      const pricing = resolveExactProductPricing(rawP);
+      const cleanTitle = sanitizeDelmasCatalogText(rawP.title, 140);
+      const cleanDesc = sanitizeDelmasCatalogText(rawP.description, 320);
+      const cleanShop = sanitizeDelmasCatalogText(rawP.shop_name || rawP.seller_name, 90);
+      const titleNorm = norm(cleanTitle);
+      const catNorm = norm(`${rawP.category} ${rawP.subcategory} ${rawP.brand}`);
+      const shopNorm = norm(cleanShop);
+      const fullHay = `${titleNorm} ${norm(cleanDesc)} ${catNorm} ${shopNorm} ${norm(rawP.product_label)}`;
+
+      let keywordScore = 0;
+      let matchedTokens = 0;
       for (const tk of tokens) {
-        if (norm(p.title).includes(tk)) score += 12;
-        else if (norm(p.category).includes(tk) || norm(p.shop_name).includes(tk)) score += 7;
-        else if (hay.includes(tk)) score += 4;
+        if (stemMatch(titleNorm, tk)) {
+          keywordScore += 15;
+          matchedTokens++;
+        } else if (stemMatch(catNorm, tk) || stemMatch(shopNorm, tk)) {
+          keywordScore += 9;
+          matchedTokens++;
+        } else if (stemMatch(fullHay, tk)) {
+          keywordScore += 5;
+          matchedTokens++;
+        }
       }
-      if (wantWholesale && (p.sale_mode === 'wholesale_only' || p.sale_mode === 'normal_with_wholesale' || Number(p.wholesale_price || 0) > 0)) {
-        score += 10;
-      }
-      if (Number(p.shop_is_verified || 0) === 1) score += 2;
-      if (Number(p.is_boosted || 0) === 1) score += 1.5;
-      return { p, score, numPrice: parsePrice(p.price) };
+
+      const isWholesaleEligible =
+        rawP.sale_mode === 'wholesale_only' ||
+        rawP.sale_mode === 'normal_with_wholesale' ||
+        pricing.wholesaleMinPrice > 0;
+
+      const enriched = {
+        ...rawP,
+        title: cleanTitle,
+        description: cleanDesc,
+        shop_name: cleanShop,
+        resolved_pricing: pricing,
+      };
+
+      return {
+        p: enriched,
+        pricing,
+        keywordScore,
+        matchedTokens,
+        isWholesaleEligible,
+      };
     });
 
-    const hasDirectProductMatch = scoredProds.some((x) => x.score >= 4);
+    const hasKeywordQuery = tokens.length > 0;
+    const keywordMatches = hasKeywordQuery ? enrichedProds.filter((x) => x.keywordScore >= 5) : [];
     const isShoppingIntent =
-      (!nonShoppingOnlySignals.test(qLower) && shoppingSignals.test(qLower)) || hasDirectProductMatch;
+      !nonShoppingOnlySignals.test(qNorm) &&
+      (shoppingSignals.test(qNorm) ||
+        keywordMatches.length > 0 ||
+        maxBudget !== null ||
+        minBudget !== null);
 
     let matchedProducts: any[] = [];
     let matchedShops: any[] = [];
+    let noExactMatch = false;
 
     if (isShoppingIntent) {
-      let pool = hasDirectProductMatch ? scoredProds.filter((x) => x.score >= 4) : scoredProds;
-      if (wantWholesale) {
-        const wsOnly = pool.filter(
-          (x) =>
-            x.p.sale_mode === 'wholesale_only' ||
-            x.p.sale_mode === 'normal_with_wholesale' ||
-            Number(x.p.wholesale_price || 0) > 0
-        );
-        if (wsOnly.length > 0) pool = wsOnly;
-      }
-      if (wantCheapest) {
-        pool.sort((a, b) => a.numPrice - b.numPrice || b.score - a.score);
-      } else if (wantExpensive) {
-        pool.sort((a, b) => b.numPrice - a.numPrice || b.score - a.score);
-      } else {
-        pool.sort((a, b) => b.score - a.score || Number(b.p.sales || 0) - Number(a.p.sales || 0));
-      }
-      matchedProducts = pool.slice(0, limit).map((x) => x.p);
+      let pool = hasKeywordQuery ? keywordMatches : enrichedProds;
 
-      // Boutiques pertinentes
+      // Si l'utilisateur a nommé un produit précis introuvable -> ne PAS balancer tout le catalogue !
+      if (hasKeywordQuery && pool.length === 0) {
+        noExactMatch = true;
+        matchedProducts = [];
+      } else {
+        // Filtres stricts : budget, en gros, réduction/promo
+        if (maxBudget !== null) {
+          const inMax = pool.filter((x) => x.pricing.effectivePrice > 0 && x.pricing.effectivePrice <= maxBudget!);
+          pool = inMax;
+        }
+        if (minBudget !== null) {
+          const inMin = pool.filter((x) => x.pricing.effectivePrice >= minBudget!);
+          pool = inMin;
+        }
+        if (wantWholesale) {
+          const wsPool = pool.filter((x) => x.isWholesaleEligible);
+          if (wsPool.length > 0) pool = wsPool;
+        }
+        if (wantDiscount && !wantCheapest && !wantBrowseAll && !hasKeywordQuery) {
+          const discPool = pool.filter((x) => x.pricing.hasDiscount);
+          if (discPool.length > 0) {
+            pool = discPool;
+          } else {
+            // Aucun produit en promo explicite -> trier par les prix les plus bas réels (max 3)
+            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
+            pool.sort((a, b) => a.pricing.effectivePrice - b.pricing.effectivePrice);
+            pool = pool.slice(0, 3);
+          }
+        }
+
+        if (pool.length === 0) {
+          noExactMatch = true;
+        } else {
+          if (wantCheapest) {
+            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
+            pool.sort((a, b) => a.pricing.effectivePrice - b.pricing.effectivePrice || b.keywordScore - a.keywordScore);
+          } else if (wantExpensive) {
+            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
+            pool.sort((a, b) => b.pricing.effectivePrice - a.pricing.effectivePrice || b.keywordScore - a.keywordScore);
+          } else if (wantDiscount) {
+            pool.sort(
+              (a, b) =>
+                Number(b.pricing.hasDiscount) - Number(a.pricing.hasDiscount) ||
+                b.pricing.discountPercent - a.pricing.discountPercent ||
+                a.pricing.effectivePrice - b.pricing.effectivePrice
+            );
+          } else {
+            pool.sort(
+              (a, b) =>
+                b.keywordScore - a.keywordScore ||
+                Number(b.p.shop_is_verified || 0) - Number(a.p.shop_is_verified || 0) ||
+                Number(b.p.sales || 0) - Number(a.p.sales || 0)
+            );
+          }
+          matchedProducts = pool.slice(0, limit).map((x) => x.p);
+        }
+      }
+
+      // Boutiques pertinentes (sanitisées)
       const shopScored = allShops.map((sh) => {
-        const hay = norm(`${sh.shop_name} ${sh.shop_category} ${sh.shop_description} ${sh.city}`);
+        const cleanName = sanitizeDelmasCatalogText(sh.shop_name, 90);
+        const cleanDesc = sanitizeDelmasCatalogText(sh.shop_description, 220);
+        const hay = norm(`${cleanName} ${sh.shop_category} ${cleanDesc} ${sh.city}`);
         let sc = 0;
         for (const tk of tokens) {
-          if (norm(sh.shop_name).includes(tk)) sc += 15;
-          else if (hay.includes(tk)) sc += 6;
+          if (stemMatch(norm(cleanName), tk)) sc += 15;
+          else if (stemMatch(hay, tk)) sc += 6;
         }
-        if (matchedProducts.some((mp) => String(mp.seller_id) === String(sh.id))) sc += 5;
+        if (matchedProducts.some((mp) => String(mp.seller_id) === String(sh.id))) sc += 8;
         if (Number(sh.is_verified || 0) === 1) sc += 2;
-        return { sh, sc };
+        return {
+          sh: { ...sh, shop_name: cleanName, shop_description: cleanDesc },
+          sc,
+        };
       });
       shopScored.sort((a, b) => b.sc - a.sc || Number(b.sh.subscriber_count || 0) - Number(a.sh.subscriber_count || 0));
-      matchedShops = (wantShopFocus || shopScored.some((x) => x.sc >= 5) ? shopScored : shopScored.slice(0, 2))
+      matchedShops = (wantShopFocus ? shopScored : shopScored.filter((x) => x.sc >= 6))
         .slice(0, 4)
         .map((x) => x.sh);
     }
@@ -2733,6 +3485,18 @@ export async function handleClipTokRoutes(
       {
         success: true,
         isShoppingIntent,
+        noExactMatch,
+        filtersDetected: {
+          wantCheapest,
+          wantExpensive,
+          wantWholesale,
+          wantDiscount,
+          wantShopFocus,
+          minBudget,
+          maxBudget,
+          keywords: tokens,
+        },
+        catalogTotalCount: allProds.length,
         products: matchedProducts,
         shops: matchedShops,
       },

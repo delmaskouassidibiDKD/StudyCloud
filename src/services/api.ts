@@ -5625,10 +5625,22 @@ export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promis
 }
 
 // ============================================================================
-// ASSISTANT DELMAS DANS CLIPTOK (HISTORIQUE D1 + FICHIERS R2 + CATALOGUE LIVE)
+// ASSISTANT DELMAS DANS CLIPTOK (MULTI-SESSIONS D1 + FICHIERS R2 + CATALOGUE READ-ONLY EXACT)
 // ============================================================================
+export interface ClipTokDelmasConversationSummary {
+  id: string;
+  title: string;
+  language: string;
+  isPinned: boolean;
+  lastMessagePreview: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ClipTokDelmasFileRow {
   id: string;
+  conversationId?: string;
   fileName: string;
   fileType: string;
   mimeType: string;
@@ -5639,52 +5651,137 @@ export interface ClipTokDelmasFileRow {
   createdAt?: string;
 }
 
-export async function fetchClipTokDelmasMessages(): Promise<{
+export async function fetchClipTokDelmasConversations(): Promise<ClipTokDelmasConversationSummary[]> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return [];
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations?_t=${Date.now()}`, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !Array.isArray(data.conversations)) return [];
+  return data.conversations as ClipTokDelmasConversationSummary[];
+}
+
+export async function createClipTokDelmasConversation(params?: {
+  title?: string;
+  language?: string;
+}): Promise<ClipTokDelmasConversationSummary | null> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return null;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ title: params?.title || 'Nouvelle discussion', language: params?.language || 'fr' }),
+  });
+  const data = await res.json().catch(() => null);
+  return res.ok && data?.success && data.conversation ? (data.conversation as ClipTokDelmasConversationSummary) : null;
+}
+
+export async function updateClipTokDelmasConversation(
+  conversationId: string,
+  patch: { title?: string; isPinned?: boolean; language?: string }
+): Promise<boolean> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId || !conversationId) return false;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  return res.ok;
+}
+
+export async function deleteClipTokDelmasConversation(conversationId: string): Promise<boolean> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId || !conversationId) return false;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  return res.ok;
+}
+
+export async function fetchClipTokDelmasMessages(conversationId?: string): Promise<{
   messages: any[];
   files: ClipTokDelmasFileRow[];
 }> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return { messages: [], files: [] };
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(
-    `${baseUrl}/api/cliptok/delmas/messages?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
-    { method: 'GET', headers, cache: 'no-store' }
-  );
+  const endpoint = conversationId
+    ? `${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}/messages?_t=${Date.now()}`
+    : `${baseUrl}/api/cliptok/delmas/messages?_t=${Date.now()}`;
+  const res = await fetch(endpoint, { method: 'GET', headers, cache: 'no-store' });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) return { messages: [], files: [] };
   const files: ClipTokDelmasFileRow[] = (data.files || []).map((f: any) => ({
     id: String(f.id),
-    fileName: String(f.file_name || 'Fichier'),
-    fileType: String(f.file_type || 'document'),
-    mimeType: String(f.mime_type || ''),
-    sizeBytes: Number(f.size_bytes || 0),
-    r2Key: String(f.r2_key || ''),
-    url: String(f.file_url || ''),
-    extractedText: String(f.extracted_text || ''),
-    createdAt: String(f.created_at || ''),
+    conversationId: String(f.conversationId || f.conversation_id || ''),
+    fileName: String(f.fileName || f.file_name || 'Fichier'),
+    fileType: String(f.fileType || f.file_type || 'document'),
+    mimeType: String(f.mimeType || f.mime_type || ''),
+    sizeBytes: Number(f.sizeBytes ?? f.size_bytes ?? 0),
+    r2Key: String(f.r2Key || f.r2_key || ''),
+    url: String(f.url || f.file_url || ''),
+    extractedText: String(f.extractedText || f.extracted_text || ''),
+    createdAt: String(f.createdAt || f.created_at || ''),
   }));
   return { messages: Array.isArray(data.messages) ? data.messages : [], files };
 }
 
-export async function saveClipTokDelmasMessages(messages: any[]): Promise<void> {
+export async function saveClipTokDelmasMessages(
+  messages: any[],
+  conversationId?: string,
+  conversationTitle?: string
+): Promise<{ success: boolean; conversationId?: string; quotaExceeded?: boolean; error?: string }> {
   const { headers, userId } = getClipTokAuthHeaders();
-  if (!userId || !messages.length) return;
+  if (!userId || !messages.length) return { success: false };
   const baseUrl = getWorkerApiUrl();
-  await fetch(`${baseUrl}/api/cliptok/delmas/messages`, {
+  const endpoint = conversationId
+    ? `${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}/messages`
+    : `${baseUrl}/api/cliptok/delmas/messages`;
+  const res = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ userId, messages }),
-  }).catch(() => {});
+    body: JSON.stringify({ conversationId, conversationTitle, messages }),
+  }).catch(() => null);
+  if (!res) return { success: false };
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    return {
+      success: false,
+      quotaExceeded: Boolean(data?.quotaExceeded || res.status === 403),
+      error: data?.error || 'Sauvegarde impossible.',
+    };
+  }
+  return { success: true, conversationId: data?.conversationId || conversationId };
 }
 
 export async function clearClipTokDelmasMessages(): Promise<void> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return;
   const baseUrl = getWorkerApiUrl();
-  await fetch(`${baseUrl}/api/cliptok/delmas/messages?userId=${encodeURIComponent(userId)}`, {
+  await fetch(`${baseUrl}/api/cliptok/delmas/messages`, {
     method: 'DELETE',
     headers,
   }).catch(() => {});
+}
+
+export async function deleteClipTokDelmasFile(fileId: string): Promise<boolean> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId || !fileId) return false;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  return res.ok;
 }
 
 export async function uploadClipTokDelmasFile(params: {
@@ -5692,6 +5789,7 @@ export async function uploadClipTokDelmasFile(params: {
   fileName: string;
   fileType: string;
   mimeType: string;
+  conversationId?: string;
   extractedText?: string;
 }): Promise<ClipTokDelmasFileRow> {
   const { headers, userId } = getClipTokAuthHeaders(true);
@@ -5702,8 +5800,9 @@ export async function uploadClipTokDelmasFile(params: {
   fd.append('fileName', params.fileName);
   fd.append('fileType', params.fileType);
   fd.append('mimeType', params.mimeType);
+  if (params.conversationId) fd.append('conversationId', params.conversationId);
   if (params.extractedText) fd.append('extractedText', params.extractedText);
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/upload?userId=${encodeURIComponent(userId)}`, {
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/upload`, {
     method: 'POST',
     headers,
     body: fd,
@@ -5715,23 +5814,44 @@ export async function uploadClipTokDelmasFile(params: {
   return data.file as ClipTokDelmasFileRow;
 }
 
-export async function matchClipTokDelmasCatalog(query: string, limit = 6): Promise<{
+export async function fetchClipTokDelmasAuthBlobUrl(fileUrl: string): Promise<string | null> {
+  if (!fileUrl) return null;
+  if (fileUrl.startsWith('data:') || fileUrl.startsWith('blob:')) return fileUrl;
+  const { headers } = getClipTokAuthHeaders(true);
+  try {
+    const res = await fetch(fileUrl, { method: 'GET', headers, cache: 'force-cache' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+export async function matchClipTokDelmasCatalog(query: string, limit = 8): Promise<{
   isShoppingIntent: boolean;
+  noExactMatch: boolean;
+  filtersDetected?: Record<string, any>;
+  catalogTotalCount?: number;
   products: any[];
   shops: any[];
 }> {
+  const { headers } = getClipTokAuthHeaders();
   const baseUrl = getWorkerApiUrl();
   const res = await fetch(`${baseUrl}/api/cliptok/delmas/catalog-match`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ query, limit }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    return { isShoppingIntent: false, products: [], shops: [] };
+    return { isShoppingIntent: false, noExactMatch: false, products: [], shops: [] };
   }
   return {
     isShoppingIntent: Boolean(data.isShoppingIntent),
+    noExactMatch: Boolean(data.noExactMatch),
+    filtersDetected: data.filtersDetected,
+    catalogTotalCount: Number(data.catalogTotalCount || 0),
     products: Array.isArray(data.products) ? data.products : [],
     shops: Array.isArray(data.shops) ? data.shops : [],
   };
