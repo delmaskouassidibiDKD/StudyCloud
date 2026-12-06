@@ -26,6 +26,15 @@ import {
   Mic,
   Camera,
   Zap,
+  Moon,
+  Sun,
+  Bell,
+  BellOff,
+  FileText,
+  Film,
+  Lock,
+  LogOut,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   ClipTokConversation,
@@ -37,9 +46,21 @@ import {
   fetchClipTokMessages,
   sendClipTokMessage,
   toggleClipTokFavorite,
+  uploadClipTokAttachment,
 } from '../services/api';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
 import { useBackHandler } from '../services/backNavigation';
+import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
+import { encryptVoiceBlob } from '../utils/cliptokCrypto';
+import {
+  isClipTokNotificationsEnabled,
+  toggleClipTokNotificationsPref,
+  pushInAppHeadsUp,
+} from './HeadsUpNotificationCenter';
+import { ClipTokVoicePlayer } from './cliptok/ClipTokVoicePlayer';
+import { ClipTokAttachmentCard } from './cliptok/ClipTokAttachmentCard';
+import { ClipTokVoiceRecorderBar } from './cliptok/ClipTokVoiceRecorderBar';
+import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
 export interface ClipTokInitialTarget {
   targetUserId: string;
@@ -47,6 +68,7 @@ export interface ClipTokInitialTarget {
   targetAvatar?: string;
   targetPhone?: string;
   targetRole?: string;
+  conversationId?: string;
   product?: MarketplaceProductItem;
 }
 
@@ -162,6 +184,76 @@ const CLIPTOK_CHAT_WALLPAPER_STYLE: React.CSSProperties = {
   backgroundSize: '100% 100%, 100% 100%, 26px 26px',
 };
 
+const CLIPTOK_CHAT_WALLPAPER_LIGHT_STYLE: React.CSSProperties = {
+  backgroundColor: '#F3EFFA',
+  backgroundImage: `radial-gradient(circle at 18% 18%, rgba(168, 85, 247, 0.08) 0%, transparent 46%),
+    radial-gradient(circle at 84% 80%, rgba(236, 72, 153, 0.07) 0%, transparent 46%),
+    radial-gradient(rgba(147, 51, 234, 0.11) 1px, transparent 1px)`,
+  backgroundSize: '100% 100%, 100% 100%, 24px 24px',
+};
+
+function pickBestVoiceMimeType(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return 'audio/webm';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  return candidates.find((c) => MediaRecorder.isTypeSupported(c)) || '';
+}
+
+function readVideoDurationSeconds(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.onloadedmetadata = () => {
+        const dur = Number.isFinite(video.duration) ? video.duration : 0;
+        URL.revokeObjectURL(url);
+        resolve(dur);
+      };
+      video.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(0);
+      };
+      video.src = url;
+    } catch {
+      resolve(0);
+    }
+  });
+}
+
+function downsampleWaveform(samples: number[], targetCount = 28): number[] {
+  if (!samples || samples.length === 0) {
+    return Array.from({ length: targetCount }, (_, i) => Number((0.25 + ((i * 19) % 55) / 100).toFixed(2)));
+  }
+  if (samples.length <= targetCount) {
+    return samples.map((v) => Number(Math.max(0.14, Math.min(1, v)).toFixed(2)));
+  }
+  const out: number[] = [];
+  const step = samples.length / targetCount;
+  for (let i = 0; i < targetCount; i++) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let sum = 0;
+    for (let j = start; j < end && j < samples.length; j++) sum += samples[j];
+    out.push(Number(Math.max(0.14, Math.min(1, sum / Math.max(1, end - start))).toFixed(2)));
+  }
+  return out;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
+
 export const ClipTokView: React.FC<ClipTokViewProps> = ({
   isOpen,
   isSidebarHidden = false,
@@ -176,7 +268,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   onSelectProduct,
   triggerToast,
 }) => {
-  const [me, setMe] = useState<{ id: string; name: string; avatar: string; phone: string } | null>(null);
+  const [me, setMe] = useState<{ id: string; name: string; avatar: string; phone: string; isShop?: boolean; shopName?: string } | null>(null);
   const [conversations, setConversations] = useState<ClipTokConversation[]>([]);
   const [contacts, setContacts] = useState<ClipTokContact[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -196,6 +288,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   const [draftText, setDraftText] = useState('');
   const [pendingImage, setPendingImage] = useState<{ base64: string; name: string } | null>(null);
+  const [pendingFile, setPendingFile] = useState<{
+    file: File;
+    kind: 'image' | 'video' | 'document';
+    previewUrl?: string;
+    durationSec?: number;
+  } | null>(null);
+  const [securityBlockedMsg, setSecurityBlockedMsg] = useState<string | null>(null);
   const [attachedProduct, setAttachedProduct] = useState<MarketplaceProductItem | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -205,13 +304,108 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   );
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
+  // Thème ClipTok Business (Sombre par défaut, bascule Sombre / Clair dans Mon Profil)
+  const [cliptokTheme, setCliptokTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('cliptok_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const isLight = cliptokTheme === 'light';
+
+  // Notifications Heads-Up & Push (bouton glisser dans Mon Profil)
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => isClipTokNotificationsEnabled());
+
+  // Enregistreur vocal chiffré AES-256-GCM (Images 2 & 3)
+  const [voiceMode, setVoiceMode] = useState<'idle' | 'holding' | 'locked'>('idle');
+  const [isVoicePaused, setIsVoicePaused] = useState(false);
+  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
+  const [voiceWaveform, setVoiceWaveform] = useState<number[]>([]);
+  const [voiceSlideX, setVoiceSlideX] = useState(0);
+  const [voiceSlideY, setVoiceSlideY] = useState(0);
+  const [isSendingVoice, setIsSendingVoice] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
   const mobileTextInputRef = useRef<HTMLInputElement | null>(null);
 
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceAudioCtxRef = useRef<AudioContext | null>(null);
+  const voiceAnalyserTimerRef = useRef<number | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceAllSamplesRef = useRef<number[]>([]);
+  const voiceHoldStartRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+  const voiceMimeRef = useRef<string>('audio/webm');
+  const voiceElapsedRef = useRef<number>(0);
+  const voicePausedRef = useRef<boolean>(false);
+  const voiceActionRef = useRef<'none' | 'send' | 'cancel'>('none');
+
   const myUserId = actorUserId || me?.id || '';
+
+  // Avatar résolu : Logo boutique (si boutique avec logo) -> Photo compte utilisateur -> Initiales
+  const myResolvedAvatar = useMemo(() => {
+    const serverAv = String(me?.avatar || '').trim();
+    if (serverAv && !isWallpaperAvatarPollution(serverAv)) return serverAv;
+    try {
+      const localAv = String(localStorage.getItem('unifolder_user_avatar') || '').trim();
+      if (localAv && !isWallpaperAvatarPollution(localAv)) return localAv;
+    } catch {}
+    return '';
+  }, [me?.avatar]);
+
+  // Signaler au centre Heads-Up quelle discussion est actuellement ouverte à l'écran
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    (window as any).__cliptokActiveConvId = isOpen && activeConvId ? activeConvId : '';
+    return () => {
+      if ((window as any).__cliptokActiveConvId === activeConvId) {
+        (window as any).__cliptokActiveConvId = '';
+      }
+    };
+  }, [isOpen, activeConvId]);
+
+  // Synchroniser l'état notifications si modifié ailleurs
+  useEffect(() => {
+    const onPref = (e: Event) => {
+      setNotificationsEnabled(Boolean((e as CustomEvent)?.detail?.enabled));
+    };
+    window.addEventListener('studycloud_cliptok_notif_pref_changed', onPref);
+    return () => window.removeEventListener('studycloud_cliptok_notif_pref_changed', onPref);
+  }, []);
+
+  const handleToggleTheme = () => {
+    const next: 'dark' | 'light' = cliptokTheme === 'dark' ? 'light' : 'dark';
+    setCliptokTheme(next);
+    try {
+      localStorage.setItem('cliptok_theme', next);
+    } catch {}
+  };
+
+  const handleToggleNotifications = async () => {
+    const next = !notificationsEnabled;
+    const result = await toggleClipTokNotificationsPref(next);
+    setNotificationsEnabled(result.enabled);
+    if (result.enabled) {
+      pushInAppHeadsUp({
+        title: 'ClipTok Business',
+        body:
+          result.permission === 'granted'
+            ? 'Notifications Push & bannières Heads-Up activées ! Cliquez pour revenir dans ClipTok.'
+            : 'Bannières Heads-Up dans StudyCloud activées ! (Autorisez aussi les notifications dans votre navigateur pour les recevoir en arrière-plan.)',
+        appLabel: 'Notifications activées',
+        avatar: myResolvedAvatar,
+        kind: 'cliptok',
+        convId: activeConvId || undefined,
+      });
+    } else if (triggerToast) {
+      triggerToast('Notifications ClipTok désactivées.');
+    }
+  };
 
   // Suivi responsive mobile + ouverture clavier virtuel fluide
   useEffect(() => {
@@ -404,9 +598,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     loadContacts('');
   }, [isOpen, loadConversations, loadContacts]);
 
-  // Gérer une cible initiale (ex: clic sur "Discuter sur ClipTok" depuis une boutique ou fiche produit)
+  // Gérer une cible initiale (ex: clic sur "Discuter sur ClipTok" ou clic sur une notification Heads-Up)
   useEffect(() => {
-    if (!isOpen || !initialTarget?.targetUserId) return;
+    if (!isOpen || !initialTarget) return;
+    if (initialTarget.conversationId && !initialTarget.targetUserId) {
+      setRailTab('chats');
+      setActiveConvId(initialTarget.conversationId);
+      return;
+    }
+    if (!initialTarget.targetUserId) return;
     handleStartConversation({
       id: initialTarget.targetUserId,
       name: initialTarget.targetName,
@@ -528,61 +728,470 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     return list.slice(0, 12);
   }, [conversations, marketShops, contacts]);
 
-  // Sélection d'image à envoyer (strict JPG/PNG/WEBP <= 5 Mo)
-  const handlePickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Sélection sécurisée de fichier (Images, Vidéos <= 60s, Word, PDF, Excel, PPT, TXT — bloque logiciels/archives comme Partager)
+  const handlePickSafeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      if (triggerToast) triggerToast('Seules les images JPG, PNG et WEBP sont autorisées dans ClipTok.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      if (triggerToast) triggerToast('Image trop lourde (maximum 5 Mo).');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPendingImage({ base64: reader.result, name: file.name });
+    setSecurityBlockedMsg(null);
+
+    try {
+      const validation = await validateFilesForStrictSafeMenuAsync([file], 'ClipTok Business');
+      if (validation.rejectedFiles.length > 0 || validation.validFiles.length === 0) {
+        const reason =
+          validation.rejectedFiles[0]?.reason ||
+          'Fichier bloqué par sécurité : seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont autorisés.';
+        setSecurityBlockedMsg(reason);
+        if (triggerToast) triggerToast(reason);
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+
+      const category = validation.fileCategories.get(file);
+      if (category === 'images') {
+        if (file.size > 8 * 1024 * 1024) {
+          const msg = 'Image trop lourde (maximum 8 Mo sur ClipTok).';
+          setSecurityBlockedMsg(msg);
+          if (triggerToast) triggerToast(msg);
+          return;
+        }
+        const previewUrl = URL.createObjectURL(file);
+        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+        setPendingImage(null);
+        setPendingFile({ file, kind: 'image', previewUrl });
+        return;
+      }
+
+      if (category === 'videos') {
+        if (file.size > 25 * 1024 * 1024) {
+          const msg = 'Vidéo trop volumineuse (maximum 25 Mo sur ClipTok).';
+          setSecurityBlockedMsg(msg);
+          if (triggerToast) triggerToast(msg);
+          return;
+        }
+        const durationSec = await readVideoDurationSeconds(file);
+        if (durationSec > 60.5) {
+          const msg = `Vidéo refusée (${Math.round(durationSec)}s) : la durée maximale autorisée sur ClipTok est de 60 secondes.`;
+          setSecurityBlockedMsg(msg);
+          if (triggerToast) triggerToast(msg);
+          return;
+        }
+        const previewUrl = URL.createObjectURL(file);
+        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+        setPendingImage(null);
+        setPendingFile({ file, kind: 'video', previewUrl, durationSec });
+        return;
+      }
+
+      if (category === 'documents') {
+        if (file.size > 20 * 1024 * 1024) {
+          const msg = 'Document trop volumineux (maximum 20 Mo sur ClipTok).';
+          setSecurityBlockedMsg(msg);
+          if (triggerToast) triggerToast(msg);
+          return;
+        }
+        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+        setPendingImage(null);
+        setPendingFile({ file, kind: 'document' });
+        return;
+      }
+
+      const fallbackMsg =
+        'Seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) peuvent être importés. Utilisez le micro pour les vocaux.';
+      setSecurityBlockedMsg(fallbackMsg);
+      if (triggerToast) triggerToast(fallbackMsg);
+    } catch (err: any) {
+      const msg = err?.message || 'Impossible de vérifier ce fichier.';
+      setSecurityBlockedMsg(msg);
+      if (triggerToast) triggerToast(msg);
+    }
   };
 
-  // Envoyer un message texte / image / fiche produit
+  // Libérer les ressources micro / AudioContext proprement
+  const cleanupVoiceHardware = useCallback(() => {
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (voiceAnalyserTimerRef.current) {
+      window.clearInterval(voiceAnalyserTimerRef.current);
+      voiceAnalyserTimerRef.current = null;
+    }
+    if (voiceAudioCtxRef.current) {
+      voiceAudioCtxRef.current.close().catch(() => {});
+      voiceAudioCtxRef.current = null;
+    }
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    voiceHoldStartRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupVoiceHardware();
+      if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+    };
+  }, [cleanupVoiceHardware]);
+
+  // Annuler l'enregistrement vocal si on change de conversation ou ferme ClipTok
+  useEffect(() => {
+    if (!isOpen && voiceMode !== 'idle') {
+      voiceActionRef.current = 'cancel';
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {}
+      cleanupVoiceHardware();
+      setVoiceMode('idle');
+      setIsVoicePaused(false);
+      setVoiceElapsedSec(0);
+      setVoiceWaveform([]);
+      setVoiceSlideX(0);
+      setVoiceSlideY(0);
+    }
+  }, [isOpen, voiceMode, cleanupVoiceHardware]);
+
+  const cancelVoiceRecording = useCallback(() => {
+    voiceActionRef.current = 'cancel';
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {}
+    cleanupVoiceHardware();
+    voiceChunksRef.current = [];
+    voiceAllSamplesRef.current = [];
+    voiceElapsedRef.current = 0;
+    voicePausedRef.current = false;
+    setVoiceMode('idle');
+    setIsVoicePaused(false);
+    setVoiceElapsedSec(0);
+    setVoiceWaveform([]);
+    setVoiceSlideX(0);
+    setVoiceSlideY(0);
+  }, [cleanupVoiceHardware]);
+
+  const finalizeAndUploadVoiceBlob = useCallback(
+    async (rawBlob: Blob, durationSec: number, samples: number[], mimeType: string) => {
+      if (!activeConvId) return;
+      if (rawBlob.size < 400 || durationSec < 0.4) {
+        if (triggerToast) triggerToast('Message vocal trop court — maintenez ou enregistrez au moins 1 seconde.');
+        return;
+      }
+
+      setIsSendingVoice(true);
+      try {
+        // S'assurer que nous disposons de la clé AES-256-GCM de cette conversation
+        let convEncKey = activeConversation?.encryptionKey || '';
+        if (!convEncKey) {
+          try {
+            const fresh = await fetchClipTokMessages(activeConvId);
+            convEncKey = fresh.conversation?.encryptionKey || '';
+          } catch {}
+        }
+
+        const encrypted = await encryptVoiceBlob(rawBlob, convEncKey);
+        const waveform28 = downsampleWaveform(samples, 28);
+        const ext = encrypted.isEncrypted ? 'enc' : mimeType.includes('mp4') ? 'm4a' : 'webm';
+
+        const sent = await uploadClipTokAttachment(activeConvId, {
+          file: encrypted.blob,
+          kind: 'voice',
+          originalName: `vocal_${Date.now()}.${ext}`,
+          originalMime: mimeType || 'audio/webm',
+          durationSec: Math.max(1, Math.round(durationSec)),
+          waveform: waveform28,
+          isEncrypted: encrypted.isEncrypted,
+          encryptionIv: encrypted.ivBase64,
+        });
+
+        setMessages((prev) => [...prev, sent]);
+        setConversations((prev) =>
+          prev
+            .map((c) =>
+              c.id === activeConvId
+                ? {
+                    ...c,
+                    lastMessageText: `🎤 Message vocal (${Math.floor(Math.round(durationSec) / 60)}:${String(
+                      Math.round(durationSec) % 60
+                    ).padStart(2, '0')})`,
+                    lastMessageType: 'voice',
+                    lastMessageSenderId: sent.sender_id,
+                    lastMessageAt: sent.created_at,
+                  }
+                : c
+            )
+            .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
+        );
+        setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+      } catch (err: any) {
+        if (triggerToast) triggerToast(err?.message || "Erreur lors de l'envoi du message vocal.");
+      } finally {
+        setIsSendingVoice(false);
+      }
+    },
+    [activeConvId, activeConversation?.encryptionKey, triggerToast]
+  );
+
+  const sendRecordedVoice = useCallback(() => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || rec.state === 'inactive') {
+      cancelVoiceRecording();
+      return;
+    }
+    voiceActionRef.current = 'send';
+    try {
+      rec.stop();
+    } catch {
+      cancelVoiceRecording();
+    }
+  }, [cancelVoiceRecording]);
+
+  const startVoiceRecording = useCallback(
+    async (initialMode: 'holding' | 'locked') => {
+      if (!activeConvId || voiceMode !== 'idle' || isSendingVoice) return;
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        if (triggerToast) triggerToast("L'enregistrement vocal n'est pas pris en charge sur ce navigateur.");
+        return;
+      }
+
+      setShowEmojiPicker(false);
+      setSecurityBlockedMsg(null);
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        voiceStreamRef.current = stream;
+
+        const mimeType = pickBestVoiceMimeType();
+        voiceMimeRef.current = mimeType || 'audio/webm';
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        mediaRecorderRef.current = recorder;
+        voiceChunksRef.current = [];
+        voiceAllSamplesRef.current = [];
+        voiceElapsedRef.current = 0;
+        voicePausedRef.current = false;
+        voiceActionRef.current = 'none';
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            voiceChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = () => {
+          const action = voiceActionRef.current;
+          const chunks = [...voiceChunksRef.current];
+          const dur = voiceElapsedRef.current;
+          const samples = [...voiceAllSamplesRef.current];
+          const mime = recorder.mimeType || voiceMimeRef.current || 'audio/webm';
+
+          cleanupVoiceHardware();
+          voiceChunksRef.current = [];
+          voiceAllSamplesRef.current = [];
+          setVoiceMode('idle');
+          setIsVoicePaused(false);
+          setVoiceElapsedSec(0);
+          setVoiceWaveform([]);
+          setVoiceSlideX(0);
+          setVoiceSlideY(0);
+
+          if (action === 'send' && chunks.length > 0) {
+            const finalBlob = new Blob(chunks, { type: mime });
+            finalizeAndUploadVoiceBlob(finalBlob, dur, samples, mime);
+          }
+        };
+
+        // Analyseur audio en direct pour la forme d'onde Image 2
+        try {
+          const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            voiceAudioCtxRef.current = ctx;
+            const source = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            const dataArray = new Uint8Array(analyser.fftSize);
+
+            voiceAnalyserTimerRef.current = window.setInterval(() => {
+              if (voicePausedRef.current) return;
+              analyser.getByteTimeDomainData(dataArray);
+              let sumSq = 0;
+              for (let i = 0; i < dataArray.length; i++) {
+                const norm = (dataArray[i] - 128) / 128;
+                sumSq += norm * norm;
+              }
+              const rms = Math.sqrt(sumSq / dataArray.length);
+              const bar = Math.max(0.14, Math.min(1, rms * 3.8 + 0.12));
+              voiceAllSamplesRef.current.push(bar);
+              setVoiceWaveform((prev) => [...prev.slice(-27), bar]);
+            }, 85);
+          }
+        } catch {}
+
+        // Chronomètre fluide
+        voiceTimerRef.current = window.setInterval(() => {
+          if (voicePausedRef.current) return;
+          voiceElapsedRef.current += 0.25;
+          setVoiceElapsedSec(Math.floor(voiceElapsedRef.current));
+          if (voiceElapsedRef.current >= 295) {
+            sendRecordedVoice();
+          }
+        }, 250);
+
+        recorder.start(250);
+        setVoiceMode(initialMode);
+        setIsVoicePaused(false);
+        setVoiceElapsedSec(0);
+        setVoiceSlideX(0);
+        setVoiceSlideY(0);
+      } catch (err: any) {
+        cleanupVoiceHardware();
+        setVoiceMode('idle');
+        if (triggerToast) {
+          triggerToast(
+            err?.name === 'NotAllowedError'
+              ? 'Autorisez l’accès au microphone pour envoyer un message vocal.'
+              : "Impossible d'accéder au microphone."
+          );
+        }
+      }
+    },
+    [activeConvId, voiceMode, isSendingVoice, triggerToast, cleanupVoiceHardware, finalizeAndUploadVoiceBlob, sendRecordedVoice]
+  );
+
+  const toggleVoicePause = useCallback(() => {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    try {
+      if (rec.state === 'recording' && typeof rec.pause === 'function') {
+        rec.pause();
+        voicePausedRef.current = true;
+        setIsVoicePaused(true);
+      } else if (rec.state === 'paused' && typeof rec.resume === 'function') {
+        rec.resume();
+        voicePausedRef.current = false;
+        setIsVoicePaused(false);
+      } else {
+        // Fallback si navigateur ne supporte pas MediaRecorder.pause()
+        const next = !voicePausedRef.current;
+        voicePausedRef.current = next;
+        setIsVoicePaused(next);
+      }
+    } catch {}
+  }, []);
+
+  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    if (voiceMode !== 'idle' || isSendingVoice) return;
+    voiceHoldStartRef.current = { x: e.clientX, y: e.clientY, ts: Date.now() };
+    startVoiceRecording('holding');
+  };
+
+  // Gestion globale du geste Image 3 : glisser à gauche = annuler, glisser vers le haut = verrouiller (Image 2), relâcher = envoyer (ou verrouiller si clic court)
+  useEffect(() => {
+    if (voiceMode !== 'holding') return;
+
+    const onMove = (ev: PointerEvent) => {
+      const start = voiceHoldStartRef.current;
+      if (!start) return;
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      setVoiceSlideX(Math.min(0, dx));
+      setVoiceSlideY(Math.min(0, dy));
+
+      if (dx < -82) {
+        cancelVoiceRecording();
+      } else if (dy < -54) {
+        setVoiceMode('locked');
+        setVoiceSlideX(0);
+        setVoiceSlideY(0);
+      }
+    };
+
+    const onUp = () => {
+      const start = voiceHoldStartRef.current;
+      const heldMs = start ? Date.now() - start.ts : 0;
+      if (heldMs < 460) {
+        // Clic court (Desktop & Mobile une main) -> bascule fluide en mode mains libres Image 2
+        setVoiceMode('locked');
+        setVoiceSlideX(0);
+        setVoiceSlideY(0);
+      } else {
+        // Maintien prolongé -> envoie immédiatement au relâchement
+        sendRecordedVoice();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cancelVoiceRecording);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cancelVoiceRecording);
+    };
+  }, [voiceMode, cancelVoiceRecording, sendRecordedVoice]);
+
+  // Envoyer un message texte / fichier sécurisé (image, vidéo <=60s, PDF/Word) / fiche produit
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeConvId || isSending) return;
     const text = draftText.trim();
-    if (!text && !pendingImage && !attachedProduct) return;
+    if (!text && !pendingImage && !pendingFile && !attachedProduct) return;
 
     setIsSending(true);
+    setSecurityBlockedMsg(null);
     try {
-      const prodImg = attachedProduct
-        ? attachedProduct.imageUrls?.[0] || attachedProduct.imageUrl || ''
-        : '';
-      const sent = await sendClipTokMessage(activeConvId, {
-        body: text,
-        imageBase64: pendingImage?.base64,
-        imageName: pendingImage?.name,
-        productId: attachedProduct?.id,
-        productTitle: attachedProduct?.title,
-        productPrice: attachedProduct?.price,
-        productImage: prodImg,
-      });
+      let sent: ClipTokMessage;
+
+      if (pendingFile) {
+        sent = await uploadClipTokAttachment(activeConvId, {
+          file: pendingFile.file,
+          kind: pendingFile.kind,
+          originalName: pendingFile.file.name,
+          originalMime: pendingFile.file.type || 'application/octet-stream',
+          body: text,
+          durationSec: pendingFile.durationSec || 0,
+        });
+        if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+        setPendingFile(null);
+      } else {
+        const prodImg = attachedProduct
+          ? attachedProduct.imageUrls?.[0] || attachedProduct.imageUrl || ''
+          : '';
+        sent = await sendClipTokMessage(activeConvId, {
+          body: text,
+          imageBase64: pendingImage?.base64,
+          imageName: pendingImage?.name,
+          productId: attachedProduct?.id,
+          productTitle: attachedProduct?.title,
+          productPrice: attachedProduct?.price,
+          productImage: prodImg,
+        });
+      }
 
       setMessages((prev) => [...prev, sent]);
       setDraftText('');
       setPendingImage(null);
       setAttachedProduct(null);
+      const preview =
+        sent.message_type === 'video'
+          ? '🎬 Vidéo'
+          : sent.message_type === 'document'
+          ? `📄 ${sent.attachment_name || 'Document'}`
+          : sent.body || (sent.image_url ? '📷 Photo' : `🛍️ ${sent.product_title}`);
+
       setConversations((prev) =>
         prev
           .map((c) =>
             c.id === activeConvId
               ? {
                   ...c,
-                  lastMessageText: sent.body || (sent.image_url ? '📷 Photo' : `🛍️ ${sent.product_title}`),
+                  lastMessageText: preview,
                   lastMessageType: sent.message_type,
                   lastMessageSenderId: sent.sender_id,
                   lastMessageAt: sent.created_at,
@@ -616,11 +1225,12 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     return messages.filter(
       (m) =>
         (m.body || '').toLowerCase().includes(q) ||
-        (m.product_title || '').toLowerCase().includes(q)
+        (m.product_title || '').toLowerCase().includes(q) ||
+        (m.attachment_name || '').toLowerCase().includes(q)
     );
   }, [messages, inChatSearch]);
 
-  const hasDraftContent = Boolean(draftText.trim() || pendingImage || attachedProduct);
+  const hasDraftContent = Boolean(draftText.trim() || pendingImage || pendingFile || attachedProduct);
 
   const handleInsertEmoji = (emoji: string) => {
     setDraftText((prev) => `${prev}${emoji}`);
@@ -631,12 +1241,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     }
   };
 
-  const handleVoicePlaceholder = () => {
-    if (triggerToast) {
-      triggerToast('Les messages vocaux arrivent très bientôt sur ClipTok Business.');
-    }
-  };
-
   if (!isOpen) return null;
 
   return (
@@ -644,20 +1248,35 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       id={embedded ? 'cliptok-messenger-embedded' : 'cliptok-messenger-modal'}
       className={
         embedded
-          ? 'relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-[#A855F7]/25 shadow-2xl bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn'
+          ? `relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border shadow-2xl flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-colors duration-200 ${
+              isLight ? 'bg-[#F7F5FC] text-slate-900 border-purple-200' : 'bg-[#0B0812] text-[#F8F5FF] border-[#A855F7]/25'
+            }`
           : `fixed inset-0 ${
               isSidebarHidden ? 'md:left-0' : 'md:left-64'
-            } z-[100005] bg-[#0B0812] text-[#F8F5FF] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left] duration-300 pt-[env(safe-area-inset-top)] md:pt-0`
+            } z-[100005] flex flex-col md:flex-row overflow-hidden animate-fadeIn transition-[left,background-color] duration-300 pt-[env(safe-area-inset-top)] md:pt-0 ${
+              isLight ? 'bg-[#F7F5FC] text-slate-900' : 'bg-[#0B0812] text-[#F8F5FF]'
+            }`
       }
-      style={{
-        backgroundImage:
-          'radial-gradient(circle at 12% 0%, rgba(168, 85, 247, 0.18) 0%, transparent 42%), radial-gradient(circle at 92% 95%, rgba(236, 72, 153, 0.14) 0%, transparent 40%)',
-      }}
+      style={
+        isLight
+          ? {
+              backgroundImage:
+                'radial-gradient(circle at 12% 0%, rgba(168, 85, 247, 0.08) 0%, transparent 42%), radial-gradient(circle at 92% 95%, rgba(236, 72, 153, 0.06) 0%, transparent 40%)',
+            }
+          : {
+              backgroundImage:
+                'radial-gradient(circle at 12% 0%, rgba(168, 85, 247, 0.18) 0%, transparent 42%), radial-gradient(circle at 92% 95%, rgba(236, 72, 153, 0.14) 0%, transparent 40%)',
+            }
+      }
     >
       {/* =================================================================== */}
       {/* DESKTOP PANE 1 : RAIL D'ICÔNES GAUCHE                               */}
       {/* =================================================================== */}
-      <aside className="hidden md:flex flex-col items-center justify-between w-[64px] shrink-0 bg-[#090710] border-r border-[#A855F7]/20 py-3.5 z-20">
+      <aside
+        className={`hidden md:flex flex-col items-center justify-between w-[64px] shrink-0 border-r py-3.5 z-20 transition-colors ${
+          isLight ? 'bg-white border-purple-200/80' : 'bg-[#090710] border-[#A855F7]/20'
+        }`}
+      >
         <div className="flex flex-col items-center gap-3 w-full">
           {/* Retour StudyMarket (masqué en mode intégré Tableau de bord vendeur) */}
           {!embedded && (
@@ -665,12 +1284,16 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-10 h-10 rounded-2xl bg-[#181226] hover:bg-[#251C3B] border border-[#A855F7]/30 text-[#E9D5FF] flex items-center justify-center transition cursor-pointer shadow-sm"
+                className={`w-10 h-10 rounded-2xl border flex items-center justify-center transition cursor-pointer shadow-sm ${
+                  isLight
+                    ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
+                    : 'bg-[#181226] hover:bg-[#251C3B] border-[#A855F7]/30 text-[#E9D5FF]'
+                }`}
                 title="Retour à StudyMarket"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
-              <div className="w-7 h-px bg-[#A855F7]/20 my-0.5" />
+              <div className={`w-7 h-px my-0.5 ${isLight ? 'bg-purple-200' : 'bg-[#A855F7]/20'}`} />
             </>
           )}
 
@@ -692,7 +1315,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 onClick={() => setRailTab(item.id)}
                 className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
                   active
-                    ? 'bg-gradient-to-br from-[#A855F7]/30 to-[#EC4899]/25 text-white border border-[#C084FC]/60 shadow-[0_0_16px_rgba(168,85,247,0.35)]'
+                    ? isLight
+                      ? 'bg-gradient-to-br from-[#9333EA] to-[#EC4899] text-white shadow-md shadow-purple-500/25'
+                      : 'bg-gradient-to-br from-[#A855F7]/30 to-[#EC4899]/25 text-white border border-[#C084FC]/60 shadow-[0_0_16px_rgba(168,85,247,0.35)]'
+                    : isLight
+                    ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
                     : 'text-[#A79BC2] hover:text-white hover:bg-[#1A1429]'
                 }`}
                 title={item.label}
@@ -708,7 +1335,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           })}
         </div>
 
-        {/* Profil en bas du rail */}
+        {/* Profil en bas du rail (Logo boutique -> Photo compte -> Initiales) */}
         <button
           type="button"
           onClick={() => setRailTab('profil')}
@@ -717,10 +1344,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               ? 'border-[#EC4899] shadow-[0_0_14px_rgba(236,72,153,0.6)]'
               : 'border-[#A855F7]/50 hover:border-[#C084FC]'
           } bg-gradient-to-br from-[#7C3AED] to-[#C026D3] text-white`}
-          title="Mon profil ClipTok"
+          title="Mon profil ClipTok Business"
         >
-          {me?.avatar ? (
-            <img src={me.avatar} alt={me.name} className="w-full h-full object-cover" />
+          {myResolvedAvatar ? (
+            <img src={myResolvedAvatar} alt={me?.name || 'Profil'} className="w-full h-full object-cover" />
           ) : (
             getInitials(me?.name || 'DK')
           )}
@@ -728,14 +1355,16 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       </aside>
 
       {/* =================================================================== */}
-      {/* COLONNE LISTE (PLEIN ÉCRAN SUR MOBILE IMAGE 5 / COLONNE GAUCHE DESKTOP IMAGE 6) */}
+      {/* COLONNE LISTE                                                       */}
       {/* =================================================================== */}
       <section
         className={`${
           activeConvId ? 'hidden md:flex' : 'flex'
         } flex-col w-full ${
           embedded ? 'md:w-[295px] xl:w-[360px]' : 'md:w-[345px] lg:w-[385px]'
-        } shrink-0 h-full bg-[#100C1A]/95 md:border-r border-[#A855F7]/20 relative overflow-hidden`}
+        } shrink-0 h-full md:border-r relative overflow-hidden transition-colors ${
+          isLight ? 'bg-[#FAF8FE] border-purple-200/80' : 'bg-[#100C1A]/95 border-[#A855F7]/20'
+        }`}
       >
         {/* ---- EN-TÊTE MOBILE (NAVIGATION + PROFIL) ---- */}
         <div className="md:hidden px-4 pt-3 pb-1 flex items-center justify-between gap-2">
@@ -744,7 +1373,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 rounded-full bg-[#1A1429] border border-[#A855F7]/30 flex items-center justify-center text-[#E9D5FF] active:scale-95 transition cursor-pointer"
+                className={`w-9 h-9 rounded-full border flex items-center justify-center active:scale-95 transition cursor-pointer ${
+                  isLight
+                    ? 'bg-white border-purple-200 text-purple-700 shadow-sm'
+                    : 'bg-[#1A1429] border-[#A855F7]/30 text-[#E9D5FF]'
+                }`}
                 title="Retour à StudyMarket"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -753,11 +1386,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             <button
               type="button"
               onClick={() => setRailTab('profil')}
-              className="w-9 h-9 rounded-full bg-[#1F1733] border border-[#A855F7]/40 flex items-center justify-center text-[11px] font-black text-[#E9D5FF] overflow-hidden cursor-pointer"
+              className={`w-9 h-9 rounded-full border flex items-center justify-center text-[11px] font-black overflow-hidden cursor-pointer ${
+                isLight
+                  ? 'bg-purple-100 border-purple-300 text-purple-800'
+                  : 'bg-[#1F1733] border-[#A855F7]/40 text-[#E9D5FF]'
+              }`}
               title="Mon profil ClipTok Business"
             >
-              {me?.avatar ? (
-                <img src={me.avatar} alt={me.name} className="w-full h-full object-cover" />
+              {myResolvedAvatar ? (
+                <img src={myResolvedAvatar} alt={me?.name || 'Profil'} className="w-full h-full object-cover" />
               ) : (
                 getInitials(me?.name || 'DK')
               )}
@@ -767,7 +1404,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           <button
             type="button"
             onClick={() => loadConversations(false)}
-            className="w-9 h-9 rounded-full bg-[#1A1429] border border-[#A855F7]/25 text-[#B4A7CF] active:text-white flex items-center justify-center active:scale-95 transition cursor-pointer"
+            className={`w-9 h-9 rounded-full border flex items-center justify-center active:scale-95 transition cursor-pointer ${
+              isLight
+                ? 'bg-white border-purple-200 text-slate-600'
+                : 'bg-[#1A1429] border-[#A855F7]/25 text-[#B4A7CF] active:text-white'
+            }`}
             title="Actualiser"
           >
             <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
@@ -777,10 +1418,20 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         {/* ---- MARQUE CLIPTOK BUSINESS (STYLE WHATSAPP BUSINESS AU-DESSUS DE DISCUSSIONS) ---- */}
         <div className="px-4 pt-2 md:pt-4 pb-1 select-none">
           <div className="flex flex-col leading-none">
-            <span className="text-[28px] md:text-[30px] font-black tracking-tight leading-none bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899] bg-clip-text text-transparent">
+            <span
+              className={`text-[28px] md:text-[30px] font-black tracking-tight leading-none bg-clip-text text-transparent ${
+                isLight
+                  ? 'bg-gradient-to-r from-[#7C3AED] via-[#C026D3] to-[#EC4899]'
+                  : 'bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899]'
+              }`}
+            >
               ClipTok
             </span>
-            <span className="text-[11px] font-bold tracking-[0.16em] uppercase text-[#C4B5FD]/85 mt-0.5 pl-0.5">
+            <span
+              className={`text-[11px] font-bold tracking-[0.16em] uppercase mt-0.5 pl-0.5 ${
+                isLight ? 'text-purple-600/85' : 'text-[#C4B5FD]/85'
+              }`}
+            >
               Business
             </span>
           </div>
@@ -788,7 +1439,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
         {/* ---- TITRE SECTION ("Discussions", "Boutiques", etc.) ---- */}
         <div className="px-4 pt-1 pb-2.5 flex items-center justify-between gap-2">
-          <h1 className="text-[19px] md:text-[20px] font-extrabold tracking-tight text-white leading-tight">
+          <h1
+            className={`text-[19px] md:text-[20px] font-extrabold tracking-tight leading-tight ${
+              isLight ? 'text-slate-900' : 'text-white'
+            }`}
+          >
             {railTab === 'chats'
               ? 'Discussions'
               : railTab === 'boutiques'
@@ -804,7 +1459,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             <button
               type="button"
               onClick={() => loadConversations(false)}
-              className="p-2 rounded-xl text-[#A79BC2] hover:text-white hover:bg-[#1D162E] transition cursor-pointer"
+              className={`p-2 rounded-xl transition cursor-pointer ${
+                isLight ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-100/70' : 'text-[#A79BC2] hover:text-white hover:bg-[#1D162E]'
+              }`}
               title="Actualiser"
             >
               <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
@@ -812,11 +1469,17 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           </div>
         </div>
 
-        {/* ---- BARRE DE RECHERCHE DARK PILULE (IMAGE 5 & IMAGE 6) ---- */}
+        {/* ---- BARRE DE RECHERCHE PILULE ---- */}
         {railTab !== 'profil' && (
           <div className="px-4 pb-3">
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#1A1528] border border-[#A855F7]/20 focus-within:border-[#C084FC]/70 focus-within:bg-[#201933] transition">
-              <Search className="w-4 h-4 text-[#9B8FB8] shrink-0" />
+            <div
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border transition ${
+                isLight
+                  ? 'bg-white border-purple-200/80 focus-within:border-purple-400 shadow-xs'
+                  : 'bg-[#1A1528] border-[#A855F7]/20 focus-within:border-[#C084FC]/70 focus-within:bg-[#201933]'
+              }`}
+            >
+              <Search className={`w-4 h-4 shrink-0 ${isLight ? 'text-slate-400' : 'text-[#9B8FB8]'}`} />
               <input
                 type="text"
                 value={searchTerm}
@@ -828,13 +1491,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     ? 'Rechercher un produit à partager...'
                     : 'Rechercher un contact ou une discussion'
                 }
-                className="flex-1 bg-transparent text-xs sm:text-[13px] font-medium text-white placeholder-[#8B7FA8] outline-none min-w-0"
+                className={`flex-1 bg-transparent text-xs sm:text-[13px] font-medium outline-none min-w-0 ${
+                  isLight ? 'text-slate-900 placeholder-slate-400' : 'text-white placeholder-[#8B7FA8]'
+                }`}
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
-                  className="text-[#9B8FB8] hover:text-white cursor-pointer"
+                  className={isLight ? 'text-slate-400 hover:text-slate-700 cursor-pointer' : 'text-[#9B8FB8] hover:text-white cursor-pointer'}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -846,7 +1511,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         {/* ---- CONTENU ONGLET CHATS ---- */}
         {railTab === 'chats' && (
           <>
-            {/* Pilules de filtre Desktop (style Image 6 en violet ClipTok : Toutes / Non lues / Favoris / Boutiques) */}
+            {/* Pilules de filtre Desktop */}
             <div className="hidden md:flex items-center gap-1.5 px-4 pb-3 overflow-x-auto no-scrollbar">
               {(
                 [
@@ -864,7 +1529,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     onClick={() => setChatFilter(f.id)}
                     className={`px-3 py-1 rounded-full text-[11.5px] font-bold transition cursor-pointer whitespace-nowrap border ${
                       active
-                        ? 'bg-gradient-to-r from-[#A855F7]/30 to-[#EC4899]/25 text-[#F5D0FE] border-[#C084FC]/60'
+                        ? isLight
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                          : 'bg-gradient-to-r from-[#A855F7]/30 to-[#EC4899]/25 text-[#F5D0FE] border-[#C084FC]/60'
+                        : isLight
+                        ? 'bg-white text-slate-600 border-slate-200 hover:bg-purple-50 hover:text-purple-700'
                         : 'bg-[#191427] text-[#A79BC2] border-transparent hover:bg-[#221B35] hover:text-white'
                     }`}
                   >
@@ -896,7 +1565,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <div
                       className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full p-[2px] bg-gradient-to-br ${getGradientForId(
                         person.id
-                      )} shadow-[0_6px_16px_-4px_rgba(192,38,211,0.5)] group-hover:scale-105 transition-transform`}
+                      )} shadow-[0_6px_16px_-4px_rgba(192,38,211,0.45)] group-hover:scale-105 transition-transform`}
                     >
                       <div className="w-full h-full rounded-full overflow-hidden flex items-center justify-center font-black text-base text-white bg-gradient-to-br from-[#A855F7]/70 via-[#C026D3]/70 to-[#EC4899]/70">
                         {person.avatar ? (
@@ -907,10 +1576,18 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       </div>
                     </div>
                     {person.online && (
-                      <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-[#22C55E] border-2 border-[#100C1A]" />
+                      <span
+                        className={`absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-[#22C55E] border-2 ${
+                          isLight ? 'border-[#FAF8FE]' : 'border-[#100C1A]'
+                        }`}
+                      />
                     )}
                   </div>
-                  <span className="text-[11px] font-semibold text-[#DDD6FE] max-w-[58px] truncate">
+                  <span
+                    className={`text-[11px] font-semibold max-w-[58px] truncate ${
+                      isLight ? 'text-slate-700' : 'text-[#DDD6FE]'
+                    }`}
+                  >
                     {person.name.split(' ')[0]}
                   </span>
                 </button>
@@ -918,10 +1595,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             </div>
             )}
 
-            {/* En-tête "Messages" + "X non lus" (SIGNATURE IMAGE 5) */}
+            {/* En-tête "Messages" + "X non lus" */}
             <div className="px-4 pb-2 flex items-center justify-between text-xs">
-              <span className="font-extrabold text-sm text-white">Messages</span>
-              <span className="text-[11.5px] font-bold text-[#A79BC2]">
+              <span className={`font-extrabold text-sm ${isLight ? 'text-slate-900' : 'text-white'}`}>Messages</span>
+              <span className={`text-[11.5px] font-bold ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                 {totalUnread > 0 ? `${totalUnread} non lu${totalUnread > 1 ? 's' : ''}` : `${conversations.length} discussion${conversations.length > 1 ? 's' : ''}`}
               </span>
             </div>
@@ -929,13 +1606,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             {/* Liste défilante des discussions */}
             <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-4 space-y-1.5">
               {errorMsg && (
-                <div className="mx-1 p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-semibold">
+                <div className="mx-1 p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-400 text-xs font-semibold">
                   {errorMsg}
                 </div>
               )}
 
               {isLoadingConvs && conversations.length === 0 ? (
-                <div className="py-12 flex flex-col items-center justify-center gap-2 text-[#A79BC2]">
+                <div className={`py-12 flex flex-col items-center justify-center gap-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                   <Loader2 className="w-6 h-6 animate-spin text-[#C026D3]" />
                   <span className="text-xs font-semibold">Chargement de vos discussions ClipTok...</span>
                 </div>
@@ -945,8 +1622,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <MessageCircle className="w-7 h-7" />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-sm font-extrabold text-white">Aucune discussion pour le moment</p>
-                    <p className="text-xs text-[#A79BC2] leading-relaxed">
+                    <p className={`text-sm font-extrabold ${isLight ? 'text-slate-900' : 'text-white'}`}>Aucune discussion pour le moment</p>
+                    <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                       Touchez un contact ci-dessus ou explorez les boutiques et clients pour démarrer une discussion.
                     </p>
                   </div>
@@ -969,9 +1646,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       onClick={() => setActiveConvId(conv.id)}
                       className={`w-full p-3 rounded-2xl flex items-center gap-3 text-left transition-all cursor-pointer border ${
                         isSelected
-                          ? 'bg-gradient-to-r from-[#281E45] via-[#221A3B] to-[#1D1633] border-[#C084FC]/50 shadow-[0_8px_24px_-8px_rgba(168,85,247,0.45)]'
+                          ? isLight
+                            ? 'bg-purple-100/90 border-purple-300 shadow-sm'
+                            : 'bg-gradient-to-r from-[#281E45] via-[#221A3B] to-[#1D1633] border-[#C084FC]/50 shadow-[0_8px_24px_-8px_rgba(168,85,247,0.45)]'
                           : hasUnread
-                          ? 'bg-[#1D1730] border-[#A855F7]/30 hover:bg-[#231C3A]'
+                          ? isLight
+                            ? 'bg-white border-purple-200 shadow-xs hover:bg-purple-50/70'
+                            : 'bg-[#1D1730] border-[#A855F7]/30 hover:bg-[#231C3A]'
+                          : isLight
+                          ? 'bg-white/75 border-transparent hover:bg-white hover:border-purple-200/70'
                           : 'bg-[#151122]/80 border-transparent hover:bg-[#1B152C] hover:border-[#A855F7]/20'
                       }`}
                     >
@@ -997,7 +1680,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[13.5px] font-extrabold text-white truncate">
+                            <span
+                              className={`text-[13.5px] font-extrabold truncate ${
+                                isLight ? 'text-slate-900' : 'text-white'
+                              }`}
+                            >
                               {conv.peerName}
                             </span>
                             {conv.isFavorite && (
@@ -1006,7 +1693,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                           </div>
                           <span
                             className={`text-[11px] font-bold shrink-0 ${
-                              hasUnread ? 'text-[#E879F9]' : 'text-[#8B7FA8]'
+                              hasUnread ? 'text-[#C026D3]' : isLight ? 'text-slate-400' : 'text-[#8B7FA8]'
                             }`}
                           >
                             {formatShortTime(conv.lastMessageAt)}
@@ -1014,11 +1701,23 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1 min-w-0 text-xs text-[#ABA0C6] truncate">
+                          <div
+                            className={`flex items-center gap-1 min-w-0 text-xs truncate ${
+                              isLight ? 'text-slate-500' : 'text-[#ABA0C6]'
+                            }`}
+                          >
                             {conv.lastMessageSenderId === myUserId && (
-                              <CheckCheck className="w-3.5 h-3.5 text-[#C084FC] shrink-0" />
+                              <CheckCheck className="w-3.5 h-3.5 text-[#A855F7] shrink-0" />
                             )}
-                            <span className={`truncate ${hasUnread ? 'text-[#F3E8FF] font-semibold' : ''}`}>
+                            <span
+                              className={`truncate ${
+                                hasUnread
+                                  ? isLight
+                                    ? 'text-slate-900 font-semibold'
+                                    : 'text-[#F3E8FF] font-semibold'
+                                  : ''
+                              }`}
+                            >
                               {conv.lastMessageText ||
                                 (conv.productTitle ? `🛍️ ${conv.productTitle}` : 'Nouvelle discussion ClipTok')}
                             </span>
@@ -1058,7 +1757,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       product: shop.sampleProduct,
                     })
                   }
-                  className="w-full p-3 rounded-2xl bg-[#161126] hover:bg-[#201836] border border-[#A855F7]/20 hover:border-[#C084FC]/50 flex items-center gap-3 text-left transition cursor-pointer"
+                  className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-purple-50/70 border-purple-200/80 shadow-xs'
+                      : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20 hover:border-[#C084FC]/50'
+                  }`}
                 >
                   <div
                     className={`w-12 h-12 rounded-full overflow-hidden flex items-center justify-center font-black text-white bg-gradient-to-br ${getGradientForId(
@@ -1072,8 +1775,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm font-extrabold text-white truncate">{shop.name}</div>
-                    <div className="text-[11px] text-[#A79BC2] truncate">
+                    <div className={`text-sm font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{shop.name}</div>
+                    <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                       {shop.productCount} produit{shop.productCount > 1 ? 's' : ''}
                       {shop.phone ? ` • ${shop.phone}` : ''}
                     </div>
@@ -1104,11 +1807,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className="p-2.5 rounded-2xl bg-[#161126] border border-[#A855F7]/20 flex items-center gap-3"
+                    className={`p-2.5 rounded-2xl border flex items-center gap-3 ${
+                      isLight ? 'bg-white border-purple-200/80 shadow-xs' : 'bg-[#161126] border-[#A855F7]/20'
+                    }`}
                   >
                     <div
                       onClick={() => onSelectProduct && onSelectProduct(item)}
-                      className="w-12 h-12 rounded-xl bg-[#221A38] p-1 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer"
+                      className={`w-12 h-12 rounded-xl p-1 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer ${
+                        isLight ? 'bg-purple-50' : 'bg-[#221A38]'
+                      }`}
                     >
                       {img ? (
                         <img src={img} alt={item.title} className="w-full h-full object-contain" />
@@ -1117,9 +1824,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       )}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="text-xs font-extrabold text-white truncate">{item.title}</div>
-                      <div className="text-[11px] font-black text-[#F0ABFC]">{item.price}</div>
-                      <div className="text-[10px] text-[#9B8FB8] truncate">{sName}</div>
+                      <div className={`text-xs font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{item.title}</div>
+                      <div className={`text-[11px] font-black ${isLight ? 'text-purple-700' : 'text-[#F0ABFC]'}`}>{item.price}</div>
+                      <div className={`text-[10px] truncate ${isLight ? 'text-slate-500' : 'text-[#9B8FB8]'}`}>{sName}</div>
                     </div>
                     {(sId || (embedded && activeConvId)) && (
                       <button
@@ -1155,7 +1862,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         {railTab === 'reseau' && (
           <div className="flex-1 overflow-y-auto px-3 pb-24 md:pb-4 space-y-2">
             {contacts.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[#A79BC2]">Aucun contact trouvé.</div>
+              <div className={`py-10 text-center text-xs ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>Aucun contact trouvé.</div>
             ) : (
               contacts.map((contact) => (
                 <button
@@ -1170,7 +1877,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       role: contact.role,
                     })
                   }
-                  className="w-full p-3 rounded-2xl bg-[#161126] hover:bg-[#201836] border border-[#A855F7]/20 flex items-center gap-3 text-left transition cursor-pointer"
+                  className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition cursor-pointer ${
+                    isLight
+                      ? 'bg-white hover:bg-purple-50/70 border-purple-200/80 shadow-xs'
+                      : 'bg-[#161126] hover:bg-[#201836] border-[#A855F7]/20'
+                  }`}
                 >
                   <div
                     className={`w-11 h-11 rounded-full overflow-hidden flex items-center justify-center font-black text-white bg-gradient-to-br ${getGradientForId(
@@ -1184,10 +1895,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs sm:text-sm font-extrabold text-white truncate">
+                    <div className={`text-xs sm:text-sm font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
                       {contact.name} {contact.isSelf ? '(vous)' : ''}
                     </div>
-                    <div className="text-[11px] text-[#A79BC2] truncate">
+                    <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                       {contact.role === 'boutique' ? 'Boutique StudyMarket' : 'Client StudyCloud'}
                       {contact.phone ? ` • ${contact.phone}` : ''}
                     </div>
@@ -1199,59 +1910,170 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           </div>
         )}
 
-        {/* ---- CONTENU ONGLET PROFIL ---- */}
+        {/* ---- CONTENU ONGLET PROFIL (IMAGE 1 : LOGO BOUTIQUE/COMPTE + OPTIONS VERTICALES) ---- */}
         {railTab === 'profil' && (
           <div className="flex-1 overflow-y-auto px-4 pb-24 md:pb-6 space-y-4">
-            <div className="p-5 rounded-3xl bg-gradient-to-br from-[#21173A] to-[#151024] border border-[#A855F7]/30 flex flex-col items-center text-center space-y-2.5">
+            {/* Carte identité épurée (sans badge "Connecté sur ClipTok") */}
+            <div
+              className={`p-5 rounded-3xl border flex flex-col items-center text-center space-y-2.5 ${
+                isLight
+                  ? 'bg-white border-purple-200/80 shadow-sm'
+                  : 'bg-gradient-to-br from-[#21173A] to-[#151024] border-[#A855F7]/30'
+              }`}
+            >
               <div className="w-20 h-20 rounded-full p-[3px] bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] shadow-xl">
-                <div className="w-full h-full rounded-full overflow-hidden bg-[#161126] flex items-center justify-center font-black text-2xl text-white">
-                  {me?.avatar ? (
-                    <img src={me.avatar} alt={me.name} className="w-full h-full object-cover" />
+                <div
+                  className={`w-full h-full rounded-full overflow-hidden flex items-center justify-center font-black text-2xl ${
+                    isLight ? 'bg-purple-100 text-purple-800' : 'bg-[#161126] text-white'
+                  }`}
+                >
+                  {myResolvedAvatar ? (
+                    <img
+                      src={myResolvedAvatar}
+                      alt={me?.name || 'Mon profil'}
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     getInitials(me?.name || 'DK')
                   )}
                 </div>
               </div>
               <div>
-                <h3 className="text-base font-black text-white">{me?.name || 'Mon compte StudyCloud'}</h3>
-                {me?.phone && <p className="text-xs text-[#C4B5FD] font-semibold mt-0.5">{me.phone}</p>}
+                <h3 className={`text-base font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                  {me?.name || 'Mon compte StudyCloud'}
+                </h3>
+                {me?.phone && (
+                  <p className={`text-xs font-semibold mt-0.5 ${isLight ? 'text-purple-600' : 'text-[#C4B5FD]'}`}>
+                    {me.phone}
+                  </p>
+                )}
               </div>
-              <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold">
-                ● Connecté sur ClipTok
-              </span>
             </div>
 
-            {me?.id && (
-              <button
-                type="button"
-                onClick={() =>
-                  handleStartConversation({
-                    id: me.id,
-                    name: me.name,
-                    avatar: me.avatar,
-                    phone: me.phone,
-                    role: 'vous',
-                  })
-                }
-                className="w-full p-3.5 rounded-2xl bg-[#1A142C] hover:bg-[#241B3E] border border-[#A855F7]/30 text-left flex items-center justify-between cursor-pointer transition"
-              >
-                <div>
-                  <div className="text-xs font-extrabold text-white">Mes notes personnelles (vous)</div>
-                  <div className="text-[11px] text-[#A79BC2]">Envoyez-vous des messages ou photos</div>
+            {/* Liste verticale des options ClipTok Business */}
+            <div
+              className={`rounded-3xl border overflow-hidden divide-y ${
+                isLight
+                  ? 'bg-white border-purple-200/80 divide-slate-100 shadow-sm'
+                  : 'bg-[#171128] border-[#A855F7]/25 divide-[#A855F7]/15'
+              }`}
+            >
+              {/* Option 1 : Mode Sombre / Mode Clair */}
+              <div className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      isLight ? 'bg-amber-100 text-amber-600' : 'bg-[#261D42] text-[#E879F9]'
+                    }`}
+                  >
+                    {isLight ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className={`text-xs sm:text-[13px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                      Mode sombre et clair
+                    </div>
+                    <div className={`text-[11px] font-medium truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                      {isLight ? 'Mode clair activé' : 'Mode sombre activé'}
+                    </div>
+                  </div>
                 </div>
-                <Sparkles className="w-4 h-4 text-[#E879F9]" />
-              </button>
-            )}
 
-            {!embedded && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] text-white font-extrabold text-xs shadow-lg cursor-pointer hover:brightness-110 transition"
-              >
-                Retourner sur StudyMarket
-              </button>
-            )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!isLight}
+                  onClick={handleToggleTheme}
+                  className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 p-1 ${
+                    !isLight ? 'bg-gradient-to-r from-[#9333EA] to-[#EC4899]' : 'bg-slate-300'
+                  }`}
+                  title={isLight ? 'Passer en mode sombre' : 'Passer en mode clair'}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-md transform transition-transform duration-200 ${
+                      !isLight ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Option 2 : Activer les notifications (Push & Bannières Heads-Up) */}
+              <div className="p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      notificationsEnabled
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : isLight
+                        ? 'bg-slate-100 text-slate-500'
+                        : 'bg-[#241B3B] text-[#9B8FB8]'
+                    }`}
+                  >
+                    {notificationsEnabled ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className={`text-xs sm:text-[13px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                      Activer les notifications
+                    </div>
+                    <div className={`text-[11px] font-medium leading-snug ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                      {notificationsEnabled
+                        ? 'Bannières Heads-Up & alertes Push actives'
+                        : 'Glissez pour recevoir les bannières en haut'}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={notificationsEnabled}
+                  onClick={handleToggleNotifications}
+                  className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 p-1 ${
+                    notificationsEnabled
+                      ? 'bg-[#22C55E]'
+                      : isLight
+                      ? 'bg-slate-300'
+                      : 'bg-[#2C2445]'
+                  }`}
+                  title={notificationsEnabled ? 'Désactiver les notifications' : 'Activer les notifications'}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-md transform transition-transform duration-200 ${
+                      notificationsEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Option 3 : Retourner sur StudyMarket (uniquement hors mode intégré vendeur) */}
+              {!embedded && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`w-full p-3.5 flex items-center justify-between gap-3 text-left transition cursor-pointer ${
+                    isLight ? 'hover:bg-purple-50/70' : 'hover:bg-[#22193B]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                        isLight ? 'bg-purple-100 text-purple-700' : 'bg-[#261D42] text-[#F0ABFC]'
+                      }`}
+                    >
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className={`text-xs sm:text-[13px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                        Retourner sur StudyMarket
+                      </div>
+                      <div className={`text-[11px] font-medium truncate ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                        Quitter la messagerie ClipTok
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowLeft className={`w-4 h-4 shrink-0 ${isLight ? 'text-slate-400' : 'text-[#9B8FB8]'}`} />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1259,7 +2081,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         <nav
           className={`md:hidden ${
             embedded ? 'absolute' : 'fixed'
-          } bottom-3 left-3 right-3 z-30 bg-[#191426]/95 backdrop-blur-xl border border-[#A855F7]/25 rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.65)]`}
+          } bottom-3 left-3 right-3 z-30 backdrop-blur-xl border rounded-full p-1.5 flex items-center justify-between shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
+            isLight ? 'bg-white/95 border-purple-200' : 'bg-[#191426]/95 border-[#A855F7]/25'
+          }`}
         >
           {(
             [
@@ -1279,7 +2103,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 onClick={() => setRailTab(nav.id)}
                 className={`flex-1 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
                   active
-                    ? 'bg-[#2C2343] text-[#D946EF] shadow-inner'
+                    ? isLight
+                      ? 'bg-purple-100 text-purple-700 shadow-inner'
+                      : 'bg-[#2C2343] text-[#D946EF] shadow-inner'
+                    : isLight
+                    ? 'text-slate-500 hover:text-purple-700'
                     : 'text-[#A79BC2] hover:text-white'
                 }`}
               >
@@ -1301,7 +2129,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         style={
           isMobileViewport && activeConvId
             ? {
-                ...CLIPTOK_CHAT_WALLPAPER_STYLE,
+                ...(isLight ? CLIPTOK_CHAT_WALLPAPER_LIGHT_STYLE : CLIPTOK_CHAT_WALLPAPER_STYLE),
                 position: 'fixed',
                 left: 0,
                 right: 0,
@@ -1310,18 +2138,29 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 zIndex: 100010,
                 transition: 'height 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1)',
               }
+            : isLight
+            ? CLIPTOK_CHAT_WALLPAPER_LIGHT_STYLE
             : CLIPTOK_CHAT_WALLPAPER_STYLE
         }
       >
         {activeConversation ? (
           <>
             {/* En-tête de la discussion active */}
-            <header className="px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 bg-[#130E20]/95 backdrop-blur-md border-b border-[#A855F7]/20 flex items-center justify-between gap-2 z-20 shrink-0">
+            <header
+              className={`px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 backdrop-blur-md border-b flex items-center justify-between gap-2 z-20 shrink-0 transition-colors ${
+                isLight ? 'bg-white/95 border-purple-200/80' : 'bg-[#130E20]/95 border-[#A855F7]/20'
+              }`}
+            >
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setActiveConvId(null)}
-                  className="md:hidden p-2 -ml-1 rounded-xl text-[#E9D5FF] hover:bg-[#231A38] cursor-pointer"
+                  onClick={() => {
+                    if (voiceMode !== 'idle') cancelVoiceRecording();
+                    setActiveConvId(null);
+                  }}
+                  className={`md:hidden p-2 -ml-1 rounded-xl cursor-pointer ${
+                    isLight ? 'text-purple-700 hover:bg-purple-100' : 'text-[#E9D5FF] hover:bg-[#231A38]'
+                  }`}
                   aria-label="Retour aux discussions"
                 >
                   <ArrowLeft className="w-5 h-5" />
@@ -1343,14 +2182,18 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       getInitials(activeConversation.peerName)
                     )}
                   </div>
-                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#22C55E] border-2 border-[#130E20]" />
+                  <span
+                    className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#22C55E] border-2 ${
+                      isLight ? 'border-white' : 'border-[#130E20]'
+                    }`}
+                  />
                 </div>
 
                 <div className="min-w-0">
-                  <h2 className="text-sm sm:text-[15px] font-extrabold text-white truncate">
+                  <h2 className={`text-sm sm:text-[15px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
                     {activeConversation.peerName}
                   </h2>
-                  <p className="text-[11px] font-semibold text-[#B4A7CF] truncate">
+                  <p className={`text-[11px] font-semibold truncate ${isLight ? 'text-slate-500' : 'text-[#B4A7CF]'}`}>
                     {activeConversation.isSelf
                       ? 'Envoyez-vous un message ou une note'
                       : activeConversation.peerPhone
@@ -1368,7 +2211,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   onClick={() => handleToggleFav(activeConversation.id)}
                   className={`p-2 rounded-xl transition cursor-pointer ${
                     activeConversation.isFavorite
-                      ? 'bg-amber-500/20 text-amber-400'
+                      ? 'bg-amber-500/20 text-amber-500'
+                      : isLight
+                      ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
                       : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
                   }`}
                   title={activeConversation.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
@@ -1381,7 +2226,9 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   onClick={() => setShowInChatSearch((prev) => !prev)}
                   className={`p-2 rounded-xl transition cursor-pointer ${
                     showInChatSearch
-                      ? 'bg-[#A855F7]/25 text-[#F0ABFC]'
+                      ? 'bg-[#A855F7]/25 text-[#C026D3]'
+                      : isLight
+                      ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
                       : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
                   }`}
                   title="Rechercher dans la conversation"
@@ -1393,7 +2240,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1D1630] hover:bg-[#2A2044] border border-[#A855F7]/30 text-xs font-bold text-[#E9D5FF] cursor-pointer transition"
+                    className={`hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                      isLight
+                        ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
+                        : 'bg-[#1D1630] hover:bg-[#2A2044] border-[#A855F7]/30 text-[#E9D5FF]'
+                    }`}
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>Fermer</span>
@@ -1463,7 +2314,13 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <React.Fragment key={msg.id}>
                       {showDateChip && (
                         <div className="flex justify-center py-1.5">
-                          <span className="px-3 py-1 rounded-full bg-[#19132B]/90 border border-[#A855F7]/25 text-[10.5px] font-bold text-[#C4B5FD] shadow-sm">
+                          <span
+                            className={`px-3 py-1 rounded-full border text-[10.5px] font-bold shadow-sm ${
+                              isLight
+                                ? 'bg-white/90 border-purple-200 text-purple-700'
+                                : 'bg-[#19132B]/90 border-[#A855F7]/25 text-[#C4B5FD]'
+                            }`}
+                          >
                             {currentDateChip}
                           </span>
                         </div>
@@ -1474,6 +2331,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                           className={`max-w-[84%] sm:max-w-[68%] rounded-2xl px-3.5 py-2.5 shadow-md space-y-1.5 chat-selectable ${
                             isMine
                               ? 'bg-gradient-to-br from-[#9333EA] via-[#A855F7] to-[#C026D3] text-white rounded-br-sm'
+                              : isLight
+                              ? 'bg-white border border-purple-200/80 text-slate-900 rounded-bl-sm'
                               : 'bg-[#1B152C] border border-[#A855F7]/25 text-[#F5F3FF] rounded-bl-sm'
                           }`}
                         >
@@ -1498,6 +2357,35 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                                 )}
                               </div>
                             </div>
+                          )}
+
+                          {/* Message vocal chiffré AES-256-GCM */}
+                          {msg.message_type === 'voice' && msg.attachment_url && (
+                            <ClipTokVoicePlayer
+                              messageId={msg.id}
+                              attachmentUrl={msg.attachment_url}
+                              attachmentMime={msg.attachment_mime}
+                              durationSec={msg.audio_duration_sec}
+                              waveformJson={msg.audio_waveform}
+                              isEncrypted={Number(msg.is_encrypted || 0) === 1}
+                              encryptionIv={msg.encryption_iv}
+                              encryptionKey={activeConversation?.encryptionKey}
+                              isMine={isMine}
+                              isLight={isLight}
+                            />
+                          )}
+
+                          {/* Vidéo (<= 60s) ou Document sécurisé (PDF, Word, Excel, PPT, TXT...) */}
+                          {(msg.message_type === 'video' || msg.message_type === 'document') && msg.attachment_url && (
+                            <ClipTokAttachmentCard
+                              kind={msg.message_type === 'video' ? 'video' : 'document'}
+                              url={msg.attachment_url}
+                              fileName={msg.attachment_name || (msg.message_type === 'video' ? 'video.mp4' : 'document')}
+                              fileSize={msg.attachment_size}
+                              durationSec={msg.audio_duration_sec}
+                              isMine={isMine}
+                              isLight={isLight}
+                            />
                           )}
 
                           {/* Image envoyée (cliquable pour agrandir) */}
@@ -1544,14 +2432,14 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Zone de saisie + aperçu pièce jointe (suit fluidement le clavier mobile) */}
+            {/* Zone de saisie + Enregistreur vocal chiffré + Pièces jointes sécurisées */}
             <div data-kb-self-managed="true" className="shrink-0 z-20 relative">
-              {/* Inputs fichiers cachés partagés Desktop & Mobile */}
+              {/* Inputs fichiers cachés partagés Desktop & Mobile (images, vidéos <=60s, Word, PDF, Excel, PPT, TXT — bloque logiciels/archives) */}
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={handlePickImage}
+                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.rtf,.md"
+                onChange={handlePickSafeFile}
                 className="hidden"
               />
               <input
@@ -1559,21 +2447,50 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 type="file"
                 accept="image/*"
                 capture="environment"
-                onChange={handlePickImage}
+                onChange={handlePickSafeFile}
                 className="hidden"
               />
 
+              {/* Alerte sécurité si un fichier dangereux / logiciel / archive / vidéo > 60s est refusé */}
+              {securityBlockedMsg && (
+                <div className="px-3 sm:px-4 pb-1.5">
+                  <div className="p-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 flex items-start justify-between gap-2 text-xs shadow-lg backdrop-blur-md">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span className={`font-semibold leading-snug ${isLight ? 'text-rose-700' : 'text-rose-200'}`}>
+                        {securityBlockedMsg}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSecurityBlockedMsg(null)}
+                      className="p-0.5 rounded-full hover:bg-rose-500/20 text-rose-400 shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Barre Réponses rapides vendeur (uniquement si configurées dans le tableau de bord) */}
-              {sellerQuickReplies.length > 0 && (
-                <div className="px-3 sm:px-4 py-1.5 bg-[#140F22]/90 border-t border-[#A855F7]/15 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {voiceMode === 'idle' && sellerQuickReplies.length > 0 && (
+                <div
+                  className={`px-3 sm:px-4 py-1.5 border-t flex items-center gap-1.5 overflow-x-auto no-scrollbar ${
+                    isLight ? 'bg-white/90 border-purple-200/70' : 'bg-[#140F22]/90 border-[#A855F7]/15'
+                  }`}
+                >
                   {sellerQuickReplies.map((qr) => (
                     <button
                       key={qr.id}
                       type="button"
                       onClick={() => setDraftText(qr.body)}
-                      className="px-2.5 py-1 rounded-full bg-[#241B3E] hover:bg-[#312454] border border-[#A855F7]/35 text-[#E9D5FF] text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 shrink-0"
+                      className={`px-2.5 py-1 rounded-full border text-[10.5px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1 shrink-0 ${
+                        isLight
+                          ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
+                          : 'bg-[#241B3E] hover:bg-[#312454] border-[#A855F7]/35 text-[#E9D5FF]'
+                      }`}
                     >
-                      <Zap className="w-3 h-3 text-[#E879F9]" />
+                      <Zap className="w-3 h-3 text-[#C026D3]" />
                       <span>{qr.title}</span>
                     </button>
                   ))}
@@ -1581,15 +2498,21 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               )}
 
               {/* Sélecteur d'emojis compact */}
-              {showEmojiPicker && (
+              {voiceMode === 'idle' && showEmojiPicker && (
                 <div className="px-3 sm:px-4 pb-1.5">
-                  <div className="p-2.5 rounded-2xl bg-[#1A1429]/95 backdrop-blur-xl border border-[#A855F7]/30 shadow-2xl grid grid-cols-8 gap-1 max-w-sm">
+                  <div
+                    className={`p-2.5 rounded-2xl backdrop-blur-xl border shadow-2xl grid grid-cols-8 gap-1 max-w-sm ${
+                      isLight ? 'bg-white/95 border-purple-200' : 'bg-[#1A1429]/95 border-[#A855F7]/30'
+                    }`}
+                  >
                     {CLIPTOK_QUICK_EMOJIS.map((emoji) => (
                       <button
                         key={emoji}
                         type="button"
                         onClick={() => handleInsertEmoji(emoji)}
-                        className="h-9 rounded-xl hover:bg-white/10 active:scale-90 text-lg flex items-center justify-center transition cursor-pointer"
+                        className={`h-9 rounded-xl active:scale-90 text-lg flex items-center justify-center transition cursor-pointer ${
+                          isLight ? 'hover:bg-purple-50' : 'hover:bg-white/10'
+                        }`}
                       >
                         {emoji}
                       </button>
@@ -1598,19 +2521,21 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               )}
 
-              {/* Prévisualisation image ou produit avant envoi */}
-              {(pendingImage || attachedProduct) && (
-                <div className="px-4 py-2 bg-[#161026]/95 border-t border-[#A855F7]/25 flex items-center gap-3 flex-wrap">
+              {/* Prévisualisation fichier / image / produit avant envoi */}
+              {voiceMode === 'idle' && (pendingImage || pendingFile || attachedProduct) && (
+                <div
+                  className={`px-4 py-2 border-t flex items-center gap-3 flex-wrap ${
+                    isLight ? 'bg-white/95 border-purple-200/80' : 'bg-[#161026]/95 border-[#A855F7]/25'
+                  }`}
+                >
                   {pendingImage && (
-                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
+                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40 text-white">
                       <img
                         src={pendingImage.base64}
                         alt={pendingImage.name}
                         className="w-11 h-11 rounded-lg object-cover"
                       />
-                      <span className="text-[11px] font-semibold text-[#E9D5FF] max-w-[140px] truncate">
-                        {pendingImage.name}
-                      </span>
+                      <span className="text-[11px] font-semibold max-w-[140px] truncate">{pendingImage.name}</span>
                       <button
                         type="button"
                         onClick={() => setPendingImage(null)}
@@ -1621,11 +2546,56 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     </div>
                   )}
 
+                  {pendingFile && (
+                    <div
+                      className={`relative inline-flex items-center gap-2.5 p-2 pr-8 rounded-xl border ${
+                        isLight
+                          ? 'bg-purple-50 border-purple-200 text-slate-900'
+                          : 'bg-[#241B3E] border-[#C084FC]/40 text-white'
+                      }`}
+                    >
+                      {pendingFile.kind === 'image' && pendingFile.previewUrl ? (
+                        <img
+                          src={pendingFile.previewUrl}
+                          alt={pendingFile.file.name}
+                          className="w-11 h-11 rounded-lg object-cover shrink-0"
+                        />
+                      ) : pendingFile.kind === 'video' ? (
+                        <div className="w-10 h-10 rounded-lg bg-[#9333EA]/25 text-[#E879F9] flex items-center justify-center shrink-0">
+                          <Film className="w-5 h-5" />
+                        </div>
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
+                          <FileText className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0 text-[11px] leading-tight">
+                        <div className="font-extrabold max-w-[175px] truncate">{pendingFile.file.name}</div>
+                        <div className={isLight ? 'text-slate-500 font-semibold mt-0.5' : 'text-[#C4B5FD] font-semibold mt-0.5'}>
+                          {formatByteSize(pendingFile.file.size)}
+                          {pendingFile.kind === 'video' && pendingFile.durationSec
+                            ? ` • ${Math.round(pendingFile.durationSec)}s (≤ 60s)`
+                            : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+                          setPendingFile(null);
+                        }}
+                        className="absolute top-1.5 right-1.5 p-0.5 rounded-full bg-black/60 text-white hover:bg-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
                   {attachedProduct && (
-                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40">
+                    <div className="relative inline-flex items-center gap-2 p-1.5 pr-7 rounded-xl bg-[#241B3E] border border-[#C084FC]/40 text-white">
                       <ShoppingBag className="w-4 h-4 text-[#F0ABFC] shrink-0" />
                       <div className="text-[11px] leading-tight">
-                        <div className="font-extrabold text-white max-w-[160px] truncate">{attachedProduct.title}</div>
+                        <div className="font-extrabold max-w-[160px] truncate">{attachedProduct.title}</div>
                         <div className="text-[#F0ABFC] font-bold">{attachedProduct.price}</div>
                       </div>
                       <button
@@ -1640,170 +2610,241 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               )}
 
-              {/* ---- BARRE DE SAISIE ORDINATEUR (IDENTIQUE IMAGE 3) ---- */}
-              <form
-                onSubmit={handleSendMessage}
-                className="hidden md:block px-4 py-3 bg-transparent"
-              >
-                <div className="w-full flex items-center gap-2 bg-[#201A2E]/95 border border-white/10 focus-within:border-[#C084FC]/55 rounded-full px-3.5 py-2 shadow-[0_6px_24px_rgba(0,0,0,0.4)] transition">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowEmojiPicker(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="p-1.5 rounded-full text-[#C8C0DA] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-                    title="Joindre une photo ou un fichier"
+              {/* ---- ENREGISTREUR VOCAL CHIFFRÉ (IMAGES 2 & 3) ---- */}
+              {voiceMode !== 'idle' ? (
+                <ClipTokVoiceRecorderBar
+                  mode={voiceMode}
+                  isPaused={isVoicePaused}
+                  isUploading={isSendingVoice}
+                  elapsedSec={voiceElapsedSec}
+                  waveformBars={voiceWaveform}
+                  slideOffsetX={voiceSlideX}
+                  slideOffsetY={voiceSlideY}
+                  isLight={isLight}
+                  isKeyboardOpen={isKeyboardOpen}
+                  onCancel={cancelVoiceRecording}
+                  onLock={() => {
+                    setVoiceMode('locked');
+                    setVoiceSlideX(0);
+                    setVoiceSlideY(0);
+                  }}
+                  onTogglePause={toggleVoicePause}
+                  onSend={sendRecordedVoice}
+                />
+              ) : (
+                <>
+                  {/* ---- BARRE DE SAISIE ORDINATEUR (IDENTIQUE IMAGE 3) ---- */}
+                  <form
+                    onSubmit={handleSendMessage}
+                    className="hidden md:block px-4 py-3 bg-transparent"
                   >
-                    <Paperclip className="w-5 h-5" />
-                  </button>
+                    <div
+                      className={`w-full flex items-center gap-2 border focus-within:border-[#C084FC]/60 rounded-full px-3.5 py-2 shadow-[0_6px_24px_rgba(0,0,0,0.28)] transition ${
+                        isLight
+                          ? 'bg-white border-purple-200 text-slate-900'
+                          : 'bg-[#201A2E]/95 border-white/10 text-white'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEmojiPicker(false);
+                          fileInputRef.current?.click();
+                        }}
+                        className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                          isLight
+                            ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
+                            : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
+                        }`}
+                        title="Joindre photo, vidéo (≤ 60s), PDF, Word, Excel..."
+                      >
+                        <Paperclip className="w-5 h-5" />
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowEmojiPicker((prev) => !prev)}
-                    className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
-                      showEmojiPicker
-                        ? 'text-[#E879F9] bg-[#A855F7]/20'
-                        : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
+                      <button
+                        type="button"
+                        onClick={() => setShowEmojiPicker((prev) => !prev)}
+                        className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                          showEmojiPicker
+                            ? 'text-[#C026D3] bg-[#A855F7]/20'
+                            : isLight
+                            ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
+                            : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
+                        }`}
+                        title="Emojis"
+                      >
+                        <Smile className="w-5 h-5" />
+                      </button>
+
+                      <input
+                        ref={textInputRef}
+                        type="text"
+                        value={draftText}
+                        onChange={(e) => setDraftText(e.target.value)}
+                        onFocus={() => setShowEmojiPicker(false)}
+                        placeholder="Entrez un message"
+                        className={`flex-1 bg-transparent text-[14px] outline-none min-w-0 py-1 px-1 ${
+                          isLight ? 'text-slate-900 placeholder-slate-400' : 'text-white placeholder-[#9B93B3]'
+                        }`}
+                      />
+
+                      {hasDraftContent ? (
+                        <button
+                          type="submit"
+                          disabled={isSending}
+                          className="w-9 h-9 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition cursor-pointer"
+                          title="Envoyer"
+                        >
+                          {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isSendingVoice}
+                          onPointerDown={handleMicPointerDown}
+                          className={`p-1.5 rounded-full transition cursor-pointer shrink-0 touch-none ${
+                            isLight
+                              ? 'text-slate-600 hover:text-purple-700 hover:bg-purple-50'
+                              : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
+                          }`}
+                          title="Enregistrer un message vocal chiffré (cliquez ou maintenez)"
+                        >
+                          {isSendingVoice ? <Loader2 className="w-5 h-5 animate-spin" /> : <Mic className="w-5 h-5" />}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  {/* ---- BARRE DE SAISIE TÉLÉPHONE (IDENTIQUE IMAGE 4 + CLAVIER FLUIDE) ---- */}
+                  <form
+                    onSubmit={handleSendMessage}
+                    className={`md:hidden px-2.5 pt-2 flex items-end gap-2 bg-transparent ${
+                      isKeyboardOpen ? 'pb-2' : 'pb-[max(0.625rem,env(safe-area-inset-bottom))]'
                     }`}
-                    title="Emojis"
                   >
-                    <Smile className="w-5 h-5" />
-                  </button>
-
-                  <input
-                    ref={textInputRef}
-                    type="text"
-                    value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    onFocus={() => setShowEmojiPicker(false)}
-                    placeholder="Entrez un message"
-                    className="flex-1 bg-transparent text-[14px] text-white placeholder-[#9B93B3] outline-none min-w-0 py-1 px-1"
-                  />
-
-                  {hasDraftContent ? (
-                    <button
-                      type="submit"
-                      disabled={isSending}
-                      className="w-9 h-9 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition cursor-pointer"
-                      title="Envoyer"
+                    <div
+                      className={`flex-1 min-w-0 flex items-center gap-1 border focus-within:border-[#C084FC]/60 rounded-full px-2.5 py-1.5 min-h-[46px] shadow-[0_4px_18px_rgba(0,0,0,0.28)] transition ${
+                        isLight
+                          ? 'bg-white border-purple-200 text-slate-900'
+                          : 'bg-[#1F1A2C]/95 border-white/10 text-white'
+                      }`}
                     >
-                      {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleVoicePlaceholder}
-                      className="p-1.5 rounded-full text-[#C8C0DA] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-                      title="Message vocal (bientôt disponible)"
-                    >
-                      <Mic className="w-5 h-5" />
-                    </button>
-                  )}
-                </div>
-              </form>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmojiPicker((prev) => !prev)}
+                        className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                          showEmojiPicker
+                            ? 'text-[#C026D3]'
+                            : isLight
+                            ? 'text-slate-500 active:text-purple-700'
+                            : 'text-[#A79BC2] active:text-white'
+                        }`}
+                        title="Emojis"
+                      >
+                        <Smile className="w-[22px] h-[22px]" />
+                      </button>
 
-              {/* ---- BARRE DE SAISIE TÉLÉPHONE (IDENTIQUE IMAGE 4 + CLAVIER FLUIDE) ---- */}
-              <form
-                onSubmit={handleSendMessage}
-                className={`md:hidden px-2.5 pt-2 flex items-end gap-2 bg-transparent ${
-                  isKeyboardOpen ? 'pb-2' : 'pb-[max(0.625rem,env(safe-area-inset-bottom))]'
-                }`}
-              >
-                <div className="flex-1 min-w-0 flex items-center gap-1 bg-[#1F1A2C]/95 border border-white/10 focus-within:border-[#C084FC]/55 rounded-full px-2.5 py-1.5 min-h-[46px] shadow-[0_4px_18px_rgba(0,0,0,0.4)] transition">
-                  <button
-                    type="button"
-                    onClick={() => setShowEmojiPicker((prev) => !prev)}
-                    className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
-                      showEmojiPicker ? 'text-[#E879F9]' : 'text-[#A79BC2] active:text-white'
-                    }`}
-                    title="Emojis"
-                  >
-                    <Smile className="w-[22px] h-[22px]" />
-                  </button>
+                      <input
+                        ref={mobileTextInputRef}
+                        type="text"
+                        value={draftText}
+                        onChange={(e) => setDraftText(e.target.value)}
+                        onFocus={() => {
+                          setShowEmojiPicker(false);
+                          window.setTimeout(() => {
+                            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                          }, 220);
+                        }}
+                        placeholder="Message"
+                        className={`flex-1 min-w-0 bg-transparent text-[15px] outline-none py-1 px-0.5 ${
+                          isLight ? 'text-slate-900 placeholder-slate-400' : 'text-white placeholder-[#8E86A8]'
+                        }`}
+                      />
 
-                  <input
-                    ref={mobileTextInputRef}
-                    type="text"
-                    value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    onFocus={() => {
-                      setShowEmojiPicker(false);
-                      window.setTimeout(() => {
-                        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-                      }, 220);
-                    }}
-                    placeholder="Message"
-                    className="flex-1 min-w-0 bg-transparent text-[15px] text-white placeholder-[#8E86A8] outline-none py-1 px-0.5"
-                  />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEmojiPicker(false);
+                          fileInputRef.current?.click();
+                        }}
+                        className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                          isLight ? 'text-slate-500 active:text-purple-700' : 'text-[#A79BC2] active:text-white'
+                        }`}
+                        title="Joindre photo, vidéo (≤ 60s), PDF, Word..."
+                      >
+                        <Paperclip className="w-[21px] h-[21px]" />
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowEmojiPicker(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="p-1.5 rounded-full text-[#A79BC2] active:text-white transition cursor-pointer shrink-0"
-                    title="Joindre une photo ou un fichier"
-                  >
-                    <Paperclip className="w-[21px] h-[21px]" />
-                  </button>
+                      {!draftText && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowEmojiPicker(false);
+                            cameraInputRef.current?.click();
+                          }}
+                          className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
+                            isLight ? 'text-slate-500 active:text-purple-700' : 'text-[#A79BC2] active:text-white'
+                          }`}
+                          title="Prendre une photo"
+                        >
+                          <Camera className="w-[21px] h-[21px]" />
+                        </button>
+                      )}
+                    </div>
 
-                  {!draftText && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowEmojiPicker(false);
-                        cameraInputRef.current?.click();
-                      }}
-                      className="p-1.5 rounded-full text-[#A79BC2] active:text-white transition cursor-pointer shrink-0"
-                      title="Prendre une photo"
-                    >
-                      <Camera className="w-[21px] h-[21px]" />
-                    </button>
-                  )}
-                </div>
-
-                {hasDraftContent ? (
-                  <button
-                    type="submit"
-                    disabled={isSending}
-                    className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
-                    title="Envoyer"
-                  >
-                    {isSending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleVoicePlaceholder}
-                    className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
-                    title="Message vocal (bientôt disponible)"
-                  >
-                    <Mic className="w-5 h-5" />
-                  </button>
-                )}
-              </form>
+                    {hasDraftContent ? (
+                      <button
+                        type="submit"
+                        disabled={isSending}
+                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
+                        title="Envoyer"
+                      >
+                        {isSending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSendingVoice}
+                        onPointerDown={handleMicPointerDown}
+                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer touch-none"
+                        title="Maintenir pour enregistrer un vocal chiffré"
+                      >
+                        {isSendingVoice ? <Loader2 className="w-5 h-5 animate-spin" /> : <Mic className="w-5 h-5" />}
+                      </button>
+                    )}
+                  </form>
+                </>
+              )}
             </div>
           </>
         ) : (
           /* Écran d'accueil Desktop ClipTok lorsqu'aucune discussion n'est encore ouverte */
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
             <div className="max-w-md space-y-5">
-              <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] flex items-center justify-center shadow-[0_16px_42px_-8px_rgba(192,38,211,0.7)]">
+              <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] flex items-center justify-center shadow-[0_16px_42px_-8px_rgba(192,38,211,0.55)]">
                 <MessageCircle className="w-10 h-10 text-white" />
               </div>
               <div className="space-y-2">
                 <div className="flex flex-col items-center leading-none">
-                  <h2 className="text-3xl font-black tracking-tight bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899] bg-clip-text text-transparent">
+                  <h2
+                    className={`text-3xl font-black tracking-tight bg-clip-text text-transparent ${
+                      isLight
+                        ? 'bg-gradient-to-r from-[#7C3AED] via-[#C026D3] to-[#EC4899]'
+                        : 'bg-gradient-to-r from-[#F5D0FE] via-[#E879F9] to-[#EC4899]'
+                    }`}
+                  >
                     ClipTok
                   </h2>
-                  <span className="text-[11px] font-bold tracking-[0.2em] uppercase text-[#C4B5FD]/85 mt-1">
+                  <span
+                    className={`text-[11px] font-bold tracking-[0.2em] uppercase mt-1 ${
+                      isLight ? 'text-purple-600/85' : 'text-[#C4B5FD]/85'
+                    }`}
+                  >
                     Business
                   </span>
                 </div>
-                <p className="text-sm text-[#B4A7CF] leading-relaxed">
-                  Discutez en direct avec vos clients et les boutiques StudyCloud, partagez des photos et finalisez vos commandes rapidement.
+                <p className={`text-sm leading-relaxed ${isLight ? 'text-slate-600' : 'text-[#B4A7CF]'}`}>
+                  Discutez en direct avec vos clients et les boutiques StudyCloud, envoyez des vocaux chiffrés, photos, vidéos (≤ 60s) et documents en toute sécurité.
                 </p>
               </div>
               {!embedded && (
@@ -1811,7 +2852,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2.5 rounded-2xl bg-[#1C1530] hover:bg-[#261D40] border border-[#A855F7]/30 text-[#E9D5FF] font-bold text-xs transition cursor-pointer"
+                    className={`px-4 py-2.5 rounded-2xl border font-bold text-xs transition cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-purple-50 border-purple-200 text-purple-700 shadow-xs'
+                        : 'bg-[#1C1530] hover:bg-[#261D40] border-[#A855F7]/30 text-[#E9D5FF]'
+                    }`}
                   >
                     Retour au marché
                   </button>

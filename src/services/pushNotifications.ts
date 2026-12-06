@@ -42,15 +42,32 @@ export class PushNotificationService {
     return Notification.permission;
   }
 
-  public static async showNotification(title: string, options?: { body?: string; icon?: string; tag?: string; data?: any }) {
+  public static async showNotification(
+    title: string,
+    options?: {
+      body?: string;
+      icon?: string;
+      badge?: string;
+      tag?: string;
+      renotify?: boolean;
+      silent?: boolean;
+      requireInteraction?: boolean;
+      vibrate?: number[];
+      data?: any;
+    }
+  ) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
 
     const notifOptions = {
       body: options?.body || '',
-      icon: options?.icon || '/dna-logo.png',
-      badge: '/dna-logo.png',
-      vibrate: [200, 100, 200],
+      icon: options?.icon || '/icons/icon-192x192.png',
+      badge: options?.badge || '/icons/icon-192x192.png',
+      vibrate: options?.vibrate || [180, 70, 180],
       tag: options?.tag || 'studycloud-' + Date.now(),
+      renotify: options?.renotify !== false,
+      silent: Boolean(options?.silent),
+      requireInteraction: Boolean(options?.requireInteraction),
+      timestamp: Date.now(),
       data: options?.data || { url: '/?view=notifications' },
     };
 
@@ -67,7 +84,19 @@ export class PushNotificationService {
     }
 
     try {
-      new Notification(title, notifOptions);
+      const n = new Notification(title, notifOptions);
+      n.onclick = () => {
+        try {
+          window.focus();
+          const d = notifOptions.data || {};
+          if (d.type === 'OPEN_CLIPTOK') {
+            window.dispatchEvent(new CustomEvent('studycloud_open_cliptok', { detail: d }));
+          } else {
+            window.dispatchEvent(new Event('studycloud_open_notifications'));
+          }
+          n.close();
+        } catch {}
+      };
     } catch (e) {}
   }
 }

@@ -26,6 +26,7 @@ import { AppAccessGate } from './components/AppAccessGate';
 import { PaystackReturnHandler } from './components/PaystackReturnHandler';
 import { BillingAlertBanner } from './components/BillingAlertBanner';
 import { ShopBlockedModal } from './components/ShopBlockedModal';
+import { HeadsUpNotificationCenter } from './components/HeadsUpNotificationCenter';
 import type { NotificationSidebarSection } from './components/NotificationsView';
 import { WallpaperSelectorDrawer } from './components/WallpaperSelectorDrawer';
 import { UploadQueueWidget } from './components/UploadQueueWidget';
@@ -378,10 +379,42 @@ export default function App() {
     };
   }, []);
 
-  // Écouter les clics sur les notifications push du Service Worker
+  // Écouter les clics sur les notifications push du Service Worker & deep-link ClipTok (?open=cliptok)
   useEffect(() => {
+    const openClipTokFromEvent = (detail: any) => {
+      try {
+        sessionStorage.setItem('studycloud_pending_cliptok_open', JSON.stringify(detail || {}));
+      } catch {}
+      setCurrentTab('library');
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('studycloud_open_cliptok_in_library', { detail: detail || {} }));
+      }, 60);
+    };
+
+    const onOpenClipTokGlobal = (e: Event) => {
+      openClipTokFromEvent((e as CustomEvent)?.detail || {});
+    };
+    window.addEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
+
+    // Gérer ouverture depuis URL Push (?open=cliptok&convId=...)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('open') === 'cliptok') {
+        const convId = params.get('convId') || '';
+        openClipTokFromEvent({ convId });
+        params.delete('open');
+        params.delete('convId');
+        const cleanSearch = params.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`);
+      }
+    } catch {}
+
     if ('serviceWorker' in navigator) {
       const handleSwMessage = (event: MessageEvent) => {
+        if (event.data && event.data.type === 'OPEN_CLIPTOK') {
+          openClipTokFromEvent(event.data.payload || {});
+          return;
+        }
         if (event.data && event.data.type === 'OPEN_NOTIFICATIONS') {
           setCurrentTab('settings');
           localStorage.setItem('studycloud_open_subview', 'notifications');
@@ -389,8 +422,15 @@ export default function App() {
         }
       };
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
-      return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      return () => {
+        window.removeEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      };
     }
+
+    return () => {
+      window.removeEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
+    };
   }, []);
 
   const [publishStatus, setPublishStatus] = useState<{ isPublishing: boolean; hasFiles: boolean; progress?: string } | null>(() => {
@@ -3018,6 +3058,20 @@ export default function App() {
 
       {/* Notification événementielle de mise à jour Cloudflare (sans boucle) */}
       <AppUpdatePrompt />
+
+      {/* Bannières flottantes Heads-Up en haut de l'application (empilables & déroulantes style téléphone) */}
+      <HeadsUpNotificationCenter
+        isAuthenticated={isAuthenticated}
+        onOpenClipTok={(detail) => {
+          window.dispatchEvent(new CustomEvent('studycloud_open_cliptok', { detail }));
+        }}
+        onOpenNotificationsCenter={(section) => {
+          setGlobalNotificationsModal({
+            open: true,
+            section: (section || 'all') as NotificationSidebarSection,
+          });
+        }}
+      />
 
       {/* Modal d'alerte et de blocage de saturation de stockage (50%, 75%, 85%, 95%, >=96%) */}
       <StorageAlertNotificationModal />

@@ -5203,6 +5203,7 @@ export interface ClipTokConversation {
   productTitle?: string;
   productPrice?: string;
   productImage?: string;
+  encryptionKey?: string;
 }
 
 export interface ClipTokMessage {
@@ -5212,9 +5213,19 @@ export interface ClipTokMessage {
   sender_name: string;
   receiver_id: string;
   body: string;
-  message_type: 'text' | 'image' | 'product' | string;
+  message_type: 'text' | 'image' | 'product' | 'voice' | 'video' | 'document' | string;
   image_key?: string;
   image_url?: string;
+  attachment_key?: string;
+  attachment_url?: string;
+  attachment_name?: string;
+  attachment_mime?: string;
+  attachment_size?: number;
+  audio_duration_sec?: number;
+  audio_waveform?: string;
+  is_encrypted?: number;
+  encryption_iv?: string;
+  owner_user_id?: string;
   product_id?: string;
   product_title?: string;
   product_price?: string;
@@ -5235,11 +5246,11 @@ export interface ClipTokContact {
   isSelf?: boolean;
 }
 
-function getClipTokAuthHeaders(): { headers: Record<string, string>; userId: string } {
+function getClipTokAuthHeaders(omitContentType = false): { headers: Record<string, string>; userId: string } {
   const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '').trim() : '';
   const userId = resolveAuthenticatedUserId();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(omitContentType ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(userId ? { 'x-user-id': userId } : {}),
   };
@@ -5247,7 +5258,7 @@ function getClipTokAuthHeaders(): { headers: Record<string, string>; userId: str
 }
 
 export async function fetchClipTokConversations(): Promise<{
-  me?: { id: string; name: string; avatar: string; phone: string };
+  me?: { id: string; name: string; avatar: string; phone: string; isShop?: boolean; shopName?: string };
   totalUnread: number;
   conversations: ClipTokConversation[];
 }> {
@@ -5367,6 +5378,65 @@ export async function toggleClipTokFavorite(conversationId: string): Promise<boo
   );
   const data = await res.json().catch(() => null);
   return Boolean(data?.isFavorite);
+}
+
+export async function uploadClipTokAttachment(
+  conversationId: string,
+  payload: {
+    file: Blob | File;
+    kind: 'voice' | 'image' | 'video' | 'document';
+    originalName: string;
+    originalMime?: string;
+    body?: string;
+    durationSec?: number;
+    waveform?: number[];
+    isEncrypted?: boolean;
+    encryptionIv?: string;
+  }
+): Promise<ClipTokMessage> {
+  const { headers, userId } = getClipTokAuthHeaders(true);
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+
+  const fd = new FormData();
+  fd.append('file', payload.file, payload.originalName);
+  fd.append('kind', payload.kind);
+  fd.append('userId', userId);
+  fd.append('originalName', payload.originalName);
+  if (payload.originalMime) fd.append('originalMime', payload.originalMime);
+  if (payload.body) fd.append('body', payload.body);
+  if (typeof payload.durationSec === 'number') fd.append('durationSec', String(payload.durationSec));
+  if (Array.isArray(payload.waveform) && payload.waveform.length > 0) {
+    fd.append('waveform', JSON.stringify(payload.waveform));
+  }
+  if (payload.isEncrypted) fd.append('isEncrypted', '1');
+  if (payload.encryptionIv) fd.append('encryptionIv', payload.encryptionIv);
+
+  const res = await fetch(`${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/upload`, {
+    method: 'POST',
+    headers,
+    body: fd,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.message) {
+    throw new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipTok.");
+  }
+  return data.message as ClipTokMessage;
+}
+
+export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promise<ArrayBuffer> {
+  const { headers, userId } = getClipTokAuthHeaders(true);
+  const sep = mediaUrl.includes('?') ? '&' : '?';
+  const authUrl = userId ? `${mediaUrl}${sep}userId=${encodeURIComponent(userId)}` : mediaUrl;
+  const res = await fetch(authUrl, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error("Impossible de charger ce message vocal chiffré.");
+  }
+  return await res.arrayBuffer();
 }
 
 

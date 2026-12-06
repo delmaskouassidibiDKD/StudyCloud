@@ -427,13 +427,15 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/?view=notifications';
+  const payload = (event.notification && event.notification.data) || {};
+  const targetUrl = payload.url || '/?view=notifications';
+  const msgType = payload.type === 'OPEN_CLIPTOK' ? 'OPEN_CLIPTOK' : 'OPEN_NOTIFICATIONS';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
         if ('focus' in client) {
-          client.postMessage({ type: 'OPEN_NOTIFICATIONS' });
+          client.postMessage({ type: msgType, payload });
           return client.focus();
         }
       }

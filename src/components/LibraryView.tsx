@@ -538,6 +538,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setIsClipTokOpen(true);
   }, []);
 
+  // Ouvrir ClipTok directement lorsqu'une notification Heads-Up / Push est cliquée
+  useEffect(() => {
+    const consumePayload = (detail: any) => {
+      if (!detail) return;
+      setActiveSubTab('librairie');
+      if (detail.targetUserId) {
+        setClipTokTarget({
+          targetUserId: String(detail.targetUserId),
+          targetName: String(detail.targetName || 'Contact ClipTok'),
+          targetAvatar: String(detail.targetAvatar || ''),
+          targetPhone: String(detail.targetPhone || ''),
+          targetRole: String(detail.targetRole || 'boutique'),
+          conversationId: detail.convId ? String(detail.convId) : undefined,
+        });
+      } else if (detail.convId) {
+        setClipTokTarget({
+          targetUserId: '',
+          targetName: '',
+          conversationId: String(detail.convId),
+        });
+      }
+      setIsClipTokOpen(true);
+    };
+
+    try {
+      const pendingRaw = sessionStorage.getItem('studycloud_pending_cliptok_open');
+      if (pendingRaw) {
+        sessionStorage.removeItem('studycloud_pending_cliptok_open');
+        consumePayload(JSON.parse(pendingRaw));
+      }
+    } catch {}
+
+    const onOpenInLibrary = (e: Event) => {
+      try {
+        sessionStorage.removeItem('studycloud_pending_cliptok_open');
+      } catch {}
+      consumePayload((e as CustomEvent)?.detail || {});
+    };
+    window.addEventListener('studycloud_open_cliptok_in_library', onOpenInLibrary);
+    return () => window.removeEventListener('studycloud_open_cliptok_in_library', onOpenInLibrary);
+  }, []);
+
   useEffect(() => {
     let active = true;
     const syncUnread = async () => {
