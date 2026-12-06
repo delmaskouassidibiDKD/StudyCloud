@@ -390,7 +390,6 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
                 name: resolvedShop.name,
                 avatar: resolvedShop.avatar,
                 phone: resolvedShop.phone,
-                product: products[0],
               })
             }
             className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"

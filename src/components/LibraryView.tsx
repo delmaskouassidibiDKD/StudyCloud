@@ -528,10 +528,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [downloadMenuTarget, setDownloadMenuTarget] = useState<{ doc: any; rect: DOMRect } | null>(null);
 
-  // Messagerie ClipTok (Clients <-> Boutiques)
-  const [isClipTokOpen, setIsClipTokOpen] = useState(false);
+  // Messagerie ClipTok (Clients <-> Boutiques) — persistance au rechargement de l'application
+  const [isClipTokOpen, setIsClipTokOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cliptok_is_open') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [clipTokTarget, setClipTokTarget] = useState<ClipTokInitialTarget | null>(null);
   const [clipTokUnreadCount, setClipTokUnreadCount] = useState(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cliptok_is_open', isClipTokOpen ? '1' : '0');
+    } catch {}
+  }, [isClipTokOpen]);
 
   const handleOpenClipTok = useCallback((target?: ClipTokInitialTarget) => {
     setClipTokTarget(target || null);

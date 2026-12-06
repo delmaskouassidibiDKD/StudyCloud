@@ -1115,6 +1115,8 @@ export async function handleClipTokRoutes(
     const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
     const likePattern = `%${q}%`;
 
+    // CONFIDENTIALITÉ STRICTE : un utilisateur ne voit JAMAIS les autres comptes StudyCloud,
+    // uniquement les personnes/boutiques ayant déjà une conversation ouverte avec lui.
     const usersRes = q
       ? await db
           .prepare(
@@ -1123,17 +1125,21 @@ export async function handleClipTokRoutes(
              FROM users u
              LEFT JOIN shop_profiles sp ON sp.user_id = u.id
              WHERE u.id != 'default-user'
+               AND EXISTS (
+                 SELECT 1 FROM cliptok_conversations c
+                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
+                    OR (c.participant_b = ? AND c.participant_a = u.id)
+               )
                AND (
                  LOWER(COALESCE(u.name, '')) LIKE ?
                  OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?
                  OR LOWER(COALESCE(u.phone, '')) LIKE ?
                  OR LOWER(COALESCE(sp.shop_phone, '')) LIKE ?
-                 OR LOWER(COALESCE(u.email, '')) LIKE ?
                )
              ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
              LIMIT 60`
           )
-          .bind(likePattern, likePattern, likePattern, likePattern, likePattern)
+          .bind(actor.userId, actor.userId, likePattern, likePattern, likePattern, likePattern)
           .all()
           .catch(() => ({ results: [] }))
       : await db
@@ -1143,9 +1149,15 @@ export async function handleClipTokRoutes(
              FROM users u
              LEFT JOIN shop_profiles sp ON sp.user_id = u.id
              WHERE u.id != 'default-user'
+               AND EXISTS (
+                 SELECT 1 FROM cliptok_conversations c
+                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
+                    OR (c.participant_b = ? AND c.participant_a = u.id)
+               )
              ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
              LIMIT 60`
           )
+          .bind(actor.userId, actor.userId)
           .all()
           .catch(() => ({ results: [] }));
 

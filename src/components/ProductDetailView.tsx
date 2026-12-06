@@ -100,6 +100,8 @@ interface ProductDetailViewProps {
   onVisitShop?: (shop: { id: string; name: string }) => void;
   triggerToast: (msg: string) => void;
   zIndexClassName?: string;
+  /** Mode panneau droit intégré dans ClipTok (1 seule colonne Détail Produit, sans colonne boutique droite) */
+  inlineRightPane?: boolean;
 }
 
 const parseNumericPrice = (priceStr?: string): number | null => {
@@ -162,6 +164,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onVisitShop,
   triggerToast,
   zIndexClassName = 'z-[100000]',
+  inlineRightPane = false,
 }) => {
   // Produit 100 % vivant chargé en direct depuis Cloudflare D1 (jamais figé en local)
   const [liveProduct, setLiveProduct] = useState<MarketplaceProductItem>(initialProduct);
@@ -2375,11 +2378,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   return (
     <div
-      id="product-detail-modal"
+      id={inlineRightPane ? 'cliptok-product-detail-pane' : 'product-detail-modal'}
       ref={modalScrollRef}
-      className={`fixed inset-0 ${
-        isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } ${zIndexClassName} bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`}
+      className={
+        inlineRightPane
+          ? 'relative w-full h-full bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-hidden text-left'
+          : `fixed inset-0 ${
+              isSidebarHidden ? 'md:left-0' : 'md:left-64'
+            } ${zIndexClassName} bg-[#FAF8F6] dark:bg-[#0B0F17] flex flex-col animate-fadeIn overflow-y-auto lg:overflow-hidden text-left transition-[left] duration-300`
+      }
     >
       {/* ===================== HEADER PLAT UNIFORME ===================== */}
       <header className="sticky top-0 z-40 shrink-0 bg-[#FAF8F6]/95 dark:bg-[#0B0F17]/95 backdrop-blur-md px-3 sm:px-5 lg:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-2 border-b border-stone-200/75 dark:border-slate-800/80">
@@ -2387,69 +2394,102 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            onClick={handleHeaderBack}
+            onClick={inlineRightPane ? onClose : handleHeaderBack}
             className="h-9 px-2.5 lg:px-3.5 rounded-lg hover:bg-stone-200/70 dark:hover:bg-slate-800 text-stone-950 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
             aria-label="Retour"
           >
             <ArrowLeft className="w-5 h-5 lg:w-4 lg:h-4 stroke-[2.2]" />
-            <span className="hidden lg:inline">Retour</span>
-            {mobileView === 'product' && openedFromShop && (
+            <span>Retour</span>
+            {!inlineRightPane && mobileView === 'product' && openedFromShop && (
               <span className="lg:hidden text-[11px] font-bold text-stone-700 dark:text-slate-300">
                 Boutique
               </span>
             )}
           </button>
 
-          {/* Fil d'Ariane discret sur PC (sans logo ADN devant StudyMarket) */}
-          <div className="hidden lg:flex items-center gap-2 min-w-0 pl-2 border-l border-stone-200 dark:border-slate-800">
-            <span className="text-xs font-extrabold text-stone-900 dark:text-white shrink-0">
-              StudyMarket
-            </span>
-            <span className="text-stone-300 dark:text-slate-600">/</span>
-            <span className="text-xs font-semibold text-stone-600 dark:text-slate-300 truncate max-w-[260px]">
-              {currentSellerName}
-            </span>
+          {inlineRightPane ? (
+            <div className="flex items-center gap-2 min-w-0 pl-2 border-l border-stone-200 dark:border-slate-800">
+              <span className="text-xs font-extrabold text-stone-900 dark:text-white truncate">
+                {product.title}
+              </span>
+            </div>
+          ) : (
+            /* Fil d'Ariane discret sur PC (sans logo ADN devant StudyMarket) */
+            <div className="hidden lg:flex items-center gap-2 min-w-0 pl-2 border-l border-stone-200 dark:border-slate-800">
+              <span className="text-xs font-extrabold text-stone-900 dark:text-white shrink-0">
+                StudyMarket
+              </span>
+              <span className="text-stone-300 dark:text-slate-600">/</span>
+              <span className="text-xs font-semibold text-stone-600 dark:text-slate-300 truncate max-w-[260px]">
+                {currentSellerName}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Titre centré sur Mobile (hors mode panneau droit ClipTok) */}
+        {!inlineRightPane && (
+          <div className="lg:hidden text-sm font-extrabold text-stone-950 dark:text-white truncate text-center flex-1 px-1">
+            {mobileView === 'shop' ? currentSellerName : 'Détail du produit'}
           </div>
-        </div>
+        )}
 
-        {/* Titre centré sur Mobile (exactement comme la maquette) */}
-        <div className="lg:hidden text-sm font-extrabold text-stone-950 dark:text-white truncate text-center flex-1 px-1">
-          {mobileView === 'shop' ? currentSellerName : 'Détail du produit'}
-        </div>
-
-        {/* Droite : Contrôles PC + Options ⋮ */}
+        {/* Droite : Contrôles PC (hors mode inline ClipTok) + Options ⋮ */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setIsDetailPanelOpen((prev) => !prev)}
-            className="hidden lg:flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 hover:bg-stone-200/60 dark:hover:bg-slate-800 text-stone-900 dark:text-white font-bold text-xs transition cursor-pointer active:scale-95"
-            title={isDetailPanelOpen ? 'Masquer la fiche produit' : 'Afficher la fiche produit'}
-          >
-            {isDetailPanelOpen ? (
-              <>
-                <PanelLeftClose className="w-3.5 h-3.5" />
-                <span>Masquer la fiche</span>
-              </>
-            ) : (
-              <>
-                <PanelLeftOpen className="w-3.5 h-3.5" />
-                <span>Voir la fiche</span>
-              </>
-            )}
-          </button>
+          {!inlineRightPane && (
+            <>
+              <button
+                type="button"
+                onClick={() => setIsDetailPanelOpen((prev) => !prev)}
+                className="hidden lg:flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 hover:bg-stone-200/60 dark:hover:bg-slate-800 text-stone-900 dark:text-white font-bold text-xs transition cursor-pointer active:scale-95"
+                title={isDetailPanelOpen ? 'Masquer la fiche produit' : 'Afficher la fiche produit'}
+              >
+                {isDetailPanelOpen ? (
+                  <>
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                    <span>Masquer la fiche</span>
+                  </>
+                ) : (
+                  <>
+                    <PanelLeftOpen className="w-3.5 h-3.5" />
+                    <span>Voir la fiche</span>
+                  </>
+                )}
+              </button>
 
-          <div className="hidden md:block">
-            <ViewerSuperExpandButton
-              accent="orange"
-              expandLevel={isSidebarHidden ? 2 : 1}
-              onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
-            />
-          </div>
+              <div className="hidden md:block">
+                <ViewerSuperExpandButton
+                  accent="orange"
+                  expandLevel={isSidebarHidden ? 2 : 1}
+                  onExpandChange={(nextLevel) => setViewerExpandLevel(nextLevel >= 2 ? 2 : 0)}
+                />
+              </div>
+            </>
+          )}
 
           {renderActionMenu()}
         </div>
       </header>
 
+      {/* =================================================================== */}
+      {/* MODE PANNEAU DROIT CLIPTOK : 1 SEULE COLONNE DÉTAIL PRODUIT UNIQUEMENT */}
+      {/* =================================================================== */}
+      {inlineRightPane ? (
+        <div
+          ref={desktopLeftScrollRef as any}
+          className="flex-1 min-h-0 w-full overflow-y-auto custom-scrollbar bg-[#FAF8F6] dark:bg-[#0B0F17] px-4 sm:px-6 py-4 pb-16"
+        >
+          {isLoadingLiveProduct && (
+            <div className="sticky top-0 left-0 right-0 -mx-4 sm:-mx-6 -mt-4 mb-4 h-[3px] overflow-hidden bg-orange-100 dark:bg-slate-800 z-20">
+              <div className="h-full w-1/2 bg-[#EA580C] animate-pulse" />
+            </div>
+          )}
+          <div className="max-w-2xl mx-auto">
+            {renderFlatProductShowcase('desktop')}
+          </div>
+        </div>
+      ) : (
+      <>
       {/* =================================================================== */}
       {/* VERSION TÉLÉPHONE (< lg) : PRODUIT DIRECT OU VUE BOUTIQUE COMPLÈTE  */}
       {/* =================================================================== */}
@@ -3045,6 +3085,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           </div>
         </main>
       </div>
+      </>
+      )}
 
       {/* ===================== VISIONNEUSE PLEIN ÉCRAN AVEC ZOOM INTERACTIF ===================== */}
       {isLightboxOpen && currentPhoto && (

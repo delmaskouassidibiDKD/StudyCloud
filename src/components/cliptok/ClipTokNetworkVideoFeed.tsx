@@ -11,7 +11,6 @@ import {
   Play,
   Share2,
   ShoppingBag,
-  Sparkles,
   Store,
   Users,
   Video,
@@ -94,6 +93,7 @@ interface ClipTokNetworkVideoFeedProps {
   onSelectProduct: (item: MarketplaceProductItem) => void;
   onOrderProduct: (item: MarketplaceProductItem) => void;
   onToggleFollow: (sellerId: string) => Promise<{ isFollowing: boolean; subscriberCount?: number } | void>;
+  onMarkVideoWatched?: (videoKey: string) => void;
   triggerToast?: (msg: string) => void;
 }
 
@@ -458,6 +458,7 @@ export const ClipTokNetworkVideoFeed: React.FC<ClipTokNetworkVideoFeedProps> = (
   onSelectProduct,
   onOrderProduct,
   onToggleFollow,
+  onMarkVideoWatched,
   triggerToast,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -473,6 +474,14 @@ export const ClipTokNetworkVideoFeed: React.FC<ClipTokNetworkVideoFeedProps> = (
       scrollRef.current.scrollTop = 0;
     }
   }, [selectedShopId]);
+
+  // Marquer automatiquement la vidéo visible comme regardée (fait disparaître le badge sur l'icône Vidéo)
+  useEffect(() => {
+    const activeRow = videos[activeIndex];
+    if (!activeRow || !onMarkVideoWatched) return;
+    const key = String(activeRow.video_entry_id || activeRow.id || '').trim();
+    if (key) onMarkVideoWatched(key);
+  }, [activeIndex, videos, onMarkVideoWatched]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -509,18 +518,22 @@ export const ClipTokNetworkVideoFeed: React.FC<ClipTokNetworkVideoFeedProps> = (
 
   return (
     <div className="relative w-full h-full bg-[#07050C] overflow-hidden flex flex-col">
-      {/* Bandeau supérieur flottant : Suggestions / Boutique active + barre rapide mobile */}
-      <div className="absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 sm:px-5 pt-3 pb-4 pointer-events-none">
-        <div className="flex items-center justify-between gap-2 pointer-events-auto">
-          {selectedShopId ? (
-            <div className="flex items-center gap-2 min-w-0">
+      {/* Bandeau supérieur épuré : visible uniquement si une boutique spécifique est filtrée ou sur mobile */}
+      {(selectedShopId || videoShops.length > 0) && (
+        <div
+          className={`absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-3 sm:px-5 pt-3 pb-4 pointer-events-none ${
+            !selectedShopId ? 'md:hidden' : ''
+          }`}
+        >
+          {selectedShopId && (
+            <div className="flex items-center gap-2 min-w-0 pointer-events-auto">
               <button
                 type="button"
                 onClick={() => onSelectShopFilter(null)}
                 className="px-2.5 py-1.5 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white text-[11px] font-extrabold flex items-center gap-1 backdrop-blur-md cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Suggestions</span>
+                <span>Pour vous</span>
               </button>
               <button
                 type="button"
@@ -540,58 +553,46 @@ export const ClipTokNetworkVideoFeed: React.FC<ClipTokNetworkVideoFeedProps> = (
                 )}
               </button>
             </div>
-          ) : (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 border border-[#C084FC]/40 text-white text-xs font-extrabold backdrop-blur-md">
-              <Sparkles className="w-3.5 h-3.5 text-[#E879F9]" />
-              <span>Suggestions &amp; Publicités</span>
+          )}
+
+          {/* Sélecteur horizontal des boutiques vidéo sur mobile (épuré, sans étoiles ni compteurs) */}
+          {videoShops.length > 0 && (
+            <div className={`md:hidden flex items-center gap-2 overflow-x-auto no-scrollbar pointer-events-auto ${selectedShopId ? 'pt-2.5' : ''}`}>
+              <button
+                type="button"
+                onClick={() => onSelectShopFilter(null)}
+                className={`px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap border transition cursor-pointer shrink-0 ${
+                  !selectedShopId
+                    ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent'
+                    : 'bg-black/55 text-white/85 border-white/20'
+                }`}
+              >
+                Pour vous
+              </button>
+              {videoShops.map((sh) => {
+                const active = selectedShopId === sh.id;
+                return (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => onSelectShopFilter(sh.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                      active
+                        ? 'bg-white text-slate-950 border-white'
+                        : 'bg-black/55 text-white border-white/20'
+                    }`}
+                  >
+                    {sh.shop_avatar_url && (
+                      <img src={sh.shop_avatar_url} alt={sh.shop_name} className="w-4 h-4 rounded-full object-cover" />
+                    )}
+                    <span className="max-w-[120px] truncate">{sh.shop_name}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
-
-          {videos.length > 0 && (
-            <span className="px-2.5 py-1 rounded-full bg-black/55 border border-white/15 text-white/85 text-[10.5px] font-bold backdrop-blur-md shrink-0">
-              {Math.min(activeIndex + 1, videos.length)} / {videos.length}
-            </span>
-          )}
         </div>
-
-        {/* Sélecteur horizontal des boutiques vidéo sur mobile */}
-        {videoShops.length > 0 && (
-          <div className="md:hidden flex items-center gap-2 overflow-x-auto no-scrollbar pt-2.5 pointer-events-auto">
-            <button
-              type="button"
-              onClick={() => onSelectShopFilter(null)}
-              className={`px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap border transition cursor-pointer shrink-0 ${
-                !selectedShopId
-                  ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent'
-                  : 'bg-black/55 text-white/85 border-white/20'
-              }`}
-            >
-              ✨ Pour vous
-            </button>
-            {videoShops.map((sh) => {
-              const active = selectedShopId === sh.id;
-              return (
-                <button
-                  key={sh.id}
-                  type="button"
-                  onClick={() => onSelectShopFilter(sh.id)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
-                    active
-                      ? 'bg-white text-slate-950 border-white'
-                      : 'bg-black/55 text-white border-white/20'
-                  }`}
-                >
-                  {sh.shop_avatar_url && (
-                    <img src={sh.shop_avatar_url} alt={sh.shop_name} className="w-4 h-4 rounded-full object-cover" />
-                  )}
-                  <span className="max-w-[110px] truncate">{sh.shop_name}</span>
-                  <span className="text-[9.5px] opacity-70">({sh.video_count || 1})</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Flux vertical continu snap-y */}
       {loading && videos.length === 0 ? (

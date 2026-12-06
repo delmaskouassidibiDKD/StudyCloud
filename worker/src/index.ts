@@ -18981,6 +18981,9 @@ a:hover{transform:translateY(-2px)}
             } catch (algoErr) {
               console.warn('[Products Recommendation Algorithm Error]', algoErr);
             }
+          } else if (sortMode !== 'recommended' && productsList.length > 0) {
+            // Appliquer le tri explicite (Moins chers, Plus chers, Plus achetés, Mieux notés, Récents) même lors d'une recherche ou dans une boutique
+            productsList = sortProductsServerSide(productsList, sortMode);
           }
 
           // PHASES 4 + 5 : Tri contextuel Fiche Produit ("Dans la boutique" & "Produits recommandés") + Filtrage collaboratif

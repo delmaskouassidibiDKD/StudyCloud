@@ -6175,7 +6175,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                               targetName: resolvedShop.name,
                               targetAvatar: resolvedShop.avatar,
                               targetRole: 'boutique',
-                              product: allShopProducts[0],
                             })
                           }
                           className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"

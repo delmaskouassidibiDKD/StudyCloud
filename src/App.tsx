@@ -242,6 +242,10 @@ export default function App() {
         localStorage.setItem('studycloud_open_subview', 'notifications');
         return 'settings';
       }
+      if (localStorage.getItem('cliptok_is_open') === '1') {
+        localStorage.setItem('studycloud_library_subtab', 'librairie');
+        return 'library';
+      }
     } catch (e) { }
     const saved = localStorage.getItem('unifolder_current_tab');
     if (saved && ['folders', 'upload', 'share-portal', 'library', 'shared', 'settings', 'publish-file', 'ai-subscriptions', 'storage-menu', 'my-subscriptions', 'teacher-classes'].includes(saved)) {
