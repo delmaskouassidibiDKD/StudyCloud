@@ -5828,6 +5828,51 @@ export async function fetchClipTokDelmasAuthBlobUrl(fileUrl: string): Promise<st
   }
 }
 
+export type ClipTokDelmasToolName =
+  | 'search_products'
+  | 'get_product_details'
+  | 'search_shops'
+  | 'get_shop_catalog'
+  | 'get_offers_and_categories';
+
+export interface ClipTokDelmasToolCallInput {
+  tool: ClipTokDelmasToolName;
+  args?: Record<string, any>;
+}
+
+export interface ClipTokDelmasToolResult {
+  tool: ClipTokDelmasToolName;
+  summaryText: string;
+  products: any[];
+  shops: any[];
+  meta?: Record<string, any>;
+}
+
+export async function callClipTokDelmasTools(
+  calls: ClipTokDelmasToolCallInput[]
+): Promise<{
+  results: ClipTokDelmasToolResult[];
+  products: any[];
+  shops: any[];
+}> {
+  const { headers } = getClipTokAuthHeaders();
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/tool`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ calls: calls.slice(0, 3) }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return { results: [], products: [], shops: [] };
+  }
+  return {
+    results: Array.isArray(data.results) ? data.results : [],
+    products: Array.isArray(data.products) ? data.products : [],
+    shops: Array.isArray(data.shops) ? data.shops : [],
+  };
+}
+
 export async function matchClipTokDelmasCatalog(query: string, limit = 8): Promise<{
   isShoppingIntent: boolean;
   noExactMatch: boolean;

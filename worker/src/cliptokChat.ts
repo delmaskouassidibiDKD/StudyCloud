@@ -7,6 +7,11 @@
  * - Réactions emojis, épinglage, réponse citée, suppression (pour moi / pour tous) & transfert instantané sans re-téléchargement.
  */
 
+import {
+  executeDelmasShoppingTool,
+  type DelmasToolName,
+} from './cliptokDelmasSearch';
+
 export interface ClipTokContext {
   db: any;
   bucket?: any;
@@ -3198,7 +3203,65 @@ export async function handleClipTokRoutes(
     return new Response(obj.body, { status: 200, headers });
   }
 
-  // 12j. Recherche intelligente LECTURE SEULE dans le catalogue StudyMarket (prix exacts, budgets, promos, gros, boutiques)
+  // 12j. Exécution des 5 Outils Shopping IA en arrière-plan (D1 FTS5 natif, 100 % LECTURE SEULE, Pubs & Avis)
+  if (path === '/api/cliptok/delmas/tool' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_tool', 60)) {
+      return errorResponse('Trop de recherches simultanées. Veuillez patienter un instant.', 429, origin);
+    }
+
+    const body: any = await request.json().catch(() => ({}));
+    const ALLOWED_TOOLS = new Set<DelmasToolName>([
+      'search_products',
+      'get_product_details',
+      'search_shops',
+      'get_shop_catalog',
+      'get_offers_and_categories',
+    ]);
+
+    const rawCalls: Array<{ tool: string; args?: Record<string, any> }> = Array.isArray(body?.calls)
+      ? body.calls.slice(0, 3)
+      : body?.tool
+      ? [{ tool: String(body.tool), args: body.args || {} }]
+      : [];
+
+    const validCalls = rawCalls.filter((c) => ALLOWED_TOOLS.has(String(c?.tool) as DelmasToolName));
+    if (validCalls.length === 0) {
+      return errorResponse('Outil de recherche non reconnu.', 400, origin);
+    }
+
+    const results = await Promise.all(
+      validCalls.map((c) =>
+        executeDelmasShoppingTool(db, c.tool as DelmasToolName, c.args || {}, actor.userId).catch((err) => ({
+          tool: c.tool as DelmasToolName,
+          summaryText: `Erreur temporaire sur ${c.tool}: ${String((err as any)?.message || 'indisponible')}`,
+          products: [],
+          shops: [],
+        }))
+      )
+    );
+
+    const mergedProductsMap = new Map<string, any>();
+    const mergedShopsMap = new Map<string, any>();
+    for (const r of results) {
+      for (const p of r.products || []) mergedProductsMap.set(String(p.id), p);
+      for (const s of r.shops || []) mergedShopsMap.set(String(s.id || s.user_id), s);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        results,
+        products: Array.from(mergedProductsMap.values()),
+        shops: Array.from(mergedShopsMap.values()),
+      },
+      200,
+      origin
+    );
+  }
+
+  // 12k. Endpoint rapide /api/cliptok/delmas/catalog-match propulsé par le nouveau moteur D1 FTS5
   if (path === '/api/cliptok/delmas/catalog-match' && method === 'POST') {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
@@ -3207,298 +3270,21 @@ export async function handleClipTokRoutes(
     }
 
     const body: any = await request.json().catch(() => ({}));
-    const rawQuery = sanitizeDelmasCatalogText(body?.query || '', 400);
+    const rawQuery = sanitizeDelmasCatalogText(body?.query || '', 300);
     const limit = Math.max(1, Math.min(10, Number(body?.limit || 8)));
-    const qLower = rawQuery.toLowerCase();
-    const qNorm = qLower
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
 
-    // Détection stricte d'intention : shopping vs purement non-shopping (traduction, exercice, grammaire...)
-    const nonShoppingOnlySignals =
-      /^(traduis|traduire|translate|resous|resoudre|calcule|calculer|explique moi le cours|definis|corrige cet exercice|ecris un|redige|resume ce)\b/i;
-
-    const shoppingSignals =
-      /\b(produit|produits|article|articles|acheter|achat|commander|commande|prix|fcfa|cfa|cout|coute|tarif|moins cher|pas cher|abordable|budget|boutique|boutiques|vendeur|vendeurs|magasin|en gros|grossiste|carton|palier|promo|promotion|reduction|reduire|reduit|solde|soldes|remise|rabais|offre|offres|trouve|trouver|cherche|chercher|recommande|conseille|catalogue|stock|livraison|vendre|vente|calculatrice|cahier|livre|stylo|sac|chaussure|telephone|iphone|samsung|pc|ordinateur|robe|vetement|montre|parfum|formation|cours|ecouteur|accessoire|instrument|geometrique|delmas)\b/i;
-
-    const wantCheapest = /(moins cher|pas cher|petit prix|abordable|economique|prix bas|meilleur prix|bas prix)/i.test(qNorm);
-    const wantExpensive = /(plus cher|haut de gamme|luxe|premium)/i.test(qNorm);
-    const wantWholesale = /(en gros|grossiste|carton|quantite|paliers|revendeur)/i.test(qNorm);
-    const wantDiscount = /(reduire|reduction|reduit|promo|promotion|solde|soldes|remise|rabais|degressif|baisse de prix|moins cher)/i.test(qNorm);
-    const wantShopFocus = /(boutique|boutiques|vendeur|vendeurs|magasin|certifiee|certifiees)/i.test(qNorm);
-    const wantBrowseAll = /(tous les produits|tout le catalogue|qu est ce que vous vendez|disponible sur studymarket|quels produits|produits disponibles|meilleurs produits|moins chers)/i.test(qNorm);
-
-    // Extraction intelligente de budget ("moins de 5000", "budget 10 000", "entre 2000 et 8000", "< 3000")
-    let maxBudget: number | null = null;
-    let minBudget: number | null = null;
-    const betweenMatch = qNorm.match(/entre\s+(\d[\d\s]*)\s+et\s+(\d[\d\s]*)/);
-    if (betweenMatch) {
-      const a = parseNumericFcfa(betweenMatch[1]);
-      const b = parseNumericFcfa(betweenMatch[2]);
-      if (a > 0 && b > 0) {
-        minBudget = Math.min(a, b);
-        maxBudget = Math.max(a, b);
-      }
-    } else {
-      const maxMatch = qNorm.match(/(?:moins de|maximum|max|budget(?: de)?|inferieur a|<=?|<)\s*(\d[\d\s]{1,9})/);
-      if (maxMatch) {
-        const b = parseNumericFcfa(maxMatch[1]);
-        if (b >= 50) maxBudget = b;
-      }
-      const minMatch = qNorm.match(/(?:plus de|minimum|min|a partir de|superieur a|>=?|>)\s*(\d[\d\s]{1,9})/);
-      if (minMatch) {
-        const b = parseNumericFcfa(minMatch[1]);
-        if (b >= 50) minBudget = b;
-      }
-    }
-
-    const stopWords = new Set([
-      'bonjour', 'bonsoir', 'salut', 'merci', 'svp', 'stp', 'je', 'tu', 'il', 'elle', 'nous', 'vous', 'ils',
-      'veux', 'voudrais', 'cherche', 'chercher', 'trouve', 'trouver', 'moi', 'un', 'une', 'des', 'les', 'le', 'la',
-      'du', 'de', 'dans', 'pour', 'avec', 'sans', 'sur', 'pas', 'plus', 'moins', 'cher', 'chere', 'chers', 'prix',
-      'produit', 'produits', 'article', 'articles', 'acheter', 'achat', 'commander', 'commande',
-      'boutique', 'boutiques', 'vendeur', 'vendeurs', 'magasin', 'est', 'sont', 'que', 'qui', 'quoi', 'dont',
-      'peux', 'peut', 'donne', 'propose', 'proposer', 'recommande', 'conseil', 'conseille', 'conseils',
-      'meilleur', 'meilleurs', 'bon', 'bonne', 'bonnes', 'tres', 'bien', 'tout', 'tous', 'toutes',
-      'quel', 'quelle', 'quels', 'quelles', 'comment', 'avoir', 'fais', 'faire', 'ici',
-      'studycloud', 'studymarket', 'cliptok', 'en', 'gros', 'aux', 'au', 'et', 'ou', 'fcfa', 'cfa',
-      'reduire', 'reduction', 'reduit', 'promo', 'promotion', 'solde', 'soldes', 'remise', 'rabais',
-      'budget', 'disponible', 'disponibles', 'actuellement', 'entre', 'maximum', 'minimum', 'max', 'min',
-      'voir', 'montre', 'affiche', 'afficher', 'explique', 'details', 'detail', 'infos', 'information',
+    const [prodRes, shopRes] = await Promise.all([
+      executeDelmasShoppingTool(db, 'search_products', { query: rawQuery, limit }, actor.userId),
+      executeDelmasShoppingTool(db, 'search_shops', { query: rawQuery, limit: 4 }, actor.userId),
     ]);
-
-    const tokens = qNorm
-      .replace(/[^a-z0-9\s]+/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 2 && !stopWords.has(w) && !/^\d+$/.test(w))
-      .slice(0, 8);
-
-    const [prodsRes, shopsRes] = await Promise.all([
-      db
-        .prepare(
-          `SELECT p.id, p.seller_id, p.seller_name, p.seller_phone, p.seller_avatar_url,
-                  p.title, p.description, p.price, p.currency, p.category, p.subcategory,
-                  p.image_urls_json, p.views, p.sales, p.is_boosted, p.promo_price, p.compare_at_price,
-                  p.wholesale_price, p.min_order_qty, p.stock_qty, p.condition_state, p.warranty, p.brand,
-                  p.variants_json, p.tiered_pricing_json, p.sale_mode, p.unit, p.units_json,
-                  p.unit_pricing_json, p.wholesale_params_json, p.product_label, p.avg_rating, p.reviews_count, p.created_at,
-                  COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
-                  COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
-                  COALESCE(sp.is_verified, 0) AS shop_is_verified,
-                  COALESCE(sp.city, '') AS shop_city
-           FROM products p
-           LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-           WHERE COALESCE(p.moderation_status, 'active') = 'active'
-             AND COALESCE(p.status, 'published') = 'published'
-             AND COALESCE(p.visibility, 'public') = 'public'
-             AND COALESCE(sp.is_blocked, 0) = 0
-             AND COALESCE(umr.shop_blocked, 0) = 0
-           ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC
-           LIMIT 200`
-        )
-        .all()
-        .catch(() => ({ results: [] })),
-      db
-        .prepare(
-          `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_avatar_url,
-                  sp.shop_description, sp.shop_phone, sp.city, sp.country, sp.theme_accent,
-                  COALESCE(sp.is_verified, 0) AS is_verified,
-                  (SELECT COUNT(*) FROM products p2
-                   WHERE p2.seller_id = sp.user_id
-                     AND COALESCE(p2.moderation_status, 'active') = 'active'
-                     AND COALESCE(p2.status, 'published') = 'published'
-                     AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
-                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-           FROM shop_profiles sp
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-           WHERE COALESCE(sp.is_blocked, 0) = 0
-             AND COALESCE(umr.shop_blocked, 0) = 0
-             AND COALESCE(TRIM(sp.shop_name), '') != ''
-           ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
-           LIMIT 50`
-        )
-        .all()
-        .catch(() => ({ results: [] })),
-    ]);
-
-    const allProds: any[] = prodsRes.results || [];
-    const allShops: any[] = (shopsRes.results || []).filter((s: any) => Number(s.product_count || 0) > 0);
-
-    const norm = (s: any) =>
-      String(s || '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-
-    const stemMatch = (text: string, token: string): boolean => {
-      if (text.includes(token)) return true;
-      if (token.length >= 4 && text.includes(token.slice(0, token.length - 1))) return true;
-      return false;
-    };
-
-    const enrichedProds = allProds.map((rawP) => {
-      const pricing = resolveExactProductPricing(rawP);
-      const cleanTitle = sanitizeDelmasCatalogText(rawP.title, 140);
-      const cleanDesc = sanitizeDelmasCatalogText(rawP.description, 320);
-      const cleanShop = sanitizeDelmasCatalogText(rawP.shop_name || rawP.seller_name, 90);
-      const titleNorm = norm(cleanTitle);
-      const catNorm = norm(`${rawP.category} ${rawP.subcategory} ${rawP.brand}`);
-      const shopNorm = norm(cleanShop);
-      const fullHay = `${titleNorm} ${norm(cleanDesc)} ${catNorm} ${shopNorm} ${norm(rawP.product_label)}`;
-
-      let keywordScore = 0;
-      let matchedTokens = 0;
-      for (const tk of tokens) {
-        if (stemMatch(titleNorm, tk)) {
-          keywordScore += 15;
-          matchedTokens++;
-        } else if (stemMatch(catNorm, tk) || stemMatch(shopNorm, tk)) {
-          keywordScore += 9;
-          matchedTokens++;
-        } else if (stemMatch(fullHay, tk)) {
-          keywordScore += 5;
-          matchedTokens++;
-        }
-      }
-
-      const isWholesaleEligible =
-        rawP.sale_mode === 'wholesale_only' ||
-        rawP.sale_mode === 'normal_with_wholesale' ||
-        pricing.wholesaleMinPrice > 0;
-
-      const enriched = {
-        ...rawP,
-        title: cleanTitle,
-        description: cleanDesc,
-        shop_name: cleanShop,
-        resolved_pricing: pricing,
-      };
-
-      return {
-        p: enriched,
-        pricing,
-        keywordScore,
-        matchedTokens,
-        isWholesaleEligible,
-      };
-    });
-
-    const hasKeywordQuery = tokens.length > 0;
-    const keywordMatches = hasKeywordQuery ? enrichedProds.filter((x) => x.keywordScore >= 5) : [];
-    const isShoppingIntent =
-      !nonShoppingOnlySignals.test(qNorm) &&
-      (shoppingSignals.test(qNorm) ||
-        keywordMatches.length > 0 ||
-        maxBudget !== null ||
-        minBudget !== null);
-
-    let matchedProducts: any[] = [];
-    let matchedShops: any[] = [];
-    let noExactMatch = false;
-
-    if (isShoppingIntent) {
-      let pool = hasKeywordQuery ? keywordMatches : enrichedProds;
-
-      // Si l'utilisateur a nommé un produit précis introuvable -> ne PAS balancer tout le catalogue !
-      if (hasKeywordQuery && pool.length === 0) {
-        noExactMatch = true;
-        matchedProducts = [];
-      } else {
-        // Filtres stricts : budget, en gros, réduction/promo
-        if (maxBudget !== null) {
-          const inMax = pool.filter((x) => x.pricing.effectivePrice > 0 && x.pricing.effectivePrice <= maxBudget!);
-          pool = inMax;
-        }
-        if (minBudget !== null) {
-          const inMin = pool.filter((x) => x.pricing.effectivePrice >= minBudget!);
-          pool = inMin;
-        }
-        if (wantWholesale) {
-          const wsPool = pool.filter((x) => x.isWholesaleEligible);
-          if (wsPool.length > 0) pool = wsPool;
-        }
-        if (wantDiscount && !wantCheapest && !wantBrowseAll && !hasKeywordQuery) {
-          const discPool = pool.filter((x) => x.pricing.hasDiscount);
-          if (discPool.length > 0) {
-            pool = discPool;
-          } else {
-            // Aucun produit en promo explicite -> trier par les prix les plus bas réels (max 3)
-            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
-            pool.sort((a, b) => a.pricing.effectivePrice - b.pricing.effectivePrice);
-            pool = pool.slice(0, 3);
-          }
-        }
-
-        if (pool.length === 0) {
-          noExactMatch = true;
-        } else {
-          if (wantCheapest) {
-            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
-            pool.sort((a, b) => a.pricing.effectivePrice - b.pricing.effectivePrice || b.keywordScore - a.keywordScore);
-          } else if (wantExpensive) {
-            pool = pool.filter((x) => x.pricing.effectivePrice > 0);
-            pool.sort((a, b) => b.pricing.effectivePrice - a.pricing.effectivePrice || b.keywordScore - a.keywordScore);
-          } else if (wantDiscount) {
-            pool.sort(
-              (a, b) =>
-                Number(b.pricing.hasDiscount) - Number(a.pricing.hasDiscount) ||
-                b.pricing.discountPercent - a.pricing.discountPercent ||
-                a.pricing.effectivePrice - b.pricing.effectivePrice
-            );
-          } else {
-            pool.sort(
-              (a, b) =>
-                b.keywordScore - a.keywordScore ||
-                Number(b.p.shop_is_verified || 0) - Number(a.p.shop_is_verified || 0) ||
-                Number(b.p.sales || 0) - Number(a.p.sales || 0)
-            );
-          }
-          matchedProducts = pool.slice(0, limit).map((x) => x.p);
-        }
-      }
-
-      // Boutiques pertinentes (sanitisées)
-      const shopScored = allShops.map((sh) => {
-        const cleanName = sanitizeDelmasCatalogText(sh.shop_name, 90);
-        const cleanDesc = sanitizeDelmasCatalogText(sh.shop_description, 220);
-        const hay = norm(`${cleanName} ${sh.shop_category} ${cleanDesc} ${sh.city}`);
-        let sc = 0;
-        for (const tk of tokens) {
-          if (stemMatch(norm(cleanName), tk)) sc += 15;
-          else if (stemMatch(hay, tk)) sc += 6;
-        }
-        if (matchedProducts.some((mp) => String(mp.seller_id) === String(sh.id))) sc += 8;
-        if (Number(sh.is_verified || 0) === 1) sc += 2;
-        return {
-          sh: { ...sh, shop_name: cleanName, shop_description: cleanDesc },
-          sc,
-        };
-      });
-      shopScored.sort((a, b) => b.sc - a.sc || Number(b.sh.subscriber_count || 0) - Number(a.sh.subscriber_count || 0));
-      matchedShops = (wantShopFocus ? shopScored : shopScored.filter((x) => x.sc >= 6))
-        .slice(0, 4)
-        .map((x) => x.sh);
-    }
 
     return jsonResponse(
       {
         success: true,
-        isShoppingIntent,
-        noExactMatch,
-        filtersDetected: {
-          wantCheapest,
-          wantExpensive,
-          wantWholesale,
-          wantDiscount,
-          wantShopFocus,
-          minBudget,
-          maxBudget,
-          keywords: tokens,
-        },
-        catalogTotalCount: allProds.length,
-        products: matchedProducts,
-        shops: matchedShops,
+        isShoppingIntent: prodRes.products.length > 0 || shopRes.shops.length > 0,
+        noExactMatch: prodRes.products.length === 0,
+        products: prodRes.products,
+        shops: shopRes.shops,
       },
       200,
       origin
