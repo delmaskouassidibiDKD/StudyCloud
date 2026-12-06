@@ -73,3 +73,9 @@ bucket_name = "r2-studycloud-downloads"
 [[r2_buckets]]
 binding = "BUCKET_SECURE"
 bucket_name = "r2-studycloud-secure"
+
+# ==============================================================================
+# Liaison Cloudflare Workers AI (Génération & amélioration d'images Assistant Delmas)
+# ==============================================================================
+[ai]
+binding = "AI"

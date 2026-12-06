@@ -155,6 +155,9 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
 
     let cancelled = false;
 
+    // Enregistrer immédiatement le Service Worker pour que les notifications système (Android/iOS PWA/Desktop) fonctionnent
+    PushNotificationService.registerServiceWorker().catch(() => {});
+
     const pollClipTok = async () => {
       try {
         const res = await fetchClipTokConversations();
@@ -183,11 +186,17 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
           lastSeenMapRef.current.set(conv.id, sig);
 
           if (prevSig === sig) continue;
-          if (conv.unreadCount <= 0) continue;
-          if (myId && conv.lastMessageSenderId === myId) continue;
+          const isSelfConv = Boolean(conv.isSelf) || (myId && conv.peerId === myId);
+          // Pour une conversation normale, notifier uniquement les messages non lus d'autrui.
+          // Pour sa propre conversation "(vous)", notifier si un nouveau message arrive (ex: depuis un autre appareil).
+          if (!isSelfConv) {
+            if (conv.unreadCount <= 0) continue;
+            if (myId && conv.lastMessageSenderId === myId) continue;
+          }
 
-          // Ne pas notifier si l'utilisateur lit déjà cette discussion à l'écran
-          if (isPageVisible && activeOpenConvId && activeOpenConvId === conv.id) continue;
+          // Ne pas afficher la bannière in-app si l'utilisateur lit déjà cette discussion à l'écran
+          const isReadingThisNow = isPageVisible && activeOpenConvId && activeOpenConvId === conv.id;
+          if (isReadingThisNow) continue;
 
           // Déchiffrer silencieusement l'aperçu si le texte est chiffré
           const rawPreview = conv.lastMessageText || 'Nouveau message ClipTok';
@@ -202,7 +211,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
             id: `ct_${conv.id}_${conv.lastMessageAt}`,
             title: conv.peerName || 'ClipTok Business',
             body: previewText,
-            appLabel: 'ClipTok Business',
+            appLabel: 'StudyCloud • ClipTok',
             avatar: conv.peerAvatar || '',
             createdAt: Date.now(),
             kind: 'cliptok',
@@ -219,11 +228,11 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
             return [notifItem, ...withoutSameConv].slice(0, 12);
           });
 
-          // Notification Push native mode bannière (Heads-up Android/iOS/Desktop)
-          PushNotificationService.showNotification(conv.peerName || 'ClipTok Business', {
+          // Notification Push native mode bannière système avec logo StudyCloud (Android / iOS PWA / Windows / macOS)
+          PushNotificationService.showNotification(`${conv.peerName || 'ClipTok Business'} — StudyCloud`, {
             body: previewText,
-            icon: conv.peerAvatar || '/icons/icon-192x192.png',
-            badge: '/icons/icon-192x192.png',
+            icon: conv.peerAvatar && conv.peerAvatar.startsWith('http') ? conv.peerAvatar : '/icons/icon-192x192.png',
+            badge: '/icons/icon-72x72.png',
             tag: `cliptok-${conv.id}`,
             renotify: true,
             silent: false,
@@ -245,10 +254,16 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
       }
     };
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') pollClipTok();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     pollClipTok();
-    const timer = window.setInterval(pollClipTok, 7000);
+    const timer = window.setInterval(pollClipTok, 4500);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
   }, [isAuthenticated, notifEnabled]);

@@ -1135,42 +1135,41 @@ export async function handleClipTokRoutes(
     if (!bucket) return errorResponse('Stockage indisponible', 503, origin);
 
     const isEncryptedBlob = key.endsWith('.enc');
-    if (isEncryptedBlob) {
-      await ensureClipTokTables(db);
-      const actor = await resolveClipTokActor(request, url, ctx);
-      if (!actor) return errorResponse('Authentification requise pour accéder à ce média.', 401, origin);
+    // SÉCURITÉ STRICTE (ANTI-IDOR) : Authentification JWT + vérification de participation obligatoire pour TOUS les médias ClipTok (chiffrés ou non)
+    await ensureClipTokTables(db);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Authentification requise pour accéder à ce média.', 401, origin);
 
-      // Autoriser tout participant de la conversation d'origine OU de toute conversation contenant un message transféré pointant sur cette clé
-      const parts = key.split('/');
-      const keyConvId = parts[1] || '';
-      const directConv = await db
-        .prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1')
-        .bind(keyConvId)
+    // Autoriser uniquement un participant de la conversation d'origine OU d'une conversation contenant un message transféré pointant sur cette clé
+    const parts = key.split('/');
+    const keyConvId = parts[1] || '';
+    const directConv = await db
+      .prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1')
+      .bind(keyConvId)
+      .first()
+      .catch(() => null);
+
+    let allowed = Boolean(
+      directConv && (String(directConv.participant_a) === actor.userId || String(directConv.participant_b) === actor.userId)
+    );
+
+    if (!allowed) {
+      const forwardedCheck = await db
+        .prepare(
+          `SELECT 1 AS ok FROM cliptok_messages m
+           INNER JOIN cliptok_conversations c ON c.id = m.conversation_id
+           WHERE (m.attachment_key = ? OR m.image_key = ?)
+             AND (c.participant_a = ? OR c.participant_b = ?)
+           LIMIT 1`
+        )
+        .bind(key, key, actor.userId, actor.userId)
         .first()
         .catch(() => null);
+      allowed = Boolean(forwardedCheck?.ok);
+    }
 
-      let allowed = Boolean(
-        directConv && (String(directConv.participant_a) === actor.userId || String(directConv.participant_b) === actor.userId)
-      );
-
-      if (!allowed) {
-        const forwardedCheck = await db
-          .prepare(
-            `SELECT 1 AS ok FROM cliptok_messages m
-             INNER JOIN cliptok_conversations c ON c.id = m.conversation_id
-             WHERE (m.attachment_key = ? OR m.image_key = ?)
-               AND (c.participant_a = ? OR c.participant_b = ?)
-             LIMIT 1`
-          )
-          .bind(key, key, actor.userId, actor.userId)
-          .first()
-          .catch(() => null);
-        allowed = Boolean(forwardedCheck?.ok);
-      }
-
-      if (!allowed) {
-        return errorResponse('Accès refusé à ce média ClipTok.', 403, origin);
-      }
+    if (!allowed) {
+      return errorResponse('Accès refusé à ce média ClipTok.', 403, origin);
     }
 
     const rangeHeader = request.headers.get('range');
@@ -3285,6 +3284,238 @@ export async function handleClipTokRoutes(
         noExactMatch: prodRes.products.length === 0,
         products: prodRes.products,
         shops: shopRes.shops,
+      },
+      200,
+      origin
+    );
+  }
+
+  // 12l. Génération & amélioration d'images IA dans Assistant Delmas (Cloudflare Workers AI Flux-1-Schnell + R2 privé + crédits IA)
+  if (path === '/api/cliptok/delmas/generate-image' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, 'delmas_gen_image', 12)) {
+      return errorResponse('Trop de générations d’images en peu de temps. Veuillez patienter une minute.', 429, origin);
+    }
+
+    const aiBinding = ctx.rawEnv?.AI;
+    if (!aiBinding || typeof aiBinding.run !== 'function') {
+      return errorResponse('Le moteur de génération d’images IA est temporairement indisponible.', 503, origin);
+    }
+    if (!ctx.bucket) {
+      return errorResponse('Stockage R2 indisponible.', 503, origin);
+    }
+
+    const body: any = await request.json().catch(() => ({}));
+    const rawPrompt = sanitizeDelmasCatalogText(body?.prompt || '', 900);
+    if (!rawPrompt || rawPrompt.length < 3) {
+      return errorResponse('Veuillez décrire l’image que vous souhaitez générer.', 400, origin);
+    }
+    const mode = body?.mode === 'enhance' ? 'enhance' : 'generate';
+    const convId = String(body?.conversationId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+    const refImgRaw = String(body?.referenceImageBase64 || '').trim();
+
+    // 1. Vérifier le solde de crédits IA StudyCloud (0,5 crédit par image générée)
+    const IMAGE_GEN_CREDIT_COST = 0.5;
+    try {
+      const creditRow: any = await db
+        .prepare('SELECT credits_balance, gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ? LIMIT 1')
+        .bind(actor.userId)
+        .first()
+        .catch(() => null);
+      if (creditRow) {
+        const avail = Math.max(
+          Number(creditRow.credits_balance || 0),
+          Math.max(0, Number(creditRow.gift_remaining || 0)) + Math.max(0, Number(creditRow.purchased_remaining || 0))
+        );
+        if (avail < IMAGE_GEN_CREDIT_COST) {
+          return jsonResponse(
+            {
+              success: false,
+              code: 'INSUFFICIENT_CREDITS',
+              error: 'Solde de crédits IA insuffisant pour générer une image (0,5 crédit requis).',
+            },
+            402,
+            origin
+          );
+        }
+      }
+    } catch {}
+
+    // 2. Vérifier le quota stockage StudyCloud avant génération (~500 Ko)
+    if (ctx.checkStorageQuota) {
+      const quota = await ctx.checkStorageQuota(actor.userId, 512 * 1024);
+      if (!quota.allowed) {
+        return jsonResponse(
+          {
+            success: false,
+            quotaExceeded: true,
+            error: quota.error || "Votre espace de stockage StudyCloud est plein. Libérez de l'espace pour générer une image.",
+          },
+          403,
+          origin
+        );
+      }
+    }
+
+    // 3. Générer ou améliorer l'image via Cloudflare Workers AI
+    let imageBytes: Uint8Array | null = null;
+    let outMime = 'image/jpeg';
+    let outExt = 'jpg';
+
+    // Tentative img2img si mode enhance + image de référence fournie
+    if (mode === 'enhance' && refImgRaw) {
+      try {
+        const decodedRef = decodeBase64DataUrl(refImgRaw);
+        if (decodedRef && decodedRef.bytes.byteLength > 0 && decodedRef.bytes.byteLength <= 4 * 1024 * 1024) {
+          const img2imgRes: any = await aiBinding.run('@cf/runwayml/stable-diffusion-v1-5-img2img', {
+            prompt: `${rawPrompt}, high resolution, crisp details, professional lighting, clean composition`,
+            image: Array.from(decodedRef.bytes),
+            strength: 0.42,
+            guidance: 7.5,
+            num_steps: 20,
+          });
+          if (img2imgRes instanceof ReadableStream) {
+            const arrBuf = await new Response(img2imgRes).arrayBuffer();
+            if (arrBuf.byteLength > 500) {
+              imageBytes = new Uint8Array(arrBuf);
+              outMime = 'image/png';
+              outExt = 'png';
+            }
+          } else if (img2imgRes instanceof Uint8Array && img2imgRes.byteLength > 500) {
+            imageBytes = img2imgRes;
+            outMime = 'image/png';
+            outExt = 'png';
+          }
+        }
+      } catch {
+        // Fallback transparent vers Flux-1-Schnell haute netteté ci-dessous
+      }
+    }
+
+    // Moteur principal haute qualité : @cf/black-forest-labs/flux-1-schnell
+    if (!imageBytes) {
+      try {
+        const fluxRes: any = await aiBinding.run('@cf/black-forest-labs/flux-1-schnell', {
+          prompt: rawPrompt,
+          steps: 6,
+        });
+        const b64Str = typeof fluxRes?.image === 'string' ? fluxRes.image : '';
+        if (b64Str) {
+          const bin = atob(b64Str);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          if (arr.byteLength > 500) {
+            imageBytes = arr;
+            outMime = arr[0] === 0x89 && arr[1] === 0x50 ? 'image/png' : 'image/jpeg';
+            outExt = outMime === 'image/png' ? 'png' : 'jpg';
+          }
+        } else if (fluxRes instanceof ReadableStream) {
+          const arrBuf = await new Response(fluxRes).arrayBuffer();
+          if (arrBuf.byteLength > 500) {
+            imageBytes = new Uint8Array(arrBuf);
+            outMime = imageBytes[0] === 0x89 && imageBytes[1] === 0x50 ? 'image/png' : 'image/jpeg';
+            outExt = outMime === 'image/png' ? 'png' : 'jpg';
+          }
+        }
+      } catch (err: any) {
+        return errorResponse(
+          `Impossible de générer l’image pour le moment : ${String(err?.message || 'erreur moteur IA')}`,
+          502,
+          origin
+        );
+      }
+    }
+
+    if (!imageBytes || imageBytes.byteLength < 500) {
+      return errorResponse('La génération d’image n’a retourné aucun visuel exploitable. Réessayez avec une description plus précise.', 502, origin);
+    }
+
+    // 4. Stocker l'image en privé dans R2 sous cliptok-delmas/<userId>/ + facturation stockage StudyCloud
+    const fileId = `dimg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const fileName = `Delmas_Image_${Date.now()}.${outExt}`;
+    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${fileName}`;
+    await ctx.bucket.put(r2Key, imageBytes, {
+      httpMetadata: { contentType: outMime },
+    });
+
+    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
+    const nowIso = new Date().toISOString();
+    const sizeBytes = imageBytes.byteLength;
+
+    await db
+      .prepare(
+        `INSERT INTO cliptok_delmas_files
+         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(fileId, actor.userId, convId, fileName, 'generated_image', outMime, sizeBytes, r2Key, fileUrl, rawPrompt.slice(0, 1000), nowIso)
+      .run();
+
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: fileId,
+      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
+      role: 'sender',
+      r2Key,
+      r2Bytes: sizeBytes,
+      d1Bytes: 280,
+    });
+
+    // 5. Déduire 0,5 crédit IA de manière atomique
+    try {
+      await db
+        .prepare(
+          `UPDATE user_ai_credits
+           SET
+             gift_remaining = CASE
+               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
+               ELSE 0
+             END,
+             purchased_remaining = CASE
+               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
+               ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
+             END,
+             credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+             remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+             total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+             last_usage_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ?`
+        )
+        .bind(
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          IMAGE_GEN_CREDIT_COST,
+          actor.userId
+        )
+        .run();
+    } catch {}
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        creditsDeducted: IMAGE_GEN_CREDIT_COST,
+        file: {
+          id: fileId,
+          conversationId: convId,
+          fileName,
+          fileType: 'generated_image',
+          mimeType: outMime,
+          sizeBytes,
+          url: fileUrl,
+          extractedText: rawPrompt.slice(0, 500),
+          createdAt: nowIso,
+        },
       },
       200,
       origin

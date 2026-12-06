@@ -55,13 +55,15 @@ export class PushNotificationService {
       vibrate?: number[];
       data?: any;
     }
-  ) {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  ): Promise<boolean> {
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+      return false;
+    }
 
     const notifOptions = {
       body: options?.body || '',
       icon: options?.icon || '/icons/icon-192x192.png',
-      badge: options?.badge || '/icons/icon-192x192.png',
+      badge: options?.badge || '/icons/icon-72x72.png',
       vibrate: options?.vibrate || [180, 70, 180],
       tag: options?.tag || 'studycloud-' + Date.now(),
       renotify: options?.renotify !== false,
@@ -71,18 +73,30 @@ export class PushNotificationService {
       data: options?.data || { url: '/?view=notifications' },
     };
 
+    // 1. Privilégier le Service Worker (requis sur Android Chrome / PWA pour bannières système en haut du téléphone)
+    // avec timeout de 1,2s pour ne JAMAIS bloquer le fallback Desktop (new Notification) si le SW n'est pas encore actif !
     try {
       if ('serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.ready;
-        if (reg && reg.showNotification) {
+        let reg = (await navigator.serviceWorker.getRegistration('/')) || (await navigator.serviceWorker.getRegistration());
+        if (!reg) {
+          reg = (await this.registerServiceWorker()) || undefined;
+        }
+        if (!reg) {
+          reg = await Promise.race<ServiceWorkerRegistration | undefined>([
+            navigator.serviceWorker.ready,
+            new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1200)),
+          ]);
+        }
+        if (reg && typeof reg.showNotification === 'function') {
           await reg.showNotification(title, notifOptions as any);
-          return;
+          return true;
         }
       }
-    } catch (e) {
-      // Fallback window Notification
+    } catch {
+      // Fallback window Notification ci-dessous
     }
 
+    // 2. Fallback universel Desktop (Windows / macOS / Linux)
     try {
       const n = new Notification(title, notifOptions);
       n.onclick = () => {
@@ -97,6 +111,9 @@ export class PushNotificationService {
           n.close();
         } catch {}
       };
-    } catch (e) {}
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

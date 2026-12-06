@@ -2486,6 +2486,43 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           )}
           <div className="max-w-2xl mx-auto">
             {renderFlatProductShowcase('desktop')}
+
+            {/* Produits recommandés & sponsorisés en bas lors du défilement dans ClipTok (algorithme D1 live) */}
+            {(similarProducts.length > 0 || isLoadingSimilar) && (
+              <section className="pt-6 mt-6 border-t border-stone-200/80 dark:border-slate-800 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-black text-stone-950 dark:text-white tracking-tight">
+                    Produits recommandés &amp; suggestions
+                  </h3>
+                  {isLoadingSimilar && (
+                    <span className="text-[11px] font-semibold text-stone-400">Chargement…</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {similarProducts.map((item, idx) =>
+                    renderCleanProductTile(
+                      item,
+                      idx,
+                      (picked) => {
+                        onSelectProduct(picked);
+                        desktopLeftScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      },
+                      false
+                    )
+                  )}
+                </div>
+                {similarHasMore && (
+                  <button
+                    type="button"
+                    onClick={loadMoreSimilarProducts}
+                    disabled={isLoadingSimilar}
+                    className="w-full py-2.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 text-xs font-bold text-stone-700 dark:text-slate-200 transition cursor-pointer"
+                  >
+                    {isLoadingSimilar ? 'Chargement...' : 'Voir plus de produits recommandés'}
+                  </button>
+                )}
+              </section>
+            )}
           </div>
         </div>
       ) : (

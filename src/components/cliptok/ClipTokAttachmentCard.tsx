@@ -83,7 +83,8 @@ export const ClipTokAttachmentCard: React.FC<ClipTokAttachmentCardProps> = ({
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
     if (localObjectUrl) return localObjectUrl;
     if (decryptedMediaUrlCache.has(cacheKey)) return decryptedMediaUrlCache.get(cacheKey) || null;
-    if (!isEncrypted && url && (isMine || isDownloadedByMe)) return url;
+    const requiresAuthFetch = url.includes('/api/cliptok/media/');
+    if (!isEncrypted && !requiresAuthFetch && url && (isMine || isDownloadedByMe)) return url;
     return null;
   });
   const [isDownloading, setIsDownloading] = useState(false);
@@ -92,7 +93,7 @@ export const ClipTokAttachmentCard: React.FC<ClipTokAttachmentCardProps> = ({
   const ext = (fileName.split('.').pop() || '').toUpperCase();
   const sizeLabel = formatFileSize(fileSize);
 
-  // Déchiffrement & chargement silencieux en arrière-plan (pour l'expéditeur ou un fichier déjà téléchargé par le destinataire)
+  // Déchiffrement & chargement silencieux en arrière-plan (avec JWT strict pour tout média privé ClipTok)
   const loadMediaSilently = useCallback(async (): Promise<string | null> => {
     if (localObjectUrl) return localObjectUrl;
     const cached = decryptedMediaUrlCache.get(cacheKey);
@@ -103,6 +104,15 @@ export const ClipTokAttachmentCard: React.FC<ClipTokAttachmentCardProps> = ({
     if (!url) return null;
 
     if (!isEncrypted) {
+      if (url.includes('/api/cliptok/media/')) {
+        const buf = await fetchClipTokEncryptedMediaBuffer(url);
+        const blob = new Blob([buf], { type: fileMime || 'application/octet-stream' });
+        const objUrl = URL.createObjectURL(blob);
+        decryptedMediaUrlCache.set(cacheKey, objUrl);
+        decryptedMediaBlobCache.set(cacheKey, blob);
+        setResolvedUrl(objUrl);
+        return objUrl;
+      }
       decryptedMediaUrlCache.set(cacheKey, url);
       setResolvedUrl(url);
       return url;

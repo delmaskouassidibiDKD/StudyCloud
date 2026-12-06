@@ -5833,7 +5833,8 @@ export type ClipTokDelmasToolName =
   | 'get_product_details'
   | 'search_shops'
   | 'get_shop_catalog'
-  | 'get_offers_and_categories';
+  | 'get_offers_and_categories'
+  | 'generate_image';
 
 export interface ClipTokDelmasToolCallInput {
   tool: ClipTokDelmasToolName;
@@ -5870,6 +5871,42 @@ export async function callClipTokDelmasTools(
     results: Array.isArray(data.results) ? data.results : [],
     products: Array.isArray(data.products) ? data.products : [],
     shops: Array.isArray(data.shops) ? data.shops : [],
+  };
+}
+
+export async function generateClipTokDelmasImage(params: {
+  prompt: string;
+  mode?: 'generate' | 'enhance';
+  referenceImageBase64?: string;
+  conversationId?: string;
+}): Promise<{
+  success: boolean;
+  file?: ClipTokDelmasFileRow;
+  creditsDeducted?: number;
+  error?: string;
+  code?: string;
+  quotaExceeded?: boolean;
+}> {
+  const { headers } = getClipTokAuthHeaders();
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/generate-image`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return {
+      success: false,
+      error: data?.error || 'Impossible de générer cette image pour le moment.',
+      code: data?.code,
+      quotaExceeded: Boolean(data?.quotaExceeded),
+    };
+  }
+  return {
+    success: true,
+    file: data.file,
+    creditsDeducted: Number(data.creditsDeducted || 0.5),
   };
 }
 
