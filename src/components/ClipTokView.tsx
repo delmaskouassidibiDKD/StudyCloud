@@ -35,11 +35,18 @@ import {
   Lock,
   LogOut,
   ShieldAlert,
+  Reply,
+  Pin,
+  Share2,
+  Trash2,
+  CheckSquare,
+  Ban,
 } from 'lucide-react';
 import {
   ClipTokConversation,
   ClipTokMessage,
   ClipTokContact,
+  ClipTokReplySnapshot,
   fetchClipTokConversations,
   fetchClipTokContacts,
   openClipTokConversation,
@@ -47,19 +54,44 @@ import {
   sendClipTokMessage,
   toggleClipTokFavorite,
   uploadClipTokAttachment,
+  pingClipTokPresence,
+  claimClipTokMessageDownload,
+  reactClipTokMessage,
+  pinClipTokMessage,
+  deleteClipTokMessages,
+  forwardClipTokMessages,
 } from '../services/api';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
 import { useBackHandler } from '../services/backNavigation';
 import { validateFilesForStrictSafeMenuAsync } from '../services/fileTypeValidator';
-import { encryptVoiceBlob } from '../utils/cliptokCrypto';
+import {
+  encryptTextMessage,
+  decryptTextMessage,
+  encryptFileBlob,
+  encryptVoiceBlob,
+} from '../utils/cliptokCrypto';
+import { playClipTokSendSound, playClipTokReceiveSound } from '../utils/cliptokSounds';
+import { generateVideoPosterDataUrl, generateDocumentPreviewDataUrl } from '../utils/cliptokPreview';
 import {
   isClipTokNotificationsEnabled,
   toggleClipTokNotificationsPref,
   pushInAppHeadsUp,
 } from './HeadsUpNotificationCenter';
-import { ClipTokVoicePlayer } from './cliptok/ClipTokVoicePlayer';
-import { ClipTokAttachmentCard } from './cliptok/ClipTokAttachmentCard';
+import { ClipTokVoicePlayer, registerLocalVoiceUrl } from './cliptok/ClipTokVoicePlayer';
+import {
+  ClipTokAttachmentCard,
+  setCachedClipTokMediaUrl,
+  getCachedDecryptedClipTokBlob,
+} from './cliptok/ClipTokAttachmentCard';
 import { ClipTokVoiceRecorderBar } from './cliptok/ClipTokVoiceRecorderBar';
+import { ClipTokStatusTicks } from './cliptok/ClipTokStatusTicks';
+import {
+  ClipTokSmartContextMenu,
+  ClipTokShareForwardModal,
+  ClipTokDeleteModal,
+  type ContextMenuState,
+  type ForwardContactItem,
+} from './cliptok/ClipTokMessageActions';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
 export interface ClipTokInitialTarget {
@@ -282,7 +314,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   const [isLoadingConvs, setIsLoadingConvs] = useState(false);
   const [isLoadingMsgs, setIsLoadingMsgs] = useState(false);
-  const [isSending, setIsSending] = useState(false);
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
   const [newChatSearch, setNewChatSearch] = useState('');
 
@@ -317,14 +348,30 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   // Notifications Heads-Up & Push (bouton glisser dans Mon Profil)
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => isClipTokNotificationsEnabled());
 
-  // Enregistreur vocal chiffré AES-256-GCM (Images 2 & 3)
+  // Enregistreur vocal chiffré AES-256-GCM (Couleur violet + pré-écoute avant envoi + mobile 100 % réactif)
   const [voiceMode, setVoiceMode] = useState<'idle' | 'holding' | 'locked'>('idle');
   const [isVoicePaused, setIsVoicePaused] = useState(false);
   const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
   const [voiceWaveform, setVoiceWaveform] = useState<number[]>([]);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
   const [voiceSlideX, setVoiceSlideX] = useState(0);
   const [voiceSlideY, setVoiceSlideY] = useState(0);
-  const [isSendingVoice, setIsSendingVoice] = useState(false);
+
+  // Actions intelligentes : réponse citée, swipe-to-reply, sélection multiple, menu contextuel, partage, suppression
+  const [replyTarget, setReplyTarget] = useState<ClipTokReplySnapshot | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [showMultiActionMenu, setShowMultiActionMenu] = useState(false);
+  const [shareModalMessages, setShareModalMessages] = useState<ClipTokMessage[]>([]);
+  const [deleteModalMessages, setDeleteModalMessages] = useState<ClipTokMessage[]>([]);
+  const [swipingMsgId, setSwipingMsgId] = useState<string | null>(null);
+  const [swipeOffsetX, setSwipeOffsetX] = useState<number>(0);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const swipeStartRef = useRef<{ msgId: string; x: number; y: number; triggered: boolean } | null>(null);
+  const lastKnownMsgCountRef = useRef<number>(0);
+  const voiceHoldTimerRef = useRef<number | null>(null);
+  const skipNextMicClickRef = useRef<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -432,11 +479,31 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     };
   }, []);
 
-  // Bouton retour mobile : ferme image zoomée -> emoji -> modal nouveau chat -> conversation active -> ferme ClipTok
+  // Bouton retour mobile : ferme modales actions -> sélection multiple -> image zoomée -> emoji -> nouveau chat -> conversation -> ClipTok
   useBackHandler(
-    isOpen && (!embedded || Boolean(zoomedImageUrl || isNewChatModalOpen || showEmojiPicker || (activeConvId && isMobileViewport))),
+    isOpen &&
+      (!embedded ||
+        Boolean(
+          contextMenu ||
+            shareModalMessages.length > 0 ||
+            deleteModalMessages.length > 0 ||
+            selectedMsgIds.length > 0 ||
+            zoomedImageUrl ||
+            isNewChatModalOpen ||
+            showEmojiPicker ||
+            (activeConvId && isMobileViewport)
+        )),
     () => {
-      if (zoomedImageUrl) {
+      if (deleteModalMessages.length > 0) {
+        setDeleteModalMessages([]);
+      } else if (shareModalMessages.length > 0) {
+        setShareModalMessages([]);
+      } else if (contextMenu) {
+        setContextMenu(null);
+      } else if (selectedMsgIds.length > 0) {
+        setSelectedMsgIds([]);
+        setShowMultiActionMenu(false);
+      } else if (zoomedImageUrl) {
         setZoomedImageUrl(null);
       } else if (showEmojiPicker) {
         setShowEmojiPicker(false);
@@ -489,17 +556,26 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     return Array.from(map.values());
   }, [productsList]);
 
-  // Charger les conversations depuis D1
+  // Charger les conversations depuis D1 + déchiffrer silencieusement les aperçus texte en arrière-plan
   const loadConversations = useCallback(
     async (silent = false) => {
       if (!silent) setIsLoadingConvs(true);
       try {
         const res = await fetchClipTokConversations();
         if (res.me) setMe(res.me);
-        setConversations(res.conversations);
+        const decryptedConvs = await Promise.all(
+          res.conversations.map(async (c) => {
+            if (c.lastMessageText && c.lastMessageText.startsWith('enc1:') && c.encryptionKey) {
+              const plain = await decryptTextMessage(c.lastMessageText, c.encryptionKey);
+              return { ...c, lastMessageText: plain || 'Message' };
+            }
+            return c;
+          })
+        );
+        setConversations(decryptedConvs);
         setErrorMsg(null);
         if (onUnreadChange) onUnreadChange(res.totalUnread);
-        if (onConversationsCountChange) onConversationsCountChange(res.conversations.length);
+        if (onConversationsCountChange) onConversationsCountChange(decryptedConvs.length);
       } catch (err: any) {
         if (!silent) {
           setErrorMsg(err?.message || 'Connectez-vous pour utiliser ClipTok.');
@@ -511,16 +587,43 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     [onUnreadChange, onConversationsCountChange]
   );
 
-  // Charger les messages d'une conversation
+  // Charger les messages d'une conversation + déchiffrement silencieux + sonnerie si nouveau message reçu
   const loadMessages = useCallback(
     async (convId: string, silent = false) => {
       if (!silent) setIsLoadingMsgs(true);
       try {
         const res = await fetchClipTokMessages(convId);
-        setMessages(res.messages);
+        const convKey = res.conversation?.encryptionKey || '';
+        const decryptedMsgs: ClipTokMessage[] = await Promise.all(
+          res.messages.map(async (m) => {
+            if (m.body && m.body.startsWith('enc1:') && convKey) {
+              const plain = await decryptTextMessage(m.body, convKey);
+              return { ...m, _decryptedBody: plain };
+            }
+            return m;
+          })
+        );
+
+        setMessages((prev) => {
+          const pendingOptimistic = prev.filter((x) => x._optimistic && x.conversation_id === convId);
+          if (silent && decryptedMsgs.length > lastKnownMsgCountRef.current && lastKnownMsgCountRef.current > 0) {
+            const newest = decryptedMsgs[decryptedMsgs.length - 1];
+            if (newest && newest.sender_id !== myUserId) {
+              playClipTokReceiveSound();
+            }
+          }
+          lastKnownMsgCountRef.current = decryptedMsgs.length;
+          return [...decryptedMsgs, ...pendingOptimistic];
+        });
+
         if (res.conversation) {
+          const updatedConv = { ...res.conversation, unreadCount: 0 };
+          if (updatedConv.lastMessageText?.startsWith('enc1:') && updatedConv.encryptionKey) {
+            updatedConv.lastMessageText =
+              (await decryptTextMessage(updatedConv.lastMessageText, updatedConv.encryptionKey)) || 'Message';
+          }
           setConversations((prev) =>
-            prev.map((c) => (c.id === convId ? { ...c, ...res.conversation, unreadCount: 0 } : c))
+            prev.map((c) => (c.id === convId ? { ...c, ...updatedConv } : c))
           );
         }
       } catch (err: any) {
@@ -531,7 +634,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         if (!silent) setIsLoadingMsgs(false);
       }
     },
-    [triggerToast]
+    [triggerToast, myUserId]
   );
 
   // Charger les contacts StudyCloud
@@ -622,17 +725,25 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     if (!isOpen || !activeConvId) return;
     setShowInChatSearch(false);
     setInChatSearch('');
+    setReplyTarget(null);
+    setSelectedMsgIds([]);
+    setShowMultiActionMenu(false);
+    setContextMenu(null);
+    lastKnownMsgCountRef.current = 0;
     loadMessages(activeConvId, false);
   }, [isOpen, activeConvId, loadMessages]);
 
-  // Polling temps réel léger pendant que ClipTok est ouvert
+  // Polling temps réel + heartbeat de présence en direct (1 trait / 2 traits / 3 traits bleus)
   useEffect(() => {
     if (!isOpen) return;
-    const convTimer = window.setInterval(() => loadConversations(true), 6000);
+    pingClipTokPresence();
+    const presenceTimer = window.setInterval(() => pingClipTokPresence(), 10000);
+    const convTimer = window.setInterval(() => loadConversations(true), 5500);
     const msgTimer = activeConvId
-      ? window.setInterval(() => loadMessages(activeConvId, true), 3500)
+      ? window.setInterval(() => loadMessages(activeConvId, true), 2500)
       : null;
     return () => {
+      window.clearInterval(presenceTimer);
       window.clearInterval(convTimer);
       if (msgTimer) window.clearInterval(msgTimer);
     };
@@ -808,6 +919,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   // Libérer les ressources micro / AudioContext proprement
   const cleanupVoiceHardware = useCallback(() => {
+    if (voiceHoldTimerRef.current) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
+    }
     if (voiceTimerRef.current) {
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
@@ -835,7 +950,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     };
   }, [cleanupVoiceHardware]);
 
-  // Annuler l'enregistrement vocal si on change de conversation ou ferme ClipTok
   useEffect(() => {
     if (!isOpen && voiceMode !== 'idle') {
       voiceActionRef.current = 'cancel';
@@ -845,6 +959,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         }
       } catch {}
       cleanupVoiceHardware();
+      setVoicePreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       setVoiceMode('idle');
       setIsVoicePaused(false);
       setVoiceElapsedSec(0);
@@ -866,6 +984,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     voiceAllSamplesRef.current = [];
     voiceElapsedRef.current = 0;
     voicePausedRef.current = false;
+    setVoicePreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setVoiceMode('idle');
     setIsVoicePaused(false);
     setVoiceElapsedSec(0);
@@ -874,50 +996,84 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     setVoiceSlideY(0);
   }, [cleanupVoiceHardware]);
 
+  // Envoi optimiste d'un vocal chiffré AES-256-GCM en arrière-plan (apparaît aussitôt avec roue à côté du message)
   const finalizeAndUploadVoiceBlob = useCallback(
     async (rawBlob: Blob, durationSec: number, samples: number[], mimeType: string) => {
       if (!activeConvId) return;
-      if (rawBlob.size < 400 || durationSec < 0.4) {
-        if (triggerToast) triggerToast('Message vocal trop court — maintenez ou enregistrez au moins 1 seconde.');
+      if (rawBlob.size < 350 || durationSec < 0.35) {
+        if (triggerToast) triggerToast('Message vocal trop court — enregistrez au moins 1 seconde.');
         return;
       }
 
-      setIsSendingVoice(true);
-      try {
-        // S'assurer que nous disposons de la clé AES-256-GCM de cette conversation
-        let convEncKey = activeConversation?.encryptionKey || '';
-        if (!convEncKey) {
-          try {
-            const fresh = await fetchClipTokMessages(activeConvId);
-            convEncKey = fresh.conversation?.encryptionKey || '';
-          } catch {}
-        }
+      const targetConvId = activeConvId;
+      const waveform28 = downsampleWaveform(samples, 28);
+      const localPlayUrl = URL.createObjectURL(rawBlob);
+      const tempId = `opt_v_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+      const roundedDur = Math.max(1, Math.round(durationSec));
+      const snapReply = replyTarget;
+      setReplyTarget(null);
 
-        const encrypted = await encryptVoiceBlob(rawBlob, convEncKey);
-        const waveform28 = downsampleWaveform(samples, 28);
+      // 1. Afficher aussitôt la bulle vocale + roue à côté de l'heure + jouer la petite sonnerie
+      const optimisticMsg: ClipTokMessage = {
+        id: tempId,
+        conversation_id: targetConvId,
+        sender_id: myUserId,
+        sender_name: me?.name || 'Moi',
+        receiver_id: activeConversation?.peerId || '',
+        body: '',
+        message_type: 'voice',
+        attachment_url: localPlayUrl,
+        attachment_name: `vocal_${Date.now()}.webm`,
+        attachment_mime: mimeType || 'audio/webm',
+        attachment_size: rawBlob.size,
+        audio_duration_sec: roundedDur,
+        audio_waveform: JSON.stringify(waveform28),
+        is_encrypted: 1,
+        is_delivered: 0,
+        is_read: 0,
+        downloaded_by_me: true,
+        reply_to_id: snapReply?.id || '',
+        reply_to_json: snapReply ? JSON.stringify(snapReply) : '',
+        created_at: nowIso,
+        _optimistic: true,
+        _localObjectUrl: localPlayUrl,
+      };
+      registerLocalVoiceUrl(tempId, localPlayUrl);
+      setMessages((prev) => [...prev, optimisticMsg]);
+      playClipTokSendSound();
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+
+      try {
+        // 2. Chiffrement silencieux en arrière-plan + envoi vers R2 & facturation stockage compte expéditeur
+        const encrypted = await encryptVoiceBlob(rawBlob);
         const ext = encrypted.isEncrypted ? 'enc' : mimeType.includes('mp4') ? 'm4a' : 'webm';
 
-        const sent = await uploadClipTokAttachment(activeConvId, {
+        const sent = await uploadClipTokAttachment(targetConvId, {
           file: encrypted.blob,
           kind: 'voice',
           originalName: `vocal_${Date.now()}.${ext}`,
           originalMime: mimeType || 'audio/webm',
-          durationSec: Math.max(1, Math.round(durationSec)),
+          durationSec: roundedDur,
           waveform: waveform28,
           isEncrypted: encrypted.isEncrypted,
           encryptionIv: encrypted.ivBase64,
+          mediaKey: encrypted.mediaKeyBase64,
+          replyToId: snapReply?.id || '',
+          replyToJson: snapReply ? JSON.stringify(snapReply) : '',
         });
 
-        setMessages((prev) => [...prev, sent]);
+        registerLocalVoiceUrl(sent.id, localPlayUrl);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempId ? { ...sent, _localObjectUrl: localPlayUrl, downloaded_by_me: true } : m))
+        );
         setConversations((prev) =>
           prev
             .map((c) =>
-              c.id === activeConvId
+              c.id === targetConvId
                 ? {
                     ...c,
-                    lastMessageText: `🎤 Message vocal (${Math.floor(Math.round(durationSec) / 60)}:${String(
-                      Math.round(durationSec) % 60
-                    ).padStart(2, '0')})`,
+                    lastMessageText: `🎤 Message vocal (${Math.floor(roundedDur / 60)}:${String(roundedDur % 60).padStart(2, '0')})`,
                     lastMessageType: 'voice',
                     lastMessageSenderId: sent.sender_id,
                     lastMessageAt: sent.created_at,
@@ -926,14 +1082,12 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             )
             .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
         );
-        setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
       } catch (err: any) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
         if (triggerToast) triggerToast(err?.message || "Erreur lors de l'envoi du message vocal.");
-      } finally {
-        setIsSendingVoice(false);
       }
     },
-    [activeConvId, activeConversation?.encryptionKey, triggerToast]
+    [activeConvId, activeConversation?.peerId, me?.name, myUserId, replyTarget, triggerToast]
   );
 
   const sendRecordedVoice = useCallback(() => {
@@ -943,6 +1097,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       return;
     }
     voiceActionRef.current = 'send';
+    setVoicePreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     try {
       rec.stop();
     } catch {
@@ -952,7 +1110,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   const startVoiceRecording = useCallback(
     async (initialMode: 'holding' | 'locked') => {
-      if (!activeConvId || voiceMode !== 'idle' || isSendingVoice) return;
+      if (!activeConvId || voiceMode !== 'idle') return;
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         if (triggerToast) triggerToast("L'enregistrement vocal n'est pas pris en charge sur ce navigateur.");
         return;
@@ -960,6 +1118,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
       setShowEmojiPicker(false);
       setSecurityBlockedMsg(null);
+      setVoicePreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -991,6 +1153,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           cleanupVoiceHardware();
           voiceChunksRef.current = [];
           voiceAllSamplesRef.current = [];
+          setVoicePreviewUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return null;
+          });
           setVoiceMode('idle');
           setIsVoicePaused(false);
           setVoiceElapsedSec(0);
@@ -1004,7 +1170,6 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           }
         };
 
-        // Analyseur audio en direct pour la forme d'onde Image 2
         try {
           const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
           if (AudioCtx) {
@@ -1032,12 +1197,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           }
         } catch {}
 
-        // Chronomètre fluide
         voiceTimerRef.current = window.setInterval(() => {
           if (voicePausedRef.current) return;
           voiceElapsedRef.current += 0.25;
           setVoiceElapsedSec(Math.floor(voiceElapsedRef.current));
-          if (voiceElapsedRef.current >= 295) {
+          if (voiceElapsedRef.current >= 355) {
             sendRecordedVoice();
           }
         }, 250);
@@ -1054,52 +1218,95 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         if (triggerToast) {
           triggerToast(
             err?.name === 'NotAllowedError'
-              ? 'Autorisez l’accès au microphone pour envoyer un message vocal.'
-              : "Impossible d'accéder au microphone."
+              ? 'Autorisez l’accès au microphone dans les paramètres du navigateur pour envoyer un vocal.'
+              : "Impossible d'accéder au microphone sur cet appareil."
           );
         }
       }
     },
-    [activeConvId, voiceMode, isSendingVoice, triggerToast, cleanupVoiceHardware, finalizeAndUploadVoiceBlob, sendRecordedVoice]
+    [activeConvId, voiceMode, triggerToast, cleanupVoiceHardware, finalizeAndUploadVoiceBlob, sendRecordedVoice]
   );
 
+  // Pause / Reprendre + création immédiate d'un aperçu audio écoutable AVANT envoi
   const toggleVoicePause = useCallback(() => {
     const rec = mediaRecorderRef.current;
     if (!rec) return;
     try {
-      if (rec.state === 'recording' && typeof rec.pause === 'function') {
-        rec.pause();
+      if (!voicePausedRef.current) {
+        if (rec.state === 'recording') {
+          try {
+            if (typeof rec.requestData === 'function') rec.requestData();
+          } catch {}
+          if (typeof rec.pause === 'function') rec.pause();
+        }
         voicePausedRef.current = true;
         setIsVoicePaused(true);
-      } else if (rec.state === 'paused' && typeof rec.resume === 'function') {
-        rec.resume();
+        // Construire l'URL audio de pré-écoute dès que les chunks sont flushés
+        window.setTimeout(() => {
+          if (voiceChunksRef.current.length > 0) {
+            const mime = rec.mimeType || voiceMimeRef.current || 'audio/webm';
+            const blob = new Blob(voiceChunksRef.current, { type: mime });
+            const url = URL.createObjectURL(blob);
+            setVoicePreviewUrl((prev) => {
+              if (prev) URL.revokeObjectURL(prev);
+              return url;
+            });
+          }
+        }, 90);
+      } else {
+        setVoicePreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
+        if (rec.state === 'paused' && typeof rec.resume === 'function') {
+          rec.resume();
+        }
         voicePausedRef.current = false;
         setIsVoicePaused(false);
-      } else {
-        // Fallback si navigateur ne supporte pas MediaRecorder.pause()
-        const next = !voicePausedRef.current;
-        voicePausedRef.current = next;
-        setIsVoicePaused(next);
       }
     } catch {}
   }, []);
 
-  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    if (voiceMode !== 'idle' || isSendingVoice) return;
-    voiceHoldStartRef.current = { x: e.clientX, y: e.clientY, ts: Date.now() };
-    startVoiceRecording('holding');
+  // Déclenchement 100 % fiable sur mobile (iOS & Android) et ordinateur :
+  // - Simple appui (onClick) : ouvre immédiatement le mode vocal mains libres violet (avec Pause, Pré-écoute, Poubelle, Envoyer)
+  // - Maintien prolongé (touch/mouse > 320ms) : ouvre le mode glisser (annuler à gauche / verrouiller en haut)
+  const handleMicClick = () => {
+    if (skipNextMicClickRef.current) {
+      skipNextMicClickRef.current = false;
+      return;
+    }
+    if (voiceMode !== 'idle') return;
+    startVoiceRecording('locked');
   };
 
-  // Gestion globale du geste Image 3 : glisser à gauche = annuler, glisser vers le haut = verrouiller (Image 2), relâcher = envoyer (ou verrouiller si clic court)
+  const handleMicTouchStart = (e: React.TouchEvent<HTMLButtonElement>) => {
+    if (voiceMode !== 'idle') return;
+    const t = e.touches[0];
+    if (!t) return;
+    voiceHoldStartRef.current = { x: t.clientX, y: t.clientY, ts: Date.now() };
+    if (voiceHoldTimerRef.current) window.clearTimeout(voiceHoldTimerRef.current);
+    voiceHoldTimerRef.current = window.setTimeout(() => {
+      skipNextMicClickRef.current = true;
+      startVoiceRecording('holding');
+    }, 320);
+  };
+
+  const handleMicTouchEnd = () => {
+    if (voiceHoldTimerRef.current) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
     if (voiceMode !== 'holding') return;
 
-    const onMove = (ev: PointerEvent) => {
+    const onTouchMove = (ev: TouchEvent) => {
       const start = voiceHoldStartRef.current;
-      if (!start) return;
-      const dx = ev.clientX - start.x;
-      const dy = ev.clientY - start.y;
+      const t = ev.touches[0];
+      if (!start || !t) return;
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
       setVoiceSlideX(Math.min(0, dx));
       setVoiceSlideY(Math.min(0, dy));
 
@@ -1112,83 +1319,182 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       }
     };
 
-    const onUp = () => {
-      const start = voiceHoldStartRef.current;
-      const heldMs = start ? Date.now() - start.ts : 0;
-      if (heldMs < 460) {
-        // Clic court (Desktop & Mobile une main) -> bascule fluide en mode mains libres Image 2
-        setVoiceMode('locked');
-        setVoiceSlideX(0);
-        setVoiceSlideY(0);
-      } else {
-        // Maintien prolongé -> envoie immédiatement au relâchement
-        sendRecordedVoice();
-      }
+    const onTouchEnd = () => {
+      sendRecordedVoice();
     };
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', cancelVoiceRecording);
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd);
+    window.addEventListener('touchcancel', cancelVoiceRecording);
     return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', cancelVoiceRecording);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', cancelVoiceRecording);
     };
   }, [voiceMode, cancelVoiceRecording, sendRecordedVoice]);
 
-  // Envoyer un message texte / fichier sécurisé (image, vidéo <=60s, PDF/Word) / fiche produit
+  // Helper pour extraire le texte affiché d'un message (déchiffré silencieusement)
+  const getDisplayText = (m: ClipTokMessage): string => {
+    if (typeof m._decryptedBody === 'string') return m._decryptedBody;
+    if (m.body && m.body.startsWith('enc1:')) return '';
+    return m.body || '';
+  };
+
+  // Envoi optimiste fluide : le bouton Envoyer ne tourne JAMAIS, la roue tourne à côté de l'heure du message !
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeConvId || isSending) return;
+    if (!activeConvId) return;
     const text = draftText.trim();
-    if (!text && !pendingImage && !pendingFile && !attachedProduct) return;
+    const curFile = pendingFile;
+    const curImg = pendingImage;
+    const curProd = attachedProduct;
+    const curReply = replyTarget;
+    if (!text && !curImg && !curFile && !curProd) return;
 
-    setIsSending(true);
+    const targetConvId = activeConvId;
+    const convKey = activeConversation?.encryptionKey || '';
+    const tempId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+
+    // Vider immédiatement le champ de saisie pour que l'utilisateur puisse continuer sans attente
+    setDraftText('');
+    setPendingImage(null);
+    setPendingFile(null);
+    setAttachedProduct(null);
+    setReplyTarget(null);
     setSecurityBlockedMsg(null);
+    setShowEmojiPicker(false);
+
+    // 1. Insérer la bulle optimiste instantanément + sonnerie d'envoi
+    const localUrl = curFile?.previewUrl || (curFile ? URL.createObjectURL(curFile.file) : curImg?.base64 || '');
+    const optimisticMsg: ClipTokMessage = {
+      id: tempId,
+      conversation_id: targetConvId,
+      sender_id: myUserId,
+      sender_name: me?.name || 'Moi',
+      receiver_id: activeConversation?.peerId || '',
+      body: text,
+      _decryptedBody: text,
+      message_type: curFile ? curFile.kind : curImg ? 'image' : curProd ? 'product' : 'text',
+      image_url: curFile?.kind === 'image' ? localUrl : curImg?.base64 || '',
+      attachment_url: curFile ? localUrl : '',
+      attachment_name: curFile?.file.name || curImg?.name || '',
+      attachment_mime: curFile?.file.type || '',
+      attachment_size: curFile?.file.size || 0,
+      audio_duration_sec: curFile?.durationSec || 0,
+      product_id: curProd?.id || '',
+      product_title: curProd?.title || '',
+      product_price: curProd?.price || '',
+      product_image: curProd ? curProd.imageUrls?.[0] || curProd.imageUrl || '' : '',
+      reply_to_id: curReply?.id || '',
+      reply_to_json: curReply ? JSON.stringify(curReply) : '',
+      is_delivered: 0,
+      is_read: 0,
+      downloaded_by_me: true,
+      created_at: nowIso,
+      _optimistic: true,
+      _uploadProgress: curFile ? 8 : undefined,
+      _localObjectUrl: localUrl,
+    };
+
+    setMessages((prev) => [...prev, optimisticMsg]);
+    playClipTokSendSound();
+    setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 35);
+
     try {
       let sent: ClipTokMessage;
 
-      if (pendingFile) {
-        sent = await uploadClipTokAttachment(activeConvId, {
-          file: pendingFile.file,
-          kind: pendingFile.kind,
-          originalName: pendingFile.file.name,
-          originalMime: pendingFile.file.type || 'application/octet-stream',
-          body: text,
-          durationSec: pendingFile.durationSec || 0,
+      if (curFile) {
+        // Générer l'aperçu 1ère page (Word/PDF/TXT) ou poster (Vidéo) en arrière-plan
+        let previewDataUrl = '';
+        let pageCount = 0;
+        let finalDuration = curFile.durationSec || 0;
+
+        if (curFile.kind === 'video') {
+          const vp = await generateVideoPosterDataUrl(curFile.file);
+          previewDataUrl = vp.posterDataUrl;
+          if (vp.durationSec > 0) finalDuration = vp.durationSec;
+        } else if (curFile.kind === 'document') {
+          const dp = await generateDocumentPreviewDataUrl(curFile.file);
+          previewDataUrl = dp.previewDataUrl;
+          pageCount = dp.pageCount;
+        }
+
+        if (previewDataUrl || pageCount) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempId ? { ...m, preview_data_url: previewDataUrl, page_count: pageCount, _uploadProgress: 18 } : m
+            )
+          );
+        }
+
+        // Chiffrement AES-256-GCM en arrière-plan du fichier + légende texte
+        const [encFile, encCaption] = await Promise.all([
+          encryptFileBlob(curFile.file),
+          text ? encryptTextMessage(text, convKey) : Promise.resolve({ body: '', isEncrypted: false, ivBase64: '' }),
+        ]);
+
+        sent = await uploadClipTokAttachment(targetConvId, {
+          file: encFile.blob,
+          kind: curFile.kind,
+          originalName: curFile.file.name,
+          originalMime: curFile.file.type || 'application/octet-stream',
+          body: encCaption.body,
+          durationSec: finalDuration,
+          isEncrypted: encFile.isEncrypted,
+          encryptionIv: encFile.ivBase64,
+          mediaKey: encFile.mediaKeyBase64,
+          previewDataUrl,
+          pageCount,
+          replyToId: curReply?.id || '',
+          replyToJson: curReply ? JSON.stringify(curReply) : '',
+          onProgress: (pct) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempId ? { ...m, _uploadProgress: pct } : m))
+            );
+          },
         });
-        if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-        setPendingFile(null);
+
+        // Mettre en cache local pour que l'expéditeur n'ait jamais à re-télécharger
+        if (localUrl && sent.attachment_url) {
+          setCachedClipTokMediaUrl(`${sent.id}::${sent.attachment_url}`, localUrl, curFile.file);
+        }
+        sent = { ...sent, _decryptedBody: text, _localObjectUrl: localUrl, downloaded_by_me: true };
       } else {
-        const prodImg = attachedProduct
-          ? attachedProduct.imageUrls?.[0] || attachedProduct.imageUrl || ''
-          : '';
-        sent = await sendClipTokMessage(activeConvId, {
-          body: text,
-          imageBase64: pendingImage?.base64,
-          imageName: pendingImage?.name,
-          productId: attachedProduct?.id,
-          productTitle: attachedProduct?.title,
-          productPrice: attachedProduct?.price,
+        const prodImg = curProd ? curProd.imageUrls?.[0] || curProd.imageUrl || '' : '';
+        const encText = text ? await encryptTextMessage(text, convKey) : { body: '', isEncrypted: false, ivBase64: '' };
+        sent = await sendClipTokMessage(targetConvId, {
+          body: encText.body,
+          isEncrypted: encText.isEncrypted,
+          encryptionIv: encText.ivBase64,
+          previewText: encText.isEncrypted ? encText.body : text.slice(0, 140),
+          imageBase64: curImg?.base64,
+          imageName: curImg?.name,
+          productId: curProd?.id,
+          productTitle: curProd?.title,
+          productPrice: curProd?.price,
           productImage: prodImg,
+          replyToId: curReply?.id || '',
+          replyToJson: curReply ? JSON.stringify(curReply) : '',
         });
+        sent = { ...sent, _decryptedBody: text, downloaded_by_me: true };
       }
 
-      setMessages((prev) => [...prev, sent]);
-      setDraftText('');
-      setPendingImage(null);
-      setAttachedProduct(null);
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? sent : m)));
+
       const preview =
         sent.message_type === 'video'
           ? '🎬 Vidéo'
           : sent.message_type === 'document'
           ? `📄 ${sent.attachment_name || 'Document'}`
-          : sent.body || (sent.image_url ? '📷 Photo' : `🛍️ ${sent.product_title}`);
+          : sent.message_type === 'image'
+          ? '📷 Photo'
+          : text || `🛍️ ${sent.product_title}`;
 
       setConversations((prev) =>
         prev
           .map((c) =>
-            c.id === activeConvId
+            c.id === targetConvId
               ? {
                   ...c,
                   lastMessageText: preview,
@@ -1200,13 +1506,326 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           )
           .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
       );
-      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     } catch (err: any) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       if (triggerToast) triggerToast(err?.message || "Erreur lors de l'envoi du message.");
-    } finally {
-      setIsSending(false);
     }
   };
+
+  // Téléchargement par le destinataire (facturation stockage StudyCloud)
+  const handleClaimDownload = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      try {
+        await claimClipTokMessageDownload(messageId);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, downloaded_by_receiver: 1, downloaded_by_me: true } : m))
+        );
+        return true;
+      } catch (err: any) {
+        if (triggerToast) triggerToast(err?.message || 'Espace de stockage insuffisant pour télécharger ce fichier.');
+        return false;
+      }
+    },
+    [triggerToast]
+  );
+
+  // Réaction emoji sur un message
+  const handleReactMessage = useCallback(
+    async (msg: ClipTokMessage, emoji: string) => {
+      try {
+        const nextMap = await reactClipTokMessage(msg.id, emoji);
+        const nextJson = JSON.stringify(nextMap);
+        setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, reactions_json: nextJson } : m)));
+      } catch {}
+    },
+    []
+  );
+
+  // Épingler / désépingler
+  const handleTogglePinMessage = useCallback(
+    async (msg: ClipTokMessage) => {
+      try {
+        const pinned = await pinClipTokMessage(msg.id);
+        setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_pinned: pinned ? 1 : 0 } : m)));
+        if (triggerToast) triggerToast(pinned ? 'Message épinglé en haut de la discussion.' : 'Message désépinglé.');
+      } catch {}
+    },
+    [triggerToast]
+  );
+
+  // Répondre à un message (via menu contextuel ou glissement vers la gauche)
+  const handleStartReply = useCallback(
+    (msg: ClipTokMessage) => {
+      if (Number(msg.deleted_for_all || 0) === 1) return;
+      const bodyText = getDisplayText(msg);
+      const label =
+        bodyText ||
+        (msg.message_type === 'voice'
+          ? '🎤 Message vocal'
+          : msg.message_type === 'video'
+          ? '🎬 Vidéo'
+          : msg.message_type === 'document'
+          ? `📄 ${msg.attachment_name || 'Document'}`
+          : msg.message_type === 'image'
+          ? '📷 Photo'
+          : msg.product_title || 'Message');
+      setReplyTarget({
+        id: msg.id,
+        sender_name: msg.sender_id === myUserId ? 'Vous' : msg.sender_name || activeConversation?.peerName || 'Contact',
+        body: label.slice(0, 140),
+        message_type: msg.message_type,
+        attachment_name: msg.attachment_name || '',
+      });
+      setSelectedMsgIds([]);
+      setTimeout(() => {
+        if (isMobileViewport) mobileTextInputRef.current?.focus();
+        else textInputRef.current?.focus();
+      }, 60);
+    },
+    [myUserId, activeConversation?.peerName, isMobileViewport]
+  );
+
+  // Supprimer pour moi ou pour tous
+  const handleDeleteMessages = useCallback(
+    async (scope: 'me' | 'everyone') => {
+      const targets = deleteModalMessages;
+      if (targets.length === 0) return;
+      const ids = targets.map((m) => m.id);
+      try {
+        await deleteClipTokMessages(ids, scope);
+        if (scope === 'everyone') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              ids.includes(m.id)
+                ? {
+                    ...m,
+                    deleted_for_all: 1,
+                    body: '',
+                    _decryptedBody: '',
+                    image_url: '',
+                    attachment_url: '',
+                    attachment_name: '',
+                    preview_data_url: '',
+                    is_pinned: 0,
+                  }
+                : m
+            )
+          );
+        } else {
+          setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
+        }
+        setSelectedMsgIds([]);
+        if (triggerToast) {
+          triggerToast(
+            scope === 'everyone'
+              ? 'Supprimé pour tous les participants.'
+              : 'Supprimé de votre compte.'
+          );
+        }
+      } catch (err: any) {
+        if (triggerToast) triggerToast(err?.message || 'Impossible de supprimer.');
+      }
+    },
+    [deleteModalMessages, triggerToast]
+  );
+
+  // Transférer vers des contacts StudyCloud (sans re-téléchargement)
+  const handleForwardToStudyCloud = useCallback(
+    async (targetUserIds: string[]) => {
+      if (shareModalMessages.length === 0 || targetUserIds.length === 0) return;
+      try {
+        const payload = shareModalMessages.map((m) => ({
+          messageId: m.id,
+          decryptedBody: getDisplayText(m),
+        }));
+        const res = await forwardClipTokMessages(payload, targetUserIds);
+        playClipTokSendSound();
+        setSelectedMsgIds([]);
+        loadConversations(true);
+        if (triggerToast) {
+          triggerToast(
+            `Envoyé à ${res.targetsCount} contact${res.targetsCount > 1 ? 's' : ''} StudyCloud sans re-téléchargement !`
+          );
+        }
+      } catch (err: any) {
+        if (triggerToast) triggerToast(err?.message || 'Transfert impossible.');
+      }
+    },
+    [shareModalMessages, loadConversations, triggerToast]
+  );
+
+  // Partager vers d'autres applications (Web Share API ou copie/téléchargement)
+  const handleShareExternalApps = useCallback(async () => {
+    if (shareModalMessages.length === 0) return;
+    const first = shareModalMessages[0];
+    const combinedText = shareModalMessages
+      .map((m) => getDisplayText(m) || m.attachment_name || m.product_title || '')
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const filesToShare: File[] = [];
+      for (const m of shareModalMessages) {
+        if (m.attachment_url) {
+          const cachedBlob = getCachedDecryptedClipTokBlob(`${m.id}::${m.attachment_url}`);
+          if (cachedBlob) {
+            filesToShare.push(new File([cachedBlob], m.attachment_name || 'fichier', { type: m.attachment_mime || cachedBlob.type }));
+          }
+        }
+      }
+
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        const shareData: ShareData = {
+          title: 'ClipTok Business — StudyCloud',
+          text: combinedText || first.attachment_name || 'Partagé depuis ClipTok Business',
+          ...(filesToShare.length > 0 && (navigator as any).canShare?.({ files: filesToShare }) ? { files: filesToShare } : {}),
+        };
+        await navigator.share(shareData);
+        setSelectedMsgIds([]);
+        return;
+      }
+
+      if (combinedText && navigator.clipboard) {
+        await navigator.clipboard.writeText(combinedText);
+        if (triggerToast) triggerToast('Contenu copié dans le presse-papiers pour partage externe !');
+      } else if (triggerToast) {
+        triggerToast('Téléchargez le fichier pour le partager vers une autre application.');
+      }
+    } catch {
+      // annulé par l'utilisateur
+    }
+  }, [shareModalMessages, triggerToast]);
+
+  // Ouvrir menu contextuel intelligent (toujours au bon endroit, jamais caché)
+  const openContextMenuForMessage = useCallback(
+    (msg: ClipTokMessage, anchorEl: HTMLElement | null) => {
+      if (!anchorEl || msg._optimistic) return;
+      const r = anchorEl.getBoundingClientRect();
+      const isMine = msg.sender_id === myUserId || (Boolean(me?.id) && msg.sender_id === me?.id);
+      setContextMenu({
+        message: msg,
+        isMine,
+        anchorRect: {
+          top: r.top,
+          bottom: r.bottom,
+          left: r.left,
+          right: r.right,
+          width: r.width,
+          height: r.height,
+        },
+      });
+    },
+    [myUserId, me?.id]
+  );
+
+  // Gestes sur chaque bulle : maintien 450ms (mobile) -> menu contextuel + glisser vers la gauche (mobile & PC) -> Répondre !
+  const handleBubblePointerDown = (msg: ClipTokMessage, e: React.PointerEvent<HTMLDivElement>) => {
+    if (msg._optimistic) return;
+    if (selectedMsgIds.length > 0) return;
+    if ((e.target as HTMLElement)?.closest('button, a, video, input')) return;
+
+    const el = e.currentTarget;
+    swipeStartRef.current = { msgId: msg.id, x: e.clientX, y: e.clientY, triggered: false };
+
+    // Maintien sur tactile uniquement (sur ordinateur, bouton ⋮ au survol + glisser souris)
+    if (e.pointerType === 'touch') {
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = window.setTimeout(() => {
+        swipeStartRef.current = null;
+        setSwipingMsgId(null);
+        setSwipeOffsetX(0);
+        try {
+          if (navigator.vibrate) navigator.vibrate(18);
+        } catch {}
+        openContextMenuForMessage(msg, el);
+      }, 430);
+    }
+  };
+
+  const handleBubblePointerMove = (msg: ClipTokMessage, e: React.PointerEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    if (!start || start.msgId !== msg.id) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      if (longPressTimerRef.current) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+
+    // Glisser vers la gauche pour répondre (mobile & souris PC)
+    if (dx < -12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      const clamped = Math.max(-74, dx);
+      setSwipingMsgId(msg.id);
+      setSwipeOffsetX(clamped);
+      if (clamped <= -48 && !start.triggered) {
+        start.triggered = true;
+        try {
+          if (navigator.vibrate) navigator.vibrate(12);
+        } catch {}
+      }
+    }
+  };
+
+  const handleBubblePointerUp = (msg: ClipTokMessage) => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (start && start.msgId === msg.id && start.triggered) {
+      handleStartReply(msg);
+    }
+    setSwipingMsgId(null);
+    setSwipeOffsetX(0);
+  };
+
+  // Liste unifiée des contacts StudyCloud pour la modale Transférer / Partager
+  const allForwardContacts = useMemo<ForwardContactItem[]>(() => {
+    const map = new Map<string, ForwardContactItem>();
+    conversations.forEach((c) => {
+      if (!c.peerId) return;
+      map.set(c.peerId, {
+        id: c.peerId,
+        name: c.peerName,
+        avatar: c.peerAvatar,
+        subtitle: c.peerRole === 'boutique' ? 'Boutique StudyMarket' : c.peerPhone || 'Discussion ClipTok',
+      });
+    });
+    contacts.forEach((u) => {
+      if (!u.id || map.has(u.id)) return;
+      map.set(u.id, {
+        id: u.id,
+        name: u.name,
+        avatar: u.avatar,
+        subtitle: u.role === 'boutique' ? 'Boutique StudyMarket' : u.phone || 'Contact StudyCloud',
+      });
+    });
+    marketShops.forEach((s) => {
+      if (!s.id || map.has(s.id)) return;
+      map.set(s.id, {
+        id: s.id,
+        name: s.name,
+        avatar: s.avatar,
+        subtitle: 'Boutique StudyMarket',
+      });
+    });
+    return Array.from(map.values());
+  }, [conversations, contacts, marketShops]);
+
+  // Dernier message épinglé de la discussion active
+  const latestPinnedMessage = useMemo(() => {
+    const pinned = messages.filter((m) => Number(m.is_pinned || 0) === 1 && Number(m.deleted_for_all || 0) !== 1);
+    return pinned.length > 0 ? pinned[pinned.length - 1] : null;
+  }, [messages]);
+
+  const selectedMessagesList = useMemo(
+    () => messages.filter((m) => selectedMsgIds.includes(m.id)),
+    [messages, selectedMsgIds]
+  );
 
   // Basculer favori
   const handleToggleFav = async (convId: string) => {
@@ -1224,7 +1843,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     if (!q) return messages;
     return messages.filter(
       (m) =>
-        (m.body || '').toLowerCase().includes(q) ||
+        getDisplayText(m).toLowerCase().includes(q) ||
         (m.product_title || '').toLowerCase().includes(q) ||
         (m.attachment_name || '').toLowerCase().includes(q)
     );
@@ -2145,131 +2764,316 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       >
         {activeConversation ? (
           <>
-            {/* En-tête de la discussion active */}
-            <header
-              className={`px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 backdrop-blur-md border-b flex items-center justify-between gap-2 z-20 shrink-0 transition-colors ${
-                isLight ? 'bg-white/95 border-purple-200/80' : 'bg-[#130E20]/95 border-[#A855F7]/20'
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (voiceMode !== 'idle') cancelVoiceRecording();
-                    setActiveConvId(null);
-                  }}
-                  className={`md:hidden p-2 -ml-1 rounded-xl cursor-pointer ${
-                    isLight ? 'text-purple-700 hover:bg-purple-100' : 'text-[#E9D5FF] hover:bg-[#231A38]'
-                  }`}
-                  aria-label="Retour aux discussions"
-                >
-                  <ArrowLeft className="w-5 h-5" />
-                </button>
-
-                <div className="relative shrink-0">
-                  <div
-                    className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-black text-xs text-white bg-gradient-to-br ${getGradientForId(
-                      activeConversation.peerId
-                    )}`}
-                  >
-                    {activeConversation.peerAvatar ? (
-                      <img
-                        src={activeConversation.peerAvatar}
-                        alt={activeConversation.peerName}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      getInitials(activeConversation.peerName)
-                    )}
-                  </div>
-                  <span
-                    className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#22C55E] border-2 ${
-                      isLight ? 'border-white' : 'border-[#130E20]'
-                    }`}
-                  />
-                </div>
-
-                <div className="min-w-0">
-                  <h2 className={`text-sm sm:text-[15px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                    {activeConversation.peerName}
-                  </h2>
-                  <p className={`text-[11px] font-semibold truncate ${isLight ? 'text-slate-500' : 'text-[#B4A7CF]'}`}>
-                    {activeConversation.isSelf
-                      ? 'Envoyez-vous un message ou une note'
-                      : activeConversation.peerPhone
-                      ? `${activeConversation.peerRole === 'boutique' ? 'Boutique' : 'Client'} • ${activeConversation.peerPhone}`
-                      : activeConversation.peerRole === 'boutique'
-                      ? 'Boutique StudyMarket'
-                      : 'Client StudyCloud'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleToggleFav(activeConversation.id)}
-                  className={`p-2 rounded-xl transition cursor-pointer ${
-                    activeConversation.isFavorite
-                      ? 'bg-amber-500/20 text-amber-500'
-                      : isLight
-                      ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
-                      : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
-                  }`}
-                  title={activeConversation.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                >
-                  <Star className={`w-4 h-4 ${activeConversation.isFavorite ? 'fill-amber-400' : ''}`} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowInChatSearch((prev) => !prev)}
-                  className={`p-2 rounded-xl transition cursor-pointer ${
-                    showInChatSearch
-                      ? 'bg-[#A855F7]/25 text-[#C026D3]'
-                      : isLight
-                      ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
-                      : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
-                  }`}
-                  title="Rechercher dans la conversation"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-
-                {!embedded && (
+            {/* En-tête de la discussion active (ou Barre d'actions Multi-Sélection identique Image 3) */}
+            {selectedMsgIds.length > 0 ? (
+              <header
+                className={`px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 backdrop-blur-md border-b flex items-center justify-between gap-2 z-30 shrink-0 relative ${
+                  isLight ? 'bg-purple-50/95 border-purple-200 text-slate-900' : 'bg-[#1D1533]/98 border-[#C084FC]/35 text-white'
+                }`}
+              >
+                <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={onClose}
-                    className={`hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                      isLight
-                        ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
-                        : 'bg-[#1D1630] hover:bg-[#2A2044] border-[#A855F7]/30 text-[#E9D5FF]'
+                    onClick={() => {
+                      setSelectedMsgIds([]);
+                      setShowMultiActionMenu(false);
+                    }}
+                    className={`p-2 -ml-1 rounded-xl cursor-pointer ${
+                      isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-white'
                     }`}
+                    title="Annuler la sélection"
                   >
-                    <X className="w-3.5 h-3.5" />
-                    <span>Fermer</span>
+                    <ArrowLeft className="w-5 h-5" />
                   </button>
-                )}
+                  <span className="text-base font-black tabular-nums">{selectedMsgIds.length}</span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {selectedMessagesList.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartReply(selectedMessagesList[0])}
+                      className={`p-2 rounded-xl cursor-pointer transition ${
+                        isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-white'
+                      }`}
+                      title="Répondre"
+                    >
+                      <Reply className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      for (const m of selectedMessagesList) {
+                        await handleTogglePinMessage(m);
+                      }
+                      setSelectedMsgIds([]);
+                    }}
+                    className={`p-2 rounded-xl cursor-pointer transition ${
+                      isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-white'
+                    }`}
+                    title="Épingler"
+                  >
+                    <Pin className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDeleteModalMessages(selectedMessagesList)}
+                    className={`p-2 rounded-xl cursor-pointer transition ${
+                      isLight ? 'hover:bg-rose-100 text-rose-600' : 'hover:bg-rose-500/20 text-rose-300'
+                    }`}
+                    title="Supprimer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShareModalMessages(selectedMessagesList)}
+                    className={`p-2 rounded-xl cursor-pointer transition ${
+                      isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-white'
+                    }`}
+                    title="Partager / Transférer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+
+                  {/* Menu 3 points en haut pour appliquer les options à tous les éléments cochés */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowMultiActionMenu((prev) => !prev)}
+                      className={`p-2 rounded-xl cursor-pointer transition ${
+                        isLight ? 'hover:bg-purple-100 text-purple-700' : 'hover:bg-white/10 text-white'
+                      }`}
+                      title="Plus d'actions sur la sélection"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {showMultiActionMenu && (
+                      <div
+                        className={`absolute right-0 top-full mt-2 w-52 rounded-2xl border shadow-2xl py-1.5 z-[100080] ${
+                          isLight ? 'bg-white border-purple-200 text-slate-900' : 'bg-[#181229] border-[#A855F7]/35 text-white'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setShowMultiActionMenu(false);
+                            for (const m of selectedMessagesList) await handleTogglePinMessage(m);
+                            setSelectedMsgIds([]);
+                          }}
+                          className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold cursor-pointer ${
+                            isLight ? 'hover:bg-purple-50' : 'hover:bg-white/10'
+                          }`}
+                        >
+                          <Pin className="w-4 h-4 text-amber-400" />
+                          <span>Épingler la sélection</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMultiActionMenu(false);
+                            setShareModalMessages(selectedMessagesList);
+                          }}
+                          className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold cursor-pointer ${
+                            isLight ? 'hover:bg-purple-50' : 'hover:bg-white/10'
+                          }`}
+                        >
+                          <Share2 className="w-4 h-4 text-sky-400" />
+                          <span>Partager / Transférer</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMultiActionMenu(false);
+                            setDeleteModalMessages(selectedMessagesList);
+                          }}
+                          className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-bold text-rose-400 cursor-pointer ${
+                            isLight ? 'hover:bg-rose-50 text-rose-600' : 'hover:bg-rose-500/15'
+                          }`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Supprimer ({selectedMsgIds.length})</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </header>
+            ) : (
+              <header
+                className={`px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] md:pt-3 pb-3 backdrop-blur-md border-b flex items-center justify-between gap-2 z-20 shrink-0 transition-colors ${
+                  isLight ? 'bg-white/95 border-purple-200/80' : 'bg-[#130E20]/95 border-[#A855F7]/20'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (voiceMode !== 'idle') cancelVoiceRecording();
+                      setActiveConvId(null);
+                    }}
+                    className={`md:hidden p-2 -ml-1 rounded-xl cursor-pointer ${
+                      isLight ? 'text-purple-700 hover:bg-purple-100' : 'text-[#E9D5FF] hover:bg-[#231A38]'
+                    }`}
+                    aria-label="Retour aux discussions"
+                  >
+                    <ArrowLeft className="w-5 h-5" />
+                  </button>
+
+                  <div className="relative shrink-0">
+                    <div
+                      className={`w-10 h-10 rounded-full overflow-hidden flex items-center justify-center font-black text-xs text-white bg-gradient-to-br ${getGradientForId(
+                        activeConversation.peerId
+                      )}`}
+                    >
+                      {activeConversation.peerAvatar ? (
+                        <img
+                          src={activeConversation.peerAvatar}
+                          alt={activeConversation.peerName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        getInitials(activeConversation.peerName)
+                      )}
+                    </div>
+                    {activeConversation.peerOnline && (
+                      <span
+                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#22C55E] border-2 ${
+                          isLight ? 'border-white' : 'border-[#130E20]'
+                        }`}
+                      />
+                    )}
+                  </div>
+
+                  <div className="min-w-0">
+                    <h2 className={`text-sm sm:text-[15px] font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                      {activeConversation.peerName}
+                    </h2>
+                    <p className={`text-[11px] font-semibold truncate ${isLight ? 'text-slate-500' : 'text-[#B4A7CF]'}`}>
+                      {activeConversation.isSelf
+                        ? 'Envoyez-vous un message ou une note'
+                        : activeConversation.peerOnline
+                        ? `En ligne${activeConversation.peerPhone ? ` • ${activeConversation.peerPhone}` : ''}`
+                        : activeConversation.peerPhone
+                        ? `${activeConversation.peerRole === 'boutique' ? 'Boutique' : 'Client'} • ${activeConversation.peerPhone}`
+                        : activeConversation.peerRole === 'boutique'
+                        ? 'Boutique StudyMarket'
+                        : 'Client StudyCloud'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFav(activeConversation.id)}
+                    className={`p-2 rounded-xl transition cursor-pointer ${
+                      activeConversation.isFavorite
+                        ? 'bg-amber-500/20 text-amber-500'
+                        : isLight
+                        ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
+                        : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
+                    }`}
+                    title={activeConversation.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                  >
+                    <Star className={`w-4 h-4 ${activeConversation.isFavorite ? 'fill-amber-400' : ''}`} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowInChatSearch((prev) => !prev)}
+                    className={`p-2 rounded-xl transition cursor-pointer ${
+                      showInChatSearch
+                        ? 'bg-[#A855F7]/25 text-[#C026D3]'
+                        : isLight
+                        ? 'text-slate-500 hover:text-purple-700 hover:bg-purple-50'
+                        : 'text-[#A79BC2] hover:text-white hover:bg-[#1F1833]'
+                    }`}
+                    title="Rechercher dans la conversation"
+                  >
+                    <Search className="w-4 h-4" />
+                  </button>
+
+                  {!embedded && (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className={`hidden sm:flex items-center gap-1 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                        isLight
+                          ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-700'
+                          : 'bg-[#1D1630] hover:bg-[#2A2044] border-[#A855F7]/30 text-[#E9D5FF]'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Fermer</span>
+                    </button>
+                  )}
+                </div>
+              </header>
+            )}
+
+            {/* Bandeau Message Épinglé (style haut de l'Image 3) */}
+            {latestPinnedMessage && (
+              <div
+                onClick={() => {
+                  const el = document.getElementById(`ct-msg-${latestPinnedMessage.id}`);
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                className={`px-3.5 py-2 border-b flex items-center justify-between gap-2.5 z-10 shrink-0 cursor-pointer transition ${
+                  isLight
+                    ? 'bg-purple-50/90 hover:bg-purple-100/80 border-purple-200 text-slate-800'
+                    : 'bg-[#19132B]/95 hover:bg-[#21193A] border-[#A855F7]/25 text-[#E9D5FF]'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-1 h-5 rounded-full bg-gradient-to-b from-[#A855F7] to-[#EC4899] shrink-0" />
+                  <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="text-xs font-semibold truncate">
+                    {getDisplayText(latestPinnedMessage) ||
+                      latestPinnedMessage.attachment_name ||
+                      (latestPinnedMessage.message_type === 'voice' ? '🎤 Message vocal' : 'Message épinglé')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleTogglePinMessage(latestPinnedMessage);
+                  }}
+                  className="p-1 rounded-full opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  title="Désépingler"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-            </header>
+            )}
 
             {/* Recherche dans la conversation */}
             {showInChatSearch && (
-              <div className="px-4 py-2 bg-[#161126] border-b border-[#A855F7]/20 flex items-center gap-2 z-10 shrink-0">
+              <div
+                className={`px-4 py-2 border-b flex items-center gap-2 z-10 shrink-0 ${
+                  isLight ? 'bg-white border-purple-200 text-slate-900' : 'bg-[#161126] border-[#A855F7]/20 text-white'
+                }`}
+              >
                 <Search className="w-4 h-4 text-[#C084FC]" />
                 <input
                   type="text"
                   value={inChatSearch}
                   onChange={(e) => setInChatSearch(e.target.value)}
                   placeholder="Rechercher un message dans cette discussion..."
-                  className="flex-1 bg-transparent text-xs text-white placeholder-[#8B7FA8] outline-none"
+                  className="flex-1 bg-transparent text-xs outline-none"
                   autoFocus
                 />
                 {inChatSearch && (
                   <button
                     type="button"
                     onClick={() => setInChatSearch('')}
-                    className="text-[#A79BC2] hover:text-white cursor-pointer"
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -2282,6 +3086,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-2.5"
               onClick={() => {
                 if (showEmojiPicker) setShowEmojiPicker(false);
+                if (showMultiActionMenu) setShowMultiActionMenu(false);
               }}
             >
               {isLoadingMsgs && messages.length === 0 ? (
@@ -2295,10 +3100,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     <MessageCircle className="w-8 h-8" />
                   </div>
                   <div className="space-y-1">
-                    <h3 className="text-sm font-black text-white">
+                    <h3 className={`text-sm font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
                       Démarrez la discussion avec {activeConversation.peerName}
                     </h3>
-                    <p className="text-xs text-[#A79BC2] leading-relaxed">
+                    <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                       Posez vos questions sur les produits, la disponibilité, la livraison ou négociez directement ici sur ClipTok.
                     </p>
                   </div>
@@ -2309,6 +3114,37 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   const prevDateChip = idx > 0 ? formatDateChip(visibleMessages[idx - 1].created_at) : '';
                   const currentDateChip = formatDateChip(msg.created_at);
                   const showDateChip = idx === 0 || currentDateChip !== prevDateChip;
+                  const isSelected = selectedMsgIds.includes(msg.id);
+                  const isMultiMode = selectedMsgIds.length > 0;
+                  const isDeleted = Number(msg.deleted_for_all || 0) === 1;
+                  const displayBody = getDisplayText(msg);
+                  const isDownloadedByMe = isMine || Boolean(msg.downloaded_by_me) || Number(msg.downloaded_by_receiver || 0) === 1;
+                  const effectiveMediaKey = msg.media_key || activeConversation?.encryptionKey || '';
+
+                  // Parser la réponse citée éventuelle
+                  let quoted: ClipTokReplySnapshot | null = null;
+                  if (msg.reply_to_json) {
+                    try {
+                      quoted = JSON.parse(msg.reply_to_json);
+                    } catch {}
+                  }
+
+                  // Parser les réactions emojis
+                  const reactionCounts = new Map<string, number>();
+                  if (msg.reactions_json && msg.reactions_json !== '{}') {
+                    try {
+                      const rMap = JSON.parse(msg.reactions_json);
+                      if (rMap && typeof rMap === 'object') {
+                        Object.values(rMap).forEach((em: any) => {
+                          if (typeof em === 'string' && em) {
+                            reactionCounts.set(em, (reactionCounts.get(em) || 0) + 1);
+                          }
+                        });
+                      }
+                    } catch {}
+                  }
+
+                  const isBeingSwiped = swipingMsgId === msg.id;
 
                   return (
                     <React.Fragment key={msg.id}>
@@ -2326,104 +3162,277 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                         </div>
                       )}
 
-                      <div className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-                        <div
-                          className={`max-w-[84%] sm:max-w-[68%] rounded-2xl px-3.5 py-2.5 shadow-md space-y-1.5 chat-selectable ${
-                            isMine
-                              ? 'bg-gradient-to-br from-[#9333EA] via-[#A855F7] to-[#C026D3] text-white rounded-br-sm'
-                              : isLight
-                              ? 'bg-white border border-purple-200/80 text-slate-900 rounded-bl-sm'
-                              : 'bg-[#1B152C] border border-[#A855F7]/25 text-[#F5F3FF] rounded-bl-sm'
-                          }`}
-                        >
-                          {/* Carte produit attachée dans le message */}
-                          {msg.product_title && (
-                            <div className="p-2 rounded-xl bg-black/25 border border-white/15 flex items-center gap-2.5">
-                              {msg.product_image && (
-                                <img
-                                  src={msg.product_image}
-                                  alt={msg.product_title}
-                                  className="w-11 h-11 rounded-lg object-contain bg-[#241B3E] p-0.5 shrink-0"
-                                />
-                              )}
-                              <div className="min-w-0">
-                                <div className="text-xs font-extrabold text-white truncate">
-                                  {msg.product_title}
-                                </div>
-                                {msg.product_price && (
-                                  <div className="text-[11px] font-black text-amber-300">
-                                    {msg.product_price}
+                      <div
+                        id={`ct-msg-${msg.id}`}
+                        onClick={() => {
+                          if (isMultiMode) {
+                            setSelectedMsgIds((prev) =>
+                              prev.includes(msg.id) ? prev.filter((x) => x !== msg.id) : [...prev, msg.id]
+                            );
+                          }
+                        }}
+                        className={`group/msg relative flex items-center gap-2 rounded-2xl transition-colors ${
+                          isMine ? 'justify-end' : 'justify-start'
+                        } ${
+                          isSelected
+                            ? isLight
+                              ? 'bg-purple-200/60 px-2 py-1 -mx-2'
+                              : 'bg-[#A855F7]/20 px-2 py-1 -mx-2'
+                            : ''
+                        }`}
+                      >
+                        {/* Case à cocher en mode Multi-Sélection */}
+                        {isMultiMode && (
+                          <span
+                            className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 cursor-pointer transition ${
+                              isSelected
+                                ? 'bg-gradient-to-br from-[#A855F7] to-[#EC4899] border-[#E879F9] text-white'
+                                : isLight
+                                ? 'border-slate-300 bg-white'
+                                : 'border-[#8B7FA8] bg-transparent'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </span>
+                        )}
+
+                        {/* Bouton 3 points Ordinateur (apparaît proprement au survol à gauche des messages envoyés) */}
+                        {!isMultiMode && isMine && !msg._optimistic && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const bubbleEl = e.currentTarget.parentElement?.querySelector('[data-msg-bubble]') as HTMLElement | null;
+                              openContextMenuForMessage(msg, bubbleEl || e.currentTarget);
+                            }}
+                            className={`hidden md:flex w-7 h-7 rounded-full items-center justify-center opacity-0 group-hover/msg:opacity-100 transition cursor-pointer shrink-0 ${
+                              isLight
+                                ? 'bg-white/90 hover:bg-purple-100 text-slate-600 shadow-sm'
+                                : 'bg-[#1D1631]/90 hover:bg-[#2A2044] text-[#C4B5FD]'
+                            }`}
+                            title="Options du message"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        )}
+
+                        {/* Conteneur bulle glissable vers la gauche pour répondre */}
+                        <div className="relative max-w-[85%] sm:max-w-[70%] flex flex-col">
+                          {/* Flèche Répondre émergente pendant le glissement vers la gauche */}
+                          {isBeingSwiped && swipeOffsetX < -16 && (
+                            <span
+                              className="absolute right-[-34px] top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-gradient-to-br from-[#A855F7] to-[#EC4899] text-white flex items-center justify-center shadow-md pointer-events-none"
+                              style={{ opacity: Math.min(1, Math.abs(swipeOffsetX) / 48) }}
+                            >
+                              <Reply className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+
+                          <div
+                            data-msg-bubble="true"
+                            onPointerDown={(e) => handleBubblePointerDown(msg, e)}
+                            onPointerMove={(e) => handleBubblePointerMove(msg, e)}
+                            onPointerUp={() => handleBubblePointerUp(msg)}
+                            onPointerCancel={() => handleBubblePointerUp(msg)}
+                            style={
+                              isBeingSwiped
+                                ? { transform: `translateX(${swipeOffsetX}px)`, transition: 'none' }
+                                : { transform: 'translateX(0px)', transition: 'transform 180ms ease-out' }
+                            }
+                            className={`rounded-2xl px-3.5 py-2.5 shadow-md space-y-1.5 select-none sm:select-text ${
+                              isMine
+                                ? 'bg-gradient-to-br from-[#9333EA] via-[#A855F7] to-[#C026D3] text-white rounded-br-sm'
+                                : isLight
+                                ? 'bg-white border border-purple-200/80 text-slate-900 rounded-bl-sm'
+                                : 'bg-[#1B152C] border border-[#A855F7]/25 text-[#F5F3FF] rounded-bl-sm'
+                            }`}
+                          >
+                            {/* Indication Transféré */}
+                            {Boolean(msg.forwarded_from_id) && !isDeleted && (
+                              <div className={`text-[10px] italic font-semibold flex items-center gap-1 opacity-75`}>
+                                <Share2 className="w-3 h-3" />
+                                <span>Transféré</span>
+                              </div>
+                            )}
+
+                            {/* Bloc Réponse citée */}
+                            {quoted && !isDeleted && (
+                              <div
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  document.getElementById(`ct-msg-${quoted?.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                }}
+                                className={`px-2.5 py-1.5 rounded-xl border-l-[3px] cursor-pointer text-[11px] leading-snug ${
+                                  isMine
+                                    ? 'bg-black/20 border-white/80 text-white/90'
+                                    : isLight
+                                    ? 'bg-purple-50 border-purple-500 text-slate-700'
+                                    : 'bg-black/30 border-[#E879F9] text-[#DDD6FE]'
+                                }`}
+                              >
+                                <div className="font-extrabold text-[10.5px] truncate">{quoted.sender_name}</div>
+                                <div className="opacity-85 line-clamp-2">{quoted.body}</div>
+                              </div>
+                            )}
+
+                            {isDeleted ? (
+                              <div className="flex items-center gap-1.5 text-xs italic opacity-75 py-0.5">
+                                <Ban className="w-3.5 h-3.5 shrink-0" />
+                                <span>Ce message a été supprimé</span>
+                              </div>
+                            ) : (
+                              <>
+                                {/* Carte produit attachée */}
+                                {msg.product_title && (
+                                  <div className="p-2 rounded-xl bg-black/25 border border-white/15 flex items-center gap-2.5">
+                                    {msg.product_image && (
+                                      <img
+                                        src={msg.product_image}
+                                        alt={msg.product_title}
+                                        className="w-11 h-11 rounded-lg object-contain bg-[#241B3E] p-0.5 shrink-0"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-extrabold text-white truncate">{msg.product_title}</div>
+                                      {msg.product_price && (
+                                        <div className="text-[11px] font-black text-amber-300">{msg.product_price}</div>
+                                      )}
+                                    </div>
                                   </div>
                                 )}
-                              </div>
+
+                                {/* Message vocal chiffré en arrière-plan (AUCUN cadenas, auto < 2min, flèche ↓ >= 2min) */}
+                                {msg.message_type === 'voice' && (msg.attachment_url || msg._localObjectUrl) && (
+                                  <ClipTokVoicePlayer
+                                    messageId={msg.id}
+                                    attachmentUrl={msg.attachment_url || ''}
+                                    attachmentMime={msg.attachment_mime}
+                                    fileSize={msg.attachment_size}
+                                    durationSec={msg.audio_duration_sec}
+                                    waveformJson={msg.audio_waveform}
+                                    localObjectUrl={msg._localObjectUrl}
+                                    isEncrypted={Number(msg.is_encrypted || 0) === 1}
+                                    encryptionIv={msg.encryption_iv}
+                                    encryptionKey={effectiveMediaKey}
+                                    isMine={isMine}
+                                    isDownloadedByMe={isDownloadedByMe}
+                                    isLight={isLight}
+                                    onClaimDownload={handleClaimDownload}
+                                  />
+                                )}
+
+                                {/* Fichier (PDF, Word, Excel, PPT, TXT), Vidéo <= 60s ou Image chiffrée (Style exact Image 1) */}
+                                {(msg.message_type === 'video' ||
+                                  msg.message_type === 'document' ||
+                                  msg.message_type === 'image') &&
+                                  (msg.attachment_url || msg.image_url || msg._localObjectUrl) && (
+                                    <ClipTokAttachmentCard
+                                      messageId={msg.id}
+                                      kind={
+                                        msg.message_type === 'video'
+                                          ? 'video'
+                                          : msg.message_type === 'document'
+                                          ? 'document'
+                                          : 'image'
+                                      }
+                                      url={msg.attachment_url || msg.image_url || ''}
+                                      fileName={
+                                        msg.attachment_name ||
+                                        (msg.message_type === 'video'
+                                          ? 'video.mp4'
+                                          : msg.message_type === 'image'
+                                          ? 'photo.jpg'
+                                          : 'document')
+                                      }
+                                      fileMime={msg.attachment_mime}
+                                      fileSize={msg.attachment_size}
+                                      durationSec={msg.audio_duration_sec}
+                                      pageCount={msg.page_count}
+                                      previewDataUrl={msg.preview_data_url}
+                                      localObjectUrl={msg._localObjectUrl}
+                                      isEncrypted={Number(msg.is_encrypted || 0) === 1}
+                                      encryptionIv={msg.encryption_iv}
+                                      encryptionKey={effectiveMediaKey}
+                                      isMine={isMine}
+                                      isDownloadedByMe={isDownloadedByMe}
+                                      isUploading={Boolean(msg._optimistic)}
+                                      uploadProgress={msg._uploadProgress || 0}
+                                      isLight={isLight}
+                                      onClaimDownload={handleClaimDownload}
+                                      onZoomImage={(u) => setZoomedImageUrl(u)}
+                                      onNotify={triggerToast}
+                                    />
+                                  )}
+
+                                {/* Texte déchiffré silencieusement */}
+                                {displayBody && (
+                                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words font-medium">
+                                    {displayBody}
+                                  </p>
+                                )}
+                              </>
+                            )}
+
+                            {/* Heure + Épingle éventuelle + Roue d'envoi / 1 trait / 2 traits / 3 traits BLEUS */}
+                            <div className="flex items-center justify-end gap-1 pt-0.5 text-[10px] opacity-85">
+                              {Number(msg.is_pinned || 0) === 1 && !isDeleted && (
+                                <Pin className="w-2.5 h-2.5 text-amber-300" />
+                              )}
+                              <span>{formatShortTime(msg.created_at)}</span>
+                              {isMine && !isDeleted && (
+                                <ClipTokStatusTicks
+                                  isSending={Boolean(msg._optimistic)}
+                                  isDelivered={Number(msg.is_delivered || 0) === 1}
+                                  isRead={Number(msg.is_read || 0) === 1}
+                                />
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Badges de réactions emojis sous la bulle */}
+                          {reactionCounts.size > 0 && !isDeleted && (
+                            <div className={`flex items-center gap-1 -mt-1.5 z-10 ${isMine ? 'justify-end pr-2' : 'justify-start pl-2'}`}>
+                              {Array.from(reactionCounts.entries()).map(([em, count]) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleReactMessage(msg, em);
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold border shadow-sm flex items-center gap-0.5 cursor-pointer transition hover:scale-105 ${
+                                    isLight
+                                      ? 'bg-white border-purple-200 text-slate-800'
+                                      : 'bg-[#1D1631] border-[#A855F7]/40 text-white'
+                                  }`}
+                                >
+                                  <span>{em}</span>
+                                  {count > 1 && <span className="text-[9.5px] opacity-80">{count}</span>}
+                                </button>
+                              ))}
                             </div>
                           )}
-
-                          {/* Message vocal chiffré AES-256-GCM */}
-                          {msg.message_type === 'voice' && msg.attachment_url && (
-                            <ClipTokVoicePlayer
-                              messageId={msg.id}
-                              attachmentUrl={msg.attachment_url}
-                              attachmentMime={msg.attachment_mime}
-                              durationSec={msg.audio_duration_sec}
-                              waveformJson={msg.audio_waveform}
-                              isEncrypted={Number(msg.is_encrypted || 0) === 1}
-                              encryptionIv={msg.encryption_iv}
-                              encryptionKey={activeConversation?.encryptionKey}
-                              isMine={isMine}
-                              isLight={isLight}
-                            />
-                          )}
-
-                          {/* Vidéo (<= 60s) ou Document sécurisé (PDF, Word, Excel, PPT, TXT...) */}
-                          {(msg.message_type === 'video' || msg.message_type === 'document') && msg.attachment_url && (
-                            <ClipTokAttachmentCard
-                              kind={msg.message_type === 'video' ? 'video' : 'document'}
-                              url={msg.attachment_url}
-                              fileName={msg.attachment_name || (msg.message_type === 'video' ? 'video.mp4' : 'document')}
-                              fileSize={msg.attachment_size}
-                              durationSec={msg.audio_duration_sec}
-                              isMine={isMine}
-                              isLight={isLight}
-                            />
-                          )}
-
-                          {/* Image envoyée (cliquable pour agrandir) */}
-                          {msg.image_url && (
-                            <button
-                              type="button"
-                              onClick={() => setZoomedImageUrl(msg.image_url || null)}
-                              className="block rounded-xl overflow-hidden border border-white/15 cursor-zoom-in relative group"
-                            >
-                              <img
-                                src={msg.image_url}
-                                alt="Photo ClipTok"
-                                className="max-h-64 w-auto object-contain rounded-xl"
-                              />
-                              <span className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition">
-                                <ZoomIn className="w-3.5 h-3.5" />
-                              </span>
-                            </button>
-                          )}
-
-                          {/* Texte du message */}
-                          {msg.body && (
-                            <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words font-medium">
-                              {msg.body}
-                            </p>
-                          )}
-
-                          {/* Heure + coches de lecture */}
-                          <div className="flex items-center justify-end gap-1 pt-0.5 text-[10px] opacity-80">
-                            <span>{formatShortTime(msg.created_at)}</span>
-                            {isMine &&
-                              (msg.is_read ? (
-                                <CheckCheck className="w-3.5 h-3.5 text-[#FDE047]" />
-                              ) : (
-                                <Check className="w-3.5 h-3.5 text-white/80" />
-                              ))}
-                          </div>
                         </div>
+
+                        {/* Bouton 3 points Ordinateur (apparaît au survol à droite des messages reçus) */}
+                        {!isMultiMode && !isMine && !msg._optimistic && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const bubbleEl = e.currentTarget.parentElement?.querySelector('[data-msg-bubble]') as HTMLElement | null;
+                              openContextMenuForMessage(msg, bubbleEl || e.currentTarget);
+                            }}
+                            className={`hidden md:flex w-7 h-7 rounded-full items-center justify-center opacity-0 group-hover/msg:opacity-100 transition cursor-pointer shrink-0 ${
+                              isLight
+                                ? 'bg-white/90 hover:bg-purple-100 text-slate-600 shadow-sm'
+                                : 'bg-[#1D1631]/90 hover:bg-[#2A2044] text-[#C4B5FD]'
+                            }`}
+                            title="Options du message"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </React.Fragment>
                   );
@@ -2432,9 +3441,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Zone de saisie + Enregistreur vocal chiffré + Pièces jointes sécurisées */}
+            {/* Zone de saisie + Enregistreur vocal violet + Pièces jointes sécurisées */}
             <div data-kb-self-managed="true" className="shrink-0 z-20 relative">
-              {/* Inputs fichiers cachés partagés Desktop & Mobile (images, vidéos <=60s, Word, PDF, Excel, PPT, TXT — bloque logiciels/archives) */}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -2472,7 +3480,37 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               )}
 
-              {/* Barre Réponses rapides vendeur (uniquement si configurées dans le tableau de bord) */}
+              {/* Bandeau Réponse citée active (au-dessus du champ de saisie) */}
+              {voiceMode === 'idle' && replyTarget && (
+                <div
+                  className={`px-3 sm:px-4 py-2 border-t flex items-center justify-between gap-2 ${
+                    isLight ? 'bg-purple-50/95 border-purple-200' : 'bg-[#171128]/95 border-[#A855F7]/25'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 border-l-[3px] border-[#C026D3] pl-2.5">
+                    <Reply className="w-4 h-4 text-[#C026D3] shrink-0" />
+                    <div className="min-w-0 text-xs">
+                      <div className={`font-extrabold truncate ${isLight ? 'text-purple-800' : 'text-[#F0ABFC]'}`}>
+                        Réponse à {replyTarget.sender_name}
+                      </div>
+                      <div className={`truncate ${isLight ? 'text-slate-600' : 'text-[#C4B5FD]'}`}>
+                        {replyTarget.body}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTarget(null)}
+                    className={`p-1 rounded-full cursor-pointer shrink-0 ${
+                      isLight ? 'hover:bg-purple-200 text-slate-600' : 'hover:bg-white/10 text-[#A79BC2]'
+                    }`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Barre Réponses rapides vendeur */}
               {voiceMode === 'idle' && sellerQuickReplies.length > 0 && (
                 <div
                   className={`px-3 sm:px-4 py-1.5 border-t flex items-center gap-1.5 overflow-x-auto no-scrollbar ${
@@ -2610,14 +3648,14 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               )}
 
-              {/* ---- ENREGISTREUR VOCAL CHIFFRÉ (IMAGES 2 & 3) ---- */}
+              {/* ---- ENREGISTREUR VOCAL VIOLET + PRÉ-ÉCOUTE AVANT ENVOI ---- */}
               {voiceMode !== 'idle' ? (
                 <ClipTokVoiceRecorderBar
                   mode={voiceMode}
                   isPaused={isVoicePaused}
-                  isUploading={isSendingVoice}
                   elapsedSec={voiceElapsedSec}
                   waveformBars={voiceWaveform}
+                  previewAudioUrl={voicePreviewUrl}
                   slideOffsetX={voiceSlideX}
                   slideOffsetY={voiceSlideY}
                   isLight={isLight}
@@ -2633,7 +3671,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 />
               ) : (
                 <>
-                  {/* ---- BARRE DE SAISIE ORDINATEUR (IDENTIQUE IMAGE 3) ---- */}
+                  {/* ---- BARRE DE SAISIE ORDINATEUR (BOUTON ENVOYER NE TOURNE JAMAIS) ---- */}
                   <form
                     onSubmit={handleSendMessage}
                     className="hidden md:block px-4 py-3 bg-transparent"
@@ -2691,31 +3729,29 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       {hasDraftContent ? (
                         <button
                           type="submit"
-                          disabled={isSending}
-                          className="w-9 h-9 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition cursor-pointer"
+                          className="w-9 h-9 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-md active:scale-95 transition cursor-pointer"
                           title="Envoyer"
                         >
-                          {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                          <Send className="w-4 h-4" />
                         </button>
                       ) : (
                         <button
                           type="button"
-                          disabled={isSendingVoice}
-                          onPointerDown={handleMicPointerDown}
-                          className={`p-1.5 rounded-full transition cursor-pointer shrink-0 touch-none ${
+                          onClick={handleMicClick}
+                          className={`p-1.5 rounded-full transition cursor-pointer shrink-0 ${
                             isLight
                               ? 'text-slate-600 hover:text-purple-700 hover:bg-purple-50'
                               : 'text-[#C8C0DA] hover:text-white hover:bg-white/10'
                           }`}
-                          title="Enregistrer un message vocal chiffré (cliquez ou maintenez)"
+                          title="Enregistrer un message vocal"
                         >
-                          {isSendingVoice ? <Loader2 className="w-5 h-5 animate-spin" /> : <Mic className="w-5 h-5" />}
+                          <Mic className="w-5 h-5" />
                         </button>
                       )}
                     </div>
                   </form>
 
-                  {/* ---- BARRE DE SAISIE TÉLÉPHONE (IDENTIQUE IMAGE 4 + CLAVIER FLUIDE) ---- */}
+                  {/* ---- BARRE DE SAISIE TÉLÉPHONE (MICRO 100 % RÉACTIF + BOUTON ENVOYER SANS ROUE) ---- */}
                   <form
                     onSubmit={handleSendMessage}
                     className={`md:hidden px-2.5 pt-2 flex items-end gap-2 bg-transparent ${
@@ -2795,21 +3831,22 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                     {hasDraftContent ? (
                       <button
                         type="submit"
-                        disabled={isSending}
-                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
+                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
                         title="Envoyer"
                       >
-                        {isSending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+                        <Send className="w-5 h-5" />
                       </button>
                     ) : (
                       <button
                         type="button"
-                        disabled={isSendingVoice}
-                        onPointerDown={handleMicPointerDown}
-                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer touch-none"
-                        title="Maintenir pour enregistrer un vocal chiffré"
+                        onClick={handleMicClick}
+                        onTouchStart={handleMicTouchStart}
+                        onTouchEnd={handleMicTouchEnd}
+                        onTouchCancel={handleMicTouchEnd}
+                        className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(192,38,211,0.75)] active:scale-95 transition cursor-pointer"
+                        title="Appuyer ou maintenir pour enregistrer un vocal"
                       >
-                        {isSendingVoice ? <Loader2 className="w-5 h-5 animate-spin" /> : <Mic className="w-5 h-5" />}
+                        <Mic className="w-5 h-5" />
                       </button>
                     )}
                   </form>
@@ -3009,6 +4046,45 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           />
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* MENU CONTEXTUEL INTELLIGENT + PARTAGE STUDYCLOUD + SUPPRESSION      */}
+      {/* =================================================================== */}
+      <ClipTokSmartContextMenu
+        menu={contextMenu}
+        isLight={cliptokTheme === 'light'}
+        onClose={() => setContextMenu(null)}
+        onReact={handleReactMessage}
+        onReply={handleStartReply}
+        onTogglePin={handleTogglePinMessage}
+        onStartMultiSelect={(msg) => setSelectedMsgIds([msg.id])}
+        onOpenShareChoice={(msgs) => setShareModalMessages(msgs)}
+        onOpenDeleteModal={(msgs) => setDeleteModalMessages(msgs)}
+        onCopyText={(msg) => {
+          const text = getDisplayText(msg);
+          if (text && navigator.clipboard) {
+            navigator.clipboard.writeText(text).catch(() => {});
+            if (triggerToast) triggerToast('Texte copié !');
+          }
+        }}
+      />
+
+      <ClipTokShareForwardModal
+        messages={shareModalMessages}
+        contacts={allForwardContacts}
+        isLight={cliptokTheme === 'light'}
+        onClose={() => setShareModalMessages([])}
+        onForwardToStudyCloud={handleForwardToStudyCloud}
+        onShareExternalApps={handleShareExternalApps}
+      />
+
+      <ClipTokDeleteModal
+        messages={deleteModalMessages}
+        myUserId={myUserId}
+        isLight={cliptokTheme === 'light'}
+        onClose={() => setDeleteModalMessages([])}
+        onDelete={handleDeleteMessages}
+      />
     </div>
   );
 };

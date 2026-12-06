@@ -5192,6 +5192,7 @@ export interface ClipTokConversation {
   peerAvatar: string;
   peerPhone: string;
   peerRole: string;
+  peerOnline?: boolean;
   isSelf?: boolean;
   unreadCount: number;
   isFavorite: boolean;
@@ -5204,6 +5205,14 @@ export interface ClipTokConversation {
   productPrice?: string;
   productImage?: string;
   encryptionKey?: string;
+}
+
+export interface ClipTokReplySnapshot {
+  id: string;
+  sender_name: string;
+  body: string;
+  message_type: string;
+  attachment_name?: string;
 }
 
 export interface ClipTokMessage {
@@ -5225,13 +5234,34 @@ export interface ClipTokMessage {
   audio_waveform?: string;
   is_encrypted?: number;
   encryption_iv?: string;
+  media_key?: string;
   owner_user_id?: string;
+  preview_data_url?: string;
+  page_count?: number;
+  reply_to_id?: string;
+  reply_to_json?: string;
+  reactions_json?: string;
+  is_pinned?: number;
+  pinned_at?: string;
+  pinned_by?: string;
+  is_delivered?: number;
+  delivered_at?: string;
+  is_read: number;
+  read_at?: string;
+  downloaded_by_receiver?: number;
+  downloaded_by_me?: boolean;
+  deleted_for_all?: number;
+  forwarded_from_id?: string;
   product_id?: string;
   product_title?: string;
   product_price?: string;
   product_image?: string;
-  is_read: number;
   created_at: string;
+  // Champs locaux optimistes uniquement côté UI (envoi fluide sans faire tourner le bouton Envoyer)
+  _optimistic?: boolean;
+  _uploadProgress?: number;
+  _localObjectUrl?: string;
+  _decryptedBody?: string;
 }
 
 export interface ClipTokContact {
@@ -5345,12 +5375,17 @@ export async function sendClipTokMessage(
   conversationId: string,
   payload: {
     body?: string;
+    isEncrypted?: boolean;
+    encryptionIv?: string;
+    previewText?: string;
     imageBase64?: string;
     imageName?: string;
     productId?: string;
     productTitle?: string;
     productPrice?: string;
     productImage?: string;
+    replyToId?: string;
+    replyToJson?: string;
   }
 ): Promise<ClipTokMessage> {
   const { headers, userId } = getClipTokAuthHeaders();
@@ -5380,6 +5415,16 @@ export async function toggleClipTokFavorite(conversationId: string): Promise<boo
   return Boolean(data?.isFavorite);
 }
 
+export async function pingClipTokPresence(): Promise<void> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return;
+  const baseUrl = getWorkerApiUrl();
+  await fetch(`${baseUrl}/api/cliptok/presence?userId=${encodeURIComponent(userId)}`, {
+    method: 'POST',
+    headers,
+  }).catch(() => {});
+}
+
 export async function uploadClipTokAttachment(
   conversationId: string,
   payload: {
@@ -5392,6 +5437,12 @@ export async function uploadClipTokAttachment(
     waveform?: number[];
     isEncrypted?: boolean;
     encryptionIv?: string;
+    mediaKey?: string;
+    previewDataUrl?: string;
+    pageCount?: number;
+    replyToId?: string;
+    replyToJson?: string;
+    onProgress?: (percent: number) => void;
   }
 ): Promise<ClipTokMessage> {
   const { headers, userId } = getClipTokAuthHeaders(true);
@@ -5411,17 +5462,127 @@ export async function uploadClipTokAttachment(
   }
   if (payload.isEncrypted) fd.append('isEncrypted', '1');
   if (payload.encryptionIv) fd.append('encryptionIv', payload.encryptionIv);
+  if (payload.mediaKey) fd.append('mediaKey', payload.mediaKey);
+  if (payload.previewDataUrl) fd.append('previewDataUrl', payload.previewDataUrl);
+  if (typeof payload.pageCount === 'number' && payload.pageCount > 0) fd.append('pageCount', String(payload.pageCount));
+  if (payload.replyToId) fd.append('replyToId', payload.replyToId);
+  if (payload.replyToJson) fd.append('replyToJson', payload.replyToJson);
 
-  const res = await fetch(`${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/upload`, {
-    method: 'POST',
-    headers,
-    body: fd,
-  });
+  const endpoint = `${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/upload`;
+
+  if (payload.onProgress && typeof XMLHttpRequest !== 'undefined') {
+    return await new Promise<ClipTokMessage>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', endpoint, true);
+      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          payload.onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && data?.success && data?.message) {
+            payload.onProgress?.(100);
+            resolve(data.message as ClipTokMessage);
+          } else {
+            reject(new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipTok."));
+          }
+        } catch {
+          reject(new Error("Impossible d'envoyer ce fichier sur ClipTok."));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Erreur réseau lors de l’envoi du fichier.'));
+      xhr.send(fd);
+    });
+  }
+
+  const res = await fetch(endpoint, { method: 'POST', headers, body: fd });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.message) {
     throw new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipTok.");
   }
   return data.message as ClipTokMessage;
+}
+
+export async function claimClipTokMessageDownload(messageId: string): Promise<{ downloaded: boolean; billedBytes?: number }> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(
+    `${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/download-claim?userId=${encodeURIComponent(userId)}`,
+    { method: 'POST', headers }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || 'Impossible de télécharger ce fichier (vérifiez votre espace de stockage).');
+  }
+  return { downloaded: true, billedBytes: Number(data.billedBytes || 0) };
+}
+
+export async function reactClipTokMessage(messageId: string, emoji: string): Promise<Record<string, string>> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return {};
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/react`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ emoji, userId }),
+  });
+  const data = await res.json().catch(() => null);
+  return (data?.reactions && typeof data.reactions === 'object') ? data.reactions : {};
+}
+
+export async function pinClipTokMessage(messageId: string): Promise<boolean> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return false;
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/pin`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ userId }),
+  });
+  const data = await res.json().catch(() => null);
+  return Number(data?.is_pinned || 0) === 1;
+}
+
+export async function deleteClipTokMessages(
+  messageIds: string[],
+  scope: 'me' | 'everyone'
+): Promise<{ deletedIds: string[]; scope: 'me' | 'everyone' }> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/messages/delete`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ messageIds, scope, userId }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || 'Suppression impossible.');
+  }
+  return { deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : messageIds, scope };
+}
+
+export async function forwardClipTokMessages(
+  items: Array<{ messageId: string; decryptedBody?: string }>,
+  targetUserIds: string[]
+): Promise<{ forwardedCount: number; targetsCount: number }> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/messages/forward`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ items, targetUserIds, userId }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || 'Transfert impossible.');
+  }
+  return { forwardedCount: Number(data.forwardedCount || 0), targetsCount: Number(data.targetsCount || 0) };
 }
 
 export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promise<ArrayBuffer> {
@@ -5434,7 +5595,7 @@ export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promis
     cache: 'no-store',
   });
   if (!res.ok) {
-    throw new Error("Impossible de charger ce message vocal chiffré.");
+    throw new Error('Impossible de charger ce fichier.');
   }
   return await res.arrayBuffer();
 }

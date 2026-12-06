@@ -1,6 +1,10 @@
 /**
  * StudyCloud — Module Messagerie ClipTok Business (Clients <-> Boutiques & Contacts)
- * Messagerie temps réel persistée sur Cloudflare D1 + Pièces jointes sécurisées & Vocaux chiffrés AES-256-GCM sur R2.
+ * - Chiffrement AES-256-GCM en arrière-plan (textes, vocaux, images, vidéos <= 60s, documents PDF/Word/Excel/PPT/TXT)
+ * - Facturation stockage StudyCloud complète (R2 + D1) liée au compte de l'expéditeur (toujours enregistré/facturé)
+ *   ET au compte du destinataire au moment du téléchargement (auto pour textes & vocaux < 2 min, manuel pour fichiers & vocaux >= 2 min)
+ * - Accusés de réception en direct : 1 trait (hors ligne), 2 traits (en ligne/reçu), 3 traits bleus (vu/lu)
+ * - Réactions emojis, épinglage, réponse citée, suppression (pour moi / pour tous) & transfert instantané sans re-téléchargement.
  */
 
 export interface ClipTokContext {
@@ -23,12 +27,14 @@ export interface ClipTokContext {
 }
 
 const WORKER_PUBLIC_BASE_URL = 'https://api-worker.dkd-technologies.com';
-const MAX_CLIPTOK_IMAGE_BYTES = 8 * 1024 * 1024; // 8 Mo max
-const MAX_CLIPTOK_VOICE_BYTES = 10 * 1024 * 1024; // 10 Mo max
-const MAX_CLIPTOK_VIDEO_BYTES = 25 * 1024 * 1024; // 25 Mo max
-const MAX_CLIPTOK_DOC_BYTES = 20 * 1024 * 1024; // 20 Mo max
+const MAX_CLIPTOK_IMAGE_BYTES = 10 * 1024 * 1024; // 10 Mo max
+const MAX_CLIPTOK_VOICE_BYTES = 12 * 1024 * 1024; // 12 Mo max
+const MAX_CLIPTOK_VIDEO_BYTES = 28 * 1024 * 1024; // 28 Mo max (chiffré inclus)
+const MAX_CLIPTOK_DOC_BYTES = 22 * 1024 * 1024; // 22 Mo max
 const MAX_CLIPTOK_VIDEO_DURATION_SEC = 60;
-const MAX_CLIPTOK_VOICE_DURATION_SEC = 300;
+const MAX_CLIPTOK_VOICE_DURATION_SEC = 360;
+const AUTO_DOWNLOAD_VOICE_LIMIT_SEC = 120; // < 2 min auto-téléchargé, >= 2 min téléchargement manuel
+const ONLINE_WINDOW_MS = 35_000;
 
 let cliptokSchemaReady = false;
 
@@ -57,7 +63,6 @@ function sanitizeClipTokAvatarUrl(raw: any): string {
   const s = String(raw || '').trim();
   if (!s) return '';
   const low = s.toLowerCase();
-  // Écarter toute pollution par un fond d'écran ou URL invalide
   if (low.includes('wallpaper') || low.includes('fond-ecran') || low.includes('unsplash.com/photo-155768')) {
     return '';
   }
@@ -84,8 +89,7 @@ function getFileExtension(fileName?: string): string {
 
 function sanitizeAttachmentFileName(fileName?: string, fallbackExt = 'bin'): string {
   const raw = String(fileName || '').trim().replace(/[\\/:"*?<>|\r\n]+/g, '_');
-  const trimmed = raw.slice(0, 120) || `fichier.${fallbackExt}`;
-  return trimmed;
+  return raw.slice(0, 120) || `fichier.${fallbackExt}`;
 }
 
 function formatDurationLabel(sec: number): string {
@@ -113,13 +117,10 @@ function decodeBase64DataUrl(dataUrl: string): { bytes: Uint8Array; mimeType: st
 
 function hasDangerousMagicBytes(bytes: Uint8Array): string | null {
   if (!bytes || bytes.length < 4) return null;
-  // Windows PE (.exe, .dll, .sys, .scr) : MZ
   if (bytes[0] === 0x4d && bytes[1] === 0x5a) return 'Exécutable Windows (.exe/.dll) bloqué par sécurité.';
-  // Linux ELF
   if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) {
     return 'Binaire exécutable Linux (ELF) bloqué par sécurité.';
   }
-  // macOS Mach-O / Universal Binary
   if (
     (bytes[0] === 0xfe && bytes[1] === 0xed && bytes[2] === 0xfa && (bytes[3] === 0xce || bytes[3] === 0xcf)) ||
     ((bytes[0] === 0xce || bytes[0] === 0xcf) && bytes[1] === 0xfa && bytes[2] === 0xed && bytes[3] === 0xfe) ||
@@ -127,15 +128,12 @@ function hasDangerousMagicBytes(bytes: Uint8Array): string | null {
   ) {
     return 'Application macOS / binaire Java bloqué par sécurité.';
   }
-  // Android DEX
   if (bytes[0] === 0x64 && bytes[1] === 0x65 && bytes[2] === 0x78 && bytes[3] === 0x0a) {
     return 'Application Android (.apk/.dex) bloquée par sécurité.';
   }
-  // Shell script shebang #!
   if (bytes[0] === 0x23 && bytes[1] === 0x21) {
     return 'Script exécutable bloqué par sécurité.';
   }
-  // RAR / 7z / GZIP archives
   if (bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21) {
     return 'Archive compressée (.rar) bloquée par sécurité.';
   }
@@ -145,7 +143,6 @@ function hasDangerousMagicBytes(bytes: Uint8Array): string | null {
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
     return 'Archive compressée (.gz) bloquée par sécurité.';
   }
-  // HTML / SVG / Script sniffing on head slice
   const headText = new TextDecoder('utf-8', { fatal: false })
     .decode(bytes.subarray(0, Math.min(256, bytes.length)))
     .trimStart()
@@ -167,51 +164,25 @@ function validateClipTokImage(
   declaredMime?: string,
   fileName?: string
 ): { valid: boolean; mimeType?: string; ext?: string; error?: string } {
-  if (!bytes || bytes.byteLength === 0) {
-    return { valid: false, error: 'Image vide ou invalide.' };
-  }
-  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) {
-    return { valid: false, error: 'Image trop volumineuse (8 Mo maximum).' };
-  }
+  if (!bytes || bytes.byteLength === 0) return { valid: false, error: 'Image vide ou invalide.' };
+  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: 'Image trop volumineuse (10 Mo maximum).' };
   const lowerMime = String(declaredMime || '').toLowerCase().trim();
   const lowerName = String(fileName || '').toLowerCase().trim();
   if (lowerMime.includes('svg') || lowerName.endsWith('.svg') || lowerMime.includes('html')) {
     return { valid: false, error: 'Seules les images JPG, PNG, WEBP ou GIF sont autorisées.' };
   }
-
   const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  const isPng =
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a;
+  const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
   const isWebp =
     bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50;
-  const isGif =
-    bytes.length >= 6 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38;
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  const isGif = bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
 
   if (isJpeg) return { valid: true, mimeType: 'image/jpeg', ext: 'jpg' };
   if (isPng) return { valid: true, mimeType: 'image/png', ext: 'png' };
   if (isWebp) return { valid: true, mimeType: 'image/webp', ext: 'webp' };
   if (isGif) return { valid: true, mimeType: 'image/gif', ext: 'gif' };
-
   return { valid: false, error: 'Format refusé : seules les images JPG, PNG, WEBP ou GIF sont autorisées.' };
 }
 
@@ -226,59 +197,95 @@ function validateClipTokAttachment(params: {
   originalMime: string;
 }): { valid: boolean; resolvedKind?: 'voice' | 'image' | 'video' | 'document'; mimeType?: string; ext?: string; error?: string } {
   const { bytes, kind, fileName, declaredMime, durationSec, isEncrypted, encryptionIv, originalMime } = params;
-  if (!bytes || bytes.byteLength === 0) {
-    return { valid: false, error: 'Fichier vide ou invalide.' };
-  }
+  if (!bytes || bytes.byteLength === 0) return { valid: false, error: 'Fichier vide ou invalide.' };
 
-  // 1. Messages vocaux chiffrés AES-256-GCM (liés au compte & à la conversation)
-  if (kind === 'voice') {
-    if (bytes.byteLength > MAX_CLIPTOK_VOICE_BYTES) {
-      return { valid: false, error: 'Message vocal trop volumineux (10 Mo maximum).' };
-    }
-    if (durationSec > MAX_CLIPTOK_VOICE_DURATION_SEC) {
-      return { valid: false, error: 'Message vocal limité à 5 minutes maximum.' };
-    }
-    const cleanAudioMime = String(originalMime || declaredMime || 'audio/webm').toLowerCase().trim();
-    const isSafeAudioMime =
-      cleanAudioMime.startsWith('audio/webm') ||
-      cleanAudioMime.startsWith('audio/mp4') ||
-      cleanAudioMime.startsWith('audio/ogg') ||
-      cleanAudioMime.startsWith('audio/mpeg') ||
-      cleanAudioMime.startsWith('audio/wav') ||
-      cleanAudioMime.startsWith('audio/aac') ||
-      cleanAudioMime.startsWith('audio/x-m4a');
-    if (!isSafeAudioMime) {
-      return { valid: false, error: 'Format audio vocal non supporté.' };
-    }
-    if (isEncrypted) {
-      if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
-        return { valid: false, error: 'Paramètres de chiffrement vocal invalides.' };
-      }
-      return { valid: true, resolvedKind: 'voice', mimeType: cleanAudioMime, ext: 'enc' };
-    }
-    // Audio non chiffré (fallback uniquement si crypto indisponible)
-    const danger = hasDangerousMagicBytes(bytes);
-    if (danger) return { valid: false, error: danger };
-    return { valid: true, resolvedKind: 'voice', mimeType: cleanAudioMime, ext: 'webm' };
-  }
-
-  // 2. Contrôle strict d'extension + signatures binaires dangereuses (comme le menu Partager)
   const ext = getFileExtension(fileName);
-  const lowerMime = String(declaredMime || '').toLowerCase().trim();
+  const cleanOrigMime = String(originalMime || declaredMime || 'application/octet-stream').toLowerCase().trim();
 
-  if (ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
+  // Bloquer strictement toute extension dangereuse même si le flux est chiffré
+  if (kind !== 'voice' && ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
     return {
       valid: false,
       error: `Type de fichier bloqué (.${ext.toUpperCase()}) : les logiciels, applications, scripts et archives ne sont pas autorisés sur ClipTok.`,
     };
   }
 
-  const magicDanger = hasDangerousMagicBytes(bytes);
-  if (magicDanger) {
-    return { valid: false, error: magicDanger };
+  // 1. Vocaux (chiffrés AES-256-GCM ou fallback audio)
+  if (kind === 'voice') {
+    if (bytes.byteLength > MAX_CLIPTOK_VOICE_BYTES) return { valid: false, error: 'Message vocal trop volumineux (12 Mo maximum).' };
+    if (durationSec > MAX_CLIPTOK_VOICE_DURATION_SEC) return { valid: false, error: 'Message vocal limité à 6 minutes maximum.' };
+    const isSafeAudioMime =
+      cleanOrigMime.startsWith('audio/webm') ||
+      cleanOrigMime.startsWith('audio/mp4') ||
+      cleanOrigMime.startsWith('audio/ogg') ||
+      cleanOrigMime.startsWith('audio/mpeg') ||
+      cleanOrigMime.startsWith('audio/wav') ||
+      cleanOrigMime.startsWith('audio/aac') ||
+      cleanOrigMime.startsWith('audio/x-m4a');
+    if (!isSafeAudioMime) return { valid: false, error: 'Format audio vocal non supporté.' };
+    if (isEncrypted) {
+      if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
+        return { valid: false, error: 'Paramètres de chiffrement vocal invalides.' };
+      }
+      return { valid: true, resolvedKind: 'voice', mimeType: cleanOrigMime, ext: 'enc' };
+    }
+    const danger = hasDangerousMagicBytes(bytes);
+    if (danger) return { valid: false, error: danger };
+    return { valid: true, resolvedKind: 'voice', mimeType: cleanOrigMime, ext: 'webm' };
   }
 
-  // Bloquer tout fichier ZIP (PK\x03\x04) qui n'est PAS un document Office OpenXML officiel
+  // 2. Fichiers chiffrés côté client (image, vidéo <= 60s, document PDF/Word/Excel/PPT/TXT)
+  if (isEncrypted) {
+    if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
+      return { valid: false, error: 'Paramètres de chiffrement invalides.' };
+    }
+    if (kind === 'image' || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith('image/')) {
+      if (cleanOrigMime.includes('svg') || ext === 'svg') {
+        return { valid: false, error: 'Images SVG bloquées par sécurité.' };
+      }
+      if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: 'Image trop volumineuse (10 Mo max).' };
+      return { valid: true, resolvedKind: 'image', mimeType: cleanOrigMime.startsWith('image/') ? cleanOrigMime : 'image/jpeg', ext: 'enc' };
+    }
+    if (kind === 'video' || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith('video/')) {
+      if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(cleanOrigMime)) {
+        return { valid: false, error: 'Format vidéo refusé. Utilisez MP4, MOV ou WebM (max 60 secondes).' };
+      }
+      if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: 'Vidéo trop lourde (25 Mo maximum sur ClipTok).' };
+      if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
+        return { valid: false, error: `Vidéo trop longue (${Math.round(durationSec)}s) : maximum 60 secondes autorisées.` };
+      }
+      return { valid: true, resolvedKind: 'video', mimeType: cleanOrigMime.startsWith('video/') ? cleanOrigMime : 'video/mp4', ext: 'enc' };
+    }
+    if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
+      if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: 'Document trop lourd (20 Mo maximum sur ClipTok).' };
+      const mimeByExt: Record<string, string> = {
+        pdf: 'application/pdf',
+        doc: 'application/msword',
+        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        xls: 'application/vnd.ms-excel',
+        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ppt: 'application/vnd.ms-powerpoint',
+        pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        odt: 'application/vnd.oasis.opendocument.text',
+        ods: 'application/vnd.oasis.opendocument.spreadsheet',
+        odp: 'application/vnd.oasis.opendocument.presentation',
+        txt: 'text/plain; charset=utf-8',
+        csv: 'text/csv; charset=utf-8',
+        rtf: 'application/rtf',
+        md: 'text/markdown; charset=utf-8',
+      };
+      return { valid: true, resolvedKind: 'document', mimeType: mimeByExt[ext] || cleanOrigMime, ext: 'enc' };
+    }
+    return {
+      valid: false,
+      error: 'Format de fichier non autorisé sur ClipTok. Seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont acceptés.',
+    };
+  }
+
+  // 3. Fichiers non chiffrés : contrôle strict par Magic Numbers
+  const magicDanger = hasDangerousMagicBytes(bytes);
+  if (magicDanger) return { valid: false, error: magicDanger };
+
   const isPkZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
   if (isPkZip && !OFFICE_ZIP_EXTENSIONS.has(ext)) {
     return {
@@ -287,61 +294,37 @@ function validateClipTokAttachment(params: {
     };
   }
 
-  // 3. Images
-  if (kind === 'image' || ALLOWED_IMAGE_EXTENSIONS.has(ext) || lowerMime.startsWith('image/')) {
-    const imgCheck = validateClipTokImage(bytes, lowerMime, fileName);
+  if (kind === 'image' || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith('image/')) {
+    const imgCheck = validateClipTokImage(bytes, cleanOrigMime, fileName);
     if (!imgCheck.valid) return { valid: false, error: imgCheck.error };
     return { valid: true, resolvedKind: 'image', mimeType: imgCheck.mimeType, ext: imgCheck.ext };
   }
 
-  // 4. Vidéos (<= 60 secondes strict)
-  if (kind === 'video' || ALLOWED_VIDEO_EXTENSIONS.has(ext) || lowerMime.startsWith('video/')) {
-    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(lowerMime)) {
+  if (kind === 'video' || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith('video/')) {
+    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(cleanOrigMime)) {
       return { valid: false, error: 'Format vidéo refusé. Utilisez MP4, MOV ou WebM (max 60 secondes).' };
     }
-    if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) {
-      return { valid: false, error: 'Vidéo trop lourde (25 Mo maximum sur ClipTok).' };
-    }
+    if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: 'Vidéo trop lourde (25 Mo maximum sur ClipTok).' };
     if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
-      return {
-        valid: false,
-        error: `Vidéo trop longue (${Math.round(durationSec)}s) : la durée maximale autorisée sur ClipTok est de 60 secondes.`,
-      };
+      return { valid: false, error: `Vidéo trop longue (${Math.round(durationSec)}s) : la durée maximale autorisée sur ClipTok est de 60 secondes.` };
     }
-    // Vérification signature MP4/MOV ("ftyp" à l'offset 4) ou WebM/EBML (1A 45 DF A3)
-    const isMp4Box =
-      bytes.length >= 12 &&
-      bytes[4] === 0x66 &&
-      bytes[5] === 0x74 &&
-      bytes[6] === 0x79 &&
-      bytes[7] === 0x70;
-    const isWebm =
-      bytes.length >= 4 &&
-      bytes[0] === 0x1a &&
-      bytes[1] === 0x45 &&
-      bytes[2] === 0xdf &&
-      bytes[3] === 0xa3;
+    const isMp4Box = bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+    const isWebm = bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
     if (!isMp4Box && !isWebm) {
       return { valid: false, error: 'Signature vidéo invalide : seules les vraies vidéos MP4, MOV et WebM sont acceptées.' };
     }
-    const safeVideoMime = isWebm ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4';
-    const safeVideoExt = isWebm ? 'webm' : ext === 'mov' ? 'mov' : 'mp4';
-    return { valid: true, resolvedKind: 'video', mimeType: safeVideoMime, ext: safeVideoExt };
+    return {
+      valid: true,
+      resolvedKind: 'video',
+      mimeType: isWebm ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4',
+      ext: isWebm ? 'webm' : ext === 'mov' ? 'mov' : 'mp4',
+    };
   }
 
-  // 5. Documents sûrs (PDF, Word, Excel, PowerPoint, OpenDocument, TXT, CSV, RTF, MD)
   if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
-    if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) {
-      return { valid: false, error: 'Document trop lourd (20 Mo maximum sur ClipTok).' };
-    }
+    if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: 'Document trop lourd (20 Mo maximum sur ClipTok).' };
     if (ext === 'pdf') {
-      const isPdf =
-        bytes.length >= 5 &&
-        bytes[0] === 0x25 &&
-        bytes[1] === 0x50 &&
-        bytes[2] === 0x44 &&
-        bytes[3] === 0x46 &&
-        bytes[4] === 0x2d;
+      const isPdf = bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
       if (!isPdf) return { valid: false, error: 'Fichier PDF corrompu ou falsifié refusé.' };
       return { valid: true, resolvedKind: 'document', mimeType: 'application/pdf', ext: 'pdf' };
     }
@@ -358,12 +341,7 @@ function validateClipTokAttachment(params: {
       return { valid: true, resolvedKind: 'document', mimeType: mimeByOfficeExt[ext] || 'application/octet-stream', ext };
     }
     if (LEGACY_OLE_EXTENSIONS.has(ext)) {
-      const isOle =
-        bytes.length >= 8 &&
-        bytes[0] === 0xd0 &&
-        bytes[1] === 0xcf &&
-        bytes[2] === 0x11 &&
-        bytes[3] === 0xe0;
+      const isOle = bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
       if (!isOle) return { valid: false, error: `Document .${ext.toUpperCase()} invalide refusé.` };
       const mimeByOle: Record<string, string> = {
         doc: 'application/msword',
@@ -372,7 +350,6 @@ function validateClipTokAttachment(params: {
       };
       return { valid: true, resolvedKind: 'document', mimeType: mimeByOle[ext] || 'application/octet-stream', ext };
     }
-    // TXT / CSV / RTF / MD
     const plainMimeMap: Record<string, string> = {
       txt: 'text/plain; charset=utf-8',
       csv: 'text/csv; charset=utf-8',
@@ -397,7 +374,7 @@ async function safeAlter(db: any, sql: string): Promise<void> {
   try {
     await db.prepare(sql).run();
   } catch {
-    // Colonne déjà existante
+    // Colonne déjà présente
   }
 }
 
@@ -458,44 +435,184 @@ export async function ensureClipTokTables(db: any): Promise<void> {
         audio_waveform TEXT DEFAULT '',
         is_encrypted INTEGER DEFAULT 0,
         encryption_iv TEXT DEFAULT '',
+        media_key TEXT DEFAULT '',
         owner_user_id TEXT DEFAULT '',
+        preview_data_url TEXT DEFAULT '',
+        page_count INTEGER DEFAULT 0,
+        reply_to_id TEXT DEFAULT '',
+        reply_to_json TEXT DEFAULT '',
+        reactions_json TEXT DEFAULT '{}',
+        is_pinned INTEGER DEFAULT 0,
+        pinned_at TEXT DEFAULT '',
+        pinned_by TEXT DEFAULT '',
+        is_delivered INTEGER DEFAULT 0,
+        delivered_at TEXT DEFAULT '',
+        is_read INTEGER DEFAULT 0,
+        read_at TEXT DEFAULT '',
+        downloaded_by_receiver INTEGER DEFAULT 0,
+        deleted_for_all INTEGER DEFAULT 0,
+        deleted_for_a INTEGER DEFAULT 0,
+        deleted_for_b INTEGER DEFAULT 0,
+        forwarded_from_id TEXT DEFAULT '',
         product_id TEXT DEFAULT '',
         product_title TEXT DEFAULT '',
         product_price TEXT DEFAULT '',
         product_image TEXT DEFAULT '',
-        is_read INTEGER DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`
     )
     .run();
 
-  // Migrations additives non destructives pour bases existantes
-  await safeAlter(db, "ALTER TABLE cliptok_conversations ADD COLUMN encryption_key TEXT DEFAULT ''");
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN attachment_key TEXT DEFAULT ''");
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN attachment_url TEXT DEFAULT ''");
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN attachment_name TEXT DEFAULT ''");
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN attachment_mime TEXT DEFAULT ''");
-  await safeAlter(db, 'ALTER TABLE cliptok_messages ADD COLUMN attachment_size INTEGER DEFAULT 0');
-  await safeAlter(db, 'ALTER TABLE cliptok_messages ADD COLUMN audio_duration_sec REAL DEFAULT 0');
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN audio_waveform TEXT DEFAULT ''");
-  await safeAlter(db, 'ALTER TABLE cliptok_messages ADD COLUMN is_encrypted INTEGER DEFAULT 0');
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN encryption_iv TEXT DEFAULT ''");
-  await safeAlter(db, "ALTER TABLE cliptok_messages ADD COLUMN owner_user_id TEXT DEFAULT ''");
+  // Table présence temps réel (pour 1 trait hors ligne / 2 traits connecté / 3 traits bleus lu)
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS cliptok_presence (
+        user_id TEXT PRIMARY KEY,
+        last_seen_at TEXT NOT NULL,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
 
+  // Table de facturation stockage par utilisateur (R2 + D1) :
+  // - Expéditeur facturé dès l'envoi (toujours téléchargé/enregistré chez lui)
+  // - Destinataire facturé dès qu'il télécharge (auto pour texte & vocal < 2 min, manuel pour fichiers & vocaux >= 2 min)
   await db
-    .prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_conv_a ON cliptok_conversations(participant_a, last_message_at)')
-    .run()
-    .catch(() => {});
-  await db
-    .prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_conv_b ON cliptok_conversations(participant_b, last_message_at)')
-    .run()
-    .catch(() => {});
-  await db
-    .prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_msg_conv ON cliptok_messages(conversation_id, created_at)')
-    .run()
-    .catch(() => {});
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS cliptok_user_storage_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        r2_key TEXT DEFAULT '',
+        r2_bytes INTEGER DEFAULT 0,
+        d1_bytes INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
+
+  // Migrations additives sûres pour bases existantes
+  const msgAlters = [
+    "ALTER TABLE cliptok_conversations ADD COLUMN encryption_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_url TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_name TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_mime TEXT DEFAULT ''",
+    'ALTER TABLE cliptok_messages ADD COLUMN attachment_size INTEGER DEFAULT 0',
+    'ALTER TABLE cliptok_messages ADD COLUMN audio_duration_sec REAL DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN audio_waveform TEXT DEFAULT ''",
+    'ALTER TABLE cliptok_messages ADD COLUMN is_encrypted INTEGER DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN encryption_iv TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN media_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN owner_user_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN preview_data_url TEXT DEFAULT ''",
+    'ALTER TABLE cliptok_messages ADD COLUMN page_count INTEGER DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_json TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN reactions_json TEXT DEFAULT '{}'",
+    'ALTER TABLE cliptok_messages ADD COLUMN is_pinned INTEGER DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN pinned_at TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN pinned_by TEXT DEFAULT ''",
+    'ALTER TABLE cliptok_messages ADD COLUMN is_delivered INTEGER DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN delivered_at TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN read_at TEXT DEFAULT ''",
+    'ALTER TABLE cliptok_messages ADD COLUMN downloaded_by_receiver INTEGER DEFAULT 0',
+    'ALTER TABLE cliptok_messages ADD COLUMN deleted_for_all INTEGER DEFAULT 0',
+    'ALTER TABLE cliptok_messages ADD COLUMN deleted_for_a INTEGER DEFAULT 0',
+    'ALTER TABLE cliptok_messages ADD COLUMN deleted_for_b INTEGER DEFAULT 0',
+    "ALTER TABLE cliptok_messages ADD COLUMN forwarded_from_id TEXT DEFAULT ''",
+  ];
+  for (const sql of msgAlters) await safeAlter(db, sql);
+
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_conv_a ON cliptok_conversations(participant_a, last_message_at)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_conv_b ON cliptok_conversations(participant_b, last_message_at)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_msg_conv ON cliptok_messages(conversation_id, created_at)').run().catch(() => {});
+  await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_cliptok_storage_user_msg ON cliptok_user_storage_entries(user_id, message_id)').run().catch(() => {});
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_cliptok_storage_user ON cliptok_user_storage_entries(user_id)').run().catch(() => {});
 
   cliptokSchemaReady = true;
+}
+
+async function touchUserPresenceAndMarkDelivered(db: any, userId: string): Promise<void> {
+  if (!db || !userId) return;
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    db
+      .prepare(
+        `INSERT INTO cliptok_presence (user_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET last_seen_at = excluded.last_seen_at, updated_at = excluded.updated_at`
+      )
+      .bind(userId, nowIso, nowIso)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare(
+        `UPDATE cliptok_messages
+         SET is_delivered = 1, delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END
+         WHERE receiver_id = ? AND COALESCE(is_delivered, 0) = 0`
+      )
+      .bind(nowIso, userId)
+      .run()
+      .catch(() => {}),
+  ]);
+}
+
+async function getOnlineUsersSet(db: any, userIds: string[]): Promise<Set<string>> {
+  const online = new Set<string>();
+  const uniq = Array.from(new Set(userIds.map((x) => String(x || '').trim()).filter(Boolean)));
+  if (!db || uniq.length === 0) return online;
+  const placeholders = uniq.map(() => '?').join(',');
+  const res = await db
+    .prepare(`SELECT user_id, last_seen_at FROM cliptok_presence WHERE user_id IN (${placeholders})`)
+    .bind(...uniq)
+    .all()
+    .catch(() => ({ results: [] }));
+  const nowMs = Date.now();
+  for (const row of res.results || []) {
+    const ts = new Date(String(row.last_seen_at || '')).getTime();
+    if (!Number.isNaN(ts) && nowMs - ts <= ONLINE_WINDOW_MS) {
+      online.add(String(row.user_id));
+    }
+  }
+  return online;
+}
+
+async function recordUserStorageEntry(
+  db: any,
+  entry: {
+    userId: string;
+    messageId: string;
+    conversationId: string;
+    role: 'sender' | 'receiver';
+    r2Key?: string;
+    r2Bytes?: number;
+    d1Bytes?: number;
+  }
+): Promise<boolean> {
+  if (!db || !entry.userId || !entry.messageId) return false;
+  const id = `cts_${entry.userId}_${entry.messageId}`;
+  const res = await db
+    .prepare(
+      `INSERT OR IGNORE INTO cliptok_user_storage_entries
+       (id, user_id, message_id, conversation_id, role, r2_key, r2_bytes, d1_bytes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+    )
+    .bind(
+      id,
+      entry.userId,
+      entry.messageId,
+      entry.conversationId,
+      entry.role,
+      String(entry.r2Key || ''),
+      Math.max(0, Math.round(Number(entry.r2Bytes || 0))),
+      Math.max(160, Math.round(Number(entry.d1Bytes || 160)))
+    )
+    .run()
+    .catch(() => null);
+  return Boolean(res?.meta?.changes && Number(res.meta.changes) > 0);
 }
 
 interface ResolvedIdentity {
@@ -510,35 +627,16 @@ interface ResolvedIdentity {
   isShop: boolean;
 }
 
-/**
- * Résout l'avatar et l'identité exacte d'une liste d'utilisateurs selon la règle métier :
- * - Si c'est une boutique avec logo -> logo de la boutique (boutique active seller_stores ou shop_profiles)
- * - Si c'est une boutique sans logo -> photo du compte utilisateur (users.avatar_url)
- * - Si c'est un compte standard -> photo du compte utilisateur (users.avatar_url)
- */
 async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<string, ResolvedIdentity>> {
   const result = new Map<string, ResolvedIdentity>();
   const uniqueIds = Array.from(new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean)));
   if (!db || uniqueIds.length === 0) return result;
 
   const placeholders = uniqueIds.map(() => '?').join(',');
-
   const [usersRes, shopRes, storesRes] = await Promise.all([
-    db
-      .prepare(`SELECT id, name, avatar_url, phone, is_seller, shop_name FROM users WHERE id IN (${placeholders})`)
-      .bind(...uniqueIds)
-      .all()
-      .catch(() => ({ results: [] })),
-    db
-      .prepare(`SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`)
-      .bind(...uniqueIds)
-      .all()
-      .catch(() => ({ results: [] })),
-    db
-      .prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`)
-      .bind(...uniqueIds)
-      .all()
-      .catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, name, avatar_url, phone, is_seller, shop_name FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] })),
   ]);
 
   const userById = new Map<string, any>();
@@ -568,10 +666,7 @@ async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<
       null;
 
     const isShop = Boolean(sp || stores.length > 0 || Number(u?.is_seller || 0) === 1 || String(u?.shop_name || '').trim());
-    const shopLogo =
-      sanitizeClipTokAvatarUrl(activeStore?.logo_url) ||
-      sanitizeClipTokAvatarUrl(sp?.shop_avatar_url) ||
-      '';
+    const shopLogo = sanitizeClipTokAvatarUrl(activeStore?.logo_url) || sanitizeClipTokAvatarUrl(sp?.shop_avatar_url) || '';
     const accountAvatar = sanitizeClipTokAvatarUrl(u?.avatar_url) || '';
     const bestAvatar = isShop ? shopLogo || accountAvatar : accountAvatar;
 
@@ -592,7 +687,6 @@ async function resolveBestIdentitiesMap(db: any, rawIds: string[]): Promise<Map<
       isShop,
     });
   }
-
   return result;
 }
 
@@ -601,11 +695,7 @@ async function ensureConversationEncryptionKey(db: any, conv: any): Promise<stri
   if (existingKey && existingKey.length >= 32) return existingKey;
   const freshKey = generateAes256KeyBase64();
   if (db && conv?.id) {
-    await db
-      .prepare('UPDATE cliptok_conversations SET encryption_key = ? WHERE id = ?')
-      .bind(freshKey, conv.id)
-      .run()
-      .catch(() => {});
+    await db.prepare('UPDATE cliptok_conversations SET encryption_key = ? WHERE id = ?').bind(freshKey, conv.id).run().catch(() => {});
   }
   return freshKey;
 }
@@ -639,14 +729,8 @@ async function resolveClipTokActor(
     const claimed = String(bodyUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '').trim();
     if (claimed && claimed !== 'default-user') {
       if (ctx.db) {
-        const activeSess = await ctx.db
-          .prepare('SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1')
-          .bind(claimed)
-          .first()
-          .catch(() => null);
-        if (activeSess) {
-          return null;
-        }
+        const activeSess = await ctx.db.prepare('SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1').bind(claimed).first().catch(() => null);
+        if (activeSess) return null;
       }
       uid = claimed;
     }
@@ -663,9 +747,7 @@ async function resolveClipTokActor(
   if (ctx.db) {
     const [identities, emailRow] = await Promise.all([
       resolveBestIdentitiesMap(ctx.db, [uid]),
-      !userEmail
-        ? ctx.db.prepare('SELECT email FROM users WHERE id = ? LIMIT 1').bind(uid).first().catch(() => null)
-        : Promise.resolve(null),
+      !userEmail ? ctx.db.prepare('SELECT email FROM users WHERE id = ? LIMIT 1').bind(uid).first().catch(() => null) : Promise.resolve(null),
     ]);
     if (emailRow?.email) userEmail = String(emailRow.email).trim();
     const resolved = identities.get(uid);
@@ -693,22 +775,17 @@ function formatConversationForActor(
   row: any,
   actorId: string,
   identitiesMap?: Map<string, ResolvedIdentity>,
-  includeKey = false
+  includeKey = false,
+  onlineUsers?: Set<string>
 ) {
   const isA = String(row.participant_a) === actorId;
   const isSelf = String(row.participant_a) === String(row.participant_b);
 
   const peerId = isA ? String(row.participant_b) : String(row.participant_a);
   const livePeer = identitiesMap?.get(peerId);
-  const rawPeerName =
-    livePeer?.displayName ||
-    (isA ? String(row.participant_b_name || '') : String(row.participant_a_name || ''));
-  const peerAvatar =
-    livePeer?.avatar ||
-    sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
-  const peerPhone =
-    livePeer?.phone ||
-    (isA ? String(row.participant_b_phone || '') : String(row.participant_a_phone || ''));
+  const rawPeerName = livePeer?.displayName || (isA ? String(row.participant_b_name || '') : String(row.participant_a_name || ''));
+  const peerAvatar = livePeer?.avatar || sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
+  const peerPhone = livePeer?.phone || (isA ? String(row.participant_b_phone || '') : String(row.participant_a_phone || ''));
   const peerRole = livePeer
     ? livePeer.isShop
       ? 'boutique'
@@ -718,6 +795,7 @@ function formatConversationForActor(
     : String(row.participant_a_role || 'client');
   const unreadCount = isA ? Number(row.unread_a || 0) : Number(row.unread_b || 0);
   const isFavorite = isA ? Number(row.favorite_a || 0) === 1 : Number(row.favorite_b || 0) === 1;
+  const peerOnline = isSelf ? true : Boolean(onlineUsers?.has(peerId));
 
   return {
     id: String(row.id),
@@ -726,6 +804,7 @@ function formatConversationForActor(
     peerAvatar,
     peerPhone,
     peerRole: isSelf ? 'vous' : peerRole,
+    peerOnline,
     isSelf,
     unreadCount,
     isFavorite,
@@ -741,6 +820,40 @@ function formatConversationForActor(
   };
 }
 
+function formatMessageForActor(m: any, actorId: string) {
+  const isMine = String(m.sender_id) === actorId;
+  const isSelf = String(m.sender_id) === String(m.receiver_id);
+  const deletedForAll = Number(m.deleted_for_all || 0) === 1;
+  const downloadedByMe = isMine || isSelf || Number(m.downloaded_by_receiver || 0) === 1;
+
+  if (deletedForAll) {
+    return {
+      ...m,
+      body: '',
+      image_key: '',
+      image_url: '',
+      attachment_key: '',
+      attachment_url: '',
+      attachment_name: '',
+      preview_data_url: '',
+      product_id: '',
+      product_title: '',
+      product_price: '',
+      product_image: '',
+      deleted_for_all: 1,
+      downloaded_by_me: true,
+    };
+  }
+  return {
+    ...m,
+    is_delivered: Number(m.is_delivered || 0),
+    is_read: Number(m.is_read || 0),
+    is_pinned: Number(m.is_pinned || 0),
+    downloaded_by_receiver: Number(m.downloaded_by_receiver || 0),
+    downloaded_by_me: downloadedByMe,
+  };
+}
+
 export async function handleClipTokRoutes(
   request: Request,
   url: URL,
@@ -752,7 +865,7 @@ export async function handleClipTokRoutes(
   if (!db) return null;
 
   // --------------------------------------------------------------------------
-  // 1. SERVIR LES MÉDIAS CLIPTOK DEPUIS R2 (IMAGES, VIDÉOS, DOCS & VOCAUX CHIFFRÉS)
+  // 1. SERVIR LES MÉDIAS CLIPTOK DEPUIS R2 (IMAGES, VIDÉOS, DOCS & BLOBS CHIFFRÉS .enc)
   // --------------------------------------------------------------------------
   if (path.startsWith('/api/cliptok/media/') && method === 'GET') {
     let key = '';
@@ -766,27 +879,48 @@ export async function handleClipTokRoutes(
     }
     if (!bucket) return errorResponse('Stockage indisponible', 503, origin);
 
-    const isEncryptedVoiceKey = key.endsWith('.enc');
-    // Pour les vocaux chiffrés (.enc), vérifier strictement l'appartenance à la conversation
-    if (isEncryptedVoiceKey) {
+    const isEncryptedBlob = key.endsWith('.enc');
+    if (isEncryptedBlob) {
       await ensureClipTokTables(db);
       const actor = await resolveClipTokActor(request, url, ctx);
-      if (!actor) return errorResponse('Authentification requise pour écouter ce vocal chiffré.', 401, origin);
+      if (!actor) return errorResponse('Authentification requise pour accéder à ce média.', 401, origin);
+
+      // Autoriser tout participant de la conversation d'origine OU de toute conversation contenant un message transféré pointant sur cette clé
       const parts = key.split('/');
       const keyConvId = parts[1] || '';
-      const conv = await db
+      const directConv = await db
         .prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1')
         .bind(keyConvId)
         .first()
         .catch(() => null);
-      if (!conv || (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId)) {
-        return errorResponse('Accès refusé à ce message vocal chiffré.', 403, origin);
+
+      let allowed = Boolean(
+        directConv && (String(directConv.participant_a) === actor.userId || String(directConv.participant_b) === actor.userId)
+      );
+
+      if (!allowed) {
+        const forwardedCheck = await db
+          .prepare(
+            `SELECT 1 AS ok FROM cliptok_messages m
+             INNER JOIN cliptok_conversations c ON c.id = m.conversation_id
+             WHERE (m.attachment_key = ? OR m.image_key = ?)
+               AND (c.participant_a = ? OR c.participant_b = ?)
+             LIMIT 1`
+          )
+          .bind(key, key, actor.userId, actor.userId)
+          .first()
+          .catch(() => null);
+        allowed = Boolean(forwardedCheck?.ok);
+      }
+
+      if (!allowed) {
+        return errorResponse('Accès refusé à ce média ClipTok.', 403, origin);
       }
     }
 
     const rangeHeader = request.headers.get('range');
     let obj: any = null;
-    if (rangeHeader && !isEncryptedVoiceKey) {
+    if (rangeHeader && !isEncryptedBlob) {
       const rangeMatch = rangeHeader.match(/bytes=(\d+)-(\d*)/);
       if (rangeMatch) {
         const start = Number(rangeMatch[1]);
@@ -810,12 +944,8 @@ export async function handleClipTokRoutes(
         headers.set('Content-Length', String(length));
         headers.set('X-Content-Type-Options', 'nosniff');
         headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-        if (origin) {
-          headers.set('Access-Control-Allow-Origin', origin);
-          headers.set('Vary', 'Origin');
-        } else {
-          headers.set('Access-Control-Allow-Origin', '*');
-        }
+        headers.set('Access-Control-Allow-Origin', origin || '*');
+        if (origin) headers.set('Vary', 'Origin');
         return new Response(obj.body, { status: 206, headers });
       }
     }
@@ -838,30 +968,36 @@ export async function handleClipTokRoutes(
     const customName = sanitizeAttachmentFileName(obj.customMetadata?.originalName || key.split('/').pop() || 'fichier');
 
     const headers = new Headers();
-    headers.set('Content-Type', isEncryptedVoiceKey ? 'application/octet-stream' : rawCt);
+    headers.set('Content-Type', isEncryptedBlob ? 'application/octet-stream' : rawCt);
     headers.set(
       'Content-Disposition',
-      isEncryptedVoiceKey || downloadRequested || !isSafeInline
+      isEncryptedBlob || downloadRequested || !isSafeInline
         ? `attachment; filename="${customName.replace(/"/g, '')}"`
         : 'inline'
     );
     headers.set('Accept-Ranges', 'bytes');
     headers.set('X-Content-Type-Options', 'nosniff');
-    if (!isEncryptedVoiceKey && !rawCt.startsWith('video/')) {
+    if (!isEncryptedBlob && !rawCt.startsWith('video/')) {
       headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     }
     headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-    headers.set('Cache-Control', isEncryptedVoiceKey ? 'private, no-store' : 'private, max-age=3600');
-    if (origin) {
-      headers.set('Access-Control-Allow-Origin', origin);
-      headers.set('Vary', 'Origin');
-    } else {
-      headers.set('Access-Control-Allow-Origin', '*');
-    }
+    headers.set('Cache-Control', isEncryptedBlob ? 'private, max-age=86400' : 'private, max-age=3600');
+    headers.set('Access-Control-Allow-Origin', origin || '*');
+    if (origin) headers.set('Vary', 'Origin');
     return new Response(obj.body, { status: 200, headers });
   }
 
   await ensureClipTokTables(db);
+
+  // --------------------------------------------------------------------------
+  // 1B. HEARTBEAT PRÉSENCE EN DIRECT (2 TRAITS SI CONNECTÉ)
+  // --------------------------------------------------------------------------
+  if (path === '/api/cliptok/presence' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+    await touchUserPresenceAndMarkDelivered(db, actor.userId);
+    return jsonResponse({ success: true, now: new Date().toISOString() }, 200, origin);
+  }
 
   // --------------------------------------------------------------------------
   // 2. LISTER LES CONVERSATIONS CLIPTOK DE L'UTILISATEUR CONNECTÉ
@@ -869,6 +1005,8 @@ export async function handleClipTokRoutes(
   if (path === '/api/cliptok/conversations' && method === 'GET') {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise pour accéder à ClipTok.', 401, origin);
+
+    await touchUserPresenceAndMarkDelivered(db, actor.userId);
 
     const rowsRes = await db
       .prepare(
@@ -885,10 +1023,17 @@ export async function handleClipTokRoutes(
     const peerIds = rows.map((row: any) =>
       String(row.participant_a) === actor.userId ? String(row.participant_b) : String(row.participant_a)
     );
-    const identitiesMap = await resolveBestIdentitiesMap(db, peerIds);
+    const [identitiesMap, onlineSet] = await Promise.all([
+      resolveBestIdentitiesMap(db, peerIds),
+      getOnlineUsersSet(db, peerIds),
+    ]);
 
-    const conversations = rows.map((row: any) =>
-      formatConversationForActor(row, actor.userId, identitiesMap, false)
+    // S'assurer que chaque conversation dispose de sa clé AES-256-GCM pour déchiffrement silencieux
+    const conversations = await Promise.all(
+      rows.map(async (row: any) => {
+        const encKey = await ensureConversationEncryptionKey(db, row);
+        return formatConversationForActor({ ...row, encryption_key: encKey }, actor.userId, identitiesMap, true, onlineSet);
+      })
     );
     const totalUnread = conversations.reduce((sum: number, c: any) => sum + (c.unreadCount || 0), 0);
 
@@ -929,7 +1074,7 @@ export async function handleClipTokRoutes(
              WHERE id != 'default-user'
                AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(COALESCE(shop_name, '')) LIKE ? OR LOWER(COALESCE(phone, '')) LIKE ? OR LOWER(COALESCE(email, '')) LIKE ?)
              ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 35`
+             LIMIT 40`
           )
           .bind(likePattern, likePattern, likePattern, likePattern)
           .all()
@@ -940,7 +1085,7 @@ export async function handleClipTokRoutes(
              FROM users
              WHERE id != 'default-user'
              ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 30`
+             LIMIT 40`
           )
           .all()
           .catch(() => ({ results: [] }));
@@ -971,7 +1116,7 @@ export async function handleClipTokRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // 4. OUVRIR OU CRÉER UNE CONVERSATION CLIPTOK AVEC UN VENDEUR OU CLIENT
+  // 4. OUVRIR OU CRÉER UNE CONVERSATION CLIPTOK
   // --------------------------------------------------------------------------
   if (path === '/api/cliptok/conversations/open' && method === 'POST') {
     let body: any = {};
@@ -985,21 +1130,18 @@ export async function handleClipTokRoutes(
     if (!actor) return errorResponse('Connexion requise pour démarrer une discussion ClipTok.', 401, origin);
 
     const targetUserId = String(body?.targetUserId || '').trim();
-    if (!targetUserId) {
-      return errorResponse('Destinataire manquant.', 400, origin);
-    }
+    if (!targetUserId) return errorResponse('Destinataire manquant.', 400, origin);
 
-    const identitiesMap = await resolveBestIdentitiesMap(db, [actor.userId, targetUserId]);
+    const [identitiesMap, onlineSet] = await Promise.all([
+      resolveBestIdentitiesMap(db, [actor.userId, targetUserId]),
+      getOnlineUsersSet(db, [targetUserId]),
+    ]);
     const targetResolved = identitiesMap.get(targetUserId);
 
     const targetName = targetResolved?.displayName || String(body?.targetName || 'Contact StudyCloud').trim();
     const targetAvatar = targetResolved?.avatar || sanitizeClipTokAvatarUrl(body?.targetAvatar);
     const targetPhone = targetResolved?.phone || String(body?.targetPhone || '').trim();
-    const targetRole = targetResolved
-      ? targetResolved.isShop
-        ? 'boutique'
-        : 'client'
-      : String(body?.targetRole || 'boutique').trim();
+    const targetRole = targetResolved ? (targetResolved.isShop ? 'boutique' : 'client') : String(body?.targetRole || 'boutique').trim();
 
     const convId = makeDeterministicConversationId(actor.userId, targetUserId);
     const [pA, pB] = [actor.userId, targetUserId].sort();
@@ -1019,11 +1161,7 @@ export async function handleClipTokRoutes(
     const productPrice = String(body?.productPrice || '').trim().slice(0, 60);
     const productImage = String(body?.productImage || '').trim().slice(0, 500);
 
-    const existing = await db
-      .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-      .bind(convId)
-      .first()
-      .catch(() => null);
+    const existing = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
 
     if (!existing) {
       const nowIso = new Date().toISOString();
@@ -1042,25 +1180,9 @@ export async function handleClipTokRoutes(
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
         )
         .bind(
-          convId,
-          pA,
-          pB,
-          pAName,
-          pBName,
-          pAAvatar,
-          pBAvatar,
-          pAPhone,
-          pBPhone,
-          pARole,
-          pBRole,
-          productId,
-          productTitle,
-          productPrice,
-          productImage,
-          nowIso,
-          encKey,
-          nowIso,
-          nowIso
+          convId, pA, pB, pAName, pBName, pAAvatar, pBAvatar, pAPhone, pBPhone,
+          pARole, pBRole, productId, productTitle, productPrice, productImage,
+          nowIso, encKey, nowIso, nowIso
         )
         .run();
     } else {
@@ -1082,30 +1204,18 @@ export async function handleClipTokRoutes(
            WHERE id = ?`
         )
         .bind(
-          pAName, pAName,
-          pBName, pBName,
-          pAAvatar, pAAvatar,
-          pBAvatar, pBAvatar,
-          pAPhone, pAPhone,
-          pBPhone, pBPhone,
-          productId, productId,
-          productTitle, productTitle,
-          productPrice, productPrice,
-          productImage, productImage,
-          convId
+          pAName, pAName, pBName, pBName, pAAvatar, pAAvatar, pBAvatar, pBAvatar,
+          pAPhone, pAPhone, pBPhone, pBPhone, productId, productId, productTitle, productTitle,
+          productPrice, productPrice, productImage, productImage, convId
         )
         .run();
     }
 
-    const fresh = await db
-      .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-      .bind(convId)
-      .first();
-
+    const fresh = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first();
     return jsonResponse(
       {
         success: true,
-        conversation: formatConversationForActor(fresh, actor.userId, identitiesMap, true),
+        conversation: formatConversationForActor(fresh, actor.userId, identitiesMap, true, onlineSet),
       },
       200,
       origin
@@ -1113,7 +1223,7 @@ export async function handleClipTokRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // 5A. UPLOAD MULTIPART SÉCURISÉ (VOCAL CHIFFRÉ AES-GCM, VIDÉO <= 60s, PDF/WORD/DOCS, IMAGE)
+  // 5A. UPLOAD MULTIPART SÉCURISÉ (VOCAL, VIDÉO <= 60s, PDF/WORD/DOCS, IMAGE — TOUT CHIFFRÉ + FACTURÉ)
   // --------------------------------------------------------------------------
   const uploadMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/upload$/);
   if (uploadMatch && method === 'POST') {
@@ -1131,32 +1241,31 @@ export async function handleClipTokRoutes(
     const actor = await resolveClipTokActor(request, url, ctx, bodyUserId);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const conv = await db
-      .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-      .bind(convId)
-      .first()
-      .catch(() => null);
+    const conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
     if (!conv) return errorResponse('Conversation introuvable.', 404, origin);
     if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
       return errorResponse('Accès refusé à cette discussion.', 403, origin);
     }
 
     const fileEntry = formData.get('file');
-    if (!fileEntry || typeof fileEntry === 'string') {
-      return errorResponse('Aucun fichier reçu.', 400, origin);
-    }
+    if (!fileEntry || typeof fileEntry === 'string') return errorResponse('Aucun fichier reçu.', 400, origin);
     const fileBlob = fileEntry as File;
     const rawBytes = new Uint8Array(await fileBlob.arrayBuffer());
 
     const kind = String(formData.get('kind') || 'document').trim().toLowerCase();
-    const textBody = String(formData.get('body') || '').trim().slice(0, 4000);
+    const textBody = String(formData.get('body') || '').trim().slice(0, 8000);
     const originalName = sanitizeAttachmentFileName(String(formData.get('originalName') || fileBlob.name || 'fichier'));
     const declaredMime = String(fileBlob.type || formData.get('originalMime') || 'application/octet-stream');
     const originalMime = String(formData.get('originalMime') || declaredMime);
     const durationSec = Math.max(0, Number(formData.get('durationSec') || 0));
     const isEncrypted = String(formData.get('isEncrypted') || '0') === '1';
     const encryptionIv = String(formData.get('encryptionIv') || '').trim().slice(0, 64);
+    const mediaKey = String(formData.get('mediaKey') || '').trim().slice(0, 96);
     const rawWaveform = String(formData.get('waveform') || '').trim().slice(0, 600);
+    const previewDataUrl = String(formData.get('previewDataUrl') || '').trim().slice(0, 90000);
+    const pageCount = Math.max(0, Math.round(Number(formData.get('pageCount') || 0)));
+    const replyToId = String(formData.get('replyToId') || '').trim().slice(0, 120);
+    const replyToJson = String(formData.get('replyToJson') || '').trim().slice(0, 1500);
 
     const validation = validateClipTokAttachment({
       bytes: rawBytes,
@@ -1168,16 +1277,16 @@ export async function handleClipTokRoutes(
       encryptionIv,
       originalMime,
     });
-
     if (!validation.valid || !validation.resolvedKind) {
       return errorResponse(validation.error || 'Fichier bloqué par sécurité.', 400, origin);
     }
 
-    // Contrôle strict du quota de stockage StudyCloud
+    const d1EstimateBytes = new TextEncoder().encode(textBody + originalName + rawWaveform + previewDataUrl + replyToJson).byteLength + 256;
+    const totalIncomingBytes = rawBytes.byteLength + d1EstimateBytes;
+
+    // Facturation & quota strict pour l'expéditeur (toujours enregistré dans son compte avant envoi)
     if (ctx.checkStorageQuota) {
-      const textBytes = new TextEncoder().encode(textBody + originalName + rawWaveform).byteLength;
-      const incomingBytes = rawBytes.byteLength + textBytes + 256;
-      const quota = await ctx.checkStorageQuota(actor.userId, incomingBytes);
+      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
       if (!quota.allowed) {
         return jsonResponse(
           {
@@ -1198,19 +1307,19 @@ export async function handleClipTokRoutes(
     const storedKey =
       resolvedKind === 'voice'
         ? `cliptok-media/${convId}/voice_${actor.userId}_${msgId}.${safeExt}`
-        : `cliptok-media/${convId}/${msgId}.${safeExt}`;
+        : `cliptok-media/${convId}/${resolvedKind}_${actor.userId}_${msgId}.${safeExt}`;
 
     await bucket.put(storedKey, rawBytes, {
       httpMetadata: {
-        contentType: isEncrypted && resolvedKind === 'voice' ? 'application/octet-stream' : validation.mimeType || 'application/octet-stream',
+        contentType: isEncrypted ? 'application/octet-stream' : validation.mimeType || 'application/octet-stream',
       },
       customMetadata: {
         ownerUserId: actor.userId,
         conversationId: convId,
         originalName,
         originalMime: validation.mimeType || originalMime,
-        encrypted: isEncrypted && resolvedKind === 'voice' ? '1' : '0',
-        iv: isEncrypted && resolvedKind === 'voice' ? encryptionIv : '',
+        encrypted: isEncrypted ? '1' : '0',
+        iv: isEncrypted ? encryptionIv : '',
       },
     });
 
@@ -1221,8 +1330,10 @@ export async function handleClipTokRoutes(
     const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
     const nowIso = new Date().toISOString();
 
-    // S'assurer que la conversation dispose d'une clé de chiffrement
-    await ensureConversationEncryptionKey(db, conv);
+    const onlineSet = isSelf ? new Set<string>([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
+    const receiverOnline = isSelf || onlineSet.has(receiverId);
+    const convEncKey = await ensureConversationEncryptionKey(db, conv);
+    const resolvedMediaKey = mediaKey || convEncKey;
 
     await db
       .prepare(
@@ -1230,10 +1341,12 @@ export async function handleClipTokRoutes(
           id, conversation_id, sender_id, sender_name, receiver_id,
           body, message_type, image_key, image_url,
           attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
-          audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, owner_user_id,
+          audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
+          preview_data_url, page_count, reply_to_id, reply_to_json,
+          is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
           product_id, product_title, product_price, product_image,
-          is_read, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?, ?)`
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?)`
       )
       .bind(
         msgId,
@@ -1245,20 +1358,40 @@ export async function handleClipTokRoutes(
         resolvedKind,
         isImage ? storedKey : '',
         isImage ? mediaUrl : '',
-        isImage ? '' : storedKey,
-        isImage ? '' : mediaUrl,
+        storedKey,
+        mediaUrl,
         originalName,
         validation.mimeType || originalMime,
         rawBytes.byteLength,
         durationSec,
         rawWaveform,
-        isEncrypted && resolvedKind === 'voice' ? 1 : 0,
-        isEncrypted && resolvedKind === 'voice' ? encryptionIv : '',
+        isEncrypted ? 1 : 0,
+        isEncrypted ? encryptionIv : '',
+        isEncrypted ? resolvedMediaKey : '',
         actor.userId,
+        previewDataUrl,
+        pageCount,
+        replyToId,
+        replyToJson,
+        receiverOnline ? 1 : 0,
+        receiverOnline ? nowIso : '',
+        isSelf ? 1 : 0,
+        isSelf ? nowIso : '',
         isSelf ? 1 : 0,
         nowIso
       )
       .run();
+
+    // Enregistrer immédiatement la consommation R2 + D1 dans le compte de l'expéditeur (facturation StudyCloud)
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: msgId,
+      conversationId: convId,
+      role: 'sender',
+      r2Key: storedKey,
+      r2Bytes: rawBytes.byteLength,
+      d1Bytes: d1EstimateBytes,
+    });
 
     const preview =
       resolvedKind === 'voice'
@@ -1267,8 +1400,6 @@ export async function handleClipTokRoutes(
         ? `🎬 Vidéo (${formatDurationLabel(durationSec)})`
         : resolvedKind === 'document'
         ? `📄 ${originalName.slice(0, 60)}`
-        : textBody
-        ? textBody.slice(0, 140)
         : '📷 Photo';
 
     const unreadUpdateSql = isSelf
@@ -1296,44 +1427,52 @@ export async function handleClipTokRoutes(
       if (ctx.waitUntil) ctx.waitUntil(p);
     }
 
-    return jsonResponse(
-      {
-        success: true,
-        message: {
-          id: msgId,
-          conversation_id: convId,
-          sender_id: actor.userId,
-          sender_name: actor.userName,
-          receiver_id: receiverId,
-          body: textBody,
-          message_type: resolvedKind,
-          image_key: isImage ? storedKey : '',
-          image_url: isImage ? mediaUrl : '',
-          attachment_key: isImage ? '' : storedKey,
-          attachment_url: isImage ? '' : mediaUrl,
-          attachment_name: originalName,
-          attachment_mime: validation.mimeType || originalMime,
-          attachment_size: rawBytes.byteLength,
-          audio_duration_sec: durationSec,
-          audio_waveform: rawWaveform,
-          is_encrypted: isEncrypted && resolvedKind === 'voice' ? 1 : 0,
-          encryption_iv: isEncrypted && resolvedKind === 'voice' ? encryptionIv : '',
-          owner_user_id: actor.userId,
-          product_id: '',
-          product_title: '',
-          product_price: '',
-          product_image: '',
-          is_read: isSelf ? 1 : 0,
-          created_at: nowIso,
-        },
-      },
-      200,
-      origin
-    );
+    const msgObj = {
+      id: msgId,
+      conversation_id: convId,
+      sender_id: actor.userId,
+      sender_name: actor.userName,
+      receiver_id: receiverId,
+      body: textBody,
+      message_type: resolvedKind,
+      image_key: isImage ? storedKey : '',
+      image_url: isImage ? mediaUrl : '',
+      attachment_key: storedKey,
+      attachment_url: mediaUrl,
+      attachment_name: originalName,
+      attachment_mime: validation.mimeType || originalMime,
+      attachment_size: rawBytes.byteLength,
+      audio_duration_sec: durationSec,
+      audio_waveform: rawWaveform,
+      is_encrypted: isEncrypted ? 1 : 0,
+      encryption_iv: isEncrypted ? encryptionIv : '',
+      media_key: isEncrypted ? resolvedMediaKey : '',
+      owner_user_id: actor.userId,
+      preview_data_url: previewDataUrl,
+      page_count: pageCount,
+      reply_to_id: replyToId,
+      reply_to_json: replyToJson,
+      reactions_json: '{}',
+      is_pinned: 0,
+      is_delivered: receiverOnline ? 1 : 0,
+      delivered_at: receiverOnline ? nowIso : '',
+      is_read: isSelf ? 1 : 0,
+      read_at: isSelf ? nowIso : '',
+      downloaded_by_receiver: isSelf ? 1 : 0,
+      downloaded_by_me: true,
+      deleted_for_all: 0,
+      product_id: '',
+      product_title: '',
+      product_price: '',
+      product_image: '',
+      created_at: nowIso,
+    };
+
+    return jsonResponse({ success: true, message: msgObj }, 200, origin);
   }
 
   // --------------------------------------------------------------------------
-  // 5B. MESSAGES D'UNE CONVERSATION (GET + MARK AS READ) / ENVOI JSON (POST)
+  // 5B. MESSAGES D'UNE CONVERSATION (GET + READ RECEIPTS + AUTO-DOWNLOAD) / ENVOI JSON (POST)
   // --------------------------------------------------------------------------
   const msgMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/messages$/);
   if (msgMatch) {
@@ -1343,46 +1482,107 @@ export async function handleClipTokRoutes(
       const actor = await resolveClipTokActor(request, url, ctx);
       if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-      const conv = await db
-        .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-        .bind(convId)
-        .first()
-        .catch(() => null);
+      const conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
       if (!conv) return errorResponse('Conversation introuvable.', 404, origin);
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse('Accès refusé à cette discussion.', 403, origin);
       }
 
-      const encKey = await ensureConversationEncryptionKey(db, conv);
-      const peerId = String(conv.participant_a) === actor.userId ? String(conv.participant_b) : String(conv.participant_a);
-      const identitiesMap = await resolveBestIdentitiesMap(db, [peerId]);
-
+      const nowIso = new Date().toISOString();
       const isA = String(conv.participant_a) === actor.userId;
-      await db
-        .prepare('UPDATE cliptok_messages SET is_read = 1 WHERE conversation_id = ? AND receiver_id = ? AND is_read = 0')
-        .bind(convId, actor.userId)
-        .run()
-        .catch(() => {});
+      const peerId = isA ? String(conv.participant_b) : String(conv.participant_a);
+
+      await touchUserPresenceAndMarkDelivered(db, actor.userId);
+      const [encKey, identitiesMap, onlineSet] = await Promise.all([
+        ensureConversationEncryptionKey(db, conv),
+        resolveBestIdentitiesMap(db, [peerId]),
+        getOnlineUsersSet(db, [peerId]),
+      ]);
+
+      // Marquer comme livrés & vus (déclenche les 3 traits bleus chez l'expéditeur en direct !)
       await db
         .prepare(
-          isA
-            ? 'UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?'
-            : 'UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?'
+          `UPDATE cliptok_messages
+           SET is_delivered = 1,
+               delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END,
+               is_read = 1,
+               read_at = CASE WHEN COALESCE(read_at, '') = '' THEN ? ELSE read_at END
+           WHERE conversation_id = ? AND receiver_id = ? AND (COALESCE(is_read, 0) = 0 OR COALESCE(is_delivered, 0) = 0)`
         )
+        .bind(nowIso, nowIso, convId, actor.userId)
+        .run()
+        .catch(() => {});
+
+      await db
+        .prepare(isA ? 'UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?' : 'UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?')
         .bind(convId)
         .run()
         .catch(() => {});
 
+      const deleteFilterSql = isA ? 'COALESCE(deleted_for_a, 0) = 0' : 'COALESCE(deleted_for_b, 0) = 0';
       const msgsRes = await db
         .prepare(
           `SELECT * FROM cliptok_messages
-           WHERE conversation_id = ?
+           WHERE conversation_id = ? AND ${deleteFilterSql}
            ORDER BY datetime(created_at) ASC, rowid ASC
-           LIMIT 250`
+           LIMIT 300`
         )
         .bind(convId)
         .all()
         .catch(() => ({ results: [] }));
+
+      const rawRows = msgsRes.results || [];
+
+      // Auto-téléchargement & facturation stockage pour le destinataire :
+      // - Messages texte / produit : auto-téléchargés et facturés D1
+      // - Vocaux < 2 minutes (120s) : auto-téléchargés et facturés R2 + D1
+      // - Fichiers (images, vidéos, docs) & Vocaux >= 2 min : restent à downloaded_by_receiver = 0 jusqu'au clic flèche ↓ !
+      let newlyClaimedForReceiver = false;
+      const autoClaimIds: string[] = [];
+
+      for (const m of rawRows) {
+        if (String(m.receiver_id) !== actor.userId || String(m.sender_id) === actor.userId) continue;
+        if (Number(m.deleted_for_all || 0) === 1) continue;
+        if (Number(m.downloaded_by_receiver || 0) === 1) continue;
+
+        const mType = String(m.message_type || 'text');
+        const isAutoText = mType === 'text' || mType === 'product';
+        const isAutoShortVoice = mType === 'voice' && Number(m.audio_duration_sec || 0) < AUTO_DOWNLOAD_VOICE_LIMIT_SEC;
+
+        if (isAutoText || isAutoShortVoice) {
+          const d1Bytes = new TextEncoder().encode(String(m.body || '') + String(m.audio_waveform || '') + String(m.reply_to_json || '')).byteLength + 160;
+          const r2Bytes = isAutoShortVoice ? Math.max(0, Number(m.attachment_size || 0)) : 0;
+          const r2Key = isAutoShortVoice ? String(m.attachment_key || '') : '';
+          const inserted = await recordUserStorageEntry(db, {
+            userId: actor.userId,
+            messageId: String(m.id),
+            conversationId: convId,
+            role: 'receiver',
+            r2Key,
+            r2Bytes,
+            d1Bytes,
+          });
+          if (inserted) newlyClaimedForReceiver = true;
+          autoClaimIds.push(String(m.id));
+          m.downloaded_by_receiver = 1;
+        }
+      }
+
+      if (autoClaimIds.length > 0) {
+        const ph = autoClaimIds.map(() => '?').join(',');
+        await db
+          .prepare(`UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id IN (${ph})`)
+          .bind(...autoClaimIds)
+          .run()
+          .catch(() => {});
+      }
+
+      if (newlyClaimedForReceiver && ctx.recalculateUserStorage) {
+        const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+        if (ctx.waitUntil) ctx.waitUntil(p);
+      }
+
+      const formattedMessages = rawRows.map((m: any) => formatMessageForActor(m, actor.userId));
 
       return jsonResponse(
         {
@@ -1391,9 +1591,10 @@ export async function handleClipTokRoutes(
             { ...conv, encryption_key: encKey, ...(isA ? { unread_a: 0 } : { unread_b: 0 }) },
             actor.userId,
             identitiesMap,
-            true
+            true,
+            onlineSet
           ),
-          messages: msgsRes.results || [],
+          messages: formattedMessages,
         },
         200,
         origin
@@ -1411,23 +1612,24 @@ export async function handleClipTokRoutes(
       const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
       if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-      const conv = await db
-        .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-        .bind(convId)
-        .first()
-        .catch(() => null);
+      const conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
       if (!conv) return errorResponse('Conversation introuvable.', 404, origin);
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse('Accès refusé à cette discussion.', 403, origin);
       }
 
-      const textBody = String(body?.body || '').trim().slice(0, 4000);
+      const textBody = String(body?.body || '').trim().slice(0, 8000);
+      const isEncrypted = Boolean(body?.isEncrypted);
+      const encryptionIv = String(body?.encryptionIv || '').trim().slice(0, 64);
+      const previewCipher = String(body?.previewText || '').trim().slice(0, 320);
       const imageBase64 = String(body?.imageBase64 || '').trim();
       const imageName = String(body?.imageName || '').trim();
       const productId = String(body?.productId || '').trim();
       const productTitle = String(body?.productTitle || '').trim().slice(0, 180);
       const productPrice = String(body?.productPrice || '').trim().slice(0, 60);
       const productImage = String(body?.productImage || '').trim().slice(0, 500);
+      const replyToId = String(body?.replyToId || '').trim().slice(0, 120);
+      const replyToJson = String(body?.replyToJson || '').trim().slice(0, 1500);
 
       if (!textBody && !imageBase64 && !productTitle) {
         return errorResponse('Votre message ne peut pas être vide.', 400, origin);
@@ -1444,16 +1646,15 @@ export async function handleClipTokRoutes(
         const decoded = decodeBase64DataUrl(imageBase64);
         if (!decoded) return errorResponse('Format image invalide.', 400, origin);
         const validation = validateClipTokImage(decoded.bytes, decoded.mimeType, imageName);
-        if (!validation.valid) {
-          return errorResponse(validation.error || 'Image refusée.', 400, origin);
-        }
+        if (!validation.valid) return errorResponse(validation.error || 'Image refusée.', 400, origin);
         decodedImage = { bytes: decoded.bytes, mimeType: validation.mimeType || 'image/jpeg', ext: validation.ext };
       }
 
+      const d1Bytes = new TextEncoder().encode(textBody + productTitle + productImage + replyToJson).byteLength + 160;
+      const r2Bytes = decodedImage ? decodedImage.bytes.byteLength : 0;
+
       if (ctx.checkStorageQuota) {
-        const textBytes = new TextEncoder().encode(textBody + productTitle + productImage).byteLength;
-        const incomingBytes = textBytes + (decodedImage ? decodedImage.bytes.byteLength : 0) + 160;
-        const quota = await ctx.checkStorageQuota(actor.userId, incomingBytes);
+        const quota = await ctx.checkStorageQuota(actor.userId, d1Bytes + r2Bytes);
         if (!quota.allowed) {
           return jsonResponse(
             {
@@ -1470,9 +1671,7 @@ export async function handleClipTokRoutes(
 
       if (decodedImage) {
         imageKey = `cliptok-media/${convId}/${msgId}.${decodedImage.ext || 'jpg'}`;
-        await bucket.put(imageKey, decodedImage.bytes, {
-          httpMetadata: { contentType: decodedImage.mimeType },
-        });
+        await bucket.put(imageKey, decodedImage.bytes, { httpMetadata: { contentType: decodedImage.mimeType } });
         imageUrl = `${WORKER_PUBLIC_BASE_URL}/api/cliptok/media/${encodeURIComponent(imageKey)}`;
         messageType = 'image';
       } else if (productTitle) {
@@ -1484,41 +1683,52 @@ export async function handleClipTokRoutes(
       const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
       const nowIso = new Date().toISOString();
 
+      const onlineSet = isSelf ? new Set<string>([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
+      const receiverOnline = isSelf || onlineSet.has(receiverId);
+
       await db
         .prepare(
           `INSERT INTO cliptok_messages (
             id, conversation_id, sender_id, sender_name, receiver_id,
             body, message_type, image_key, image_url,
-            owner_user_id,
+            attachment_key, attachment_url, attachment_size,
+            is_encrypted, encryption_iv, owner_user_id,
+            reply_to_id, reply_to_json,
+            is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
             product_id, product_title, product_price, product_image,
-            is_read, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
-          msgId,
-          convId,
-          actor.userId,
-          actor.userName,
-          receiverId,
-          textBody,
-          messageType,
-          imageKey,
-          imageUrl,
-          actor.userId,
-          productId,
-          productTitle,
-          productPrice,
-          productImage,
+          msgId, convId, actor.userId, actor.userName, receiverId,
+          textBody, messageType, imageKey, imageUrl,
+          imageKey, imageUrl, r2Bytes,
+          isEncrypted ? 1 : 0, isEncrypted ? encryptionIv : '', actor.userId,
+          replyToId, replyToJson,
+          receiverOnline ? 1 : 0, receiverOnline ? nowIso : '',
+          isSelf ? 1 : 0, isSelf ? nowIso : '',
           isSelf ? 1 : 0,
+          productId, productTitle, productPrice, productImage,
           nowIso
         )
         .run();
 
-      const preview = textBody
-        ? textBody.slice(0, 140)
-        : messageType === 'image'
-        ? '📷 Photo'
-        : `🛍️ ${productTitle}`;
+      await recordUserStorageEntry(db, {
+        userId: actor.userId,
+        messageId: msgId,
+        conversationId: convId,
+        role: 'sender',
+        r2Key: imageKey,
+        r2Bytes,
+        d1Bytes,
+      });
+
+      const preview =
+        messageType === 'image'
+          ? '📷 Photo'
+          : messageType === 'product'
+          ? `🛍️ ${productTitle}`
+          : previewCipher || (isEncrypted ? textBody : textBody.slice(0, 140));
 
       const unreadUpdateSql = isSelf
         ? 'unread_a = 0, unread_b = 0'
@@ -1558,12 +1768,27 @@ export async function handleClipTokRoutes(
             message_type: messageType,
             image_key: imageKey,
             image_url: imageUrl,
+            attachment_key: imageKey,
+            attachment_url: imageUrl,
+            attachment_size: r2Bytes,
+            is_encrypted: isEncrypted ? 1 : 0,
+            encryption_iv: isEncrypted ? encryptionIv : '',
             owner_user_id: actor.userId,
+            reply_to_id: replyToId,
+            reply_to_json: replyToJson,
+            reactions_json: '{}',
+            is_pinned: 0,
+            is_delivered: receiverOnline ? 1 : 0,
+            delivered_at: receiverOnline ? nowIso : '',
+            is_read: isSelf ? 1 : 0,
+            read_at: isSelf ? nowIso : '',
+            downloaded_by_receiver: isSelf ? 1 : 0,
+            downloaded_by_me: true,
+            deleted_for_all: 0,
             product_id: productId,
             product_title: productTitle,
             product_price: productPrice,
             product_image: productImage,
-            is_read: isSelf ? 1 : 0,
             created_at: nowIso,
           },
         },
@@ -1574,7 +1799,376 @@ export async function handleClipTokRoutes(
   }
 
   // --------------------------------------------------------------------------
-  // 6. BASCULER UNE DISCUSSION EN FAVORI
+  // 6. TÉLÉCHARGEMENT PAR LE DESTINATAIRE -> FACTURATION STOCKAGE STUDYCLOUD
+  // --------------------------------------------------------------------------
+  const claimMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/download-claim$/);
+  if (claimMatch && method === 'POST') {
+    const msgId = decodeURIComponent(claimMatch[1]);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const msg = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse('Message introuvable.', 404, origin);
+
+    const conv = await db.prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId)) {
+      return errorResponse('Accès refusé.', 403, origin);
+    }
+
+    if (String(msg.sender_id) === actor.userId) {
+      return jsonResponse({ success: true, downloaded: true, alreadyOwned: true }, 200, origin);
+    }
+
+    const r2Key = String(msg.attachment_key || msg.image_key || '');
+    const r2Bytes = Math.max(0, Number(msg.attachment_size || 0));
+    const d1Bytes = new TextEncoder().encode(String(msg.body || '') + String(msg.attachment_name || '') + String(msg.preview_data_url || '')).byteLength + 160;
+
+    if (Number(msg.downloaded_by_receiver || 0) !== 1 && ctx.checkStorageQuota && r2Bytes > 0) {
+      const quota = await ctx.checkStorageQuota(actor.userId, r2Bytes + d1Bytes);
+      if (!quota.allowed) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'STORAGE_LIMIT_EXCEEDED',
+            isStorageLimitExceeded: true,
+            error: quota.error || "Votre espace de stockage StudyCloud est plein. Augmentez votre forfait pour télécharger ce fichier.",
+          },
+          413,
+          origin
+        );
+      }
+    }
+
+    const inserted = await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: msgId,
+      conversationId: String(msg.conversation_id),
+      role: 'receiver',
+      r2Key,
+      r2Bytes,
+      d1Bytes,
+    });
+
+    await db.prepare('UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id = ?').bind(msgId).run().catch(() => {});
+
+    if (inserted && ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true, downloaded: true, billedBytes: r2Bytes + d1Bytes }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. RÉACTIONS EMOJI SUR UN MESSAGE
+  // --------------------------------------------------------------------------
+  const reactMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/react$/);
+  if (reactMatch && method === 'POST') {
+    const msgId = decodeURIComponent(reactMatch[1]);
+    const body: any = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const emoji = String(body?.emoji || '').trim().slice(0, 12);
+    const msg = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse('Message introuvable.', 404, origin);
+
+    const conv = await db.prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId)) {
+      return errorResponse('Accès refusé.', 403, origin);
+    }
+
+    let map: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(String(msg.reactions_json || '{}'));
+      if (parsed && typeof parsed === 'object') map = parsed;
+    } catch {}
+
+    if (!emoji || map[actor.userId] === emoji) {
+      delete map[actor.userId];
+    } else {
+      map[actor.userId] = emoji;
+    }
+
+    const nextJson = JSON.stringify(map);
+    await db.prepare('UPDATE cliptok_messages SET reactions_json = ? WHERE id = ?').bind(nextJson, msgId).run();
+    return jsonResponse({ success: true, reactions: map, reactions_json: nextJson }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 8. ÉPINGLER / DÉSÉPINGLER UN MESSAGE
+  // --------------------------------------------------------------------------
+  const pinMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/pin$/);
+  if (pinMatch && method === 'POST') {
+    const msgId = decodeURIComponent(pinMatch[1]);
+    const body: any = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const msg = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse('Message introuvable.', 404, origin);
+
+    const conv = await db.prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId)) {
+      return errorResponse('Accès refusé.', 403, origin);
+    }
+
+    const nextPinned = Number(msg.is_pinned || 0) === 1 ? 0 : 1;
+    const nowIso = nextPinned ? new Date().toISOString() : '';
+    await db
+      .prepare('UPDATE cliptok_messages SET is_pinned = ?, pinned_at = ?, pinned_by = ? WHERE id = ?')
+      .bind(nextPinned, nowIso, nextPinned ? actor.userId : '', msgId)
+      .run();
+
+    return jsonResponse({ success: true, is_pinned: nextPinned }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 9. SUPPRIMER DES MESSAGES (POUR MOI OU POUR TOUS + LIBÉRATION STOCKAGE)
+  // --------------------------------------------------------------------------
+  if (path === '/api/cliptok/messages/delete' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const messageIds: string[] = Array.isArray(body?.messageIds)
+      ? body.messageIds.map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, 50)
+      : [];
+    const scope: 'me' | 'everyone' = body?.scope === 'everyone' ? 'everyone' : 'me';
+    if (messageIds.length === 0) return errorResponse('Aucun message sélectionné.', 400, origin);
+
+    const affectedUsers = new Set<string>([actor.userId]);
+    const deletedIds: string[] = [];
+
+    for (const msgId of messageIds) {
+      const msg = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(msgId).first().catch(() => null);
+      if (!msg) continue;
+      const conv = await db.prepare('SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(msg.conversation_id).first().catch(() => null);
+      if (!conv || (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId)) continue;
+
+      const isA = String(conv.participant_a) === actor.userId;
+
+      if (scope === 'everyone' && String(msg.sender_id) === actor.userId) {
+        const oldKey = String(msg.attachment_key || msg.image_key || '');
+        await db
+          .prepare(
+            `UPDATE cliptok_messages
+             SET deleted_for_all = 1,
+                 body = '',
+                 image_key = '',
+                 image_url = '',
+                 attachment_key = '',
+                 attachment_url = '',
+                 attachment_name = '',
+                 attachment_size = 0,
+                 preview_data_url = '',
+                 is_pinned = 0
+             WHERE id = ?`
+          )
+          .bind(msgId)
+          .run();
+
+        await db.prepare('DELETE FROM cliptok_user_storage_entries WHERE message_id = ?').bind(msgId).run().catch(() => {});
+        affectedUsers.add(String(msg.receiver_id));
+
+        // Supprimer l'objet R2 uniquement s'il n'est plus référencé par aucun message transféré
+        if (oldKey && bucket) {
+          const refRow = await db
+            .prepare('SELECT 1 AS ok FROM cliptok_messages WHERE (attachment_key = ? OR image_key = ?) AND id != ? LIMIT 1')
+            .bind(oldKey, oldKey, msgId)
+            .first()
+            .catch(() => null);
+          if (!refRow?.ok) {
+            await bucket.delete(oldKey).catch(() => {});
+          }
+        }
+        deletedIds.push(msgId);
+      } else {
+        await db
+          .prepare(isA ? 'UPDATE cliptok_messages SET deleted_for_a = 1 WHERE id = ?' : 'UPDATE cliptok_messages SET deleted_for_b = 1 WHERE id = ?')
+          .bind(msgId)
+          .run();
+        await db.prepare('DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?').bind(actor.userId, msgId).run().catch(() => {});
+        deletedIds.push(msgId);
+      }
+    }
+
+    if (ctx.recalculateUserStorage) {
+      for (const uid of affectedUsers) {
+        const p = ctx.recalculateUserStorage(uid).catch(() => {});
+        if (ctx.waitUntil) ctx.waitUntil(p);
+      }
+    }
+
+    return jsonResponse({ success: true, deletedIds, scope }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 10. TRANSFÉRER / PARTAGER VERS DES CONTACTS STUDYCLOUD (SANS RE-TÉLÉCHARGEMENT)
+  // --------------------------------------------------------------------------
+  if (path === '/api/cliptok/messages/forward' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const items: Array<{ messageId: string; decryptedBody?: string }> = Array.isArray(body?.items)
+      ? body.items.slice(0, 25)
+      : Array.isArray(body?.messageIds)
+      ? body.messageIds.slice(0, 25).map((id: any) => ({ messageId: String(id || '') }))
+      : [];
+    const targetUserIds: string[] = Array.isArray(body?.targetUserIds)
+      ? Array.from(new Set<string>(body.targetUserIds.map((x: any) => String(x || '').trim()).filter(Boolean))).slice(0, 25)
+      : [];
+
+    if (items.length === 0 || targetUserIds.length === 0) {
+      return errorResponse('Sélectionnez au moins un message et un contact StudyCloud.', 400, origin);
+    }
+
+    const identitiesMap = await resolveBestIdentitiesMap(db, [actor.userId, ...targetUserIds]);
+    const onlineSet = await getOnlineUsersSet(db, targetUserIds);
+    let forwardedCount = 0;
+
+    for (const targetUid of targetUserIds) {
+      const convId = makeDeterministicConversationId(actor.userId, targetUid);
+      const [pA, pB] = [actor.userId, targetUid].sort();
+      const actorIsA = pA === actor.userId;
+      const tInfo = identitiesMap.get(targetUid);
+      const tName = tInfo?.displayName || 'Contact StudyCloud';
+      const tAvatar = tInfo?.avatar || '';
+      const tPhone = tInfo?.phone || '';
+      const tRole = tInfo?.isShop ? 'boutique' : 'client';
+      const isSelf = actor.userId === targetUid;
+      const receiverOnline = isSelf || onlineSet.has(targetUid);
+
+      let conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
+      if (!conv) {
+        const nowIso = new Date().toISOString();
+        const freshKey = generateAes256KeyBase64();
+        await db
+          .prepare(
+            `INSERT INTO cliptok_conversations (
+              id, participant_a, participant_b,
+              participant_a_name, participant_b_name,
+              participant_a_avatar, participant_b_avatar,
+              participant_a_phone, participant_b_phone,
+              participant_a_role, participant_b_role,
+              last_message_text, last_message_type, last_message_sender_id, last_message_at,
+              unread_a, unread_b, favorite_a, favorite_b, encryption_key, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
+          )
+          .bind(
+            convId, pA, pB,
+            actorIsA ? actor.userName : tName, actorIsA ? tName : actor.userName,
+            actorIsA ? actor.userAvatar : tAvatar, actorIsA ? tAvatar : actor.userAvatar,
+            actorIsA ? actor.userPhone : tPhone, actorIsA ? tPhone : actor.userPhone,
+            actorIsA ? (actor.isShop ? 'boutique' : 'client') : tRole,
+            actorIsA ? tRole : actor.isShop ? 'boutique' : 'client',
+            nowIso, freshKey, nowIso, nowIso
+          )
+          .run();
+        conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first();
+      }
+      const targetConvKey = await ensureConversationEncryptionKey(db, conv);
+
+      for (const item of items) {
+        const src = await db.prepare('SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1').bind(item.messageId).first().catch(() => null);
+        if (!src || Number(src.deleted_for_all || 0) === 1) continue;
+        const srcConv = await db.prepare('SELECT participant_a, participant_b, encryption_key FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(src.conversation_id).first().catch(() => null);
+        if (!srcConv || (String(srcConv.participant_a) !== actor.userId && String(srcConv.participant_b) !== actor.userId)) continue;
+
+        const newMsgId = `ctm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+        const nowIso = new Date().toISOString();
+        const mType = String(src.message_type || 'text');
+        const hasMedia = Boolean(src.attachment_key || src.image_key);
+        const mediaKeyToKeep = hasMedia ? String(src.media_key || srcConv.encryption_key || targetConvKey) : '';
+
+        // Pour un texte chiffré transféré, utiliser le texte déchiffré transmis (ou brut)
+        const forwardBody = typeof item.decryptedBody === 'string' && item.decryptedBody.trim() ? item.decryptedBody.trim().slice(0, 4000) : String(src.body || '');
+        const keepEncryptedFlag = hasMedia ? Number(src.is_encrypted || 0) : 0;
+        const keepIv = hasMedia ? String(src.encryption_iv || '') : '';
+
+        await db
+          .prepare(
+            `INSERT INTO cliptok_messages (
+              id, conversation_id, sender_id, sender_name, receiver_id,
+              body, message_type, image_key, image_url,
+              attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
+              audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
+              preview_data_url, page_count,
+              is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
+              forwarded_from_id,
+              product_id, product_title, product_price, product_image,
+              created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            newMsgId, convId, actor.userId, actor.userName, targetUid,
+            forwardBody, mType, String(src.image_key || ''), String(src.image_url || ''),
+            String(src.attachment_key || ''), String(src.attachment_url || ''), String(src.attachment_name || ''),
+            String(src.attachment_mime || ''), Number(src.attachment_size || 0),
+            Number(src.audio_duration_sec || 0), String(src.audio_waveform || ''),
+            keepEncryptedFlag, keepIv, mediaKeyToKeep, actor.userId,
+            String(src.preview_data_url || ''), Number(src.page_count || 0),
+            receiverOnline ? 1 : 0, receiverOnline ? nowIso : '',
+            isSelf ? 1 : 0, isSelf ? nowIso : '',
+            isSelf ? 1 : 0,
+            String(src.id),
+            String(src.product_id || ''), String(src.product_title || ''), String(src.product_price || ''), String(src.product_image || ''),
+            nowIso
+          )
+          .run();
+
+        // L'expéditeur possède déjà l'élément (dédupliqué R2 dans studyMarketStorage, seule la ligne D1 compte si même clé R2)
+        await recordUserStorageEntry(db, {
+          userId: actor.userId,
+          messageId: newMsgId,
+          conversationId: convId,
+          role: 'sender',
+          r2Key: String(src.attachment_key || src.image_key || ''),
+          r2Bytes: Number(src.attachment_size || 0),
+          d1Bytes: new TextEncoder().encode(forwardBody + String(src.attachment_name || '')).byteLength + 160,
+        });
+
+        const preview =
+          mType === 'voice'
+            ? `🎤 Message vocal (${formatDurationLabel(Number(src.audio_duration_sec || 0))})`
+            : mType === 'video'
+            ? '🎬 Vidéo'
+            : mType === 'document'
+            ? `📄 ${String(src.attachment_name || 'Document').slice(0, 60)}`
+            : mType === 'image'
+            ? '📷 Photo'
+            : forwardBody.slice(0, 140) || 'Message transféré';
+
+        const unreadSql = isSelf
+          ? 'unread_a = 0, unread_b = 0'
+          : actorIsA
+          ? 'unread_b = COALESCE(unread_b, 0) + 1'
+          : 'unread_a = COALESCE(unread_a, 0) + 1';
+
+        await db
+          .prepare(
+            `UPDATE cliptok_conversations
+             SET last_message_text = ?, last_message_type = ?, last_message_sender_id = ?, last_message_at = ?, ${unreadSql}, updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(preview, mType, actor.userId, nowIso, nowIso, convId)
+          .run();
+
+        forwardedCount++;
+      }
+    }
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true, forwardedCount, targetsCount: targetUserIds.length }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 11. BASCULER UNE DISCUSSION EN FAVORI
   // --------------------------------------------------------------------------
   const favMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/favorite$/);
   if (favMatch && method === 'POST') {
@@ -1582,11 +2176,7 @@ export async function handleClipTokRoutes(
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse('Connexion requise.', 401, origin);
 
-    const conv = await db
-      .prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1')
-      .bind(convId)
-      .first()
-      .catch(() => null);
+    const conv = await db.prepare('SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1').bind(convId).first().catch(() => null);
     if (!conv) return errorResponse('Conversation introuvable.', 404, origin);
     if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
       return errorResponse('Accès refusé.', 403, origin);
@@ -1596,11 +2186,7 @@ export async function handleClipTokRoutes(
     const nextFav = (isA ? Number(conv.favorite_a || 0) : Number(conv.favorite_b || 0)) === 1 ? 0 : 1;
 
     await db
-      .prepare(
-        isA
-          ? 'UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?'
-          : 'UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?'
-      )
+      .prepare(isA ? 'UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?' : 'UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?')
       .bind(nextFav, convId)
       .run();
 

@@ -607,9 +607,17 @@ export async function computeStudyMarketStorageUsage(
       cols: [
         'id', 'conversation_id', 'sender_id', 'sender_name', 'receiver_id',
         'body', 'message_type', 'image_key', 'image_url',
+        'attachment_key', 'attachment_url', 'attachment_name', 'attachment_mime',
+        'audio_waveform', 'encryption_iv', 'preview_data_url', 'reply_to_json', 'reactions_json',
         'product_id', 'product_title', 'product_price', 'product_image',
       ],
-      where: 'sender_id = ?',
+      where: 'sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)',
+      params: [userId, userId],
+    },
+    {
+      name: 'cliptok_user_storage_entries',
+      cols: ['id', 'user_id', 'message_id', 'conversation_id', 'role', 'r2_key'],
+      where: 'user_id = ?',
       params: [userId],
     },
   ];
@@ -711,6 +719,7 @@ export async function computeStudyMarketStorageUsage(
     orderProofRows,
     reviewMediaRows,
     cliptokMediaRows,
+    cliptokLedgerRows,
   ] = await Promise.all([
     db.prepare('SELECT image_urls_json, video_url FROM products WHERE seller_id = ?').bind(userId).all().catch(() =>
       db.prepare('SELECT image_urls_json FROM products WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] }))
@@ -725,7 +734,8 @@ export async function computeStudyMarketStorageUsage(
     db.prepare('SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT image_key, image_url FROM cliptok_messages WHERE sender_id = ? AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '')").bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT image_key, image_url, attachment_key, attachment_url, attachment_size FROM cliptok_messages WHERE (sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)) AND COALESCE(deleted_for_all, 0) = 0 AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '' OR COALESCE(attachment_key, '') != '' OR COALESCE(attachment_url, '') != '')").bind(userId, userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT r2_key, r2_bytes FROM cliptok_user_storage_entries WHERE user_id = ? AND COALESCE(r2_key, '') != ''").bind(userId).all().catch(() => ({ results: [] })),
   ]);
 
   const missingKeysWithFallbackSize = new Map<string, number>();
@@ -787,8 +797,15 @@ export async function computeStudyMarketStorageUsage(
     } catch {}
   }
   for (const m of cliptokMediaRows?.results || []) {
-    if (m.image_key) registerUrlOrKey(m.image_key, 0);
-    else if (m.image_url) registerUrlOrKey(m.image_url, 0);
+    const sz = Math.max(0, Number(m.attachment_size || 0));
+    if (m.attachment_key) registerUrlOrKey(m.attachment_key, sz);
+    else if (m.attachment_url) registerUrlOrKey(m.attachment_url, sz);
+    if (m.image_key) registerUrlOrKey(m.image_key, sz);
+    else if (m.image_url) registerUrlOrKey(m.image_url, sz);
+  }
+  for (const e of cliptokLedgerRows?.results || []) {
+    const sz = Math.max(0, Number(e.r2_bytes || 0));
+    if (e.r2_key) registerUrlOrKey(e.r2_key, sz);
   }
 
   // Résoudre la taille physique exacte via R2 head() pour les clés non déjà scannées par préfixe

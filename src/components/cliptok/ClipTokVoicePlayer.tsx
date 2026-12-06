@@ -1,22 +1,30 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Play, Pause, Loader2, Lock, AlertCircle } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { Play, Pause, Loader2, ArrowDown, AlertCircle } from 'lucide-react';
 import { fetchClipTokEncryptedMediaBuffer } from '../../services/api';
 import { decryptVoiceBufferToObjectUrl } from '../../utils/cliptokCrypto';
 
-// Cache mémoire des URLs audio déjà déchiffrées (évite de re-télécharger pendant la session)
+// Cache mémoire des vocaux déjà déchiffrés en arrière-plan
 const decryptedVoiceUrlCache = new Map<string, string>();
+
+export function registerLocalVoiceUrl(messageId: string, url: string) {
+  if (messageId && url) decryptedVoiceUrlCache.set(messageId, url);
+}
 
 interface ClipTokVoicePlayerProps {
   messageId: string;
   attachmentUrl: string;
   attachmentMime?: string;
+  fileSize?: number;
   durationSec?: number;
   waveformJson?: string;
+  localObjectUrl?: string;
   isEncrypted?: boolean;
   encryptionIv?: string;
   encryptionKey?: string;
   isMine: boolean;
+  isDownloadedByMe: boolean;
   isLight?: boolean;
+  onClaimDownload?: (messageId: string) => Promise<boolean>;
 }
 
 function formatSec(sec: number): string {
@@ -24,6 +32,13 @@ function formatSec(sec: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function formatSize(bytes?: number): string {
+  const b = Number(bytes || 0);
+  if (!b || b <= 0) return '';
+  if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} ko`;
+  return `${(b / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo`;
 }
 
 function parseWaveformBars(raw?: string): number[] {
@@ -46,16 +61,22 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
   messageId,
   attachmentUrl,
   attachmentMime = 'audio/webm',
+  fileSize = 0,
   durationSec = 0,
   waveformJson,
+  localObjectUrl,
   isEncrypted = false,
   encryptionIv = '',
   encryptionKey = '',
   isMine,
+  isDownloadedByMe,
   isLight = false,
+  onClaimDownload,
 }) => {
-  const [audioUrl, setAudioUrl] = useState<string | null>(() => decryptedVoiceUrlCache.get(messageId) || null);
-  const [isDecrypting, setIsDecrypting] = useState(false);
+  const [audioUrl, setAudioUrl] = useState<string | null>(
+    () => localObjectUrl || decryptedVoiceUrlCache.get(messageId) || null
+  );
+  const [isLoading, setIsLoading] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalDuration, setTotalDuration] = useState(durationSec > 0 ? durationSec : 0);
@@ -65,11 +86,55 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const bars = useMemo(() => parseWaveformBars(waveformJson), [waveformJson]);
 
+  // Seuil 2 minutes (120s) : si reçu et >= 2 min et pas encore téléchargé -> bouton ↓ manuel !
+  const needsManualDownload = !isMine && !isDownloadedByMe && !audioUrl && durationSec >= 120;
+
   useEffect(() => {
     if (durationSec > 0 && totalDuration === 0) {
       setTotalDuration(durationSec);
     }
   }, [durationSec, totalDuration]);
+
+  useEffect(() => {
+    if (localObjectUrl && !audioUrl) {
+      decryptedVoiceUrlCache.set(messageId, localObjectUrl);
+      setAudioUrl(localObjectUrl);
+    }
+  }, [localObjectUrl, audioUrl, messageId]);
+
+  const fetchAndDecryptSilently = useCallback(async (): Promise<string | null> => {
+    const existing = localObjectUrl || audioUrl || decryptedVoiceUrlCache.get(messageId) || null;
+    if (existing) return existing;
+    if (!attachmentUrl) return null;
+
+    if (isEncrypted) {
+      if (!encryptionKey || !encryptionIv) return null;
+      const buf = await fetchClipTokEncryptedMediaBuffer(attachmentUrl);
+      const url = await decryptVoiceBufferToObjectUrl(buf, encryptionKey, encryptionIv, attachmentMime);
+      decryptedVoiceUrlCache.set(messageId, url);
+      setAudioUrl(url);
+      return url;
+    }
+
+    decryptedVoiceUrlCache.set(messageId, attachmentUrl);
+    setAudioUrl(attachmentUrl);
+    return attachmentUrl;
+  }, [localObjectUrl, audioUrl, messageId, attachmentUrl, isEncrypted, encryptionKey, encryptionIv, attachmentMime]);
+
+  // Téléchargement & déchiffrement 100% silencieux en arrière-plan à l'entrée dans la conversation
+  // (pour l'expéditeur, ou pour le destinataire si vocal < 2 min ou déjà téléchargé)
+  useEffect(() => {
+    if (audioUrl || needsManualDownload || !attachmentUrl) return;
+    let active = true;
+    fetchAndDecryptSilently().catch(() => {
+      if (active) {
+        // réessayera au clic Play
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [audioUrl, needsManualDownload, attachmentUrl, fetchAndDecryptSilently]);
 
   useEffect(() => {
     return () => {
@@ -81,28 +146,26 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
   }, []);
 
   const ensureAudioReady = async (): Promise<HTMLAudioElement | null> => {
-    let url = audioUrl || decryptedVoiceUrlCache.get(messageId) || null;
+    let url = localObjectUrl || audioUrl || decryptedVoiceUrlCache.get(messageId) || null;
     if (!url) {
-      setIsDecrypting(true);
+      setIsLoading(true);
       setError(null);
       try {
-        if (isEncrypted) {
-          if (!encryptionKey || !encryptionIv) {
-            throw new Error('Clé de déchiffrement en cours de synchronisation...');
+        if (needsManualDownload && onClaimDownload) {
+          const ok = await onClaimDownload(messageId);
+          if (!ok) {
+            setIsLoading(false);
+            return null;
           }
-          const buf = await fetchClipTokEncryptedMediaBuffer(attachmentUrl);
-          url = await decryptVoiceBufferToObjectUrl(buf, encryptionKey, encryptionIv, attachmentMime);
-        } else {
-          url = attachmentUrl;
         }
-        decryptedVoiceUrlCache.set(messageId, url);
-        setAudioUrl(url);
+        url = await fetchAndDecryptSilently();
+        if (!url) throw new Error('Audio indisponible.');
       } catch (err: any) {
         setError(err?.message || 'Lecture impossible');
-        setIsDecrypting(false);
+        setIsLoading(false);
         return null;
       } finally {
-        setIsDecrypting(false);
+        setIsLoading(false);
       }
     }
 
@@ -132,8 +195,9 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
     return audioRef.current;
   };
 
-  const handleTogglePlay = async () => {
-    if (isDecrypting) return;
+  const handleTogglePlay = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isLoading) return;
     if (isPlaying && audioRef.current) {
       audioRef.current.pause();
       setIsPlaying(false);
@@ -150,7 +214,9 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
     }
   };
 
-  const handleSeekBar = async (idx: number) => {
+  const handleSeekBar = async (idx: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (needsManualDownload) return;
     const el = await ensureAudioReady();
     if (!el) return;
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : totalDuration;
@@ -173,7 +239,7 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
   return (
     <div className="min-w-[220px] sm:min-w-[255px] max-w-full py-0.5 select-none">
       <div className="flex items-center gap-2.5">
-        {/* Bouton Play / Pause */}
+        {/* Bouton Play / Pause ou Flèche ↓ si vocal >= 2 min non encore téléchargé */}
         <button
           type="button"
           onClick={handleTogglePlay}
@@ -184,10 +250,12 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
               ? 'bg-[#9333EA] hover:bg-[#7E22CE] text-white'
               : 'bg-gradient-to-br from-[#A855F7] to-[#EC4899] text-white'
           }`}
-          title={isPlaying ? 'Mettre en pause' : 'Écouter le vocal'}
+          title={needsManualDownload ? 'Télécharger ce message vocal' : isPlaying ? 'Mettre en pause' : 'Écouter le vocal'}
         >
-          {isDecrypting ? (
+          {isLoading ? (
             <Loader2 className="w-4 h-4 animate-spin" />
+          ) : needsManualDownload ? (
+            <ArrowDown className="w-4 h-4" />
           ) : isPlaying ? (
             <Pause className="w-4 h-4 fill-current" />
           ) : (
@@ -195,7 +263,7 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
           )}
         </button>
 
-        {/* Forme d'onde interactive + durée */}
+        {/* Forme d'onde interactive + durée (AUCUN cadenas affiché) */}
         <div className="flex-1 min-w-0 space-y-1">
           <div className="flex items-center gap-[2.5px] h-7">
             {bars.map((amp, i) => {
@@ -205,7 +273,7 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
                 <button
                   key={i}
                   type="button"
-                  onClick={() => handleSeekBar(i)}
+                  onClick={(e) => handleSeekBar(i, e)}
                   style={{ height: `${Math.round(Math.max(20, amp * 100))}%` }}
                   className={`flex-1 min-w-[2.5px] max-w-[4px] rounded-full transition-colors cursor-pointer ${
                     filled
@@ -220,7 +288,7 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
                       ? 'bg-slate-300'
                       : 'bg-white/25'
                   }`}
-                  aria-label={`Aller à ${Math.round(barRatio * 100)}%`}
+                  aria-label={`Position ${Math.round(barRatio * 100)}%`}
                 />
               );
             })}
@@ -229,20 +297,10 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
           <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
             <span className={isMine ? 'text-white/85' : isLight ? 'text-slate-500' : 'text-[#B4A7CF]'}>
               {isPlaying || currentTime > 0 ? formatSec(currentTime) : formatSec(totalDuration)}
+              {needsManualDownload && fileSize > 0 ? ` • ${formatSize(fileSize)}` : ''}
             </span>
 
-            <div className="flex items-center gap-1.5">
-              {isEncrypted && (
-                <span
-                  className={`inline-flex items-center gap-0.5 text-[9.5px] font-bold ${
-                    isMine ? 'text-white/80' : isLight ? 'text-emerald-600' : 'text-emerald-400'
-                  }`}
-                  title="Vocal chiffré AES-256-GCM"
-                >
-                  <Lock className="w-2.5 h-2.5" />
-                  <span>Chiffré</span>
-                </span>
-              )}
+            {!needsManualDownload && (
               <button
                 type="button"
                 onClick={handleCycleSpeed}
@@ -257,7 +315,7 @@ export const ClipTokVoicePlayer: React.FC<ClipTokVoicePlayerProps> = ({
               >
                 {speed}x
               </button>
-            </div>
+            )}
           </div>
         </div>
       </div>

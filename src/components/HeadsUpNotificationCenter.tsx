@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, ChevronDown, ChevronUp, MessageCircle, X, Trash2 } from 'lucide-react';
 import { fetchClipTokConversations } from '../services/api';
 import { PushNotificationService } from '../services/pushNotifications';
+import { decryptTextMessage } from '../utils/cliptokCrypto';
+import { playClipTokReceiveSound } from '../utils/cliptokSounds';
 
 export const CLIPTOK_NOTIF_PREF_KEY = 'cliptok_notifications_enabled';
 
@@ -23,15 +25,14 @@ export interface HeadsUpNotificationItem {
 }
 
 export function isClipTokNotificationsEnabled(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return true;
   try {
     const saved = localStorage.getItem(CLIPTOK_NOTIF_PREF_KEY);
-    if (saved === '1') return true;
     if (saved === '0') return false;
-    // Par défaut activé si l'utilisateur a déjà accordé la permission système
-    return 'Notification' in window && Notification.permission === 'granted';
+    // Activé par défaut pour que vendeurs et clients reçoivent les alertes StudyCloud & téléphone
+    return true;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -188,7 +189,15 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
           // Ne pas notifier si l'utilisateur lit déjà cette discussion à l'écran
           if (isPageVisible && activeOpenConvId && activeOpenConvId === conv.id) continue;
 
-          const previewText = conv.lastMessageText || 'Nouveau message ClipTok';
+          // Déchiffrer silencieusement l'aperçu si le texte est chiffré
+          const rawPreview = conv.lastMessageText || 'Nouveau message ClipTok';
+          const previewText =
+            rawPreview.startsWith('enc1:') && conv.encryptionKey
+              ? (await decryptTextMessage(rawPreview, conv.encryptionKey)) || 'Nouveau message ClipTok'
+              : rawPreview;
+
+          playClipTokReceiveSound();
+
           const notifItem: HeadsUpNotificationItem = {
             id: `ct_${conv.id}_${conv.lastMessageAt}`,
             title: conv.peerName || 'ClipTok Business',
@@ -237,7 +246,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
     };
 
     pollClipTok();
-    const timer = window.setInterval(pollClipTok, 12000);
+    const timer = window.setInterval(pollClipTok, 7000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
