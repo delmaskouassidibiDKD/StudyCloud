@@ -493,6 +493,42 @@ export async function ensureClipTokTables(db: any): Promise<void> {
     )
     .run();
 
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS cliptok_delmas_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        content TEXT DEFAULT '',
+        attachments_json TEXT DEFAULT '[]',
+        products_json TEXT DEFAULT '[]',
+        shops_json TEXT DEFAULT '[]',
+        tokens INTEGER DEFAULT 0,
+        credits REAL DEFAULT 0,
+        model_used TEXT DEFAULT '',
+        language TEXT DEFAULT 'fr',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS cliptok_delmas_files (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        file_type TEXT DEFAULT 'document',
+        mime_type TEXT DEFAULT '',
+        size_bytes INTEGER DEFAULT 0,
+        r2_key TEXT DEFAULT '',
+        file_url TEXT DEFAULT '',
+        extracted_text TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    )
+    .run();
+
   // Migrations additives sûres pour bases existantes
   const msgAlters = [
     "ALTER TABLE cliptok_conversations ADD COLUMN encryption_key TEXT DEFAULT ''",
@@ -2263,6 +2299,446 @@ export async function handleClipTokRoutes(
       .run();
 
     return jsonResponse({ success: true, isFavorite: nextFav === 1 }, 200, origin);
+  }
+
+  // --------------------------------------------------------------------------
+  // 12. ASSISTANT DELMAS CLIPTOK : HISTORIQUE D1 + FICHIERS R2 (FACTURÉS AU STOCKAGE) + CATALOGUE LIVE
+  // --------------------------------------------------------------------------
+  if (path === '/api/cliptok/delmas/messages' && method === 'GET') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const [msgsRes, filesRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT id, user_id, sender, content, attachments_json, products_json, shops_json,
+                  tokens, credits, model_used, language, created_at
+           FROM cliptok_delmas_messages
+           WHERE user_id = ?
+           ORDER BY datetime(created_at) ASC, rowid ASC
+           LIMIT 200`
+        )
+        .bind(actor.userId)
+        .all()
+        .catch(() => ({ results: [] })),
+      db
+        .prepare(
+          `SELECT id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
+           FROM cliptok_delmas_files
+           WHERE user_id = ?
+           ORDER BY datetime(created_at) DESC
+           LIMIT 100`
+        )
+        .bind(actor.userId)
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
+
+    return jsonResponse(
+      {
+        success: true,
+        messages: msgsRes.results || [],
+        files: filesRes.results || [],
+      },
+      200,
+      origin
+    );
+  }
+
+  if (path === '/api/cliptok/delmas/messages' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const list = Array.isArray(body?.messages) ? body.messages.slice(0, 10) : [];
+    if (list.length === 0) return jsonResponse({ success: true, saved: 0 }, 200, origin);
+
+    const nowIso = new Date().toISOString();
+    let saved = 0;
+    for (const m of list) {
+      const id = String(m?.id || `dm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`);
+      const sender = String(m?.sender === 'ai' ? 'ai' : 'user');
+      const content = String(m?.content || '').slice(0, 40000);
+      const attachmentsJson = JSON.stringify(Array.isArray(m?.attachments) ? m.attachments.slice(0, 10) : []);
+      const productsJson = JSON.stringify(Array.isArray(m?.products) ? m.products.slice(0, 8) : []);
+      const shopsJson = JSON.stringify(Array.isArray(m?.shops) ? m.shops.slice(0, 6) : []);
+      const tokens = Math.max(0, Math.round(Number(m?.tokens || 0)));
+      const credits = Math.max(0, Number(m?.credits || 0));
+      const modelUsed = String(m?.modelUsed || m?.model_used || '').slice(0, 120);
+      const language = String(m?.language || 'fr').slice(0, 16);
+      const createdAt = String(m?.createdAtIso || nowIso);
+
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO cliptok_delmas_messages
+           (id, user_id, sender, content, attachments_json, products_json, shops_json, tokens, credits, model_used, language, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(id, actor.userId, sender, content, attachmentsJson, productsJson, shopsJson, tokens, credits, modelUsed, language, createdAt)
+        .run();
+
+      const d1Bytes =
+        new TextEncoder().encode(content + attachmentsJson + productsJson + shopsJson + modelUsed).byteLength + 128;
+      await recordUserStorageEntry(db, {
+        userId: actor.userId,
+        messageId: id,
+        conversationId: `delmas_${actor.userId}`,
+        role: 'sender',
+        r2Key: '',
+        r2Bytes: 0,
+        d1Bytes,
+      });
+      saved++;
+    }
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true, saved }, 200, origin);
+  }
+
+  if (path === '/api/cliptok/delmas/messages' && method === 'DELETE') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const filesRes = await db
+      .prepare('SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ?')
+      .bind(actor.userId)
+      .all()
+      .catch(() => ({ results: [] }));
+    const bucket = ctx.bucket;
+    if (bucket) {
+      for (const f of filesRes.results || []) {
+        const k = String((f as any)?.r2_key || '').trim();
+        if (k) await bucket.delete(k).catch(() => {});
+      }
+    }
+
+    await Promise.all([
+      db.prepare('DELETE FROM cliptok_delmas_messages WHERE user_id = ?').bind(actor.userId).run().catch(() => {}),
+      db.prepare('DELETE FROM cliptok_delmas_files WHERE user_id = ?').bind(actor.userId).run().catch(() => {}),
+      db
+        .prepare('DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id = ?')
+        .bind(actor.userId, `delmas_${actor.userId}`)
+        .run()
+        .catch(() => {}),
+    ]);
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse({ success: true }, 200, origin);
+  }
+
+  if (path === '/api/cliptok/delmas/upload' && method === 'POST') {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const formData = await request.formData().catch(() => null);
+    if (!formData) return errorResponse('Fichier invalide.', 400, origin);
+    const file = formData.get('file') as File | null;
+    if (!file || typeof file.arrayBuffer !== 'function') {
+      return errorResponse('Aucun fichier reçu.', 400, origin);
+    }
+
+    const fileName = String(formData.get('fileName') || file.name || 'fichier').slice(0, 160);
+    const ext = getFileExtension(fileName);
+    if (ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
+      return errorResponse(`Type de fichier bloqué (.${ext.toUpperCase()}) par sécurité.`, 400, origin);
+    }
+
+    const rawBuf = await file.arrayBuffer();
+    const sizeBytes = rawBuf.byteLength;
+    if (sizeBytes <= 0 || sizeBytes > 20 * 1024 * 1024) {
+      return errorResponse('Fichier vide ou supérieur à 20 Mo.', 400, origin);
+    }
+
+    if (ctx.checkStorageQuota) {
+      const quota = await ctx.checkStorageQuota(actor.userId, sizeBytes);
+      if (!quota.allowed) {
+        return jsonResponse(
+          {
+            success: false,
+            error: quota.error || 'Espace de stockage StudyCloud insuffisant pour enregistrer ce fichier.',
+            quotaExceeded: true,
+          },
+          403,
+          origin
+        );
+      }
+    }
+
+    const mimeType = String(formData.get('mimeType') || file.type || 'application/octet-stream').slice(0, 120);
+    const fileType = String(
+      formData.get('fileType') ||
+        (mimeType.startsWith('image/')
+          ? 'image'
+          : mimeType.startsWith('audio/')
+          ? 'audio'
+          : ext === 'pdf'
+          ? 'pdf'
+          : 'document')
+    ).slice(0, 30);
+    const extractedText = String(formData.get('extractedText') || '').slice(0, 30000);
+
+    const fileId = `df_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80);
+    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${safeName}`;
+    const bucket = ctx.bucket;
+    if (!bucket) return errorResponse('Stockage R2 indisponible.', 503, origin);
+
+    await bucket.put(r2Key, rawBuf, {
+      httpMetadata: { contentType: mimeType || 'application/octet-stream' },
+    });
+
+    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
+    const nowIso = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO cliptok_delmas_files
+         (id, user_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(fileId, actor.userId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, extractedText, nowIso)
+      .run();
+
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: fileId,
+      conversationId: `delmas_${actor.userId}`,
+      role: 'sender',
+      r2Key,
+      r2Bytes: sizeBytes,
+      d1Bytes: new TextEncoder().encode(fileName + extractedText).byteLength + 180,
+    });
+
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {});
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        file: {
+          id: fileId,
+          fileName,
+          fileType,
+          mimeType,
+          sizeBytes,
+          r2Key,
+          url: fileUrl,
+          extractedText,
+          createdAt: nowIso,
+        },
+      },
+      200,
+      origin
+    );
+  }
+
+  const delmasFileMatch = path.match(/^\/api\/cliptok\/delmas\/file\/(.+)$/);
+  if (delmasFileMatch && method === 'GET') {
+    const r2Key = decodeURIComponent(delmasFileMatch[1]);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse('Connexion requise.', 401, origin);
+
+    const row = await db
+      .prepare('SELECT user_id, mime_type, file_name FROM cliptok_delmas_files WHERE r2_key = ? LIMIT 1')
+      .bind(r2Key)
+      .first()
+      .catch(() => null);
+    if (!row || String((row as any).user_id) !== actor.userId) {
+      return errorResponse('Accès refusé.', 403, origin);
+    }
+
+    const obj = ctx.bucket ? await ctx.bucket.get(r2Key) : null;
+    if (!obj) return errorResponse('Fichier introuvable.', 404, origin);
+
+    const headers = new Headers();
+    headers.set('Content-Type', String((row as any).mime_type || obj.httpMetadata?.contentType || 'application/octet-stream'));
+    headers.set('Cache-Control', 'private, max-age=3600');
+    if (origin) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Access-Control-Allow-Credentials', 'true');
+    }
+    return new Response(obj.body, { status: 200, headers });
+  }
+
+  if (path === '/api/cliptok/delmas/catalog-match' && method === 'POST') {
+    const body: any = await request.json().catch(() => ({}));
+    const rawQuery = String(body?.query || '').trim();
+    const limit = Math.max(1, Math.min(8, Number(body?.limit || 6)));
+    const qLower = rawQuery.toLowerCase();
+
+    const shoppingSignals =
+      /\b(produit|produits|acheter|achat|commander|commande|prix|fcfa|moins cher|pas cher|abordable|budget|boutique|boutiques|vendeur|magasin|en gros|grossiste|trouve|trouver|cherche|chercher|recommande|conseille|catalogue|stock|livraison|vendre|vente|calculatrice|cahier|livre|stylo|sac|chaussure|telephone|téléphone|iphone|samsung|pc|ordinateur|robe|vetement|vêtement|montre|parfum|formation|cours|pdf|ecouteur|écouteur|accessoire|instrument|geometrique|géométrique)\b/i;
+    const nonShoppingOnlySignals =
+      /^(traduis|traduire|translate|résous|resous|calcule|explique|définis|definis|corrige|écris|ecris|rédige|redige|résume|resume)\b/i;
+
+    const wantCheapest = /(moins cher|pas cher|petit prix|abordable|budget|économique|economique|prix bas|meilleur prix)/i.test(qLower);
+    const wantExpensive = /(plus cher|haut de gamme|luxe|premium)/i.test(qLower);
+    const wantWholesale = /(en gros|grossiste|carton|quantité|quantite|paliers|revendeur)/i.test(qLower);
+    const wantShopFocus = /(boutique|boutiques|vendeur|magasin|certifiée|certifiee)/i.test(qLower);
+
+    const stopWords = new Set([
+      'bonjour', 'bonsoir', 'salut', 'merci', 'svp', 'stp', 'je', 'tu', 'il', 'elle', 'nous', 'vous', 'ils',
+      'veux', 'voudrais', 'cherche', 'chercher', 'trouve', 'trouver', 'moi', 'un', 'une', 'des', 'les', 'le', 'la',
+      'du', 'de', 'dans', 'pour', 'avec', 'sans', 'sur', 'pas', 'plus', 'moins', 'cher', 'chère', 'chere', 'prix',
+      'produit', 'produits', 'acheter', 'commander', 'boutique', 'boutiques', 'vendeur', 'est', 'que', 'qui', 'quoi',
+      'peux', 'peut', 'donne', 'propose', 'proposer', 'recommande', 'conseil', 'conseils', 'meilleur', 'bon', 'bonne',
+      'très', 'tres', 'bien', 'tout', 'tous', 'toutes', 'quel', 'quelle', 'quels', 'quelles', 'comment', 'avoir',
+      'fais', 'faire', 'ici', 'studycloud', 'studymarket', 'cliptok', 'delmas', 'en', 'gros', 'aux', 'au', 'et', 'ou',
+    ]);
+
+    const tokens = qLower
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !stopWords.has(w))
+      .slice(0, 8);
+
+    const [prodsRes, shopsRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT p.id, p.seller_id, p.seller_name, p.seller_phone, p.seller_avatar_url,
+                  p.title, p.description, p.price, p.currency, p.category, p.subcategory,
+                  p.image_urls_json, p.views, p.sales, p.is_boosted, p.promo_price, p.compare_at_price,
+                  p.wholesale_price, p.min_order_qty, p.stock_qty, p.video_url,
+                  p.variants_json, p.tiered_pricing_json, p.sale_mode, p.unit, p.units_json,
+                  p.unit_pricing_json, p.wholesale_params_json, p.product_label, p.created_at,
+                  COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
+                  COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+                  COALESCE(sp.is_verified, 0) AS shop_is_verified,
+                  COALESCE(sp.city, '') AS shop_city
+           FROM products p
+           LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+           WHERE COALESCE(p.moderation_status, 'active') = 'active'
+             AND COALESCE(p.status, 'published') = 'published'
+             AND COALESCE(p.visibility, 'public') = 'public'
+             AND COALESCE(sp.is_blocked, 0) = 0
+             AND COALESCE(umr.shop_blocked, 0) = 0
+           ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC
+           LIMIT 160`
+        )
+        .all()
+        .catch(() => ({ results: [] })),
+      db
+        .prepare(
+          `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_avatar_url,
+                  sp.shop_description, sp.shop_phone, sp.city, sp.country, sp.theme_accent,
+                  COALESCE(sp.is_verified, 0) AS is_verified,
+                  (SELECT COUNT(*) FROM products p2
+                   WHERE p2.seller_id = sp.user_id
+                     AND COALESCE(p2.moderation_status, 'active') = 'active'
+                     AND COALESCE(p2.status, 'published') = 'published'
+                     AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
+                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+           FROM shop_profiles sp
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+           WHERE COALESCE(sp.is_blocked, 0) = 0
+             AND COALESCE(umr.shop_blocked, 0) = 0
+             AND COALESCE(TRIM(sp.shop_name), '') != ''
+           ORDER BY COALESCE(sp.is_verified, 0) DESC, product_count DESC
+           LIMIT 40`
+        )
+        .all()
+        .catch(() => ({ results: [] })),
+    ]);
+
+    const allProds: any[] = prodsRes.results || [];
+    const allShops: any[] = (shopsRes.results || []).filter((s: any) => Number(s.product_count || 0) > 0);
+
+    const parsePrice = (val: any): number => {
+      const cleaned = String(val || '').replace(/\s+/g, '').replace(/[^\d.,]/g, '').replace(',', '.');
+      const n = parseFloat(cleaned);
+      return Number.isFinite(n) && n > 0 ? n : 999999999;
+    };
+
+    const norm = (s: any) =>
+      String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    let scoredProds = allProds.map((p) => {
+      const hay = norm(`${p.title} ${p.description} ${p.category} ${p.subcategory} ${p.shop_name} ${p.product_label}`);
+      let score = 0;
+      for (const tk of tokens) {
+        if (norm(p.title).includes(tk)) score += 12;
+        else if (norm(p.category).includes(tk) || norm(p.shop_name).includes(tk)) score += 7;
+        else if (hay.includes(tk)) score += 4;
+      }
+      if (wantWholesale && (p.sale_mode === 'wholesale_only' || p.sale_mode === 'normal_with_wholesale' || Number(p.wholesale_price || 0) > 0)) {
+        score += 10;
+      }
+      if (Number(p.shop_is_verified || 0) === 1) score += 2;
+      if (Number(p.is_boosted || 0) === 1) score += 1.5;
+      return { p, score, numPrice: parsePrice(p.price) };
+    });
+
+    const hasDirectProductMatch = scoredProds.some((x) => x.score >= 4);
+    const isShoppingIntent =
+      (!nonShoppingOnlySignals.test(qLower) && shoppingSignals.test(qLower)) || hasDirectProductMatch;
+
+    let matchedProducts: any[] = [];
+    let matchedShops: any[] = [];
+
+    if (isShoppingIntent) {
+      let pool = hasDirectProductMatch ? scoredProds.filter((x) => x.score >= 4) : scoredProds;
+      if (wantWholesale) {
+        const wsOnly = pool.filter(
+          (x) =>
+            x.p.sale_mode === 'wholesale_only' ||
+            x.p.sale_mode === 'normal_with_wholesale' ||
+            Number(x.p.wholesale_price || 0) > 0
+        );
+        if (wsOnly.length > 0) pool = wsOnly;
+      }
+      if (wantCheapest) {
+        pool.sort((a, b) => a.numPrice - b.numPrice || b.score - a.score);
+      } else if (wantExpensive) {
+        pool.sort((a, b) => b.numPrice - a.numPrice || b.score - a.score);
+      } else {
+        pool.sort((a, b) => b.score - a.score || Number(b.p.sales || 0) - Number(a.p.sales || 0));
+      }
+      matchedProducts = pool.slice(0, limit).map((x) => x.p);
+
+      // Boutiques pertinentes
+      const shopScored = allShops.map((sh) => {
+        const hay = norm(`${sh.shop_name} ${sh.shop_category} ${sh.shop_description} ${sh.city}`);
+        let sc = 0;
+        for (const tk of tokens) {
+          if (norm(sh.shop_name).includes(tk)) sc += 15;
+          else if (hay.includes(tk)) sc += 6;
+        }
+        if (matchedProducts.some((mp) => String(mp.seller_id) === String(sh.id))) sc += 5;
+        if (Number(sh.is_verified || 0) === 1) sc += 2;
+        return { sh, sc };
+      });
+      shopScored.sort((a, b) => b.sc - a.sc || Number(b.sh.subscriber_count || 0) - Number(a.sh.subscriber_count || 0));
+      matchedShops = (wantShopFocus || shopScored.some((x) => x.sc >= 5) ? shopScored : shopScored.slice(0, 2))
+        .slice(0, 4)
+        .map((x) => x.sh);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        isShoppingIntent,
+        products: matchedProducts,
+        shops: matchedShops,
+      },
+      200,
+      origin
+    );
   }
 
   return null;

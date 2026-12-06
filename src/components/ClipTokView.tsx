@@ -49,6 +49,9 @@ import {
   Package,
   Play,
   SlidersHorizontal,
+  Bookmark,
+  Heart,
+  ShoppingCart,
 } from 'lucide-react';
 import {
   StudyCloudAPI,
@@ -111,6 +114,9 @@ import {
   type ClipTokVideoFeedRow,
   type ClipTokVideoShopItem,
 } from './cliptok/ClipTokNetworkVideoFeed';
+import { ClipTokBuyerHubPanel, type ClipTokBuyerHubTab } from './cliptok/ClipTokBuyerHubPanel';
+import { ClipTokDelmasAiPanel } from './cliptok/ClipTokDelmasAiPanel';
+import { DelmasRobot } from './DelmasRobot';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
 export interface ClipTokInitialTarget {
@@ -318,6 +324,9 @@ interface SavedClipTokNavState {
   openedShop?: { id: string; name: string } | null;
   selectedVideoShopId?: string | null;
   detailProductId?: string | null;
+  isDelmasOpen?: boolean;
+  isBuyerHubOpen?: boolean;
+  buyerHubTab?: ClipTokBuyerHubTab;
 }
 
 function readSavedClipTokNavState(embedded: boolean): SavedClipTokNavState {
@@ -638,6 +647,38 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   );
   const [inClipTokDetailProduct, setInClipTokDetailProduct] = useState<MarketplaceProductItem | null>(null);
   const [inClipTokCheckoutItems, setInClipTokCheckoutItems] = useState<CheckoutProductItem[] | null>(null);
+  const [isDelmasOpen, setIsDelmasOpen] = useState<boolean>(() => Boolean(initialNavState.isDelmasOpen));
+  const [delmasAddedToContacts, setDelmasAddedToContacts] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cliptok_delmas_contact_active') === '1' || Boolean(initialNavState.isDelmasOpen);
+    } catch {
+      return Boolean(initialNavState.isDelmasOpen);
+    }
+  });
+  const [isBuyerHubOpen, setIsBuyerHubOpen] = useState<boolean>(() => Boolean(initialNavState.isBuyerHubOpen));
+  const [buyerHubTab, setBuyerHubTab] = useState<ClipTokBuyerHubTab>(
+    () => initialNavState.buyerHubTab || 'orders'
+  );
+
+  const openDelmasPanel = useCallback(() => {
+    setDelmasAddedToContacts(true);
+    try {
+      localStorage.setItem('cliptok_delmas_contact_active', '1');
+    } catch {}
+    setRailTab('chats');
+    setOpenedShop(null);
+    setInClipTokDetailProduct(null);
+    setIsBuyerHubOpen(false);
+    setIsDelmasOpen(true);
+  }, []);
+
+  const openBuyerHub = useCallback((tab: ClipTokBuyerHubTab = 'orders') => {
+    setOpenedShop(null);
+    setInClipTokDetailProduct(null);
+    setIsDelmasOpen(false);
+    setBuyerHubTab(tab);
+    setIsBuyerHubOpen(true);
+  }, []);
 
   // Restaurer un produit ouvert dans le panneau droit après rechargement de la page
   const restoredDetailRef = useRef(false);
@@ -658,15 +699,55 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
 
   const [internalFollowedIds, setInternalFollowedIds] = useState<string[]>(propFollowedSellerIds || []);
   const [internalCartIds, setInternalCartIds] = useState<string[]>(propCartItemIds || []);
+  // Favoris produits (❤️) synchronisés en direct avec StudyMarket ('studycloud_market_wishlist')
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem('studymarket_wishlist_ids');
+      const raw =
+        localStorage.getItem('studycloud_market_wishlist') ||
+        localStorage.getItem('studymarket_wishlist_ids');
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.map(String) : [];
     } catch {
       return [];
     }
   });
+  // Boutiques favorites (🔖) synchronisées en direct avec StudyMarket ('studycloud_favorite_shops')
+  const [favoriteShopIds, setFavoriteShopIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('studycloud_favorite_shops');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    const syncWishlist = () => {
+      try {
+        const raw = localStorage.getItem('studycloud_market_wishlist');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setWishlistIds(parsed.map(String));
+        }
+      } catch {}
+    };
+    const syncFavShops = () => {
+      try {
+        const raw = localStorage.getItem('studycloud_favorite_shops');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setFavoriteShopIds(parsed.map(String));
+        }
+      } catch {}
+    };
+    window.addEventListener('studycloud-wishlist-updated', syncWishlist);
+    window.addEventListener('studycloud_favorite_shops_updated', syncFavShops);
+    return () => {
+      window.removeEventListener('studycloud-wishlist-updated', syncWishlist);
+      window.removeEventListener('studycloud_favorite_shops_updated', syncFavShops);
+    };
+  }, []);
 
   useEffect(() => {
     if (Array.isArray(propFollowedSellerIds)) setInternalFollowedIds(propFollowedSellerIds);
@@ -691,15 +772,40 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   const effectiveFollowedIds = propFollowedSellerIds ?? internalFollowedIds;
   const effectiveCartIds = propCartItemIds ?? internalCartIds;
 
-  const handleToggleWishlistInClipTok = useCallback((productId: string) => {
-    setWishlistIds((prev) => {
-      const next = prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId];
-      try {
-        localStorage.setItem('studymarket_wishlist_ids', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  }, []);
+  const handleToggleWishlistInClipTok = useCallback(
+    (productId: string) => {
+      const uid = myUserId || (typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_user_id') || 'anonymous' : 'anonymous');
+      setWishlistIds((prev) => {
+        const exists = prev.includes(productId);
+        const next = exists ? prev.filter((id) => id !== productId) : [...prev, productId];
+        try {
+          localStorage.setItem('studycloud_market_wishlist', JSON.stringify(next));
+          window.dispatchEvent(new Event('studycloud-wishlist-updated'));
+        } catch {}
+        StudyCloudAPI.trackProductInteraction(uid, productId, exists ? 'unfavorite' : 'favorite').catch(() => {});
+        return next;
+      });
+    },
+    [myUserId]
+  );
+
+  const handleToggleFavoriteShopInClipTok = useCallback(
+    (shopId: string) => {
+      setFavoriteShopIds((prev) => {
+        const exists = prev.includes(shopId);
+        const next = exists ? prev.filter((id) => id !== shopId) : [...prev, shopId];
+        try {
+          localStorage.setItem('studycloud_favorite_shops', JSON.stringify(next));
+          window.dispatchEvent(new Event('studycloud_favorite_shops_updated'));
+        } catch {}
+        if (triggerToast) {
+          triggerToast(exists ? 'Boutique retirée de vos favoris.' : 'Boutique ajoutée à vos favoris !');
+        }
+        return next;
+      });
+    },
+    [triggerToast]
+  );
 
   const handleToggleCartInClipTok = useCallback(
     (item: MarketplaceProductItem | string, title?: string) => {
@@ -1024,10 +1130,24 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         openedShop,
         selectedVideoShopId,
         detailProductId: inClipTokDetailProduct?.id || null,
+        isDelmasOpen,
+        isBuyerHubOpen,
+        buyerHubTab,
       };
       localStorage.setItem(CLIPTOK_NAV_STATE_KEY, JSON.stringify(payload));
     } catch {}
-  }, [isOpen, embedded, railTab, activeConvId, openedShop, selectedVideoShopId, inClipTokDetailProduct?.id]);
+  }, [
+    isOpen,
+    embedded,
+    railTab,
+    activeConvId,
+    openedShop,
+    selectedVideoShopId,
+    inClipTokDetailProduct?.id,
+    isDelmasOpen,
+    isBuyerHubOpen,
+    buyerHubTab,
+  ]);
 
   useEffect(() => {
     if (!isOpen || railTab !== 'reseau') return;
@@ -1099,7 +1219,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     }
   }, [isLoadingVideoFeed, isLoadingMoreVideoFeed, videoFeedHasMore, videoFeedPage, selectedVideoShopId, searchTerm, myUserId]);
 
-  // Bouton retour mobile : ferme commande -> fiche produit -> vitrine boutique -> modales actions -> sélection -> conversation -> ClipTok
+  // Bouton retour mobile : ferme commande -> fiche produit -> vitrine boutique -> hub achats -> Delmas -> modales actions -> sélection -> conversation -> ClipTok
   useBackHandler(
     isOpen &&
       (!embedded ||
@@ -1107,6 +1227,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           inClipTokCheckoutItems ||
             inClipTokDetailProduct ||
             openedShop ||
+            isBuyerHubOpen ||
+            isDelmasOpen ||
             contextMenu ||
             shareModalMessages.length > 0 ||
             deleteModalMessages.length > 0 ||
@@ -1123,6 +1245,10 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         setInClipTokDetailProduct(null);
       } else if (openedShop) {
         setOpenedShop(null);
+      } else if (isBuyerHubOpen) {
+        setIsBuyerHubOpen(false);
+      } else if (isDelmasOpen) {
+        setIsDelmasOpen(false);
       } else if (deleteModalMessages.length > 0) {
         setDeleteModalMessages([]);
       } else if (shareModalMessages.length > 0) {
@@ -2528,10 +2654,12 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   if (item.id === 'chats' || item.id === 'reseau') {
                     setOpenedShop(null);
                     setInClipTokDetailProduct(null);
+                    setIsBuyerHubOpen(false);
+                    if (item.id === 'reseau') setIsDelmasOpen(false);
                   }
                 }}
                 className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all cursor-pointer ${
-                  active
+                  active && !isDelmasOpen
                     ? isLight
                       ? 'bg-gradient-to-br from-[#9333EA] to-[#EC4899] text-white shadow-md shadow-purple-500/25'
                       : 'bg-gradient-to-br from-[#A855F7]/30 to-[#EC4899]/25 text-white border border-[#C084FC]/60 shadow-[0_0_16px_rgba(168,85,247,0.35)]'
@@ -2550,12 +2678,33 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               </button>
             );
           })}
+
+          {/* Robot bleu animé Assistant Delmas (Image 2 zone verte — identique au tableau de bord vendeur) */}
+          <div className={`w-7 h-px my-1 ${isLight ? 'bg-blue-200/80' : 'bg-blue-500/25'}`} />
+          <button
+            type="button"
+            onClick={openDelmasPanel}
+            className={`relative w-12 h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+              isDelmasOpen
+                ? 'bg-blue-600/20 ring-2 ring-blue-500 shadow-[0_0_20px_rgba(59,130,246,0.5)]'
+                : isLight
+                ? 'hover:bg-blue-50'
+                : 'hover:bg-blue-500/15'
+            }`}
+            title="Assistant Delmas IA — Produits, Boutiques, Traduction & Exercices"
+          >
+            <DelmasRobot size={36} variant="blue" floating />
+          </button>
         </div>
 
         {/* Profil en bas du rail (Logo boutique -> Photo compte -> Initiales) */}
         <button
           type="button"
-          onClick={() => setRailTab('profil')}
+          onClick={() => {
+            setIsDelmasOpen(false);
+            setIsBuyerHubOpen(false);
+            setRailTab('profil');
+          }}
           className={`w-10 h-10 rounded-full border-2 overflow-hidden flex items-center justify-center font-black text-xs cursor-pointer transition ${
             railTab === 'profil'
               ? 'border-[#EC4899] shadow-[0_0_14px_rgba(236,72,153,0.6)]'
@@ -2577,14 +2726,19 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       <section
         style={!isMobileViewport ? { width: `${leftPaneWidth}px` } : undefined}
         className={`${
-          activeConvId || openedShop || inClipTokDetailProduct || (isMobileViewport && railTab === 'reseau')
+          activeConvId ||
+          openedShop ||
+          inClipTokDetailProduct ||
+          isBuyerHubOpen ||
+          isDelmasOpen ||
+          (isMobileViewport && railTab === 'reseau')
             ? 'hidden md:flex'
             : 'flex'
         } flex-col w-full shrink-0 h-full md:border-r relative overflow-hidden transition-colors ${
           isLight ? 'bg-[#FAF8FE] border-purple-200/80' : 'bg-[#100C1A]/95 border-[#A855F7]/20'
         }`}
       >
-        {/* ---- EN-TÊTE MOBILE (NAVIGATION + PROFIL) ---- */}
+        {/* ---- EN-TÊTE MOBILE (NAVIGATION + PROFIL + ROBOT DELMAS) ---- */}
         <div className="md:hidden px-4 pt-3 pb-1 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             {!embedded && (
@@ -2619,22 +2773,32 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => loadConversations(false)}
-            className={`w-9 h-9 rounded-full border flex items-center justify-center active:scale-95 transition cursor-pointer ${
-              isLight
-                ? 'bg-white border-purple-200 text-slate-600'
-                : 'bg-[#1A1429] border-[#A855F7]/25 text-[#B4A7CF] active:text-white'
-            }`}
-            title="Actualiser"
-          >
-            <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openDelmasPanel}
+              className="w-9 h-9 rounded-full flex items-center justify-center active:scale-95 transition cursor-pointer"
+              title="Assistant Delmas IA"
+            >
+              <DelmasRobot size={32} variant="blue" floating />
+            </button>
+            <button
+              type="button"
+              onClick={() => loadConversations(false)}
+              className={`w-9 h-9 rounded-full border flex items-center justify-center active:scale-95 transition cursor-pointer ${
+                isLight
+                  ? 'bg-white border-purple-200 text-slate-600'
+                  : 'bg-[#1A1429] border-[#A855F7]/25 text-[#B4A7CF] active:text-white'
+              }`}
+              title="Actualiser"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoadingConvs ? 'animate-spin text-[#D946EF]' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        {/* ---- MARQUE CLIPTOK BUSINESS (STYLE WHATSAPP BUSINESS AU-DESSUS DE DISCUSSIONS) ---- */}
-        <div className="px-4 pt-2 md:pt-4 pb-1 select-none">
+        {/* ---- MARQUE CLIPTOK BUSINESS + BOUTONS COMMANDES / PANIER / FAVORIS (IMAGE 2 ZONE ROUGE) ---- */}
+        <div className="px-4 pt-2 md:pt-4 pb-1 flex items-start justify-between gap-2 select-none">
           <div className="flex flex-col leading-none">
             <span
               className={`text-[28px] md:text-[30px] font-black tracking-tight leading-none bg-clip-text text-transparent ${
@@ -2652,6 +2816,65 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             >
               Business
             </span>
+          </div>
+
+          {/* Accès direct Mes Commandes, Panier & Favoris (Produits + Boutiques) connecté en direct à StudyMarket */}
+          <div className="flex items-center gap-1 pt-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openBuyerHub('orders')}
+              title="Mes Commandes (suivi en direct)"
+              className={`relative h-9 px-2.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer active:scale-95 ${
+                isBuyerHubOpen && buyerHubTab === 'orders'
+                  ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent shadow-sm'
+                  : isLight
+                  ? 'bg-white hover:bg-purple-50 border-purple-200 text-purple-700'
+                  : 'bg-[#1A1429] hover:bg-[#241C38] border-[#A855F7]/30 text-[#E9D5FF]'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Commandes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openBuyerHub('cart')}
+              title="Mon Panier StudyMarket"
+              className={`relative h-9 w-9 rounded-xl border flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                isBuyerHubOpen && buyerHubTab === 'cart'
+                  ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent shadow-sm'
+                  : isLight
+                  ? 'bg-white hover:bg-purple-50 border-purple-200 text-slate-700'
+                  : 'bg-[#1A1429] hover:bg-[#241C38] border-[#A855F7]/30 text-[#E9D5FF]'
+              }`}
+            >
+              <ShoppingCart className="w-4 h-4" />
+              {effectiveCartIds.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-orange-500 text-white text-[9px] font-black flex items-center justify-center shadow">
+                  {effectiveCartIds.length > 9 ? '9+' : effectiveCartIds.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openBuyerHub(favoriteShopIds.length > 0 && wishlistIds.length === 0 ? 'favorite_shops' : 'wishlist')}
+              title="Mes Favoris (Produits ❤️ & Boutiques 🔖)"
+              className={`relative h-9 w-9 rounded-xl border flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                isBuyerHubOpen && (buyerHubTab === 'wishlist' || buyerHubTab === 'favorite_shops')
+                  ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent shadow-sm'
+                  : isLight
+                  ? 'bg-white hover:bg-rose-50 border-purple-200 text-rose-500'
+                  : 'bg-[#1A1429] hover:bg-[#241C38] border-[#A855F7]/30 text-rose-400'
+              }`}
+            >
+              <Heart className={`w-4 h-4 ${wishlistIds.length + favoriteShopIds.length > 0 ? 'fill-current' : ''}`} />
+              {wishlistIds.length + favoriteShopIds.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center shadow">
+                  {wishlistIds.length + favoriteShopIds.length > 9 ? '9+' : wishlistIds.length + favoriteShopIds.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -2773,6 +2996,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   onClick={() => {
                     setOpenedShop(null);
                     setInClipTokDetailProduct(null);
+                    setIsDelmasOpen(false);
+                    setIsBuyerHubOpen(false);
                     setAttachedProduct(null);
                     setActiveConvId(person.convId);
                   }}
@@ -2828,12 +3053,49 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               )}
 
+              {/* Contact épinglé Assistant Delmas IA dans Discussions dès activation */}
+              {delmasAddedToContacts &&
+                (!searchTerm.trim() ||
+                  'assistant delmas ia shopping traduction exercices'.includes(searchTerm.trim().toLowerCase())) && (
+                  <button
+                    type="button"
+                    onClick={openDelmasPanel}
+                    className={`w-full p-3 rounded-2xl flex items-center gap-3 text-left transition-all cursor-pointer border ${
+                      isDelmasOpen
+                        ? isLight
+                          ? 'bg-blue-50 border-blue-400 shadow-sm'
+                          : 'bg-gradient-to-r from-blue-900/45 via-indigo-900/35 to-[#1D1633] border-blue-400/60 shadow-[0_8px_24px_-8px_rgba(59,130,246,0.45)]'
+                        : isLight
+                        ? 'bg-white border-blue-200/80 hover:bg-blue-50/70'
+                        : 'bg-[#14142B] border-blue-500/25 hover:bg-[#1B1B3A] hover:border-blue-400/50'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <DelmasRobot size={46} variant="blue" floating={isDelmasOpen} />
+                      <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.2 rounded-md bg-blue-600 text-white text-[8px] font-black uppercase tracking-wider shadow">
+                        IA
+                      </span>
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[13.5px] font-black truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
+                          Assistant Delmas
+                        </span>
+                        <span className="text-[10px] font-extrabold text-blue-500 shrink-0">En ligne</span>
+                      </div>
+                      <p className={`text-xs truncate ${isLight ? 'text-slate-500' : 'text-[#ABA0C6]'}`}>
+                        Produits, boutiques, traduction, exercices & vocal
+                      </p>
+                    </div>
+                  </button>
+                )}
+
               {isLoadingConvs && conversations.length === 0 ? (
                 <div className={`py-12 flex flex-col items-center justify-center gap-2 ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
                   <Loader2 className="w-6 h-6 animate-spin text-[#C026D3]" />
                   <span className="text-xs font-semibold">Chargement de vos discussions ClipTok...</span>
                 </div>
-              ) : filteredConversations.length === 0 ? (
+              ) : filteredConversations.length === 0 && !delmasAddedToContacts ? (
                 <div className="py-10 px-4 text-center space-y-3">
                   <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#A855F7]/25 to-[#EC4899]/25 border border-[#C084FC]/35 flex items-center justify-center text-[#E879F9]">
                     <MessageCircle className="w-7 h-7" />
@@ -2854,7 +3116,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </div>
               ) : (
                 filteredConversations.map((conv) => {
-                  const isSelected = conv.id === activeConvId;
+                  const isSelected = conv.id === activeConvId && !isDelmasOpen && !isBuyerHubOpen;
                   const hasUnread = conv.unreadCount > 0;
                   return (
                     <button
@@ -2863,6 +3125,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                       onClick={() => {
                         setOpenedShop(null);
                         setInClipTokDetailProduct(null);
+                        setIsDelmasOpen(false);
+                        setIsBuyerHubOpen(false);
                         setAttachedProduct(null);
                         setActiveConvId(conv.id);
                       }}
@@ -3019,6 +3283,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                         key={sId}
                         onClick={() => {
                           setInClipTokDetailProduct(null);
+                          setIsBuyerHubOpen(false);
+                          setIsDelmasOpen(false);
                           setOpenedShop({ id: sId, name: sName });
                         }}
                         className={`group rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-all cursor-pointer min-w-0 ${
@@ -3112,13 +3378,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                             ))}
                         </div>
 
-                        {/* Boutons "Voir la boutique" (contraste garanti — Image 4) + "Discuter" */}
+                        {/* Boutons "Voir la boutique" (contraste garanti — Image 4) + Favori boutique + "Discuter" */}
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setInClipTokDetailProduct(null);
+                              setIsBuyerHubOpen(false);
+                              setIsDelmasOpen(false);
                               setOpenedShop({ id: sId, name: sName });
                             }}
                             style={getSafeShopButtonStyle(sAccent)}
@@ -3131,8 +3399,35 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              handleToggleFavoriteShopInClipTok(sId);
+                            }}
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition cursor-pointer active:scale-95 ${
+                              favoriteShopIds.includes(sId)
+                                ? 'bg-amber-500/15 border-amber-500/50 text-amber-500'
+                                : isLight
+                                ? 'bg-slate-50 hover:bg-amber-50 border-stone-200 text-slate-500'
+                                : 'bg-[#22193B] hover:bg-[#2F2252] border-[#A855F7]/30 text-[#C4B5FD]'
+                            }`}
+                            title={
+                              favoriteShopIds.includes(sId)
+                                ? 'Retirer des boutiques favorites'
+                                : 'Ajouter aux boutiques favorites'
+                            }
+                          >
+                            <Bookmark
+                              className={`w-3.5 h-3.5 ${
+                                favoriteShopIds.includes(sId) ? 'fill-amber-500 text-amber-500' : ''
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setOpenedShop(null);
                               setInClipTokDetailProduct(null);
+                              setIsBuyerHubOpen(false);
+                              setIsDelmasOpen(false);
                               setRailTab('chats');
                               handleStartConversation({
                                 id: sId,
@@ -3640,7 +3935,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       {/* =================================================================== */}
       {/* BARRE DE NAVIGATION BASSE FLOTTANTE MOBILE (ACTIVE SUR TOUS LES ONGLETS) */}
       {/* =================================================================== */}
-      {!activeConvId && !openedShop && !inClipTokDetailProduct && (
+      {!activeConvId && !openedShop && !inClipTokDetailProduct && !isBuyerHubOpen && !isDelmasOpen && (
         <nav
           className={`md:hidden ${
             embedded ? 'absolute' : 'fixed'
@@ -3675,6 +3970,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                   if (nav.id === 'chats' || nav.id === 'reseau') {
                     setOpenedShop(null);
                     setInClipTokDetailProduct(null);
+                    setIsBuyerHubOpen(false);
+                    if (nav.id === 'reseau') setIsDelmasOpen(false);
                   }
                 }}
                 className={`relative flex-1 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 transition cursor-pointer ${
@@ -3703,23 +4000,34 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* DESKTOP PANE 3 / MOBILE : DÉTAIL PRODUIT, VITRINE BOUTIQUE, RÉSEAU VIDÉO OU CHAT */}
+      {/* DESKTOP PANE 3 / MOBILE : DÉTAIL PRODUIT, VITRINE BOUTIQUE, HUB ACHATS, DELMAS IA, RÉSEAU OU CHAT */}
       {/* =================================================================== */}
       <main
         className={`${
-          activeConvId || openedShop || inClipTokDetailProduct || (isMobileViewport && railTab === 'reseau')
+          activeConvId ||
+          openedShop ||
+          inClipTokDetailProduct ||
+          isBuyerHubOpen ||
+          isDelmasOpen ||
+          (isMobileViewport && railTab === 'reseau')
             ? 'flex'
             : 'hidden md:flex'
         } flex-1 flex-col h-full min-w-0 relative overflow-hidden`}
         style={
-          isMobileViewport && (activeConvId || openedShop || inClipTokDetailProduct)
+          isMobileViewport && (activeConvId || openedShop || inClipTokDetailProduct || isBuyerHubOpen || isDelmasOpen)
             ? {
                 ...(isLight ? CLIPTOK_CHAT_WALLPAPER_LIGHT_STYLE : CLIPTOK_CHAT_WALLPAPER_STYLE),
                 position: 'fixed',
                 left: 0,
                 right: 0,
-                top: activeConvId && !openedShop && !inClipTokDetailProduct ? 'var(--sc-vv-top, 0px)' : '0px',
-                height: activeConvId && !openedShop && !inClipTokDetailProduct ? 'var(--sc-vv-h, 100dvh)' : '100dvh',
+                top:
+                  (activeConvId || isDelmasOpen) && !openedShop && !inClipTokDetailProduct && !isBuyerHubOpen
+                    ? 'var(--sc-vv-top, 0px)'
+                    : '0px',
+                height:
+                  (activeConvId || isDelmasOpen) && !openedShop && !inClipTokDetailProduct && !isBuyerHubOpen
+                    ? 'var(--sc-vv-h, 100dvh)'
+                    : '100dvh',
                 zIndex: 100010,
                 transition: 'height 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1)',
               }
@@ -3751,11 +4059,15 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             onReport={() => triggerToast?.('Utilisez StudyMarket pour suivre un signalement détaillé.')}
             onVisitShop={(sh) => {
               setInClipTokDetailProduct(null);
+              setIsBuyerHubOpen(false);
+              setIsDelmasOpen(false);
               setOpenedShop(sh);
             }}
             onOpenClipTok={(target) => {
               setInClipTokDetailProduct(null);
               setOpenedShop(null);
+              setIsBuyerHubOpen(false);
+              setIsDelmasOpen(false);
               setRailTab('chats');
               handleStartConversation({
                 id: target.targetUserId,
@@ -3777,12 +4089,14 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             cartItemIds={effectiveCartIds}
             wishlistIds={wishlistIds}
             followedSellerIds={effectiveFollowedIds}
+            isFavoriteShop={favoriteShopIds.includes(openedShop.id)}
             sessionSeed={cliptokFeedSeedRef.current}
             onBack={() => setOpenedShop(null)}
             onSelectProduct={handleOpenProductInClipTok}
             onOrderProduct={handleOrderProductInClipTok}
             onToggleCart={handleToggleCartInClipTok}
             onToggleFavorite={handleToggleWishlistInClipTok}
+            onToggleFavoriteShop={handleToggleFavoriteShopInClipTok}
             onToggleFollow={handleToggleFollowInClipTok}
             onOpenShopVideoFeed={(sellerId) => {
               setOpenedShop(null);
@@ -3792,6 +4106,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             onChatWithShop={(shop) => {
               setOpenedShop(null);
               setInClipTokDetailProduct(null);
+              setIsBuyerHubOpen(false);
+              setIsDelmasOpen(false);
               setRailTab('chats');
               handleStartConversation({
                 id: shop.id,
@@ -3801,6 +4117,74 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 role: 'boutique',
                 product: shop.product,
               });
+            }}
+          />
+        ) : isBuyerHubOpen ? (
+          <ClipTokBuyerHubPanel
+            initialTab={buyerHubTab}
+            myUserId={myUserId}
+            isLight={isLight}
+            cartItemIds={effectiveCartIds}
+            wishlistIds={wishlistIds}
+            favoriteShopIds={favoriteShopIds}
+            onBack={() => setIsBuyerHubOpen(false)}
+            onSelectProduct={handleOpenProductInClipTok}
+            onOrderProduct={handleOrderProductInClipTok}
+            onOrderCartProducts={(items) => setInClipTokCheckoutItems(items.map(toCheckoutProductItem))}
+            onToggleCart={(item, title) => handleToggleCartInClipTok(item, title)}
+            onToggleWishlist={handleToggleWishlistInClipTok}
+            onToggleFavoriteShop={handleToggleFavoriteShopInClipTok}
+            onOpenShopStorefront={(shop) => {
+              setIsBuyerHubOpen(false);
+              setOpenedShop(shop);
+            }}
+            onChatWithSeller={(seller) => {
+              setIsBuyerHubOpen(false);
+              setOpenedShop(null);
+              setInClipTokDetailProduct(null);
+              setIsDelmasOpen(false);
+              setRailTab('chats');
+              handleStartConversation({
+                id: seller.id,
+                name: seller.name,
+                avatar: seller.avatar || '',
+                phone: seller.phone || '',
+                role: 'boutique',
+                product: seller.product,
+              });
+            }}
+            triggerToast={triggerToast}
+          />
+        ) : isDelmasOpen ? (
+          <ClipTokDelmasAiPanel
+            myUserId={myUserId}
+            userName={me?.name || 'Utilisateur'}
+            isLight={isLight}
+            onBack={() => setIsDelmasOpen(false)}
+            onSelectProduct={handleOpenProductInClipTok}
+            onOrderProduct={handleOrderProductInClipTok}
+            onOpenShop={(shop) => {
+              setIsDelmasOpen(false);
+              setOpenedShop(shop);
+            }}
+            onChatWithSeller={(seller) => {
+              setIsDelmasOpen(false);
+              setOpenedShop(null);
+              setInClipTokDetailProduct(null);
+              setIsBuyerHubOpen(false);
+              setRailTab('chats');
+              handleStartConversation({
+                id: seller.id,
+                name: seller.name,
+                avatar: seller.avatar || '',
+                phone: seller.phone || '',
+                role: 'boutique',
+                product: seller.product,
+              });
+            }}
+            onOpenCreditsRecharge={() => {
+              if (!embedded) onClose();
+              window.dispatchEvent(new Event('studycloud_open_ai_subscriptions'));
             }}
           />
         ) : railTab === 'reseau' && !(isMobileViewport && activeConvId) ? (
@@ -4042,6 +4426,33 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                         : 'Client StudyCloud'}
                     </p>
                   </div>
+
+                  {/* Bouton "Voir la boutique" en haut de la discussion dès que le contact possède une boutique (Image 1 zone verte) */}
+                  {(activeConversation.peerRole === 'boutique' || (activeConversation.isSelf && me?.isShop)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInClipTokDetailProduct(null);
+                        setIsBuyerHubOpen(false);
+                        setIsDelmasOpen(false);
+                        setOpenedShop({
+                          id: activeConversation.isSelf ? myUserId : activeConversation.peerId,
+                          name: activeConversation.isSelf
+                            ? me?.shopName || me?.name || 'Ma boutique'
+                            : activeConversation.peerName.replace(/\s*\(vous\)\s*$/i, ''),
+                        });
+                      }}
+                      className={`ml-1 px-2.5 sm:px-3 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95 shadow-xs ${
+                        isLight
+                          ? 'bg-orange-50 hover:bg-orange-100 border-orange-300 text-orange-700'
+                          : 'bg-gradient-to-r from-[#EA580C]/25 to-[#F97316]/20 hover:from-[#EA580C]/35 hover:to-[#F97316]/30 border-orange-400/45 text-orange-200'
+                      }`}
+                      title="Ouvrir la vitrine de cette boutique directement dans ClipTok"
+                    >
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden xs:inline sm:inline">Voir la boutique</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -5224,9 +5635,16 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             } as MarketplaceProductItem);
           handleOpenProductInClipTok(targetProd);
         }}
-        onSuccess={() => {
+        onSuccess={(_orders, orderedIds) => {
+          // Ne pas fermer la modale ici afin d'afficher l'écran de remerciement complet avec le bouton "Suivre dans Mes Commandes"
+          if (orderedIds.length > 0 && !propOnToggleCartItem) {
+            setInternalCartIds((prev) => prev.filter((id) => !orderedIds.includes(id)));
+          }
+          if (triggerToast) triggerToast('Commande confirmée ! Le vendeur prépare votre demande.');
+        }}
+        onViewOrders={() => {
           setInClipTokCheckoutItems(null);
-          if (triggerToast) triggerToast('Commande confirmée avec succès !');
+          openBuyerHub('orders');
         }}
       />
     </div>

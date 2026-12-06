@@ -937,15 +937,18 @@ export const MarketplaceCheckoutModal: React.FC<Props> = ({
                 <Check className="w-7 h-7 stroke-[3]" />
               </div>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <h4 className="text-lg font-black">
                 {createdOrders.length > 1
-                  ? `${createdOrders.length} commandes enregistrées !`
-                  : `Commande #${createdOrders[0]?.order_ref || ''} envoyée !`}
+                  ? `Merci ! ${createdOrders.length} commandes enregistrées`
+                  : `Merci pour votre commande #${createdOrders[0]?.order_ref || ''} !`}
               </h4>
-              <p className="text-xs text-stone-500 dark:text-slate-400 max-w-sm mx-auto">
-                Le vendeur a reçu vos choix et coordonnées, et votre stock est réservé. Suivez chaque étape dans{' '}
+              <p className="text-xs text-stone-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
+                Le vendeur a bien reçu votre demande et va préparer votre commande. Vous pouvez suivre chaque étape en direct dans{' '}
                 <strong>Mes Commandes</strong>.
+              </p>
+              <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 max-w-md mx-auto">
+                Conseil sécurité : privilégiez le paiement à la réception pour vérifier votre colis avant de régler.
               </p>
             </div>
 

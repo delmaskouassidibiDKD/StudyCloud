@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import {
   ArrowLeft,
   BadgeCheck,
+  Bookmark,
   Check,
   Eye,
   FileText,
@@ -13,6 +14,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Store,
   Tag,
   Users,
@@ -51,6 +53,7 @@ interface ClipTokShopStorefrontPanelProps {
   cartItemIds: string[];
   wishlistIds: string[];
   followedSellerIds: string[];
+  isFavoriteShop?: boolean;
   sessionSeed: string;
   onBack: () => void;
   onChatWithShop: (shop: {
@@ -64,6 +67,7 @@ interface ClipTokShopStorefrontPanelProps {
   onOrderProduct: (item: MarketplaceProductItem) => void;
   onToggleCart: (item: MarketplaceProductItem) => void;
   onToggleFavorite: (productId: string) => void;
+  onToggleFavoriteShop?: (shopId: string) => void;
   onToggleFollow: (sellerId: string) => Promise<{ isFollowing: boolean; subscriberCount?: number } | void>;
   onOpenShopVideoFeed?: (sellerId: string) => void;
 }
@@ -82,6 +86,7 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
   cartItemIds,
   wishlistIds,
   followedSellerIds,
+  isFavoriteShop = false,
   sessionSeed,
   onBack,
   onChatWithShop,
@@ -89,6 +94,7 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
   onOrderProduct,
   onToggleCart,
   onToggleFavorite,
+  onToggleFavoriteShop,
   onToggleFollow,
   onOpenShopVideoFeed,
 }) => {
@@ -98,6 +104,8 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
   const [videos, setVideos] = useState<any[]>([]);
   const [shopCategories, setShopCategories] = useState<{ id: string; name: string }[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('all');
+  const [saleModeFilter, setSaleModeFilter] = useState<'all' | 'retail' | 'wholesale'>('all');
+  const [sortMode, setSortMode] = useState<'recommended' | 'price_asc' | 'price_desc' | 'popular' | 'rating_desc' | 'recent'>('recommended');
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -114,6 +122,8 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
     setProfile(null);
     setLiveSubscriberCount(null);
     setSelectedCatId('all');
+    setSaleModeFilter('all');
+    setSortMode('recommended');
     setSearchTerm('');
 
     Promise.all([
@@ -154,7 +164,7 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
     };
   }, [shopId]);
 
-  // Chargement des produits de la boutique avec le MÊME algorithme StudyMarket + recherche D1
+  // Chargement des produits de la boutique avec le MÊME algorithme StudyMarket + filtres en gros/unité + tri D1
   useEffect(() => {
     let alive = true;
     const timer = window.setTimeout(() => {
@@ -165,6 +175,8 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
         userId: myUserId || undefined,
         sessionSeed,
         search: searchTerm.trim() || undefined,
+        saleMode: saleModeFilter !== 'all' ? saleModeFilter : undefined,
+        sort: sortMode,
         page: 1,
         limit: 20,
       })
@@ -193,7 +205,7 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [shopId, searchTerm, myUserId, sessionSeed]);
+  }, [shopId, searchTerm, myUserId, sessionSeed, saleModeFilter, sortMode]);
 
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || !hasMore) return;
@@ -205,6 +217,8 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
         userId: myUserId || undefined,
         sessionSeed,
         search: searchTerm.trim() || undefined,
+        saleMode: saleModeFilter !== 'all' ? saleModeFilter : undefined,
+        sort: sortMode,
         page: nextPage,
         limit: 20,
       });
@@ -224,7 +238,7 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
     } finally {
       setLoadingMore(false);
     }
-  }, [loading, loadingMore, hasMore, page, shopId, myUserId, sessionSeed, searchTerm]);
+  }, [loading, loadingMore, hasMore, page, shopId, myUserId, sessionSeed, searchTerm, saleModeFilter, sortMode]);
 
   useEffect(() => {
     if (!sentinelRef.current || !hasMore || loading || loadingMore) return;
@@ -299,9 +313,20 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
   }, [shopCategories, products]);
 
   const displayedProducts = useMemo(() => {
-    if (selectedCatId === 'all') return products;
-    return products.filter((p) => String(p.shop_category_id || '') === selectedCatId);
-  }, [products, selectedCatId]);
+    let list = selectedCatId === 'all' ? products : products.filter((p) => String(p.shop_category_id || '') === selectedCatId);
+    if (saleModeFilter === 'wholesale') {
+      list = list.filter(
+        (p) =>
+          p.sale_mode === 'wholesale_only' ||
+          p.sale_mode === 'normal_with_wholesale' ||
+          Number(p.wholesale_price || 0) > 0 ||
+          (Array.isArray(p.tiered_pricing) && p.tiered_pricing.length > 0)
+      );
+    } else if (saleModeFilter === 'retail') {
+      list = list.filter((p) => p.sale_mode !== 'wholesale_only');
+    }
+    return list;
+  }, [products, selectedCatId, saleModeFilter]);
 
   const handleFollowClick = async () => {
     if (followBusy || !shopId) return;
@@ -361,7 +386,25 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {onToggleFavoriteShop && (
+            <button
+              type="button"
+              onClick={() => onToggleFavoriteShop(shopId)}
+              title={isFavoriteShop ? 'Retirer des boutiques favorites' : 'Ajouter aux boutiques favorites'}
+              className={`h-8 px-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border transition cursor-pointer active:scale-95 ${
+                isFavoriteShop
+                  ? 'bg-amber-500/15 border-amber-500/50 text-amber-500'
+                  : isLight
+                  ? 'bg-white hover:bg-amber-50 text-slate-600 border-purple-200'
+                  : 'bg-[#1E1633] hover:bg-[#291E46] text-[#D8CCF0] border-[#A855F7]/30'
+              }`}
+            >
+              <Bookmark className={`w-3.5 h-3.5 ${isFavoriteShop ? 'fill-amber-500 text-amber-500' : ''}`} />
+              <span className="hidden md:inline">{isFavoriteShop ? 'Favorite' : 'Favori'}</span>
+            </button>
+          )}
+
           {shopId !== myUserId && (
             <button
               type="button"
@@ -709,6 +752,71 @@ export const ClipTokShopStorefrontPanel: React.FC<ClipTokShopStorefrontPanelProp
               ))}
             </div>
           )}
+
+          {/* Filtres Mode de vente (Tous / À l'unité / En gros) & Tri (identiques à StudyMarket) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: 'Tous' },
+                  { id: 'retail', label: "À l'unité" },
+                  { id: 'wholesale', label: 'En gros' },
+                ] as const
+              ).map((m) => {
+                const active = saleModeFilter === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSaleModeFilter(m.id)}
+                    className={`px-3 py-1.5 rounded-xl text-[11.5px] font-extrabold whitespace-nowrap border transition cursor-pointer shrink-0 active:scale-95 ${
+                      active
+                        ? 'bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-white border-transparent shadow-sm'
+                        : isLight
+                        ? 'bg-white border-purple-200 text-slate-700 hover:bg-purple-50'
+                        : 'bg-[#171128] border-[#A855F7]/25 text-[#DDD6FE] hover:bg-[#22193B]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <SlidersHorizontal className="w-3.5 h-3.5 opacity-60 shrink-0" />
+              {(
+                [
+                  { id: 'recommended', label: 'Recommandés' },
+                  { id: 'price_asc', label: 'Moins chers' },
+                  { id: 'price_desc', label: 'Plus chers' },
+                  { id: 'popular', label: 'Plus achetés' },
+                  { id: 'rating_desc', label: 'Mieux notés' },
+                  { id: 'recent', label: 'Récents' },
+                ] as const
+              ).map((s) => {
+                const active = sortMode === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setSortMode(s.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border transition cursor-pointer shrink-0 active:scale-95 ${
+                      active
+                        ? isLight
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-950 border-white'
+                        : isLight
+                        ? 'bg-white border-purple-200/80 text-slate-600 hover:bg-purple-50'
+                        : 'bg-[#171128] border-[#A855F7]/20 text-[#C4B5FD] hover:bg-[#22193B]'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Grille produits carrée — même algorithme StudyMarket */}
           {loading && displayedProducts.length === 0 ? (

@@ -473,11 +473,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       return [];
     }
   });
+  useEffect(() => {
+    const onSyncFavShops = () => {
+      try {
+        const saved = localStorage.getItem('studycloud_favorite_shops');
+        const parsed = saved ? JSON.parse(saved) : [];
+        if (Array.isArray(parsed)) setFavoriteShopIds(parsed.map(String));
+      } catch {}
+    };
+    window.addEventListener('studycloud_favorite_shops_updated', onSyncFavShops);
+    return () => window.removeEventListener('studycloud_favorite_shops_updated', onSyncFavShops);
+  }, []);
   const toggleFavoriteShop = (shopId: string) => {
     setFavoriteShopIds((prev) => {
       const next = prev.includes(shopId) ? prev.filter((id) => id !== shopId) : [...prev, shopId];
       try {
         localStorage.setItem('studycloud_favorite_shops', JSON.stringify(next));
+        window.dispatchEvent(new Event('studycloud_favorite_shops_updated'));
       } catch {}
       return next;
     });

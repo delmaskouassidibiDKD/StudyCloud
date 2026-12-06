@@ -620,6 +620,18 @@ export async function computeStudyMarketStorageUsage(
       where: 'user_id = ?',
       params: [userId],
     },
+    {
+      name: 'cliptok_delmas_messages',
+      cols: ['id', 'user_id', 'sender', 'content', 'attachments_json', 'products_json', 'shops_json', 'model_used'],
+      where: 'user_id = ?',
+      params: [userId],
+    },
+    {
+      name: 'cliptok_delmas_files',
+      cols: ['id', 'user_id', 'file_name', 'file_type', 'mime_type', 'r2_key', 'file_url', 'extracted_text'],
+      where: 'user_id = ?',
+      params: [userId],
+    },
   ];
 
   // Exécuter toutes les requêtes D1 en parallèle (ultra-rapide sur D1)

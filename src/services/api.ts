@@ -5624,6 +5624,119 @@ export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promis
   return await res.arrayBuffer();
 }
 
+// ============================================================================
+// ASSISTANT DELMAS DANS CLIPTOK (HISTORIQUE D1 + FICHIERS R2 + CATALOGUE LIVE)
+// ============================================================================
+export interface ClipTokDelmasFileRow {
+  id: string;
+  fileName: string;
+  fileType: string;
+  mimeType: string;
+  sizeBytes: number;
+  r2Key: string;
+  url: string;
+  extractedText?: string;
+  createdAt?: string;
+}
+
+export async function fetchClipTokDelmasMessages(): Promise<{
+  messages: any[];
+  files: ClipTokDelmasFileRow[];
+}> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return { messages: [], files: [] };
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(
+    `${baseUrl}/api/cliptok/delmas/messages?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
+    { method: 'GET', headers, cache: 'no-store' }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) return { messages: [], files: [] };
+  const files: ClipTokDelmasFileRow[] = (data.files || []).map((f: any) => ({
+    id: String(f.id),
+    fileName: String(f.file_name || 'Fichier'),
+    fileType: String(f.file_type || 'document'),
+    mimeType: String(f.mime_type || ''),
+    sizeBytes: Number(f.size_bytes || 0),
+    r2Key: String(f.r2_key || ''),
+    url: String(f.file_url || ''),
+    extractedText: String(f.extracted_text || ''),
+    createdAt: String(f.created_at || ''),
+  }));
+  return { messages: Array.isArray(data.messages) ? data.messages : [], files };
+}
+
+export async function saveClipTokDelmasMessages(messages: any[]): Promise<void> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId || !messages.length) return;
+  const baseUrl = getWorkerApiUrl();
+  await fetch(`${baseUrl}/api/cliptok/delmas/messages`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ userId, messages }),
+  }).catch(() => {});
+}
+
+export async function clearClipTokDelmasMessages(): Promise<void> {
+  const { headers, userId } = getClipTokAuthHeaders();
+  if (!userId) return;
+  const baseUrl = getWorkerApiUrl();
+  await fetch(`${baseUrl}/api/cliptok/delmas/messages?userId=${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+    headers,
+  }).catch(() => {});
+}
+
+export async function uploadClipTokDelmasFile(params: {
+  file: File | Blob;
+  fileName: string;
+  fileType: string;
+  mimeType: string;
+  extractedText?: string;
+}): Promise<ClipTokDelmasFileRow> {
+  const { headers, userId } = getClipTokAuthHeaders(true);
+  if (!userId) throw new Error('Connexion requise.');
+  const baseUrl = getWorkerApiUrl();
+  const fd = new FormData();
+  fd.append('file', params.file, params.fileName);
+  fd.append('fileName', params.fileName);
+  fd.append('fileType', params.fileType);
+  fd.append('mimeType', params.mimeType);
+  if (params.extractedText) fd.append('extractedText', params.extractedText);
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/upload?userId=${encodeURIComponent(userId)}`, {
+    method: 'POST',
+    headers,
+    body: fd,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data.file) {
+    throw new Error(data?.error || "Échec de l'enregistrement du fichier.");
+  }
+  return data.file as ClipTokDelmasFileRow;
+}
+
+export async function matchClipTokDelmasCatalog(query: string, limit = 6): Promise<{
+  isShoppingIntent: boolean;
+  products: any[];
+  shops: any[];
+}> {
+  const baseUrl = getWorkerApiUrl();
+  const res = await fetch(`${baseUrl}/api/cliptok/delmas/catalog-match`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, limit }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    return { isShoppingIntent: false, products: [], shops: [] };
+  }
+  return {
+    isShoppingIntent: Boolean(data.isShoppingIntent),
+    products: Array.isArray(data.products) ? data.products : [],
+    shops: Array.isArray(data.shops) ? data.shops : [],
+  };
+}
+
 
 
 
