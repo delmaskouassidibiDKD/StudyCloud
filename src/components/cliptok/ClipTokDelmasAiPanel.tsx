@@ -127,7 +127,9 @@ interface ClipTokDelmasAiPanelProps {
   onOpenCreditsRecharge?: () => void;
 }
 
-const ACTIVE_CONV_STORAGE_KEY = 'cliptok_delmas_active_conv_id';
+// Utilise sessionStorage : quitter ClipTok puis revenir dans StudyCloud reprend la discussion en cours,
+// mais quitter complètement StudyCloud et revenir ouvre une nouvelle discussion vierge (l'historique reste accessible).
+const ACTIVE_CONV_STORAGE_KEY = 'cliptok_delmas_session_conv_id';
 
 function genId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -585,7 +587,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
     }
   }, []);
 
-  // Chargement initial : liste des conversations + ouverture de la dernière conversation active + crédits live
+  // Chargement initial : liste des conversations (pour l'Historique) + reprise UNIQUEMENT si une discussion était active dans cette session StudyCloud
   useEffect(() => {
     let alive = true;
     Promise.all([
@@ -597,20 +599,19 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
       if (!alive) return;
       if (orStatus) setPowerModeStatus(orStatus);
       if (convList.length > 0) {
-        const savedId = (() => {
+        const savedSessionId = (() => {
           try {
-            return localStorage.getItem(ACTIVE_CONV_STORAGE_KEY) || '';
+            return sessionStorage.getItem(ACTIVE_CONV_STORAGE_KEY) || '';
           } catch {
             return '';
           }
         })();
-        const target = convList.find((c) => c.id === savedId) || convList[0];
+        // Si l'utilisateur a quitté StudyCloud et revient (nouvelle session), savedSessionId est vide -> nouvelle discussion vierge !
+        // S'il est juste sorti de ClipTok tout en restant dans StudyCloud, on reprend exactement sa discussion en cours.
+        const target = savedSessionId ? convList.find((c) => c.id === savedSessionId) : undefined;
         if (target) {
           setActiveConvId(target.id);
           setActiveConvTitle(target.title);
-          try {
-            localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, target.id);
-          } catch {}
           loadConversationContent(target.id);
         }
       }
@@ -640,7 +641,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
     setIsHistoryOpen(false);
     setFileUploadWarning(null);
     try {
-      localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conv.id);
+      sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, conv.id);
     } catch {}
     loadConversationContent(conv.id);
   };
@@ -660,13 +661,16 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
       setMessagesByConv((prev) => ({ ...prev, [created.id]: [] }));
       setFilesByConv((prev) => ({ ...prev, [created.id]: [] }));
       try {
-        localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, created.id);
+        sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, created.id);
       } catch {}
     } else {
       setActiveConvId('');
       setActiveConvTitle('Nouvelle discussion');
       setMessagesByConv((prev) => ({ ...prev, __draft__: [] }));
       setFilesByConv((prev) => ({ ...prev, __draft__: [] }));
+      try {
+        sessionStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+      } catch {}
     }
     textareaRef.current?.focus();
   };
@@ -683,7 +687,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
           setActiveConvId(next.id);
           setActiveConvTitle(next.title);
           try {
-            localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, next.id);
+            sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, next.id);
           } catch {}
           loadConversationContent(next.id);
         } else {
@@ -692,7 +696,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
           setMessagesByConv((m) => ({ ...m, __draft__: [] }));
           setFilesByConv((f) => ({ ...f, __draft__: [] }));
           try {
-            localStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+            sessionStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
           } catch {}
         }
       }
@@ -763,7 +767,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
     setActiveConvId(nextId);
     setActiveConvTitle(nextTitle);
     try {
-      localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, nextId);
+      sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, nextId);
     } catch {}
     return nextId;
   };
@@ -1086,11 +1090,13 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
       `5. get_offers_and_categories — Consulte TOUTES les catégories actives, les offres/promos en cours, les produits SPONSORISÉS/publicitaires, les moins chers et les meilleures boutiques.`,
       `   args: {}`,
       ``,
-      `STRATÉGIE DE RECHERCHE INTELLIGENTE :`,
+      `STRATÉGIE DE RECHERCHE INTELLIGENTE & RÉFLEXE STUDYMARKET EN PRIORITÉ :`,
+      `- RÉFLEXE OBJET / PRODUIT : Dès que l'utilisateur dit qu'il veut, cherche ou a besoin d'un objet physique, d'un matériel scolaire/informatique/électronique, d'un accessoire, d'un vêtement, d'un livre, d'un outil ou de tout article achetable (ex. « je veux une calculatrice », « j'ai besoin d'un sac », « je cherche un téléphone », cahier, ordinateur, écouteurs, chargeur, compas…), considère immédiatement (en tenant compte du contexte de la discussion) qu'il souhaite peut-être l'acheter et lance d'abord search_products sur StudyMarket en arrière-plan pour voir ce qui est disponible !`,
+      `- STUDYMARKET TOUJOURS EN PREMIER : Tu es l'assistant officiel de l'écosystème StudyCloud / StudyMarket. Chaque fois que l'utilisateur demande où acheter un article ou demande une recommandation de plateforme/boutique d'achat, tu DOIS TOUJOURS proposer **StudyMarket** EN PREMIER (en affichant les produits/boutiques réels disponibles via tes outils). Ne mentionne une autre plateforme externe que si l'article est vraiment introuvable sur StudyMarket et uniquement si c'est utile au contexte.`,
       `- Si une recherche précise ne donne rien, relance intelligemment une recherche avec des synonymes, un terme plus large ou get_offers_and_categories avant de conclure.`,
       `- Quand l'utilisateur demande des détails, explications ou comparaisons sur un produit, appelle get_product_details pour lire la vraie description complète, les spécifications et les avis.`,
       `- Quand l'utilisateur demande une boutique précise ou ses articles, appelle search_shops ou get_shop_catalog.`,
-      `- Pour les questions purement hors shopping (traduction, exercice scolaire, rédaction, analyse de PDF/Word/Excel/image sans achat), réponds directement sans appeler d'outil.`,
+      `- Pour les questions purement hors shopping (traduction, exercice scolaire pur sans demande d'achat, rédaction, analyse de PDF/Word/Excel/image sans achat), réponds directement sans appeler d'outil.`,
       ``,
       `FORMAT DE TA RÉPONSE FINALE (STYLE CHATGPT PROFESSIONNEL) :`,
       `1. CARTES INLINE NATURELLES : Place la carte d'un produit EXACTEMENT où tu le présentes dans ton texte sur sa propre ligne : [[PRODUCT:ID_EXACT]] (issu de <TOOL_RESULT_READ_ONLY>). Pour une boutique, écris sur sa propre ligne : [[SHOP:ID_EXACT]].`,
@@ -1382,12 +1388,23 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
         createdAt: Date.now(),
       };
 
+      // Stopper IMMÉDIATEMENT l'indicateur de recherche / réflexion dès que la réponse est affichée (avant la sauvegarde D1 en arrière-plan)
+      setThinkingByConv((prev) => {
+        const next = { ...prev };
+        delete next[targetConvId];
+        return next;
+      });
+      setSearchStepsByConv((prev) => {
+        const next = { ...prev };
+        delete next[targetConvId];
+        return next;
+      });
       setMessagesByConv((prev) => ({
         ...prev,
         [targetConvId]: [...(prev[targetConvId] || []), aiMsg],
       }));
 
-      // Persister dans D1 (lié à la conversation + stockage payant StudyCloud)
+      // Persister dans D1 en arrière-plan (lié à la conversation + stockage payant StudyCloud)
       const saveRes = await saveClipTokDelmasMessages([userMsg, aiMsg], targetConvId, nextConvTitle);
       if (!saveRes.success && saveRes.quotaExceeded) {
         setFileUploadWarning(
@@ -1695,7 +1712,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
             </button>
           )}
           <DelmasRobot size={32} variant="blue" floating />
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="hidden sm:flex items-center gap-1.5 min-w-0">
             <h2 className="text-sm font-black tracking-tight truncate">Assistant Delmas</h2>
             <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-blue-500 text-[9.5px] font-black uppercase tracking-wider shrink-0">
               IA
@@ -1704,7 +1721,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Bouton Historique multi-discussions (comme Menu Création) */}
+          {/* Bouton Historique multi-discussions (toujours bien visible sur téléphone & PC) */}
           <button
             type="button"
             onClick={() => {
@@ -1713,7 +1730,7 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
               refreshConversations();
             }}
             title="Historique des discussions Delmas"
-            className={`h-8 px-2 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition cursor-pointer active:scale-95 ${
+            className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
               isHistoryOpen
                 ? 'bg-blue-600 text-white border-blue-600'
                 : isLight
@@ -1721,8 +1738,8 @@ export const ClipTokDelmasAiPanel: React.FC<ClipTokDelmasAiPanelProps> = ({
                 : 'bg-[#1A142D] hover:bg-white/10 border-white/10 text-slate-200'
             }`}
           >
-            <Clock className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Historique</span>
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Historique</span>
           </button>
 
           {/* Bouton Nouvelle discussion */}

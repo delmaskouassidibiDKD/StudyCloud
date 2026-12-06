@@ -116,6 +116,10 @@ import {
 } from './cliptok/ClipTokNetworkVideoFeed';
 import { ClipTokBuyerHubPanel, type ClipTokBuyerHubTab } from './cliptok/ClipTokBuyerHubPanel';
 import { ClipTokDelmasAiPanel } from './cliptok/ClipTokDelmasAiPanel';
+import {
+  ClipTokAttachmentComposerModal,
+  type StagedClipTokFile,
+} from './cliptok/ClipTokAttachmentComposerModal';
 import { DelmasRobot } from './DelmasRobot';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
@@ -390,6 +394,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   const [conversations, setConversations] = useState<ClipTokConversation[]>([]);
   const [contacts, setContacts] = useState<ClipTokContact[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(() => initialNavState.activeConvId || null);
+  const activeConvIdRef = useRef<string | null>(activeConvId);
+  activeConvIdRef.current = activeConvId;
   const [messages, setMessages] = useState<ClipTokMessage[]>([]);
 
   const [railTab, setRailTab] = useState<ClipTokRailTab>(() => {
@@ -415,6 +421,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     previewUrl?: string;
     durationSec?: number;
   } | null>(null);
+  const [stagedFiles, setStagedFiles] = useState<StagedClipTokFile[]>([]);
   const [securityBlockedMsg, setSecurityBlockedMsg] = useState<string | null>(null);
   const [attachedProduct, setAttachedProduct] = useState<MarketplaceProductItem | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
@@ -1229,6 +1236,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             openedShop ||
             isBuyerHubOpen ||
             isDelmasOpen ||
+            stagedFiles.length > 0 ||
             contextMenu ||
             shareModalMessages.length > 0 ||
             deleteModalMessages.length > 0 ||
@@ -1249,6 +1257,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
         setIsBuyerHubOpen(false);
       } else if (isDelmasOpen) {
         setIsDelmasOpen(false);
+      } else if (stagedFiles.length > 0) {
+        stagedFiles.forEach((f) => {
+          if (f.objectUrl) URL.revokeObjectURL(f.objectUrl);
+        });
+        setStagedFiles([]);
       } else if (deleteModalMessages.length > 0) {
         setDeleteModalMessages([]);
       } else if (shareModalMessages.length > 0) {
@@ -1348,6 +1361,8 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       if (!silent) setIsLoadingMsgs(true);
       try {
         const res = await fetchClipTokMessages(convId);
+        // Protection anti-flash : ignorer toute réponse obsolète si l'utilisateur a déjà basculé vers une autre discussion
+        if (activeConvIdRef.current !== convId) return;
         const convKey = res.conversation?.encryptionKey || '';
         const decryptedMsgs: ClipTokMessage[] = await Promise.all(
           res.messages.map(async (m) => {
@@ -1358,6 +1373,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
             return m;
           })
         );
+        if (activeConvIdRef.current !== convId) return;
 
         setMessages((prev) => {
           const pendingOptimistic = prev.filter((x) => x._optimistic && x.conversation_id === convId);
@@ -1382,11 +1398,11 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
           );
         }
       } catch (err: any) {
-        if (!silent && triggerToast) {
+        if (!silent && activeConvIdRef.current === convId && triggerToast) {
           triggerToast(err?.message || 'Erreur lors du chargement des messages.');
         }
       } finally {
-        if (!silent) setIsLoadingMsgs(false);
+        if (!silent && activeConvIdRef.current === convId) setIsLoadingMsgs(false);
       }
     },
     [triggerToast, myUserId]
@@ -1476,9 +1492,27 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     });
   }, [isOpen, initialTarget, handleStartConversation]);
 
-  // Charger les messages quand la conversation active change
+  // Charger les messages quand la conversation active change (nettoyage immédiat anti-flash mobile)
   useEffect(() => {
-    if (!isOpen || !activeConvId) return;
+    if (!isOpen) return;
+    if (!activeConvId) {
+      setMessages([]);
+      setStagedFiles((prev) => {
+        prev.forEach((f) => {
+          if (f.objectUrl) URL.revokeObjectURL(f.objectUrl);
+        });
+        return [];
+      });
+      return;
+    }
+    setMessages((prev) => prev.filter((m) => m.conversation_id === activeConvId));
+    setIsLoadingMsgs(true);
+    setStagedFiles((prev) => {
+      prev.forEach((f) => {
+        if (f.objectUrl) URL.revokeObjectURL(f.objectUrl);
+      });
+      return [];
+    });
     setShowInChatSearch(false);
     setInChatSearch('');
     setReplyTarget(null);
@@ -1568,83 +1602,186 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     return list.slice(0, 12);
   }, [conversations]);
 
-  // Sélection sécurisée de fichier (Images, Vidéos <= 60s, Word, PDF, Excel, PPT, TXT — bloque logiciels/archives comme Partager)
+  // Sélection multi-fichiers sécurisée -> ouvre la page intermédiaire ClipTok (aperçu + légende individuelle par fichier)
   const handlePickSafeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const pickedList = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
+    if (!pickedList.length) return;
     setSecurityBlockedMsg(null);
 
+    const maxRemaining = Math.max(0, 10 - stagedFiles.length);
+    if (maxRemaining === 0) {
+      const msg = 'Maximum 10 fichiers par envoi sur ClipTok.';
+      setSecurityBlockedMsg(msg);
+      if (triggerToast) triggerToast(msg);
+      return;
+    }
+
+    const candidates = pickedList.slice(0, maxRemaining);
+    if (pickedList.length > maxRemaining && triggerToast) {
+      triggerToast('Seuls les 10 premiers fichiers ont été ajoutés.');
+    }
+
     try {
-      const validation = await validateFilesForStrictSafeMenuAsync([file], 'ClipTok Business');
-      if (validation.rejectedFiles.length > 0 || validation.validFiles.length === 0) {
-        const reason =
-          validation.rejectedFiles[0]?.reason ||
-          'Fichier bloqué par sécurité : seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont autorisés.';
-        setSecurityBlockedMsg(reason);
-        if (triggerToast) triggerToast(reason);
-        return;
+      const validation = await validateFilesForStrictSafeMenuAsync(candidates, 'ClipTok Business');
+      const rejectedReasons: string[] = validation.rejectedFiles.map(
+        (r) =>
+          r.reason ||
+          'Fichier bloqué par sécurité : seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont autorisés.'
+      );
+
+      const newItems: StagedClipTokFile[] = [];
+      const initialCaption = stagedFiles.length === 0 ? draftText.trim() : '';
+
+      for (const file of validation.validFiles) {
+        const category = validation.fileCategories.get(file);
+        if (category === 'images') {
+          if (file.size > 8 * 1024 * 1024) {
+            rejectedReasons.push(`« ${file.name} » : image trop lourde (maximum 8 Mo).`);
+            continue;
+          }
+          newItems.push({
+            id: `stg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            file,
+            kind: 'image',
+            objectUrl: URL.createObjectURL(file),
+            caption: newItems.length === 0 ? initialCaption : '',
+            isGeneratingPreview: false,
+          });
+          continue;
+        }
+
+        if (category === 'videos') {
+          if (file.size > 25 * 1024 * 1024) {
+            rejectedReasons.push(`« ${file.name} » : vidéo trop volumineuse (maximum 25 Mo).`);
+            continue;
+          }
+          const durationSec = await readVideoDurationSeconds(file);
+          if (durationSec > 60.5) {
+            rejectedReasons.push(`« ${file.name} » (${Math.round(durationSec)}s) : durée maximale 60 secondes.`);
+            continue;
+          }
+          newItems.push({
+            id: `stg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            file,
+            kind: 'video',
+            objectUrl: URL.createObjectURL(file),
+            durationSec,
+            caption: newItems.length === 0 ? initialCaption : '',
+            isGeneratingPreview: true,
+          });
+          continue;
+        }
+
+        if (category === 'documents') {
+          if (file.size > 20 * 1024 * 1024) {
+            rejectedReasons.push(`« ${file.name} » : document trop volumineux (maximum 20 Mo).`);
+            continue;
+          }
+          newItems.push({
+            id: `stg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            file,
+            kind: 'document',
+            caption: newItems.length === 0 ? initialCaption : '',
+            isGeneratingPreview: true,
+          });
+          continue;
+        }
+
+        rejectedReasons.push(
+          `« ${file.name} » : seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont autorisés.`
+        );
       }
 
-      const category = validation.fileCategories.get(file);
-      if (category === 'images') {
-        if (file.size > 8 * 1024 * 1024) {
-          const msg = 'Image trop lourde (maximum 8 Mo sur ClipTok).';
-          setSecurityBlockedMsg(msg);
-          if (triggerToast) triggerToast(msg);
-          return;
-        }
-        const previewUrl = URL.createObjectURL(file);
-        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-        setPendingImage(null);
-        setPendingFile({ file, kind: 'image', previewUrl });
-        return;
+      if (rejectedReasons.length > 0) {
+        const firstReason = rejectedReasons[0];
+        setSecurityBlockedMsg(firstReason);
+        if (triggerToast) triggerToast(firstReason);
       }
 
-      if (category === 'videos') {
-        if (file.size > 25 * 1024 * 1024) {
-          const msg = 'Vidéo trop volumineuse (maximum 25 Mo sur ClipTok).';
-          setSecurityBlockedMsg(msg);
-          if (triggerToast) triggerToast(msg);
-          return;
-        }
-        const durationSec = await readVideoDurationSeconds(file);
-        if (durationSec > 60.5) {
-          const msg = `Vidéo refusée (${Math.round(durationSec)}s) : la durée maximale autorisée sur ClipTok est de 60 secondes.`;
-          setSecurityBlockedMsg(msg);
-          if (triggerToast) triggerToast(msg);
-          return;
-        }
-        const previewUrl = URL.createObjectURL(file);
-        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-        setPendingImage(null);
-        setPendingFile({ file, kind: 'video', previewUrl, durationSec });
-        return;
-      }
+      if (newItems.length === 0) return;
 
-      if (category === 'documents') {
-        if (file.size > 20 * 1024 * 1024) {
-          const msg = 'Document trop volumineux (maximum 20 Mo sur ClipTok).';
-          setSecurityBlockedMsg(msg);
-          if (triggerToast) triggerToast(msg);
-          return;
-        }
-        if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
-        setPendingImage(null);
-        setPendingFile({ file, kind: 'document' });
-        return;
-      }
+      if (initialCaption) setDraftText('');
+      setPendingImage(null);
+      if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+      setPendingFile(null);
+      setShowEmojiPicker(false);
 
-      const fallbackMsg =
-        'Seuls les images, vidéos (≤ 60s), PDF et documents (Word, Excel, PowerPoint, texte) peuvent être importés. Utilisez le micro pour les vocaux.';
-      setSecurityBlockedMsg(fallbackMsg);
-      if (triggerToast) triggerToast(fallbackMsg);
+      setStagedFiles((prev) => [...prev, ...newItems]);
+
+      // Générer les aperçus HD (PDF page 1, Word/TXT, poster vidéo) en arrière-plan pour chaque fichier
+      newItems.forEach((item) => {
+        if (item.kind === 'video') {
+          generateVideoPosterDataUrl(item.file)
+            .then((vp) => {
+              setStagedFiles((prev) =>
+                prev.map((x) =>
+                  x.id === item.id
+                    ? {
+                        ...x,
+                        previewDataUrl: vp.posterDataUrl || x.previewDataUrl,
+                        durationSec: vp.durationSec > 0 ? vp.durationSec : x.durationSec,
+                        isGeneratingPreview: false,
+                      }
+                    : x
+                )
+              );
+            })
+            .catch(() => {
+              setStagedFiles((prev) => prev.map((x) => (x.id === item.id ? { ...x, isGeneratingPreview: false } : x)));
+            });
+        } else if (item.kind === 'document') {
+          Promise.all([
+            generateDocumentPreviewDataUrl(item.file, { highRes: true }),
+            generateDocumentPreviewDataUrl(item.file),
+          ])
+            .then(([hd, compact]) => {
+              setStagedFiles((prev) =>
+                prev.map((x) =>
+                  x.id === item.id
+                    ? {
+                        ...x,
+                        highResPreviewUrl: hd.previewDataUrl || compact.previewDataUrl || '',
+                        previewDataUrl: compact.previewDataUrl || hd.previewDataUrl || '',
+                        pageCount: hd.pageCount || compact.pageCount || 0,
+                        isGeneratingPreview: false,
+                      }
+                    : x
+                )
+              );
+            })
+            .catch(() => {
+              setStagedFiles((prev) => prev.map((x) => (x.id === item.id ? { ...x, isGeneratingPreview: false } : x)));
+            });
+        }
+      });
     } catch (err: any) {
-      const msg = err?.message || 'Impossible de vérifier ce fichier.';
+      const msg = err?.message || 'Impossible de vérifier ces fichiers.';
       setSecurityBlockedMsg(msg);
       if (triggerToast) triggerToast(msg);
     }
   };
+
+  const handleUpdateStagedCaption = useCallback((id: string, caption: string) => {
+    setStagedFiles((prev) => prev.map((item) => (item.id === id ? { ...item, caption } : item)));
+  }, []);
+
+  const handleRemoveStagedFile = useCallback((id: string) => {
+    setStagedFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (target?.objectUrl) URL.revokeObjectURL(target.objectUrl);
+      return prev.filter((f) => f.id !== id);
+    });
+  }, []);
+
+  const handleCancelStagedFiles = useCallback(() => {
+    setStagedFiles((prev) => {
+      prev.forEach((f) => {
+        if (f.objectUrl) URL.revokeObjectURL(f.objectUrl);
+      });
+      return [];
+    });
+  }, []);
 
   // Libérer les ressources micro / AudioContext proprement
   const cleanupVoiceHardware = useCallback(() => {
@@ -2241,6 +2378,151 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     }
   };
 
+  // Envoi multi-fichiers depuis la page intermédiaire ClipTok (chaque fichier garde sa propre légende indépendante)
+  const handleSendAllStagedFiles = async () => {
+    if (!activeConvId || stagedFiles.length === 0) return;
+    const batch = [...stagedFiles];
+    const targetConvId = activeConvId;
+    const convKey = activeConversation?.encryptionKey || '';
+    const peerId = activeConversation?.peerId || '';
+    const firstReply = replyTarget;
+
+    // Fermer immédiatement la page intermédiaire sans révoquer les objectUrl (utilisés par les bulles optimistes/cache)
+    setStagedFiles([]);
+    setReplyTarget(null);
+    setSecurityBlockedMsg(null);
+    setShowEmojiPicker(false);
+
+    // 1. Insérer toutes les bulles optimistes d'un coup dans l'ordre exact
+    const optimisticEntries = batch.map((item, idx) => {
+      const tempId = `opt_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const localUrl = item.objectUrl || URL.createObjectURL(item.file);
+      const caption = item.caption.trim();
+      const itemReply = idx === 0 ? firstReply : null;
+      const optMsg: ClipTokMessage = {
+        id: tempId,
+        conversation_id: targetConvId,
+        sender_id: myUserId,
+        sender_name: me?.name || 'Moi',
+        receiver_id: peerId,
+        body: caption,
+        _decryptedBody: caption,
+        message_type: item.kind,
+        image_url: item.kind === 'image' ? localUrl : '',
+        attachment_url: localUrl,
+        attachment_name: item.file.name,
+        attachment_mime: item.file.type || '',
+        attachment_size: item.file.size,
+        audio_duration_sec: item.durationSec || 0,
+        preview_data_url: item.previewDataUrl || '',
+        page_count: item.pageCount || 0,
+        reply_to_id: itemReply?.id || '',
+        reply_to_json: itemReply ? JSON.stringify(itemReply) : '',
+        is_delivered: 0,
+        is_read: 0,
+        downloaded_by_me: true,
+        created_at: new Date(Date.now() + idx * 10).toISOString(),
+        _optimistic: true,
+        _uploadProgress: 8,
+        _localObjectUrl: localUrl,
+      };
+      return { item, tempId, localUrl, caption, itemReply, optMsg };
+    });
+
+    setMessages((prev) => [...prev, ...optimisticEntries.map((e) => e.optMsg)]);
+    playClipTokSendSound();
+    setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+
+    // 2. Chiffrer (AES-256-GCM) et uploader chaque fichier dans l'ordre
+    for (const entry of optimisticEntries) {
+      const { item, tempId, localUrl, caption, itemReply } = entry;
+      try {
+        let previewDataUrl = item.previewDataUrl || '';
+        let pageCount = item.pageCount || 0;
+        let finalDuration = item.durationSec || 0;
+
+        if (!previewDataUrl && item.kind === 'video') {
+          const vp = await generateVideoPosterDataUrl(item.file);
+          previewDataUrl = vp.posterDataUrl;
+          if (vp.durationSec > 0) finalDuration = vp.durationSec;
+        } else if (!previewDataUrl && item.kind === 'document') {
+          const dp = await generateDocumentPreviewDataUrl(item.file);
+          previewDataUrl = dp.previewDataUrl;
+          pageCount = dp.pageCount;
+        }
+
+        if (previewDataUrl || pageCount) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempId ? { ...m, preview_data_url: previewDataUrl, page_count: pageCount, _uploadProgress: 18 } : m
+            )
+          );
+        }
+
+        const [encFile, encCaption] = await Promise.all([
+          encryptFileBlob(item.file),
+          caption ? encryptTextMessage(caption, convKey) : Promise.resolve({ body: '', isEncrypted: false, ivBase64: '' }),
+        ]);
+
+        let sent = await uploadClipTokAttachment(targetConvId, {
+          file: encFile.blob,
+          kind: item.kind,
+          originalName: item.file.name,
+          originalMime: item.file.type || 'application/octet-stream',
+          body: encCaption.body,
+          durationSec: finalDuration,
+          isEncrypted: encFile.isEncrypted,
+          encryptionIv: encFile.ivBase64,
+          mediaKey: encFile.mediaKeyBase64,
+          previewDataUrl,
+          pageCount,
+          replyToId: itemReply?.id || '',
+          replyToJson: itemReply ? JSON.stringify(itemReply) : '',
+          onProgress: (pct) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempId ? { ...m, _uploadProgress: pct } : m))
+            );
+          },
+        });
+
+        if (localUrl && sent.attachment_url) {
+          setCachedClipTokMediaUrl(`${sent.id}::${sent.attachment_url}`, localUrl, item.file);
+        }
+        sent = { ...sent, _decryptedBody: caption, _localObjectUrl: localUrl, downloaded_by_me: true };
+
+        setMessages((prev) => prev.map((m) => (m.id === tempId ? sent : m)));
+
+        const preview =
+          sent.message_type === 'video'
+            ? '🎬 Vidéo'
+            : sent.message_type === 'document'
+            ? `📄 ${sent.attachment_name || 'Document'}`
+            : '📷 Photo';
+
+        setConversations((prev) =>
+          prev
+            .map((c) =>
+              c.id === targetConvId
+                ? {
+                    ...c,
+                    lastMessageText: caption || preview,
+                    lastMessageType: sent.message_type,
+                    lastMessageSenderId: sent.sender_id,
+                    lastMessageAt: sent.created_at,
+                  }
+                : c
+            )
+            .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
+        );
+      } catch (err: any) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
+        if (triggerToast) {
+          triggerToast(err?.message || `Erreur lors de l'envoi de « ${item.file.name} ».`);
+        }
+      }
+    }
+  };
+
   // Téléchargement par le destinataire (facturation stockage StudyCloud)
   const handleClaimDownload = useCallback(
     async (messageId: string): Promise<boolean> => {
@@ -2527,15 +2809,18 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     return Array.from(map.values());
   }, [conversations]);
 
-  // Dernier message épinglé de la discussion active
+  // Dernier message épinglé de la discussion active (strictement scoped à activeConvId)
   const latestPinnedMessage = useMemo(() => {
-    const pinned = messages.filter((m) => Number(m.is_pinned || 0) === 1 && Number(m.deleted_for_all || 0) !== 1);
+    if (!activeConvId) return null;
+    const pinned = messages.filter(
+      (m) => m.conversation_id === activeConvId && Number(m.is_pinned || 0) === 1 && Number(m.deleted_for_all || 0) !== 1
+    );
     return pinned.length > 0 ? pinned[pinned.length - 1] : null;
-  }, [messages]);
+  }, [messages, activeConvId]);
 
   const selectedMessagesList = useMemo(
-    () => messages.filter((m) => selectedMsgIds.includes(m.id)),
-    [messages, selectedMsgIds]
+    () => messages.filter((m) => m.conversation_id === activeConvId && selectedMsgIds.includes(m.id)),
+    [messages, activeConvId, selectedMsgIds]
   );
 
   // Basculer favori
@@ -2548,17 +2833,19 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
     }
   };
 
-  // Messages filtrés si recherche dans la discussion active
+  // Messages filtrés STRICTEMENT sur la discussion active (anti-flash mobile) + recherche locale
   const visibleMessages = useMemo(() => {
+    if (!activeConvId) return [];
+    const scoped = messages.filter((m) => m.conversation_id === activeConvId);
     const q = inChatSearch.trim().toLowerCase();
-    if (!q) return messages;
-    return messages.filter(
+    if (!q) return scoped;
+    return scoped.filter(
       (m) =>
         getDisplayText(m).toLowerCase().includes(q) ||
         (m.product_title || '').toLowerCase().includes(q) ||
         (m.attachment_name || '').toLowerCase().includes(q)
     );
-  }, [messages, inChatSearch]);
+  }, [messages, activeConvId, inChatSearch]);
 
   const hasDraftContent = Boolean(draftText.trim() || pendingImage || pendingFile || attachedProduct);
 
@@ -4576,21 +4863,33 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 if (showMultiActionMenu) setShowMultiActionMenu(false);
               }}
             >
-              {isLoadingMsgs && messages.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-[#A79BC2] gap-2">
+              {isLoadingMsgs && visibleMessages.length === 0 ? (
+                <div className={`h-full flex items-center justify-center gap-2 ${isLight ? 'text-slate-600' : 'text-[#A79BC2]'}`}>
                   <Loader2 className="w-5 h-5 animate-spin text-[#C026D3]" />
                   <span className="text-xs font-semibold">Chargement des messages...</span>
                 </div>
               ) : visibleMessages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto space-y-3 py-10">
-                  <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-[#A855F7]/25 via-[#C026D3]/20 to-[#EC4899]/25 border border-[#C084FC]/40 flex items-center justify-center text-[#F0ABFC] shadow-lg">
+                <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto space-y-3.5 py-10 px-4">
+                  <div
+                    className={`w-16 h-16 rounded-3xl flex items-center justify-center shadow-lg ${
+                      isLight
+                        ? 'bg-gradient-to-br from-[#7C3AED] via-[#C026D3] to-[#EC4899] text-white shadow-purple-500/25'
+                        : 'bg-gradient-to-br from-[#A855F7]/30 via-[#C026D3]/25 to-[#EC4899]/30 border border-[#C084FC]/50 text-[#F5D0FE]'
+                    }`}
+                  >
                     <MessageCircle className="w-8 h-8" />
                   </div>
-                  <div className="space-y-1">
+                  <div
+                    className={`space-y-1.5 px-4 py-3 rounded-2xl border ${
+                      isLight
+                        ? 'bg-white/90 border-purple-200/80 shadow-sm'
+                        : 'bg-[#140F22]/75 border-[#A855F7]/20'
+                    }`}
+                  >
                     <h3 className={`text-sm font-black ${isLight ? 'text-slate-900' : 'text-white'}`}>
                       Démarrez la discussion avec {activeConversation.peerName}
                     </h3>
-                    <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-500' : 'text-[#A79BC2]'}`}>
+                    <p className={`text-xs leading-relaxed font-medium ${isLight ? 'text-slate-600' : 'text-[#C4B5FD]'}`}>
                       Posez vos questions sur les produits, la disponibilité, la livraison ou négociez directement ici sur ClipTok.
                     </p>
                   </div>
@@ -4959,6 +5258,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.csv,.rtf,.md"
                 onChange={handlePickSafeFile}
                 className="hidden"
@@ -4966,6 +5266,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
               <input
                 ref={cameraInputRef}
                 type="file"
+                multiple
                 accept="image/*"
                 capture="environment"
                 onChange={handlePickSafeFile}
@@ -5366,6 +5667,21 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
                 </>
               )}
             </div>
+
+            {/* Page intermédiaire ClipTok Business : aperçu multi-fichiers + légende indépendante par fichier */}
+            {stagedFiles.length > 0 && (
+              <ClipTokAttachmentComposerModal
+                files={stagedFiles}
+                recipientName={activeConversation.peerName}
+                isLight={isLight}
+                isMobileViewport={isMobileViewport}
+                onUpdateCaption={handleUpdateStagedCaption}
+                onRemoveFile={handleRemoveStagedFile}
+                onAddMoreFiles={() => fileInputRef.current?.click()}
+                onCancel={handleCancelStagedFiles}
+                onSendAll={handleSendAllStagedFiles}
+              />
+            )}
           </>
         ) : (
           /* Écran d'accueil Desktop ClipTok lorsqu'aucune discussion n'est encore ouverte */

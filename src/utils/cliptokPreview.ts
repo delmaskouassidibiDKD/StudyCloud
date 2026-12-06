@@ -64,11 +64,16 @@ export async function generateVideoPosterDataUrl(file: File): Promise<{ posterDa
   });
 }
 
-function drawDocumentPageThumbnail(title: string, lines: string[], accentColor: string): string {
+function drawDocumentPageThumbnail(
+  title: string,
+  lines: string[],
+  accentColor: string,
+  highRes = false
+): string {
   try {
     const canvas = document.createElement('canvas');
-    canvas.width = 440;
-    canvas.height = 175;
+    canvas.width = highRes ? 560 : 440;
+    canvas.height = highRes ? 680 : 175;
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
@@ -78,28 +83,36 @@ function drawDocumentPageThumbnail(title: string, lines: string[], accentColor: 
 
     // Barre d'accent en haut
     ctx.fillStyle = accentColor;
-    ctx.fillRect(0, 0, canvas.width, 6);
+    ctx.fillRect(0, 0, canvas.width, highRes ? 10 : 6);
 
     // Titre de document
     ctx.fillStyle = '#0F172A';
-    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
-    ctx.fillText(title.slice(0, 44), 18, 30);
+    ctx.font = highRes ? 'bold 17px system-ui, -apple-system, sans-serif' : 'bold 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(title.slice(0, highRes ? 52 : 44), highRes ? 28 : 18, highRes ? 44 : 30);
 
     // Lignes extraites ou simulées propres
-    ctx.fillStyle = '#475569';
-    ctx.font = '11px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = '#334155';
+    ctx.font = highRes ? '13px system-ui, -apple-system, sans-serif' : '11px system-ui, -apple-system, sans-serif';
+    const maxLines = highRes ? 26 : 7;
+    const maxChars = highRes ? 72 : 62;
+    const startY = highRes ? 74 : 52;
+    const lineStep = highRes ? 22 : 16;
+    const leftX = highRes ? 28 : 18;
+
     if (lines.length > 0) {
-      lines.slice(0, 7).forEach((ln, idx) => {
-        ctx.fillText(ln.slice(0, 62), 18, 52 + idx * 16);
+      lines.slice(0, maxLines).forEach((ln, idx) => {
+        ctx.fillText(ln.slice(0, maxChars), leftX, startY + idx * lineStep);
       });
-    } else {
+    } else if (!highRes) {
       ctx.fillStyle = '#E2E8F0';
       [0.88, 0.94, 0.72, 0.9, 0.81, 0.65].forEach((ratio, idx) => {
         ctx.fillRect(18, 48 + idx * 18, Math.round((canvas.width - 36) * ratio), 7);
       });
+    } else {
+      return '';
     }
 
-    return canvas.toDataURL('image/jpeg', 0.72);
+    return canvas.toDataURL('image/jpeg', highRes ? 0.82 : 0.72);
   } catch {
     return '';
   }
@@ -107,10 +120,13 @@ function drawDocumentPageThumbnail(title: string, lines: string[], accentColor: 
 
 /**
  * Génère un aperçu rapide de la 1ère page (PDF via pdfjs si disponible, Word/TXT/CSV sur canvas) + nombre de pages estimé.
+ * Passer `{ highRes: true }` pour l'écran intermédiaire d'aperçu plein format avant envoi.
  */
 export async function generateDocumentPreviewDataUrl(
-  file: File
+  file: File,
+  options?: { highRes?: boolean }
 ): Promise<{ previewDataUrl: string; pageCount: number }> {
+  const highRes = Boolean(options?.highRes);
   const ext = (file.name.split('.').pop() || '').toLowerCase();
 
   // 1. PDF : tenter un vrai rendu 1ère page via pdfjs-dist (déjà présent dans le bundle StudyCloud)
@@ -121,41 +137,44 @@ export async function generateDocumentPreviewDataUrl(
       const doc = await pdfjsLib.getDocument({ data: arr, disableWorker: true }).promise;
       const pageCount = Number(doc.numPages || 1);
       const page = await doc.getPage(1);
-      const viewport = page.getViewport({ scale: 0.75 });
+      const baseViewport = page.getViewport({ scale: 1 });
+      const targetMaxW = highRes ? 760 : 440;
+      const targetMaxH = highRes ? 1040 : 200;
+      const scale = Math.min(targetMaxW / baseViewport.width, targetMaxH / baseViewport.height, highRes ? 1.6 : 0.9);
+      const scaledViewport = page.getViewport({ scale: Math.max(0.35, scale) });
       const canvas = document.createElement('canvas');
-      canvas.width = Math.min(440, Math.max(220, Math.round(viewport.width)));
-      canvas.height = Math.min(200, Math.max(120, Math.round((viewport.height / viewport.width) * canvas.width)));
+      canvas.width = Math.max(180, Math.round(scaledViewport.width));
+      canvas.height = Math.max(120, Math.round(scaledViewport.height));
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const scaledViewport = page.getViewport({ scale: canvas.width / viewport.width * 0.75 });
         await page.render({ canvasContext: ctx, viewport: scaledViewport }).promise;
-        return { previewDataUrl: canvas.toDataURL('image/jpeg', 0.72), pageCount };
+        return { previewDataUrl: canvas.toDataURL('image/jpeg', highRes ? 0.84 : 0.72), pageCount };
       }
       return { previewDataUrl: '', pageCount };
     } catch {
-      return { previewDataUrl: drawDocumentPageThumbnail(file.name, [], '#EF4444'), pageCount: 1 };
+      return { previewDataUrl: highRes ? '' : drawDocumentPageThumbnail(file.name, [], '#EF4444', false), pageCount: 1 };
     }
   }
 
   // 2. Fichiers texte / CSV / Markdown : lire les premières lignes réelles
   if (['txt', 'csv', 'md', 'rtf'].includes(ext)) {
     try {
-      const txt = await file.slice(0, 4096).text();
+      const txt = await file.slice(0, highRes ? 12000 : 4096).text();
       const lines = txt
         .replace(/\r/g, '')
         .split('\n')
         .map((l) => l.trim())
         .filter(Boolean);
       const pages = Math.max(1, Math.ceil(file.size / 3200));
-      return { previewDataUrl: drawDocumentPageThumbnail(file.name, lines, '#64748B'), pageCount: pages };
+      return { previewDataUrl: drawDocumentPageThumbnail(file.name, lines, '#64748B', highRes), pageCount: pages };
     } catch {
       return { previewDataUrl: '', pageCount: 1 };
     }
   }
 
-  // 3. Word (.docx / .doc) : extraire un extrait texte si .docx (XML zip) via mammoth si installé, sinon belle vignette page Word
+  // 3. Word (.docx / .doc) : extraire un extrait texte si .docx via mammoth si installé
   if (ext === 'docx' || ext === 'doc') {
     try {
       if (ext === 'docx') {
@@ -168,12 +187,12 @@ export async function generateDocumentPreviewDataUrl(
           .map((l) => l.trim())
           .filter(Boolean);
         const estPages = Math.max(1, Math.ceil(raw.length / 2600));
-        return { previewDataUrl: drawDocumentPageThumbnail(file.name, lines, '#2563EB'), pageCount: estPages };
+        return { previewDataUrl: drawDocumentPageThumbnail(file.name, lines, '#2563EB', highRes), pageCount: estPages };
       }
     } catch {}
-    return { previewDataUrl: drawDocumentPageThumbnail(file.name, [], '#2563EB'), pageCount: 1 };
+    return { previewDataUrl: highRes ? '' : drawDocumentPageThumbnail(file.name, [], '#2563EB', false), pageCount: 1 };
   }
 
-  // 4. PowerPoint / Excel : pas de bandeau blanc inutile si format tableur (exactement comme Image 1 où .xls est compact et .docx a l'aperçu !)
+  // 4. PowerPoint / Excel : pas de bandeau blanc inutile si format tableur
   return { previewDataUrl: '', pageCount: 0 };
 }
