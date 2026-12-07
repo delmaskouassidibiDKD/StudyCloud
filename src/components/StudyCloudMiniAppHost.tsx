@@ -130,6 +130,8 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const isChildReadyRef = useRef<boolean>(false);
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
   const latestInitPayloadRef = useRef<Record<string, any>>(initPayload);
   latestInitPayloadRef.current = initPayload;
 
@@ -174,7 +176,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     };
   }, [prewarm, hasEverOpened]);
 
-  // En mode intégré DANS StudyCloud : transfert instantané (0ms) de la session active via postMessage
+  // En mode intégré DANS StudyCloud : transfert instantané (0ms) de la session active + état isOpen via postMessage
   // strictement verrouillé sur appOrigin (jamais dans l'URL, zéro latence réseau).
   // À l'EXTÉRIEUR de StudyCloud (installation PWA), on utilise le ticket SSO cryptographique à usage unique.
   const sendInitSession = useCallback(() => {
@@ -187,6 +189,8 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         {
           type: 'SC_APP_INIT',
           app: appId,
+          isOpen: isOpenRef.current,
+          hasSession: Boolean(session?.token),
           session,
           ...latestInitPayloadRef.current,
         },
@@ -263,11 +267,11 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     onSelectProduct,
   ]);
 
-  // Pousser les mises à jour dynamiques (cible produit/boutique, panier, abonnements, réponses rapides) sans recharger l'iframe
+  // Pousser les mises à jour dynamiques (ouverture/fermeture Keep-Alive, cible produit/boutique, panier, abonnements, réponses rapides)
   useEffect(() => {
-    if (!isOpen || !isChildReadyRef.current) return;
+    if (!hasEverOpened) return;
     sendInitSession();
-  }, [isOpen, initPayload, sendInitSession]);
+  }, [hasEverOpened, isOpen, initPayload, sendInitSession]);
 
   // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
