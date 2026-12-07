@@ -13,9 +13,10 @@ const IS_DEV_PREVIEW_HOST =
 const BUILD_APP_ASSETS = [];
 
 // Ressources fondamentales du "Shell" de l'application pré-mises en cache dès l'installation
+// IMPORTANT : ne jamais pré-cacher '/index.html' car Cloudflare Workers Assets répond 307 -> '/'
+// et Chrome bloque tout Response avec redirected=true sur une navigation (ERR_FAILED).
 const CORE_SHELL_ASSETS = [
   '/',
-  '/index.html',
   '/manifest.json',
   '/apple-touch-icon.png',
   '/icon-192x192.png',
@@ -71,7 +72,18 @@ async function purgeShellHtmlFromAllCaches() {
   } catch {}
 }
 
-// Vérifie que tous les bundles /assets/* référencés dans un index.html sont bien présents en cache (zéro écran blanc)
+// Garantit qu'une Response renvoyée à une navigation n'a JAMAIS redirected=true (évite ERR_FAILED sur Chrome/Cloudflare)
+async function cleanResponse(response) {
+  if (!response || !response.redirected) return response;
+  const body = await response.clone().arrayBuffer();
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+  });
+}
+
+// Vérifie que tous les bundles /assets/* référencés dans un HTML sont bien présents en cache (zéro écran blanc)
 async function hasHtmlAssetsCached(cache, htmlText) {
   try {
     const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
@@ -87,14 +99,15 @@ async function hasHtmlAssetsCached(cache, htmlText) {
   }
 }
 
-// Revalidation silencieuse du shell HTML + pré-téléchargement atomique des nouveaux bundles en arrière-plan
+// Revalidation silencieuse du shell HTML ('/') + pré-téléchargement atomique des nouveaux bundles en arrière-plan
 async function revalidateShellAndAssets() {
   try {
-    const res = await fetchWithTimeout(
-      new Request('/index.html', { method: 'GET', cache: 'no-cache', credentials: 'same-origin' }),
+    const rawRes = await fetchWithTimeout(
+      new Request('/', { method: 'GET', cache: 'no-cache', credentials: 'same-origin' }),
       4500
     );
-    if (!isValidAssetResponse('/index.html', res)) return;
+    if (!isValidAssetResponse('/', rawRes)) return;
+    const res = await cleanResponse(rawRes);
     const htmlText = await res.clone().text();
     const cache = await caches.open(CACHE_NAME);
     const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
@@ -109,13 +122,12 @@ async function revalidateShellAndAssets() {
         if (existing) return;
         const assetRes = await fetch(assetPath);
         if (isValidAssetResponse(assetPath.toLowerCase(), assetRes)) {
-          await cache.put(assetPath, assetRes);
+          await cache.put(assetPath, await cleanResponse(assetRes));
         }
       })
     );
     const ready = await hasHtmlAssetsCached(cache, htmlText);
     if (ready) {
-      await cache.put('/index.html', res.clone());
       await cache.put('/', res.clone());
     }
   } catch {}
@@ -148,7 +160,7 @@ self.addEventListener('install', (event) => {
   }
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte
+      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte (sans jamais stocker de réponse redirigée)
       await Promise.allSettled(
         PRECACHE_ASSETS.map(async (assetUrl) => {
           try {
@@ -156,10 +168,8 @@ self.addEventListener('install', (event) => {
             const res = await fetch(req);
             const pathLower = String(assetUrl || '').split('?')[0].toLowerCase();
             if (isValidAssetResponse(pathLower, res)) {
-              await cache.put(assetUrl, res.clone());
-              if (assetUrl === '/index.html') {
-                await cache.put('/', res.clone());
-              }
+              const safeRes = await cleanResponse(res);
+              await cache.put(assetUrl, safeRes.clone());
             }
           } catch (err) {
             console.warn('[PWA Precache Warning] Impossible de pré-cacher:', assetUrl, err);
@@ -260,7 +270,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / retour de veille mobile / démarrage PWA)
-  // Stratégie : Shell instantané (<15 ms) depuis cache disque vérifié + revalidation silencieuse en arrière-plan.
+  // Stratégie : Shell instantané (<15 ms) depuis cache disque vérifié (jamais redirigé) + revalidation en arrière-plan.
   // Si ?_sc_r= est présent (mise à jour explicite), on force le réseau frais en priorité.
   if (request.mode === 'navigate') {
     const forceNetworkFresh = url.searchParams.has('_sc_r');
@@ -269,13 +279,14 @@ self.addEventListener('fetch', (event) => {
         if (!forceNetworkFresh) {
           try {
             const cache = await caches.open(CACHE_NAME);
-            const cachedHtml = (await cache.match('/index.html')) || (await cache.match('/'));
-            if (cachedHtml && isValidAssetResponse('/index.html', cachedHtml)) {
-              const htmlText = await cachedHtml.clone().text();
+            const cachedHtml = await cache.match('/');
+            if (cachedHtml && isValidAssetResponse('/', cachedHtml)) {
+              const safeCached = await cleanResponse(cachedHtml);
+              const htmlText = await safeCached.clone().text();
               const assetsOk = await hasHtmlAssetsCached(cache, htmlText);
               if (assetsOk) {
                 event.waitUntil(revalidateShellAndAssets());
-                return cachedHtml;
+                return safeCached;
               }
             }
           } catch {}
@@ -289,23 +300,25 @@ self.addEventListener('fetch', (event) => {
             redirect: 'follow',
           });
           const networkResponse = await fetchWithTimeout(freshNavRequest, 4500);
-          if (isValidAssetResponse('/index.html', networkResponse)) {
+          const safeNetwork = await cleanResponse(networkResponse);
+          if (isValidAssetResponse('/', safeNetwork)) {
             event.waitUntil(revalidateShellAndAssets());
-            return networkResponse;
+            return safeNetwork;
           }
           // Si le serveur renvoie une erreur (5xx), essayer le cache avant d'échouer
-          const fallbackCached =
-            (await caches.match('/index.html', { ignoreSearch: true })) ||
-            (await caches.match('/', { ignoreSearch: true }));
-          if (fallbackCached && isValidAssetResponse('/index.html', fallbackCached)) return fallbackCached;
-          return networkResponse;
+          const fallbackCached = await caches.match('/', { ignoreSearch: true });
+          if (fallbackCached && isValidAssetResponse('/', fallbackCached)) {
+            return await cleanResponse(fallbackCached);
+          }
+          return safeNetwork;
         } catch {
           // Hors-ligne ou réseau injoignable -> ouvrir instantanément l'app depuis le cache !
           const cachedApp =
-            (await caches.match('/index.html', { ignoreSearch: true })) ||
             (await caches.match('/', { ignoreSearch: true })) ||
             (await caches.match(request, { ignoreSearch: true }));
-          if (cachedApp && isValidAssetResponse('/index.html', cachedApp)) return cachedApp;
+          if (cachedApp && isValidAssetResponse('/', cachedApp)) {
+            return await cleanResponse(cachedApp);
+          }
 
           return new Response(
             `<!doctype html>
