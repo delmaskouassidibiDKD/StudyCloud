@@ -2,7 +2,7 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
+  Permissions-Policy: camera=(self "https://cliptok.dkd-technologies.com"), microphone=(self "https://cliptok.dkd-technologies.com"), geolocation=(self "https://cliptok.dkd-technologies.com")
 
 /
   Cache-Control: no-cache, no-store, must-revalidate

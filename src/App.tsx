@@ -3322,6 +3322,12 @@ export default function App() {
           setCurrentTab('library');
           window.dispatchEvent(new CustomEvent('studycloud_select_library_product', { detail: item }));
         }}
+        triggerToast={(msg) => {
+          setToastMessage(msg);
+          window.setTimeout(() => {
+            setToastMessage((cur) => (cur === msg ? null : cur));
+          }, 4200);
+        }}
       />
 
       {/* Bouton flèche flottant intelligent (apparaît uniquement au défilement vers le haut, disparaît après 3s d'inactivité) */}

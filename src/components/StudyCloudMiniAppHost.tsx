@@ -273,6 +273,93 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     sendInitSession();
   }, [hasEverOpened, isOpen, initPayload, sendInitSession]);
 
+  // Suivi temps réel du clavier virtuel mobile (interactive-widget=overlays-content) :
+  // L'iframe cross-origin ne voit pas le clavier du parent ; en ajustant dynamiquement la hauteur
+  // du conteneur à la zone visible exacte (visualViewport / virtualKeyboard), la barre de saisie
+  // ClipTok remonte de façon fluide et se positionne proprement juste au-dessus du clavier.
+  const [mobileKbViewport, setMobileKbViewport] = useState<{
+    open: boolean;
+    top: number;
+    bottom: number;
+  }>({ open: false, top: 0, bottom: 0 });
+
+  useEffect(() => {
+    if (embedded || !isOpen || typeof window === 'undefined') {
+      setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
+      return;
+    }
+
+    const syncViewport = (explicitVkH?: number) => {
+      if (window.innerWidth >= 768) {
+        setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
+        return;
+      }
+
+      let vkH = typeof explicitVkH === 'number' ? Math.round(explicitVkH) : 0;
+      if (!vkH && 'virtualKeyboard' in navigator) {
+        try {
+          vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
+        } catch {}
+      }
+
+      const vv = window.visualViewport;
+      const layoutH = window.innerHeight;
+      const rawVvH = vv?.height ? Math.round(vv.height) : layoutH;
+      const vvTop = Math.max(0, Math.round(vv?.offsetTop || 0));
+      const vvDiff = Math.max(0, Math.round(layoutH - rawVvH - vvTop));
+      const kbH = Math.max(vkH, vvDiff);
+
+      if (kbH > 60) {
+        const availableH = Math.max(220, Math.min(rawVvH, layoutH - kbH));
+        const bottomPx = Math.max(0, layoutH - vvTop - availableH);
+        if (window.scrollY !== 0) {
+          try {
+            window.scrollTo(0, 0);
+          } catch {}
+        }
+        setMobileKbViewport((prev) =>
+          prev.open && prev.top === vvTop && prev.bottom === bottomPx
+            ? prev
+            : { open: true, top: vvTop, bottom: bottomPx }
+        );
+      } else {
+        setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
+      }
+    };
+
+    const onCustomKb = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      syncViewport(typeof detail?.kbH === 'number' ? detail.kbH : undefined);
+    };
+    const onVvChange = () => syncViewport();
+    const onVkGeometry = (e: any) => {
+      syncViewport(Math.round(e?.target?.boundingRect?.height || 0));
+    };
+
+    syncViewport();
+    window.addEventListener('sc-keyboard-change', onCustomKb);
+    window.addEventListener('resize', onVvChange);
+    window.visualViewport?.addEventListener('resize', onVvChange);
+    window.visualViewport?.addEventListener('scroll', onVvChange);
+    if ('virtualKeyboard' in navigator) {
+      try {
+        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVkGeometry);
+      } catch {}
+    }
+
+    return () => {
+      window.removeEventListener('sc-keyboard-change', onCustomKb);
+      window.removeEventListener('resize', onVvChange);
+      window.visualViewport?.removeEventListener('resize', onVvChange);
+      window.visualViewport?.removeEventListener('scroll', onVvChange);
+      if ('virtualKeyboard' in navigator) {
+        try {
+          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVkGeometry);
+        } catch {}
+      }
+    };
+  }, [embedded, isOpen]);
+
   // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
     if (!hasEverOpened) return;
@@ -289,18 +376,28 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
 
   // Keep-Alive strict : en mode plein panneau global, utiliser visibility/opacity/z-index (jamais display:none)
   // pour préserver 100 % du layout, de la position de scroll et de la discussion active lors des changements d'onglet (0 ms).
+  const isKeyboardLifted = !embedded && isOpen && mobileKbViewport.open;
   const containerClass = embedded
     ? `${isOpen ? '' : 'hidden pointer-events-none'} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
     : `fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
       } ${
         isOpen
-          ? 'z-[99998] visible opacity-100 pointer-events-auto'
+          ? isKeyboardLifted
+            ? 'z-[100001] visible opacity-100 pointer-events-auto'
+            : 'z-[99998] visible opacity-100 pointer-events-auto'
           : '-z-10 invisible opacity-0 pointer-events-none'
-      } bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
+      } bg-[#0B0812] overflow-hidden transition-[left,bottom] duration-150 ease-out`;
+
+  const containerStyle: React.CSSProperties | undefined = isKeyboardLifted
+    ? {
+        top: `${mobileKbViewport.top}px`,
+        bottom: `${mobileKbViewport.bottom}px`,
+      }
+    : undefined;
 
   return (
-    <div className={containerClass} aria-hidden={!isOpen}>
+    <div className={containerClass} style={containerStyle} aria-hidden={!isOpen}>
       {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
@@ -338,7 +435,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           setIsLoading(false);
           sendInitSession();
         }}
-        allow="camera; microphone; clipboard-write; clipboard-read; web-share; autoplay; fullscreen; geolocation"
+        allow={`camera ${appOrigin}; microphone ${appOrigin}; clipboard-write ${appOrigin}; clipboard-read ${appOrigin}; web-share ${appOrigin}; autoplay ${appOrigin}; fullscreen ${appOrigin}; geolocation ${appOrigin}`}
         className="w-full h-full border-0 block bg-[#0B0812]"
       />
     </div>
