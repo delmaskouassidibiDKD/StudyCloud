@@ -25,14 +25,54 @@ interface StudyCloudMiniAppHostProps extends MiniAppBridgeCallbacks {
   showInstallAction?: boolean;
 }
 
+function readStudyCloudLocalSession(): {
+  token: string;
+  id: string;
+  name: string;
+  email: string;
+  avatar_url: string;
+  phone: string;
+} | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const token =
+      localStorage.getItem('sc_auth_token') ||
+      localStorage.getItem('unifolder_auth_token') ||
+      localStorage.getItem('auth_token') ||
+      '';
+    if (!token) return null;
+
+    let cachedUser: Record<string, any> | null = null;
+    const rawUser = localStorage.getItem('sc_auth_user');
+    if (rawUser) {
+      try {
+        cachedUser = JSON.parse(rawUser);
+      } catch {}
+    }
+
+    const id = String(cachedUser?.id || localStorage.getItem('unifolder_user_id') || '');
+    if (!id || id === 'default-user') return null;
+
+    return {
+      token,
+      id,
+      name: String(cachedUser?.name || localStorage.getItem('unifolder_user_name') || ''),
+      email: String(cachedUser?.email || localStorage.getItem('unifolder_user_email') || ''),
+      avatar_url: String(cachedUser?.avatar_url || localStorage.getItem('unifolder_user_avatar') || ''),
+      phone: String(cachedUser?.phone || localStorage.getItem('unifolder_user_phone') || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Demande un ticket SSO cryptographique à usage unique (valide 60s) auprès du Worker StudyCloud
  * afin de connecter automatiquement l'utilisateur dans une mini-application externe sans jamais exposer son JWT.
  */
 export async function requestStudyCloudSsoTicket(targetApp: string): Promise<string | null> {
   try {
-    const token =
-      typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_auth_token') || '' : '';
+    const token = readStudyCloudLocalSession()?.token || '';
     if (!token) return null;
     const baseUrl = getWorkerApiUrl();
     const res = await fetch(`${baseUrl}/api/auth/sso-ticket`, {
@@ -105,21 +145,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   const sendInitSession = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
-    let session: Record<string, string> | undefined;
-    try {
-      const token = localStorage.getItem('unifolder_auth_token') || '';
-      const id = localStorage.getItem('unifolder_user_id') || '';
-      if (token && id && id !== 'default-user') {
-        session = {
-          token,
-          id,
-          name: localStorage.getItem('unifolder_user_name') || '',
-          email: localStorage.getItem('unifolder_user_email') || '',
-          avatar_url: localStorage.getItem('unifolder_user_avatar') || '',
-          phone: localStorage.getItem('unifolder_user_phone') || '',
-        };
-      }
-    } catch {}
+    const session = readStudyCloudLocalSession() || undefined;
 
     try {
       win.postMessage(
@@ -213,9 +239,9 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   const visibilityClass = isOpen ? '' : 'hidden pointer-events-none';
   const containerClass = embedded
     ? `${visibilityClass} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
-    : `${visibilityClass} fixed inset-0 ${
+    : `${visibilityClass} fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[100005] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
+      } z-[99990] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
 
   return (
     <div className={containerClass}>
