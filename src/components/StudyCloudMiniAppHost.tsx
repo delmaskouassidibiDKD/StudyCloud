@@ -241,7 +241,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     ? `${visibilityClass} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
     : `${visibilityClass} fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[99990] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
+      } z-[99998] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
 
   return (
     <div className={containerClass}>
