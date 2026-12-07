@@ -342,24 +342,26 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   }, [hasEverOpened, isOpen, initPayload, sendInitSession]);
 
   // Suivi temps réel du clavier virtuel mobile (interactive-widget=overlays-content) :
-  // L'iframe cross-origin ne voit pas le clavier du parent ; en ajustant dynamiquement la hauteur
-  // du conteneur à la zone visible exacte (visualViewport / virtualKeyboard), la barre de saisie
-  // ClipTok remonte de façon fluide et se positionne proprement juste au-dessus du clavier.
-  const [mobileKbViewport, setMobileKbViewport] = useState<{
-    open: boolean;
-    top: number;
-    bottom: number;
-  }>({ open: false, top: 0, bottom: 0 });
+  // On ne rétrécit JAMAIS l'iframe (sinon toute la page de conversation se plie/compresse).
+  // On calcule au pixel près le chevauchement exact entre le haut du clavier et le bas de l'iframe,
+  // puis on l'envoie instantanément (0 ms, sans re-render React) via postMessage (SC_APP_KEYBOARD)
+  // pour que SEUL le champ de saisie monte de manière fluide avec le clavier.
+  const lastSentKbLiftRef = useRef<number>(-1);
 
-  useEffect(() => {
-    if (embedded || !isOpen || typeof window === 'undefined') {
-      setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
-      return;
-    }
+  const sendKeyboardMetrics = useCallback(
+    (explicitVkH?: number, force = false) => {
+      if (embedded || typeof window === 'undefined') return;
+      const iframeEl = iframeRef.current;
+      const win = iframeEl?.contentWindow;
+      if (!iframeEl || !win) return;
 
-    const syncViewport = (explicitVkH?: number) => {
-      if (window.innerWidth >= 768) {
-        setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
+      if (!isOpenRef.current || window.innerWidth >= 768) {
+        if (force || lastSentKbLiftRef.current !== 0) {
+          lastSentKbLiftRef.current = 0;
+          try {
+            win.postMessage({ type: 'SC_APP_KEYBOARD', app: appId, kbH: 0, liftPx: 0 }, appOrigin);
+          } catch {}
+        }
         return;
       }
 
@@ -372,39 +374,56 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
 
       const vv = window.visualViewport;
       const layoutH = window.innerHeight;
-      const rawVvH = vv?.height ? Math.round(vv.height) : layoutH;
-      const vvTop = Math.max(0, Math.round(vv?.offsetTop || 0));
-      const vvDiff = Math.max(0, Math.round(layoutH - rawVvH - vvTop));
-      const kbH = Math.max(vkH, vvDiff);
+      const vvBottom = vv ? (vv.offsetTop || 0) + vv.height : layoutH;
+      const vkBottom = vkH > 0 ? layoutH - vkH : layoutH;
+      const kbTopY = Math.min(vkBottom, vvBottom);
+      const rawKbH = Math.max(0, Math.round(layoutH - kbTopY));
 
-      if (kbH > 60) {
-        const availableH = Math.max(220, Math.min(rawVvH, layoutH - kbH));
-        const bottomPx = Math.max(0, layoutH - vvTop - availableH);
+      let liftPx = 0;
+      if (rawKbH > 60) {
         if (window.scrollY !== 0) {
           try {
             window.scrollTo(0, 0);
           } catch {}
         }
-        setMobileKbViewport((prev) =>
-          prev.open && prev.top === vvTop && prev.bottom === bottomPx
-            ? prev
-            : { open: true, top: vvTop, bottom: bottomPx }
-        );
-      } else {
-        setMobileKbViewport((prev) => (prev.open ? { open: false, top: 0, bottom: 0 } : prev));
+        const iframeRect = iframeEl.getBoundingClientRect();
+        liftPx = Math.max(0, Math.round(iframeRect.bottom - kbTopY));
       }
-    };
+
+      if (force || liftPx !== lastSentKbLiftRef.current) {
+        lastSentKbLiftRef.current = liftPx;
+        try {
+          win.postMessage(
+            {
+              type: 'SC_APP_KEYBOARD',
+              app: appId,
+              kbH: rawKbH > 60 ? rawKbH : 0,
+              liftPx,
+            },
+            appOrigin
+          );
+        } catch {}
+      }
+    },
+    [embedded, appId, appOrigin]
+  );
+
+  useEffect(() => {
+    if (embedded || !isOpen || typeof window === 'undefined') {
+      sendKeyboardMetrics(0, false);
+      return;
+    }
 
     const onCustomKb = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
-      syncViewport(typeof detail?.kbH === 'number' ? detail.kbH : undefined);
+      sendKeyboardMetrics(typeof detail?.kbH === 'number' ? detail.kbH : undefined);
     };
-    const onVvChange = () => syncViewport();
+    const onVvChange = () => sendKeyboardMetrics();
     const onVkGeometry = (e: any) => {
-      syncViewport(Math.round(e?.target?.boundingRect?.height || 0));
+      sendKeyboardMetrics(Math.round(e?.target?.boundingRect?.height || 0));
     };
 
-    syncViewport();
+    sendKeyboardMetrics(undefined, true);
     window.addEventListener('sc-keyboard-change', onCustomKb);
     window.addEventListener('resize', onVvChange);
     window.visualViewport?.addEventListener('resize', onVvChange);
@@ -426,7 +445,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         } catch {}
       }
     };
-  }, [embedded, isOpen]);
+  }, [embedded, isOpen, sendKeyboardMetrics]);
 
   // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
@@ -434,38 +453,29 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isChildReadyRef.current) {
         sendInitSession();
+        sendKeyboardMetrics(undefined, true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [hasEverOpened, sendInitSession]);
+  }, [hasEverOpened, sendInitSession, sendKeyboardMetrics]);
 
   if (!hasEverOpened) return null;
 
   // Keep-Alive strict : en mode plein panneau global, utiliser visibility/opacity/z-index (jamais display:none)
   // pour préserver 100 % du layout, de la position de scroll et de la discussion active lors des changements d'onglet (0 ms).
-  const isKeyboardLifted = !embedded && isOpen && mobileKbViewport.open;
   const containerClass = embedded
     ? `${isOpen ? '' : 'hidden pointer-events-none'} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
     : `fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
       } ${
         isOpen
-          ? isKeyboardLifted
-            ? 'z-[100001] visible opacity-100 pointer-events-auto'
-            : 'z-[99998] visible opacity-100 pointer-events-auto'
+          ? 'z-[99998] visible opacity-100 pointer-events-auto'
           : '-z-10 invisible opacity-0 pointer-events-none'
-      } bg-[#0B0812] overflow-hidden transition-[left,bottom] duration-150 ease-out`;
-
-  const containerStyle: React.CSSProperties | undefined = isKeyboardLifted
-    ? {
-        top: `${mobileKbViewport.top}px`,
-        bottom: `${mobileKbViewport.bottom}px`,
-      }
-    : undefined;
+      } bg-[#0B0812] overflow-hidden md:transition-[left] md:duration-200`;
 
   return (
-    <div className={containerClass} style={containerStyle} aria-hidden={!isOpen}>
+    <div className={containerClass} aria-hidden={!isOpen}>
       {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
