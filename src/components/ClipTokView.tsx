@@ -14,11 +14,12 @@ export interface ClipTokInitialTarget {
 
 interface ClipTokViewProps {
   isOpen: boolean;
+  prewarm?: boolean;
   embedded?: boolean;
   isSidebarHidden?: boolean;
   actorUserId?: string;
   sellerQuickReplies?: Array<{ id: string; shortcut: string; title: string; body: string }>;
-  productsList: MarketplaceProductItem[];
+  productsList?: MarketplaceProductItem[];
   initialTarget?: ClipTokInitialTarget | null;
   cartItemIds?: string[];
   followedSellerIds?: string[];
@@ -40,6 +41,7 @@ const CLIPTOK_APP_ORIGIN = 'https://cliptok.dkd-technologies.com';
  */
 export const ClipTokView: React.FC<ClipTokViewProps> = ({
   isOpen,
+  prewarm = false,
   embedded = false,
   isSidebarHidden = false,
   actorUserId,
@@ -79,6 +81,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
       appOrigin={CLIPTOK_APP_ORIGIN}
       appUrl={appUrl}
       isOpen={isOpen}
+      prewarm={prewarm}
       embedded={embedded}
       isSidebarHidden={isSidebarHidden}
       initPayload={initPayload}

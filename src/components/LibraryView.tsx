@@ -5,13 +5,13 @@ import { SharedLinkFileStack, formatLinkCardDate, formatLinkCardSize } from './F
 import { MarketplaceStorefront } from './MarketplaceStorefront';
 import { MarketplaceCheckoutModal, CheckoutProductItem } from './MarketplaceCheckoutModal';
 import { ProductDetailView } from './ProductDetailView';
-import { ClipTokView, ClipTokInitialTarget } from './ClipTokView';
+import { type ClipTokInitialTarget } from './ClipTokView';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
 import * as pdfjsLib from 'pdfjs-dist';
 import { SharedFolder, SharedFile } from '../types';
 import { FileIconBadge } from './FileIconBadge';
-import { StudyCloudAPI, getWorkerApiUrl, fetchClipTokConversations } from '../services/api';
+import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { invalidateCloudQueries } from '../services/queryClient';
 import { DownloadDestinationModal, DownloadDestinationChoice } from './DownloadDestinationModal';
 import { importFilesToMesFichiers } from '../services/userSync';
@@ -408,6 +408,8 @@ interface LibraryViewProps {
   onSelectFolder: (folder: SharedFolder) => void;
   setActivePreviewItem: (file: any) => void;
   onOpenCreateShareLink?: (items: any[]) => void;
+  clipTokUnreadCount?: number;
+  onOpenClipTok?: (target?: ClipTokInitialTarget) => void;
 }
 
 const DEFAULT_PRODUCTS: ProductItem[] = [];
@@ -419,6 +421,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSelectFolder,
   setActivePreviewItem,
   onOpenCreateShareLink,
+  clipTokUnreadCount = 0,
+  onOpenClipTok,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>(() => {
     try {
@@ -528,86 +532,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const [downloadMenuTarget, setDownloadMenuTarget] = useState<{ doc: any; rect: DOMRect } | null>(null);
 
-  // Messagerie ClipTok (Clients <-> Boutiques) — persistance au rechargement de l'application
-  const [isClipTokOpen, setIsClipTokOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('cliptok_is_open') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [clipTokTarget, setClipTokTarget] = useState<ClipTokInitialTarget | null>(null);
-  const [clipTokUnreadCount, setClipTokUnreadCount] = useState(0);
+  // Ouverture de ClipTok via l'hôte Keep-Alive global monté dans App.tsx (0 ms, aucun rechargement)
+  const handleOpenClipTok = useCallback(
+    (target?: ClipTokInitialTarget) => {
+      if (onOpenClipTok) {
+        onOpenClipTok(target);
+      } else {
+        window.dispatchEvent(new CustomEvent('studycloud_open_cliptok', { detail: target || {} }));
+      }
+    },
+    [onOpenClipTok]
+  );
 
+  // Ouvrir la fiche d'un produit sélectionné depuis ClipTok Keep-Alive
   useEffect(() => {
-    try {
-      localStorage.setItem('cliptok_is_open', isClipTokOpen ? '1' : '0');
-    } catch {}
-  }, [isClipTokOpen]);
-
-  const handleOpenClipTok = useCallback((target?: ClipTokInitialTarget) => {
-    setClipTokTarget(target || null);
-    setIsClipTokOpen(true);
-  }, []);
-
-  // Ouvrir ClipTok directement lorsqu'une notification Heads-Up / Push est cliquée
-  useEffect(() => {
-    const consumePayload = (detail: any) => {
-      if (!detail) return;
+    const openProductFromClipTok = (item: any) => {
+      if (!item || !item.id) return;
       setActiveSubTab('librairie');
-      if (detail.targetUserId) {
-        setClipTokTarget({
-          targetUserId: String(detail.targetUserId),
-          targetName: String(detail.targetName || 'Contact ClipTok'),
-          targetAvatar: String(detail.targetAvatar || ''),
-          targetPhone: String(detail.targetPhone || ''),
-          targetRole: String(detail.targetRole || 'boutique'),
-          conversationId: detail.convId ? String(detail.convId) : undefined,
-        });
-      } else if (detail.convId) {
-        setClipTokTarget({
-          targetUserId: '',
-          targetName: '',
-          conversationId: String(detail.convId),
-        });
-      }
-      setIsClipTokOpen(true);
+      setSelectedDetailProduct(item as ProductItem);
+      setActiveDetailImageIndex(0);
+      setIsDescriptionExpanded(false);
     };
 
     try {
-      const pendingRaw = sessionStorage.getItem('studycloud_pending_cliptok_open');
+      const pendingRaw = sessionStorage.getItem('studycloud_pending_select_product');
       if (pendingRaw) {
-        sessionStorage.removeItem('studycloud_pending_cliptok_open');
-        consumePayload(JSON.parse(pendingRaw));
+        sessionStorage.removeItem('studycloud_pending_select_product');
+        openProductFromClipTok(JSON.parse(pendingRaw));
       }
     } catch {}
 
-    const onOpenInLibrary = (e: Event) => {
+    const onSelectFromClipTok = (e: Event) => {
       try {
-        sessionStorage.removeItem('studycloud_pending_cliptok_open');
+        sessionStorage.removeItem('studycloud_pending_select_product');
       } catch {}
-      consumePayload((e as CustomEvent)?.detail || {});
+      openProductFromClipTok((e as CustomEvent)?.detail);
     };
-    window.addEventListener('studycloud_open_cliptok_in_library', onOpenInLibrary);
-    return () => window.removeEventListener('studycloud_open_cliptok_in_library', onOpenInLibrary);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const syncUnread = async () => {
-      try {
-        const res = await fetchClipTokConversations();
-        if (active) setClipTokUnreadCount(res.totalUnread || 0);
-      } catch {
-        // utilisateur non connecté ou hors-ligne
-      }
-    };
-    syncUnread();
-    const timer = window.setInterval(syncUnread, 30000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
+    window.addEventListener('studycloud_select_library_product', onSelectFromClipTok);
+    return () => window.removeEventListener('studycloud_select_library_product', onSelectFromClipTok);
   }, []);
 
   const handleOpenDownloadMenu = (e: React.MouseEvent, doc: any) => {
@@ -988,10 +950,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   useBackHandler(showFiliereModal, () => setShowFiliereModal(false), 'library-filiere');
   useBackHandler(showMenuModal, () => setShowMenuModal(false), 'library-menu');
 
+  const isFirstCartSyncRef = useRef(true);
   useEffect(() => {
     try {
       localStorage.setItem('unifolder_cart', JSON.stringify(cartItemIds));
     } catch (e) {}
+    if (isFirstCartSyncRef.current) {
+      isFirstCartSyncRef.current = false;
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('studycloud_cart_updated', { detail: { ids: cartItemIds, source: 'library' } }));
   }, [cartItemIds]);
 
   const toggleCartItem = (productId: string, productTitle: string) => {
@@ -1017,6 +985,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [isSubscribed, setIsSubscribed] = useState(false);
 
   const [followedSellerIds, setFollowedSellerIds] = useState<string[]>([]);
+  const isFirstFollowSyncRef = useRef(true);
+
+  useEffect(() => {
+    if (isFirstFollowSyncRef.current) {
+      isFirstFollowSyncRef.current = false;
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent('studycloud_followed_sellers_updated', { detail: { ids: followedSellerIds, source: 'library' } })
+    );
+  }, [followedSellerIds]);
+
+  useEffect(() => {
+    const onExternalCartUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === 'library') return;
+      if (Array.isArray(detail?.ids)) setCartItemIds(detail.ids);
+    };
+    const onExternalFollowedUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === 'library') return;
+      if (Array.isArray(detail?.ids)) setFollowedSellerIds(detail.ids);
+    };
+    window.addEventListener('studycloud_cart_updated', onExternalCartUpdate);
+    window.addEventListener('studycloud_followed_sellers_updated', onExternalFollowedUpdate);
+    return () => {
+      window.removeEventListener('studycloud_cart_updated', onExternalCartUpdate);
+      window.removeEventListener('studycloud_followed_sellers_updated', onExternalFollowedUpdate);
+    };
+  }, []);
   const [productsPage, setProductsPage] = useState(1);
   const [hasMoreProducts, setHasMoreProducts] = useState(false);
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
@@ -2960,30 +2958,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           triggerToast={triggerToast}
         />
       )}
-
-      {/* Messagerie ClipTok (Mobile Image 5 + Ordinateur Image 6) */}
-      <ClipTokView
-        isOpen={isClipTokOpen}
-        isSidebarHidden={isSidebarHidden}
-        productsList={productsList}
-        initialTarget={clipTokTarget}
-        cartItemIds={cartItemIds}
-        followedSellerIds={followedSellerIds}
-        setFollowedSellerIds={setFollowedSellerIds}
-        onToggleCartItem={toggleCartItem}
-        onClose={() => {
-          setIsClipTokOpen(false);
-          setClipTokTarget(null);
-        }}
-        onUnreadChange={setClipTokUnreadCount}
-        onSelectProduct={(item) => {
-          setIsClipTokOpen(false);
-          setSelectedDetailProduct(item as ProductItem);
-          setActiveDetailImageIndex(0);
-          setIsDescriptionExpanded(false);
-        }}
-        triggerToast={triggerToast}
-      />
 
       {/* Menu déroulant de téléchargement vertical vers le bas (Design néo-brutaliste StudyCloud, zéro débordement) */}
       {downloadMenuTarget && (

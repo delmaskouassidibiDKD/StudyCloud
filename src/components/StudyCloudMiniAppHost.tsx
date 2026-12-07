@@ -19,6 +19,7 @@ interface StudyCloudMiniAppHostProps extends MiniAppBridgeCallbacks {
   appOrigin: string;
   appUrl: string;
   isOpen: boolean;
+  prewarm?: boolean;
   embedded?: boolean;
   isSidebarHidden?: boolean;
   initPayload?: Record<string, any>;
@@ -113,6 +114,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   appOrigin,
   appUrl,
   isOpen,
+  prewarm = false,
   embedded = false,
   isSidebarHidden = false,
   initPayload = {},
@@ -138,6 +140,39 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   useEffect(() => {
     if (isOpen && !hasEverOpened) setHasEverOpened(true);
   }, [isOpen, hasEverOpened]);
+
+  // Pré-chauffage silencieux en arrière-plan (après rendu initial) pour une ouverture en 0 ms dès le 1er clic
+  useEffect(() => {
+    if (!prewarm || hasEverOpened) return;
+    let cancelled = false;
+    const activate = () => {
+      if (!cancelled) setHasEverOpened(true);
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(activate, { timeout: 1400 });
+    } else {
+      timerId = window.setTimeout(activate, 900);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [prewarm, hasEverOpened]);
 
   // En mode intégré DANS StudyCloud : transfert instantané (0ms) de la session active via postMessage
   // strictement verrouillé sur appOrigin (jamais dans l'URL, zéro latence réseau).
@@ -234,17 +269,34 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     sendInitSession();
   }, [isOpen, initPayload, sendInitSession]);
 
+  // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
+  useEffect(() => {
+    if (!hasEverOpened) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && isChildReadyRef.current) {
+        sendInitSession();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [hasEverOpened, sendInitSession]);
+
   if (!hasEverOpened) return null;
 
-  const visibilityClass = isOpen ? '' : 'hidden pointer-events-none';
+  // Keep-Alive strict : en mode plein panneau global, utiliser visibility/opacity/z-index (jamais display:none)
+  // pour préserver 100 % du layout, de la position de scroll et de la discussion active lors des changements d'onglet (0 ms).
   const containerClass = embedded
-    ? `${visibilityClass} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
-    : `${visibilityClass} fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
+    ? `${isOpen ? '' : 'hidden pointer-events-none'} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
+    : `fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
-      } z-[99998] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
+      } ${
+        isOpen
+          ? 'z-[99998] visible opacity-100 pointer-events-auto'
+          : '-z-10 invisible opacity-0 pointer-events-none'
+      } bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
 
   return (
-    <div className={containerClass}>
+    <div className={containerClass} aria-hidden={!isOpen}>
       {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
@@ -277,6 +329,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         ref={iframeRef}
         src={appUrl}
         title={appName}
+        tabIndex={isOpen ? 0 : -1}
         onLoad={() => {
           setIsLoading(false);
           sendInitSession();

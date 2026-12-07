@@ -15,7 +15,8 @@ import { FileIconBadge } from './components/FileIconBadge';
 import { DnaLogo } from './components/DnaLogo';
 import { HeaderMelodyControl } from './components/HeaderMelodyControl';
 import { StudyTimerModal, formatTimerDisplay } from './components/StudyTimerModal';
-import { StudyCloudAPI, generateCleanShareCode, getWorkerApiUrl } from './services/api';
+import { StudyCloudAPI, generateCleanShareCode, getWorkerApiUrl, fetchClipTokConversations } from './services/api';
+import { ClipTokView, type ClipTokInitialTarget } from './components/ClipTokView';
 import { getFileBlob, storeFileBlob } from './services/localFileStorage';
 import { buildSharedLinkFileKey, generateShareFileId, buildShareFileR2Key } from './services/storageUtils';
 import { useAuth } from './context/AuthContext';
@@ -383,16 +384,156 @@ export default function App() {
     };
   }, []);
 
+  // ───────────────────────────────────────────────────────────────────────────
+  // Mode Keep-Alive global ClipTok : l'iframe est montée UNE SEULE FOIS au niveau
+  // d'App.tsx (pré-chauffée silencieusement) et simplement masquée/affichée au
+  // changement d'onglet -> 0 ms de rechargement, discussion exacte conservée.
+  // ───────────────────────────────────────────────────────────────────────────
+  const [isClipTokOpen, setIsClipTokOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cliptok_is_open') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [clipTokTarget, setClipTokTarget] = useState<ClipTokInitialTarget | null>(null);
+  const [clipTokUnreadCount, setClipTokUnreadCount] = useState<number>(0);
+  const [clipTokCartItemIds, setClipTokCartItemIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('unifolder_cart');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [clipTokFollowedSellerIds, setClipTokFollowedSellerIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cliptok_is_open', isClipTokOpen ? '1' : '0');
+    } catch {}
+  }, [isClipTokOpen]);
+
+  const isClipTokVisible =
+    isAuthenticated && !needsOnboarding && !needsSecuritySetup && isClipTokOpen && currentTab === 'library';
+
+  useBackHandler(
+    isClipTokVisible,
+    () => {
+      setIsClipTokOpen(false);
+      setClipTokTarget(null);
+    },
+    'global-cliptok'
+  );
+
+  const handleOpenClipTok = useCallback((target?: ClipTokInitialTarget) => {
+    setClipTokTarget(target || null);
+    setIsClipTokOpen(true);
+    try {
+      localStorage.setItem('studycloud_library_subtab', 'librairie');
+    } catch {}
+    setCurrentTab('library');
+  }, []);
+
+  const handleToggleClipTokCartItem = useCallback((productId: string) => {
+    const uid = localStorage.getItem('unifolder_user_id') || 'default-user';
+    setClipTokCartItemIds((prev) => {
+      const exists = prev.includes(productId);
+      const next = exists ? prev.filter((id) => id !== productId) : [...prev, productId];
+      try {
+        localStorage.setItem('unifolder_cart', JSON.stringify(next));
+      } catch {}
+      if (exists) {
+        StudyCloudAPI.removeFromCart(uid, productId).catch(() => {});
+      } else {
+        StudyCloudAPI.addToCart(uid, productId, 1).catch(() => {});
+        StudyCloudAPI.trackProductInteraction(uid, productId, 'cart_add').catch(() => {});
+      }
+      window.dispatchEvent(new CustomEvent('studycloud_cart_updated', { detail: { ids: next, source: 'app' } }));
+      return next;
+    });
+  }, []);
+
+  // Synchronisation bidirectionnelle panier & boutiques suivies entre LibraryView et ClipTok Keep-Alive
+  useEffect(() => {
+    const onCartUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === 'app') return;
+      if (Array.isArray(detail?.ids)) {
+        setClipTokCartItemIds(detail.ids);
+      }
+    };
+    const onFollowedUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === 'app') return;
+      if (Array.isArray(detail?.ids)) {
+        setClipTokFollowedSellerIds(detail.ids);
+      }
+    };
+    window.addEventListener('studycloud_cart_updated', onCartUpdated);
+    window.addEventListener('studycloud_followed_sellers_updated', onFollowedUpdated);
+    return () => {
+      window.removeEventListener('studycloud_cart_updated', onCartUpdated);
+      window.removeEventListener('studycloud_followed_sellers_updated', onFollowedUpdated);
+    };
+  }, []);
+
+  // Synchronisation initiale des non-lus, panier et abonnements ClipTok dès que connecté
+  useEffect(() => {
+    if (!isAuthenticated || needsOnboarding || needsSecuritySetup) return;
+    let active = true;
+    const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
+
+    const syncUnread = async () => {
+      try {
+        const res = await fetchClipTokConversations();
+        if (active) setClipTokUnreadCount(res.totalUnread || 0);
+      } catch {
+        // hors-ligne ou session expirée
+      }
+    };
+    syncUnread();
+    const timer = window.setInterval(syncUnread, 30000);
+
+    if (uid && uid !== 'default-user') {
+      StudyCloudAPI.getSellerFollows(uid)
+        .then((res) => {
+          if (active && res.success && Array.isArray(res.followedSellerIds)) {
+            setClipTokFollowedSellerIds(res.followedSellerIds);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isAuthenticated, needsOnboarding, needsSecuritySetup, user?.id]);
+
   // Écouter les clics sur les notifications push du Service Worker & deep-link ClipTok (?open=cliptok)
   useEffect(() => {
     const openClipTokFromEvent = (detail: any) => {
-      try {
-        sessionStorage.setItem('studycloud_pending_cliptok_open', JSON.stringify(detail || {}));
-      } catch {}
-      setCurrentTab('library');
-      window.setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('studycloud_open_cliptok_in_library', { detail: detail || {} }));
-      }, 60);
+      let target: ClipTokInitialTarget | undefined;
+      if (detail?.targetUserId) {
+        target = {
+          targetUserId: String(detail.targetUserId),
+          targetName: String(detail.targetName || 'Contact ClipTok'),
+          targetAvatar: String(detail.targetAvatar || ''),
+          targetPhone: String(detail.targetPhone || ''),
+          targetRole: String(detail.targetRole || 'boutique'),
+          conversationId: detail.convId ? String(detail.convId) : undefined,
+        };
+      } else if (detail?.convId) {
+        target = {
+          targetUserId: '',
+          targetName: '',
+          conversationId: String(detail.convId),
+        };
+      }
+      handleOpenClipTok(target);
     };
 
     const onOpenClipTokGlobal = (e: Event) => {
@@ -435,7 +576,7 @@ export default function App() {
     return () => {
       window.removeEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
     };
-  }, []);
+  }, [handleOpenClipTok]);
 
   const [publishStatus, setPublishStatus] = useState<{ isPublishing: boolean; hasFiles: boolean; progress?: string } | null>(() => {
     try {
@@ -448,6 +589,11 @@ export default function App() {
   });
 
   const handleSetTab = (tab: NavigationTab) => {
+    // Si l'utilisateur retape sur Explorer alors que ClipTok est déjà ouvert dessus, revenir au catalogue sans détruire l'iframe Keep-Alive
+    if (tab === 'library' && currentTab === 'library' && isClipTokOpen) {
+      setIsClipTokOpen(false);
+      setClipTokTarget(null);
+    }
     // Ne jamais effacer les fichiers de publication en cours lors d'un changement d'onglet
     setCurrentTab(tab);
   };
@@ -2238,6 +2384,8 @@ export default function App() {
               onOpenCreateShareLink={(items) => {
                 handleOpenExternalCreateShareLink(items);
               }}
+              clipTokUnreadCount={clipTokUnreadCount}
+              onOpenClipTok={handleOpenClipTok}
             />
           ) : currentTab === 'shared' ? (
             <SharedLinksView
@@ -3141,6 +3289,41 @@ export default function App() {
           />
         </React.Suspense>
       )}
+      {/* Messagerie ClipTok globale en mode Keep-Alive permanent (montée une seule fois, 0 ms au changement d'onglet) */}
+      <ClipTokView
+        isOpen={isClipTokVisible}
+        prewarm={isAuthenticated && !needsOnboarding && !needsSecuritySetup}
+        isSidebarHidden={viewerExpandLevel >= 2}
+        initialTarget={clipTokTarget}
+        cartItemIds={clipTokCartItemIds}
+        followedSellerIds={clipTokFollowedSellerIds}
+        setFollowedSellerIds={(updater) => {
+          setClipTokFollowedSellerIds((prev) => {
+            const next = typeof updater === 'function' ? updater(prev) : updater;
+            window.dispatchEvent(
+              new CustomEvent('studycloud_followed_sellers_updated', { detail: { ids: next, source: 'app' } })
+            );
+            return next;
+          });
+        }}
+        onToggleCartItem={handleToggleClipTokCartItem}
+        onClose={() => {
+          setIsClipTokOpen(false);
+          setClipTokTarget(null);
+        }}
+        onUnreadChange={setClipTokUnreadCount}
+        onSelectProduct={(item) => {
+          setIsClipTokOpen(false);
+          setClipTokTarget(null);
+          try {
+            localStorage.setItem('studycloud_library_subtab', 'librairie');
+            sessionStorage.setItem('studycloud_pending_select_product', JSON.stringify(item));
+          } catch {}
+          setCurrentTab('library');
+          window.dispatchEvent(new CustomEvent('studycloud_select_library_product', { detail: item }));
+        }}
+      />
+
       {/* Bouton flèche flottant intelligent (apparaît uniquement au défilement vers le haut, disparaît après 3s d'inactivité) */}
       <SmartScrollToTopButton />
 

@@ -71,6 +71,56 @@ async function purgeShellHtmlFromAllCaches() {
   } catch {}
 }
 
+// Vérifie que tous les bundles /assets/* référencés dans un index.html sont bien présents en cache (zéro écran blanc)
+async function hasHtmlAssetsCached(cache, htmlText) {
+  try {
+    const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
+    for (const attr of assetMatches) {
+      const m = /["'](\/assets\/[^"']+)["']/.exec(attr);
+      if (!m) continue;
+      const hit = await cache.match(m[1]);
+      if (!hit) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Revalidation silencieuse du shell HTML + pré-téléchargement atomique des nouveaux bundles en arrière-plan
+async function revalidateShellAndAssets() {
+  try {
+    const res = await fetchWithTimeout(
+      new Request('/index.html', { method: 'GET', cache: 'no-cache', credentials: 'same-origin' }),
+      4500
+    );
+    if (!isValidAssetResponse('/index.html', res)) return;
+    const htmlText = await res.clone().text();
+    const cache = await caches.open(CACHE_NAME);
+    const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
+    const assetPaths = [];
+    for (const attr of assetMatches) {
+      const m = /["'](\/assets\/[^"']+)["']/.exec(attr);
+      if (m) assetPaths.push(m[1]);
+    }
+    await Promise.allSettled(
+      assetPaths.map(async (assetPath) => {
+        const existing = await cache.match(assetPath);
+        if (existing) return;
+        const assetRes = await fetch(assetPath);
+        if (isValidAssetResponse(assetPath.toLowerCase(), assetRes)) {
+          await cache.put(assetPath, assetRes);
+        }
+      })
+    );
+    const ready = await hasHtmlAssetsCached(cache, htmlText);
+    if (ready) {
+      await cache.put('/index.html', res.clone());
+      await cache.put('/', res.clone());
+    }
+  } catch {}
+}
+
 // Helper : fetch réseau avec timeout strict pour ne jamais bloquer l'ouverture hors-ligne sur mobile
 function fetchWithTimeout(request, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -209,11 +259,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / rafraîchissement / démarrage PWA)
-  // Stratégie : Réseau frais garanti (no-cache, timeout 4.5s) avec bascule propre sur le cache hors-ligne
+  // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / retour de veille mobile / démarrage PWA)
+  // Stratégie : Shell instantané (<15 ms) depuis cache disque vérifié + revalidation silencieuse en arrière-plan.
+  // Si ?_sc_r= est présent (mise à jour explicite), on force le réseau frais en priorité.
   if (request.mode === 'navigate') {
+    const forceNetworkFresh = url.searchParams.has('_sc_r');
     event.respondWith(
       (async () => {
+        if (!forceNetworkFresh) {
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            const cachedHtml = (await cache.match('/index.html')) || (await cache.match('/'));
+            if (cachedHtml && isValidAssetResponse('/index.html', cachedHtml)) {
+              const htmlText = await cachedHtml.clone().text();
+              const assetsOk = await hasHtmlAssetsCached(cache, htmlText);
+              if (assetsOk) {
+                event.waitUntil(revalidateShellAndAssets());
+                return cachedHtml;
+              }
+            }
+          } catch {}
+        }
+
         try {
           const freshNavRequest = new Request(request.url, {
             method: 'GET',
@@ -223,12 +290,7 @@ self.addEventListener('fetch', (event) => {
           });
           const networkResponse = await fetchWithTimeout(freshNavRequest, 4500);
           if (isValidAssetResponse('/index.html', networkResponse)) {
-            const copyForIndex = networkResponse.clone();
-            const copyForRoot = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put('/index.html', copyForIndex).catch(() => {});
-              cache.put('/', copyForRoot).catch(() => {});
-            });
+            event.waitUntil(revalidateShellAndAssets());
             return networkResponse;
           }
           // Si le serveur renvoie une erreur (5xx), essayer le cache avant d'échouer
