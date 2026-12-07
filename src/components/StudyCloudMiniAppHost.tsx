@@ -1,0 +1,252 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { Download, Loader2, RefreshCw } from 'lucide-react';
+import { getWorkerApiUrl } from '../services/api';
+
+export interface MiniAppBridgeCallbacks {
+  onClose?: () => void;
+  onUnreadChange?: (count: number) => void;
+  onConversationsCountChange?: (count: number) => void;
+  onToast?: (msg: string) => void;
+  onOpenCredits?: () => void;
+  onToggleCartItem?: (productId: string, productTitle?: string) => void;
+  onFollowedUpdated?: (ids: string[]) => void;
+  onSelectProduct?: (product: any) => void;
+}
+
+interface StudyCloudMiniAppHostProps extends MiniAppBridgeCallbacks {
+  appId: string;
+  appName: string;
+  appOrigin: string;
+  appUrl: string;
+  isOpen: boolean;
+  embedded?: boolean;
+  isSidebarHidden?: boolean;
+  initPayload?: Record<string, any>;
+  showInstallAction?: boolean;
+}
+
+/**
+ * Demande un ticket SSO cryptographique à usage unique (valide 60s) auprès du Worker StudyCloud
+ * afin de connecter automatiquement l'utilisateur dans une mini-application externe sans jamais exposer son JWT.
+ */
+export async function requestStudyCloudSsoTicket(targetApp: string): Promise<string | null> {
+  try {
+    const token =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('unifolder_auth_token') || '' : '';
+    if (!token) return null;
+    const baseUrl = getWorkerApiUrl();
+    const res = await fetch(`${baseUrl}/api/auth/sso-ticket`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ targetApp }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !data?.ticket) return null;
+    return String(data.ticket);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ouvre l'application autonome (ex. cliptok.dkd-technologies.com) dans un nouvel onglet
+ * avec connexion automatique StudyCloud + bandeau d'installation PWA sur téléphone ou ordinateur.
+ */
+export async function launchStandaloneMiniAppInstall(appId: string, appOrigin: string): Promise<void> {
+  const ticket = await requestStudyCloudSsoTicket(appId);
+  const url = new URL(appOrigin);
+  url.searchParams.set('install', '1');
+  if (ticket) url.searchParams.set('sso', ticket);
+  window.open(url.toString(), '_blank', 'noopener');
+}
+
+/**
+ * Hôte générique réutilisable pour toutes les applications modulaires StudyCloud
+ * (ClipTok Business, StudyMarket, et toutes les futures apps du DKD Store).
+ */
+export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
+  appId,
+  appName,
+  appOrigin,
+  appUrl,
+  isOpen,
+  embedded = false,
+  isSidebarHidden = false,
+  initPayload = {},
+  showInstallAction = false,
+  onClose,
+  onUnreadChange,
+  onConversationsCountChange,
+  onToast,
+  onOpenCredits,
+  onToggleCartItem,
+  onFollowedUpdated,
+  onSelectProduct,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const isChildReadyRef = useRef<boolean>(false);
+  const latestInitPayloadRef = useRef<Record<string, any>>(initPayload);
+  latestInitPayloadRef.current = initPayload;
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const sendInitWithTicket = useCallback(async () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const ticket = await requestStudyCloudSsoTicket(appId);
+    try {
+      win.postMessage(
+        {
+          type: 'SC_APP_INIT',
+          app: appId,
+          ticket: ticket || undefined,
+          ...latestInitPayloadRef.current,
+        },
+        appOrigin
+      );
+    } catch {}
+  }, [appId, appOrigin]);
+
+  // Écouter le pont sécurisé postMessage depuis l'application distante (origine vérifiée strictement)
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== appOrigin) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object' || msg.app !== appId) return;
+
+      switch (msg.type) {
+        case 'SC_APP_READY':
+          isChildReadyRef.current = true;
+          setIsLoading(false);
+          sendInitWithTicket();
+          break;
+        case 'SC_APP_CLOSE':
+          onClose?.();
+          break;
+        case 'SC_APP_UNREAD_COUNT':
+          if (typeof msg.count === 'number') onUnreadChange?.(msg.count);
+          break;
+        case 'SC_APP_CONV_COUNT':
+          if (typeof msg.count === 'number') onConversationsCountChange?.(msg.count);
+          break;
+        case 'SC_APP_TOAST':
+          if (msg.message) onToast?.(String(msg.message));
+          break;
+        case 'SC_APP_OPEN_CREDITS':
+          if (onOpenCredits) {
+            onOpenCredits();
+          } else {
+            window.dispatchEvent(new Event('studycloud_open_ai_subscriptions'));
+          }
+          break;
+        case 'SC_APP_TOGGLE_CART':
+          if (msg.productId) onToggleCartItem?.(String(msg.productId), msg.productTitle);
+          break;
+        case 'SC_APP_FOLLOWED_UPDATED':
+          if (Array.isArray(msg.followedSellerIds)) onFollowedUpdated?.(msg.followedSellerIds);
+          break;
+        case 'SC_APP_SELECT_PRODUCT':
+          if (msg.product) onSelectProduct?.(msg.product);
+          break;
+        case 'SC_APP_REQUEST_INSTALL':
+          launchStandaloneMiniAppInstall(appId, appOrigin);
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [
+    isOpen,
+    appId,
+    appOrigin,
+    sendInitWithTicket,
+    onClose,
+    onUnreadChange,
+    onConversationsCountChange,
+    onToast,
+    onOpenCredits,
+    onToggleCartItem,
+    onFollowedUpdated,
+    onSelectProduct,
+  ]);
+
+  // Pousser les mises à jour dynamiques (cible produit/boutique, panier, abonnements, réponses rapides) sans recharger l'iframe
+  useEffect(() => {
+    if (!isOpen || !isChildReadyRef.current) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        {
+          type: 'SC_APP_UPDATE',
+          app: appId,
+          ...initPayload,
+        },
+        appOrigin
+      );
+    } catch {}
+  }, [isOpen, appId, appOrigin, initPayload]);
+
+  if (!isOpen) return null;
+
+  const containerClass = embedded
+    ? 'relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]'
+    : `fixed inset-0 ${
+        isSidebarHidden ? 'md:left-0' : 'md:left-64'
+      } z-[100005] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
+
+  return (
+    <div className={containerClass}>
+      {isLoading && (
+        <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
+          <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
+          <p className="text-xs font-bold text-[#C4B5FD]">Ouverture de {appName}…</p>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="mt-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Recharger</span>
+          </button>
+        </div>
+      )}
+
+      {showInstallAction && !isLoading && (
+        <button
+          type="button"
+          onClick={() => launchStandaloneMiniAppInstall(appId, appOrigin)}
+          title={`Installer ${appName} sur votre téléphone ou ordinateur`}
+          className="hidden sm:flex absolute bottom-3 left-3 z-20 px-2.5 py-1.5 rounded-xl bg-[#161028]/90 hover:bg-[#22193C] border border-[#C084FC]/40 text-[#E9D5FF] text-[10.5px] font-extrabold items-center gap-1.5 shadow-lg backdrop-blur-md cursor-pointer transition active:scale-95"
+        >
+          <Download className="w-3.5 h-3.5 text-[#E879F9]" />
+          <span>Installer {appName}</span>
+        </button>
+      )}
+
+      <iframe
+        key={`${appUrl}-${reloadNonce}`}
+        ref={iframeRef}
+        src={appUrl}
+        title={appName}
+        onLoad={() => {
+          setIsLoading(false);
+          if (!isChildReadyRef.current) {
+            sendInitWithTicket();
+          }
+        }}
+        allow="camera; microphone; clipboard-write; clipboard-read; web-share; autoplay; fullscreen; geolocation"
+        className="w-full h-full border-0 block bg-[#0B0812]"
+      />
+    </div>
+  );
+};

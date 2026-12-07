@@ -6426,6 +6426,7 @@ a:hover{transform:translateY(-2px)}
         path !== '/api/auth/register' &&
         path !== '/api/auth/login' &&
         path !== '/api/auth/google' &&
+        path !== '/api/auth/sso-exchange' &&
         path !== '/api/auth/logout' &&
         path !== '/api/auth/cancel-unfinalized-account' &&
         path !== '/api/health'
@@ -7203,6 +7204,137 @@ a:hover{transform:translateY(-2px)}
           console.error('Erreur verify:', err);
           return htmlResponse("Erreur serveur", "Une erreur technique est survenue lors de la validation.", false);
         }
+      }
+
+      // =========================================================================
+      // SSO MINI-APPS STUDYCLOUD (ClipTok, StudyMarket & DKD Store Apps)
+      // Ticket cryptographique à usage unique (60s, stocké haché SHA-256 en D1)
+      // =========================================================================
+      if (path === '/api/auth/sso-ticket' && method === 'POST') {
+        const authUser = await getAuthUser(request);
+        const uid = String(authUser?.userId || authUser?.id || '').trim();
+        if (!uid || uid === 'default-user') {
+          return errorResponse('Authentification StudyCloud requise.', 401, origin);
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const targetApp = String(body?.targetApp || 'cliptok')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '')
+          .slice(0, 40) || 'cliptok';
+
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+            ticket_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            target_app TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`
+        ).run();
+
+        const randBytes = new Uint8Array(32);
+        crypto.getRandomValues(randBytes);
+        const rawTicket =
+          'sc_sso_' + Array.from(randBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const ticketHash = await hashToken(rawTicket);
+        const nowMs = Date.now();
+        const expiresAt = nowMs + 60_000;
+
+        await env.DB.prepare('DELETE FROM sso_exchange_tickets WHERE expires_at < ? OR used = 1')
+          .bind(nowMs)
+          .run()
+          .catch(() => {});
+
+        await env.DB.prepare(
+          `INSERT INTO sso_exchange_tickets (ticket_hash, user_id, target_app, expires_at, used, created_at)
+           VALUES (?, ?, ?, ?, 0, ?)`
+        )
+          .bind(ticketHash, uid, targetApp, expiresAt, new Date(nowMs).toISOString())
+          .run();
+
+        return jsonResponse(
+          { success: true, ticket: rawTicket, targetApp, expiresInSec: 60 },
+          200,
+          origin
+        );
+      }
+
+      if (path === '/api/auth/sso-exchange' && method === 'POST') {
+        const body: any = await request.json().catch(() => ({}));
+        const rawTicket = String(body?.ticket || '').trim();
+        const targetApp = String(body?.targetApp || 'cliptok')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '')
+          .slice(0, 40) || 'cliptok';
+
+        if (!rawTicket || !rawTicket.startsWith('sc_sso_') || rawTicket.length < 24) {
+          return errorResponse('Ticket SSO invalide ou expiré.', 401, origin);
+        }
+
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+            ticket_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            target_app TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`
+        ).run();
+
+        const ticketHash = await hashToken(rawTicket);
+        const nowMs = Date.now();
+        const consumed: any = await env.DB.prepare(
+          `UPDATE sso_exchange_tickets
+           SET used = 1
+           WHERE ticket_hash = ? AND target_app = ? AND used = 0 AND expires_at > ?
+           RETURNING user_id`
+        )
+          .bind(ticketHash, targetApp, nowMs)
+          .first()
+          .catch(() => null);
+
+        if (!consumed?.user_id) {
+          return errorResponse('Ticket SSO expiré ou déjà utilisé.', 401, origin);
+        }
+
+        const userRow: any = await env.DB.prepare(
+          'SELECT id, name, email, avatar_url, phone, role, is_blocked FROM users WHERE id = ? LIMIT 1'
+        )
+          .bind(String(consumed.user_id))
+          .first()
+          .catch(() => null);
+
+        if (!userRow || Number(userRow.is_blocked || 0) === 1) {
+          return errorResponse('Compte StudyCloud introuvable ou suspendu.', 403, origin);
+        }
+
+        const token = await createJWT(
+          {
+            userId: String(userRow.id),
+            email: String(userRow.email || ''),
+            name: String(userRow.name || ''),
+          },
+          720
+        );
+
+        return jsonResponse(
+          {
+            success: true,
+            token,
+            user: {
+              id: String(userRow.id),
+              name: String(userRow.name || ''),
+              email: String(userRow.email || ''),
+              avatar_url: String(userRow.avatar_url || ''),
+              phone: String(userRow.phone || ''),
+              role: String(userRow.role || 'student'),
+            },
+          },
+          200,
+          origin
+        );
       }
 
       // POST /api/auth/login — Connexion email/password
