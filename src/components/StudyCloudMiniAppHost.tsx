@@ -313,6 +313,9 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         case 'SC_APP_REQUEST_INSTALL':
           launchStandaloneMiniAppInstall(appId, appOrigin);
           break;
+        case 'SC_APP_INPUT_FOCUS':
+          startKeyboardFrameTrackRef.current?.();
+          break;
         default:
           break;
       }
@@ -341,12 +344,24 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     sendInitSession();
   }, [hasEverOpened, isOpen, initPayload, sendInitSession]);
 
-  // Suivi temps réel du clavier virtuel mobile (interactive-widget=overlays-content) :
-  // On ne rétrécit JAMAIS l'iframe (sinon toute la page de conversation se plie/compresse).
-  // On calcule au pixel près le chevauchement exact entre le haut du clavier et le bas de l'iframe,
-  // puis on l'envoie instantanément (0 ms, sans re-render React) via postMessage (SC_APP_KEYBOARD)
-  // pour que SEUL le champ de saisie monte de manière fluide avec le clavier.
+  // Suivi 60/120fps du clavier virtuel mobile (interactive-widget=overlays-content) :
+  // - L'iframe ne change JAMAIS de taille (fond, en-tête et messages restent 100 % immobiles).
+  // - Une sonde CSS native `height: env(keyboard-inset-height, 0px)` + ResizeObserver + boucle rAF
+  //   lit la hauteur réelle du clavier à chaque image de l'animation Android/iOS et transmet `liftPx`
+  //   en direct (0 ms) à ClipTok pour que SEUL le champ de saisie reste collé au haut du clavier.
+  const kbProbeRef = useRef<HTMLDivElement | null>(null);
   const lastSentKbLiftRef = useRef<number>(-1);
+  const cachedIframeBottomRef = useRef<number>(0);
+  const startKeyboardFrameTrackRef = useRef<(() => void) | null>(null);
+
+  const measureIframeBottom = useCallback(() => {
+    const el = iframeRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom > 100) {
+      cachedIframeBottomRef.current = rect.bottom;
+    }
+  }, []);
 
   const sendKeyboardMetrics = useCallback(
     (explicitVkH?: number, force = false) => {
@@ -365,29 +380,36 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         return;
       }
 
+      let probeH = 0;
+      if (kbProbeRef.current) {
+        probeH = Math.round(kbProbeRef.current.offsetHeight || 0);
+      }
+
       let vkH = typeof explicitVkH === 'number' ? Math.round(explicitVkH) : 0;
-      if (!vkH && 'virtualKeyboard' in navigator) {
+      if ('virtualKeyboard' in navigator) {
         try {
-          vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
+          vkH = Math.max(vkH, Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0));
         } catch {}
       }
 
       const vv = window.visualViewport;
       const layoutH = window.innerHeight;
       const vvBottom = vv ? (vv.offsetTop || 0) + vv.height : layoutH;
-      const vkBottom = vkH > 0 ? layoutH - vkH : layoutH;
+      const maxInsetH = Math.max(probeH, vkH);
+      const vkBottom = maxInsetH > 0 ? layoutH - maxInsetH : layoutH;
       const kbTopY = Math.min(vkBottom, vvBottom);
       const rawKbH = Math.max(0, Math.round(layoutH - kbTopY));
 
       let liftPx = 0;
-      if (rawKbH > 60) {
+      if (rawKbH > 20) {
         if (window.scrollY !== 0) {
           try {
             window.scrollTo(0, 0);
           } catch {}
         }
-        const iframeRect = iframeEl.getBoundingClientRect();
-        liftPx = Math.max(0, Math.round(iframeRect.bottom - kbTopY));
+        if (!cachedIframeBottomRef.current) measureIframeBottom();
+        const iframeBottom = cachedIframeBottomRef.current || iframeEl.getBoundingClientRect().bottom;
+        liftPx = Math.max(0, Math.round(iframeBottom - kbTopY));
       }
 
       if (force || liftPx !== lastSentKbLiftRef.current) {
@@ -397,7 +419,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
             {
               type: 'SC_APP_KEYBOARD',
               app: appId,
-              kbH: rawKbH > 60 ? rawKbH : 0,
+              kbH: rawKbH > 20 ? rawKbH : 0,
               liftPx,
             },
             appOrigin
@@ -405,27 +427,68 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         } catch {}
       }
     },
-    [embedded, appId, appOrigin]
+    [embedded, appId, appOrigin, measureIframeBottom]
   );
 
   useEffect(() => {
     if (embedded || !isOpen || typeof window === 'undefined') {
+      startKeyboardFrameTrackRef.current = null;
       sendKeyboardMetrics(0, false);
       return;
     }
 
+    let rafId: number | null = null;
+    let trackUntil = 0;
+
+    const runFrameLoop = () => {
+      sendKeyboardMetrics();
+      if (performance.now() < trackUntil) {
+        rafId = window.requestAnimationFrame(runFrameLoop);
+      } else {
+        rafId = null;
+      }
+    };
+
+    const startFrameTracking = (durationMs = 600) => {
+      measureIframeBottom();
+      trackUntil = Math.max(trackUntil, performance.now() + durationMs);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(runFrameLoop);
+      }
+    };
+
+    startKeyboardFrameTrackRef.current = () => startFrameTracking(650);
+
     const onCustomKb = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       sendKeyboardMetrics(typeof detail?.kbH === 'number' ? detail.kbH : undefined);
+      startFrameTracking(420);
     };
-    const onVvChange = () => sendKeyboardMetrics();
+    const onVvChange = () => {
+      sendKeyboardMetrics();
+      startFrameTracking(420);
+    };
+    const onResize = () => {
+      measureIframeBottom();
+      sendKeyboardMetrics();
+    };
     const onVkGeometry = (e: any) => {
       sendKeyboardMetrics(Math.round(e?.target?.boundingRect?.height || 0));
+      startFrameTracking(420);
     };
 
+    let ro: ResizeObserver | null = null;
+    if (kbProbeRef.current && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        sendKeyboardMetrics();
+      });
+      ro.observe(kbProbeRef.current);
+    }
+
+    measureIframeBottom();
     sendKeyboardMetrics(undefined, true);
     window.addEventListener('sc-keyboard-change', onCustomKb);
-    window.addEventListener('resize', onVvChange);
+    window.addEventListener('resize', onResize);
     window.visualViewport?.addEventListener('resize', onVvChange);
     window.visualViewport?.addEventListener('scroll', onVvChange);
     if ('virtualKeyboard' in navigator) {
@@ -435,8 +498,11 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     }
 
     return () => {
+      startKeyboardFrameTrackRef.current = null;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
       window.removeEventListener('sc-keyboard-change', onCustomKb);
-      window.removeEventListener('resize', onVvChange);
+      window.removeEventListener('resize', onResize);
       window.visualViewport?.removeEventListener('resize', onVvChange);
       window.visualViewport?.removeEventListener('scroll', onVvChange);
       if ('virtualKeyboard' in navigator) {
@@ -445,7 +511,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         } catch {}
       }
     };
-  }, [embedded, isOpen, sendKeyboardMetrics]);
+  }, [embedded, isOpen, measureIframeBottom, sendKeyboardMetrics]);
 
   // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
@@ -453,12 +519,13 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isChildReadyRef.current) {
         sendInitSession();
+        measureIframeBottom();
         sendKeyboardMetrics(undefined, true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [hasEverOpened, sendInitSession, sendKeyboardMetrics]);
+  }, [hasEverOpened, sendInitSession, measureIframeBottom, sendKeyboardMetrics]);
 
   if (!hasEverOpened) return null;
 
@@ -476,6 +543,13 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
 
   return (
     <div className={containerClass} aria-hidden={!isOpen}>
+      {!embedded && (
+        <div
+          ref={kbProbeRef}
+          aria-hidden="true"
+          className="fixed bottom-0 left-0 w-px pointer-events-none invisible -z-50 h-[env(keyboard-inset-height,0px)]"
+        />
+      )}
       {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
