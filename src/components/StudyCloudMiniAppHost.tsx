@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Download, Loader2, RefreshCw } from 'lucide-react';
+import { Camera, Download, Loader2, Mic, RefreshCw, X } from 'lucide-react';
 import { getWorkerApiUrl } from '../services/api';
 
 export interface MiniAppBridgeCallbacks {
@@ -138,6 +138,62 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [hasEverOpened, setHasEverOpened] = useState<boolean>(isOpen);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [mediaPermPrompt, setMediaPermPrompt] = useState<{
+    kind: 'microphone' | 'camera';
+    status: 'ask' | 'requesting' | 'denied';
+    errorDetail?: string;
+  } | null>(null);
+
+  const requestTopLevelMediaPermission = useCallback(
+    async (kind: 'microphone' | 'camera') => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setMediaPermPrompt({
+          kind,
+          status: 'denied',
+          errorDetail: 'Votre navigateur ne prend pas en charge cette autorisation sur cette page.',
+        });
+        return;
+      }
+
+      setMediaPermPrompt({ kind, status: 'requesting' });
+      try {
+        const constraints: MediaStreamConstraints =
+          kind === 'camera' ? { video: true, audio: true } : { audio: true };
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        setMediaPermPrompt(null);
+        onToast?.(
+          kind === 'camera'
+            ? 'Caméra et micro autorisés ! Vous pouvez réessayer.'
+            : 'Microphone autorisé ! Appuyez à nouveau sur le micro pour enregistrer votre vocal.'
+        );
+      } catch (err: any) {
+        const name = String(err?.name || '');
+        const isDenied =
+          name === 'NotAllowedError' ||
+          name === 'PermissionDeniedError' ||
+          name === 'SecurityError';
+        setMediaPermPrompt({
+          kind,
+          status: 'denied',
+          errorDetail: isDenied
+            ? 'Le navigateur bloque encore l’accès. Appuyez sur l’icône des paramètres (à gauche de l’adresse du site) → Autorisations → Micro → Autoriser (ou Paramètres du téléphone → Applications → Chrome → Autorisations → Micro).'
+            : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+            ? 'Aucun microphone détecté sur cet appareil.'
+            : 'Impossible d’activer l’accès. Vérifiez qu’aucune autre application n’utilise le micro.',
+        });
+      }
+    },
+    [onToast]
+  );
+
+  useEffect(() => {
+    if (!isOpen) setMediaPermPrompt(null);
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && !hasEverOpened) setHasEverOpened(true);
@@ -224,7 +280,19 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           if (typeof msg.count === 'number') onConversationsCountChange?.(msg.count);
           break;
         case 'SC_APP_TOAST':
-          if (msg.message) onToast?.(String(msg.message));
+          if (msg.message) {
+            const text = String(msg.message);
+            const lower = text.toLowerCase();
+            if (lower.includes('micro') && (lower.includes('autoris') || lower.includes('impossible') || lower.includes('bloqu') || lower.includes('acc'))) {
+              setMediaPermPrompt({ kind: 'microphone', status: 'ask' });
+              break;
+            }
+            if ((lower.includes('caméra') || lower.includes('camera')) && (lower.includes('autoris') || lower.includes('refus') || lower.includes('bloqu'))) {
+              setMediaPermPrompt({ kind: 'camera', status: 'ask' });
+              break;
+            }
+            onToast?.(text);
+          }
           break;
         case 'SC_APP_OPEN_CREDITS':
           if (onOpenCredits) {
@@ -413,6 +481,78 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         </div>
       )}
 
+      {mediaPermPrompt && isOpen && (
+        <div className="absolute top-3 left-3 right-3 z-30 flex justify-center pointer-events-none">
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-[#161028]/95 border border-[#C084FC]/50 text-white p-3.5 shadow-2xl backdrop-blur-xl animate-fadeIn">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] flex items-center justify-center shrink-0 shadow-lg">
+                {mediaPermPrompt.kind === 'camera' ? (
+                  <Camera className="w-5 h-5 text-white" />
+                ) : (
+                  <Mic className="w-5 h-5 text-white" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold text-white">
+                    {mediaPermPrompt.kind === 'camera'
+                      ? 'Autoriser la caméra pour ClipTok'
+                      : 'Autoriser le microphone pour les vocaux'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setMediaPermPrompt(null)}
+                    className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#DDD6FE] mt-1 leading-relaxed">
+                  {mediaPermPrompt.status === 'denied'
+                    ? mediaPermPrompt.errorDetail
+                    : 'Appuyez sur le bouton ci-dessous pour afficher la demande d’autorisation du téléphone.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                  <button
+                    type="button"
+                    disabled={mediaPermPrompt.status === 'requesting'}
+                    onClick={() => requestTopLevelMediaPermission(mediaPermPrompt.kind)}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 active:scale-95 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-60"
+                  >
+                    {mediaPermPrompt.status === 'requesting' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : mediaPermPrompt.kind === 'camera' ? (
+                      <Camera className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {mediaPermPrompt.status === 'requesting'
+                        ? 'Demande en cours…'
+                        : mediaPermPrompt.status === 'denied'
+                        ? 'Réessayer'
+                        : mediaPermPrompt.kind === 'camera'
+                        ? 'Autoriser la caméra'
+                        : 'Autoriser le micro'}
+                    </span>
+                  </button>
+                  {mediaPermPrompt.status === 'denied' && (
+                    <button
+                      type="button"
+                      onClick={() => launchStandaloneMiniAppInstall(appId, appOrigin)}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#E9D5FF] text-[11px] font-bold cursor-pointer"
+                    >
+                      Ouvrir ClipTok direct
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showInstallAction && !isLoading && isOpen && (
         <button
           type="button"
@@ -435,7 +575,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           setIsLoading(false);
           sendInitSession();
         }}
-        allow={`camera ${appOrigin}; microphone ${appOrigin}; clipboard-write ${appOrigin}; clipboard-read ${appOrigin}; web-share ${appOrigin}; autoplay ${appOrigin}; fullscreen ${appOrigin}; geolocation ${appOrigin}`}
+        allow="camera *; microphone *; clipboard-write *; clipboard-read *; web-share *; autoplay *; fullscreen *; geolocation *"
         className="w-full h-full border-0 block bg-[#0B0812]"
       />
     </div>
