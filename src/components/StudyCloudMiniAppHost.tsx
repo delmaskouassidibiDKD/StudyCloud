@@ -92,18 +92,41 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   latestInitPayloadRef.current = initPayload;
 
   const [isLoading, setIsLoading] = useState(true);
+  const [hasEverOpened, setHasEverOpened] = useState<boolean>(isOpen);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const sendInitWithTicket = useCallback(async () => {
+  useEffect(() => {
+    if (isOpen && !hasEverOpened) setHasEverOpened(true);
+  }, [isOpen, hasEverOpened]);
+
+  // En mode intégré DANS StudyCloud : transfert instantané (0ms) de la session active via postMessage
+  // strictement verrouillé sur appOrigin (jamais dans l'URL, zéro latence réseau).
+  // À l'EXTÉRIEUR de StudyCloud (installation PWA), on utilise le ticket SSO cryptographique à usage unique.
+  const sendInitSession = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
-    const ticket = await requestStudyCloudSsoTicket(appId);
+    let session: Record<string, string> | undefined;
+    try {
+      const token = localStorage.getItem('unifolder_auth_token') || '';
+      const id = localStorage.getItem('unifolder_user_id') || '';
+      if (token && id && id !== 'default-user') {
+        session = {
+          token,
+          id,
+          name: localStorage.getItem('unifolder_user_name') || '',
+          email: localStorage.getItem('unifolder_user_email') || '',
+          avatar_url: localStorage.getItem('unifolder_user_avatar') || '',
+          phone: localStorage.getItem('unifolder_user_phone') || '',
+        };
+      }
+    } catch {}
+
     try {
       win.postMessage(
         {
           type: 'SC_APP_INIT',
           app: appId,
-          ticket: ticket || undefined,
+          session,
           ...latestInitPayloadRef.current,
         },
         appOrigin
@@ -113,7 +136,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
 
   // Écouter le pont sécurisé postMessage depuis l'application distante (origine vérifiée strictement)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!hasEverOpened) return;
 
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== appOrigin) return;
@@ -124,7 +147,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         case 'SC_APP_READY':
           isChildReadyRef.current = true;
           setIsLoading(false);
-          sendInitWithTicket();
+          sendInitSession();
           break;
         case 'SC_APP_CLOSE':
           onClose?.();
@@ -165,10 +188,10 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [
-    isOpen,
+    hasEverOpened,
     appId,
     appOrigin,
-    sendInitWithTicket,
+    sendInitSession,
     onClose,
     onUnreadChange,
     onConversationsCountChange,
@@ -182,31 +205,21 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   // Pousser les mises à jour dynamiques (cible produit/boutique, panier, abonnements, réponses rapides) sans recharger l'iframe
   useEffect(() => {
     if (!isOpen || !isChildReadyRef.current) return;
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    try {
-      win.postMessage(
-        {
-          type: 'SC_APP_UPDATE',
-          app: appId,
-          ...initPayload,
-        },
-        appOrigin
-      );
-    } catch {}
-  }, [isOpen, appId, appOrigin, initPayload]);
+    sendInitSession();
+  }, [isOpen, initPayload, sendInitSession]);
 
-  if (!isOpen) return null;
+  if (!hasEverOpened) return null;
 
+  const visibilityClass = isOpen ? '' : 'hidden pointer-events-none';
   const containerClass = embedded
-    ? 'relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]'
-    : `fixed inset-0 ${
+    ? `${visibilityClass} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
+    : `${visibilityClass} fixed inset-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
       } z-[100005] bg-[#0B0812] overflow-hidden transition-[left] duration-300`;
 
   return (
     <div className={containerClass}>
-      {isLoading && (
+      {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />
           <p className="text-xs font-bold text-[#C4B5FD]">Ouverture de {appName}…</p>
@@ -221,7 +234,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         </div>
       )}
 
-      {showInstallAction && !isLoading && (
+      {showInstallAction && !isLoading && isOpen && (
         <button
           type="button"
           onClick={() => launchStandaloneMiniAppInstall(appId, appOrigin)}
@@ -240,9 +253,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         title={appName}
         onLoad={() => {
           setIsLoading(false);
-          if (!isChildReadyRef.current) {
-            sendInitWithTicket();
-          }
+          sendInitSession();
         }}
         allow="camera; microphone; clipboard-write; clipboard-read; web-share; autoplay; fullscreen; geolocation"
         className="w-full h-full border-0 block bg-[#0B0812]"
