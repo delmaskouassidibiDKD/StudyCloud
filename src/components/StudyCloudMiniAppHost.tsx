@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, Download, Loader2, Mic, RefreshCw, X } from 'lucide-react';
 import { getWorkerApiUrl } from '../services/api';
 import { ClipChatLogo } from './ClipChatLogo';
+import { setNativeResizesContentMode } from '../utils/mobileKeyboardManager';
 
 export interface MiniAppBridgeCallbacks {
   onClose?: () => void;
@@ -314,9 +315,6 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
         case 'SC_APP_REQUEST_INSTALL':
           launchStandaloneMiniAppInstall(appId, appOrigin);
           break;
-        case 'SC_APP_INPUT_FOCUS':
-          startKeyboardFrameTrackRef.current?.();
-          break;
         default:
           break;
       }
@@ -345,174 +343,54 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     sendInitSession();
   }, [hasEverOpened, isOpen, initPayload, sendInitSession]);
 
-  // Suivi 60/120fps du clavier virtuel mobile (interactive-widget=overlays-content) :
-  // - L'iframe ne change JAMAIS de taille (fond, en-tête et messages restent 100 % immobiles).
-  // - Une sonde CSS native `height: env(keyboard-inset-height, 0px)` + ResizeObserver + boucle rAF
-  //   lit la hauteur réelle du clavier à chaque image de l'animation Android/iOS et transmet `liftPx`
-  //   en direct (0 ms) à ClipTok pour que SEUL le champ de saisie reste collé au haut du clavier.
-  const kbProbeRef = useRef<HTMLDivElement | null>(null);
-  const lastSentKbLiftRef = useRef<number>(-1);
-  const cachedIframeBottomRef = useRef<number>(0);
-  const startKeyboardFrameTrackRef = useRef<(() => void) | null>(null);
-
-  const measureIframeBottom = useCallback(() => {
-    const el = iframeRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.bottom > 100) {
-      cachedIframeBottomRef.current = rect.bottom;
-    }
-  }, []);
-
-  const sendKeyboardMetrics = useCallback(
-    (explicitVkH?: number, force = false) => {
-      if (embedded || typeof window === 'undefined') return;
-      const iframeEl = iframeRef.current;
-      const win = iframeEl?.contentWindow;
-      if (!iframeEl || !win) return;
-
-      if (!isOpenRef.current || window.innerWidth >= 768) {
-        if (force || lastSentKbLiftRef.current !== 0) {
-          lastSentKbLiftRef.current = 0;
-          try {
-            win.postMessage({ type: 'SC_APP_KEYBOARD', app: appId, kbH: 0, liftPx: 0 }, appOrigin);
-          } catch {}
-        }
-        return;
-      }
-
-      let probeH = 0;
-      if (kbProbeRef.current) {
-        probeH = Math.round(kbProbeRef.current.offsetHeight || 0);
-      }
-
-      let vkH = typeof explicitVkH === 'number' ? Math.round(explicitVkH) : 0;
-      if ('virtualKeyboard' in navigator) {
-        try {
-          vkH = Math.max(vkH, Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0));
-        } catch {}
-      }
-
-      const vv = window.visualViewport;
-      const layoutH = window.innerHeight;
-      const vvBottom = vv ? (vv.offsetTop || 0) + vv.height : layoutH;
-      const maxInsetH = Math.max(probeH, vkH);
-      const vkBottom = maxInsetH > 0 ? layoutH - maxInsetH : layoutH;
-      const kbTopY = Math.min(vkBottom, vvBottom);
-      const rawKbH = Math.max(0, Math.round(layoutH - kbTopY));
-
-      let liftPx = 0;
-      if (rawKbH > 20) {
-        if (window.scrollY !== 0) {
-          try {
-            window.scrollTo(0, 0);
-          } catch {}
-        }
-        if (!cachedIframeBottomRef.current) measureIframeBottom();
-        const iframeBottom = cachedIframeBottomRef.current || iframeEl.getBoundingClientRect().bottom;
-        liftPx = Math.max(0, Math.round(iframeBottom - kbTopY));
-      }
-
-      if (force || liftPx !== lastSentKbLiftRef.current) {
-        lastSentKbLiftRef.current = liftPx;
-        try {
-          win.postMessage(
-            {
-              type: 'SC_APP_KEYBOARD',
-              app: appId,
-              kbH: rawKbH > 20 ? rawKbH : 0,
-              liftPx,
-            },
-            appOrigin
-          );
-        } catch {}
-      }
-    },
-    [embedded, appId, appOrigin, measureIframeBottom]
-  );
+  // Synchronisation clavier mobile 100 % native (interactive-widget=resizes-content comme WhatsApp) :
+  // - Sur Android Chrome : le navigateur redimensionne nativement le viewport au-dessus du clavier
+  //   à la montée ET à la descente (même via le bouton Retour / flèche clavier sans blur),
+  //   zéro postMessage, zéro décalage, zéro tremblement.
+  // - Sur iOS Safari uniquement (où window.innerHeight ne rétrécit pas) : ajustement direct sur visualViewport.
+  const hostContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (embedded || !isOpen || typeof window === 'undefined') {
-      startKeyboardFrameTrackRef.current = null;
-      sendKeyboardMetrics(0, false);
-      return;
-    }
+    if (embedded || !isOpen || typeof window === 'undefined') return;
+    if (window.innerWidth >= 768) return;
 
-    let rafId: number | null = null;
-    let trackUntil = 0;
+    setNativeResizesContentMode(true);
 
-    const runFrameLoop = () => {
-      sendKeyboardMetrics();
-      if (performance.now() < trackUntil) {
-        rafId = window.requestAnimationFrame(runFrameLoop);
+    const syncIosVisualViewportFallback = () => {
+      const host = hostContainerRef.current;
+      if (!host) return;
+      const vv = window.visualViewport;
+      if (!vv) {
+        host.style.height = '';
+        host.style.top = '';
+        return;
+      }
+      // Si window.innerHeight a déjà rétréci (Android Chrome resizes-content), vvDrop ≈ 0 → laisser le CSS natif gérer.
+      const vvDrop = window.innerHeight - vv.height;
+      if (vvDrop > 110) {
+        host.style.top = `${Math.max(0, Math.round(vv.offsetTop || 0))}px`;
+        host.style.height = `${Math.round(vv.height)}px`;
       } else {
-        rafId = null;
+        host.style.top = '';
+        host.style.height = '';
       }
     };
 
-    const startFrameTracking = (durationMs = 600) => {
-      measureIframeBottom();
-      trackUntil = Math.max(trackUntil, performance.now() + durationMs);
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(runFrameLoop);
-      }
-    };
-
-    startKeyboardFrameTrackRef.current = () => startFrameTracking(650);
-
-    const onCustomKb = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      sendKeyboardMetrics(typeof detail?.kbH === 'number' ? detail.kbH : undefined);
-      startFrameTracking(420);
-    };
-    const onVvChange = () => {
-      sendKeyboardMetrics();
-      startFrameTracking(420);
-    };
-    const onResize = () => {
-      measureIframeBottom();
-      sendKeyboardMetrics();
-    };
-    const onVkGeometry = (e: any) => {
-      sendKeyboardMetrics(Math.round(e?.target?.boundingRect?.height || 0));
-      startFrameTracking(420);
-    };
-
-    let ro: ResizeObserver | null = null;
-    if (kbProbeRef.current && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        sendKeyboardMetrics();
-      });
-      ro.observe(kbProbeRef.current);
-    }
-
-    measureIframeBottom();
-    sendKeyboardMetrics(undefined, true);
-    window.addEventListener('sc-keyboard-change', onCustomKb);
-    window.addEventListener('resize', onResize);
-    window.visualViewport?.addEventListener('resize', onVvChange);
-    window.visualViewport?.addEventListener('scroll', onVvChange);
-    if ('virtualKeyboard' in navigator) {
-      try {
-        (navigator as any).virtualKeyboard.addEventListener('geometrychange', onVkGeometry);
-      } catch {}
-    }
+    syncIosVisualViewportFallback();
+    window.visualViewport?.addEventListener('resize', syncIosVisualViewportFallback);
+    window.visualViewport?.addEventListener('scroll', syncIosVisualViewportFallback);
 
     return () => {
-      startKeyboardFrameTrackRef.current = null;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      ro?.disconnect();
-      window.removeEventListener('sc-keyboard-change', onCustomKb);
-      window.removeEventListener('resize', onResize);
-      window.visualViewport?.removeEventListener('resize', onVvChange);
-      window.visualViewport?.removeEventListener('scroll', onVvChange);
-      if ('virtualKeyboard' in navigator) {
-        try {
-          (navigator as any).virtualKeyboard.removeEventListener('geometrychange', onVkGeometry);
-        } catch {}
+      window.visualViewport?.removeEventListener('resize', syncIosVisualViewportFallback);
+      window.visualViewport?.removeEventListener('scroll', syncIosVisualViewportFallback);
+      const host = hostContainerRef.current;
+      if (host) {
+        host.style.top = '';
+        host.style.height = '';
       }
+      setNativeResizesContentMode(false);
     };
-  }, [embedded, isOpen, measureIframeBottom, sendKeyboardMetrics]);
+  }, [embedded, isOpen]);
 
   // Au retour de veille téléphone / changement d'application mobile, resynchroniser silencieusement l'iframe sans la recharger
   useEffect(() => {
@@ -520,13 +398,11 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && isChildReadyRef.current) {
         sendInitSession();
-        measureIframeBottom();
-        sendKeyboardMetrics(undefined, true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [hasEverOpened, sendInitSession, measureIframeBottom, sendKeyboardMetrics]);
+  }, [hasEverOpened, sendInitSession]);
 
   if (!hasEverOpened) return null;
 
@@ -534,7 +410,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   // pour préserver 100 % du layout, de la position de scroll et de la discussion active lors des changements d'onglet (0 ms).
   const containerClass = embedded
     ? `${isOpen ? '' : 'hidden pointer-events-none'} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
-    : `fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
+    : `sc-miniapp-host fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
       } ${
         isOpen
@@ -543,14 +419,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
       } bg-[#0B0812] overflow-hidden md:transition-[left] md:duration-200`;
 
   return (
-    <div className={containerClass} aria-hidden={!isOpen}>
-      {!embedded && (
-        <div
-          ref={kbProbeRef}
-          aria-hidden="true"
-          className="fixed bottom-0 left-0 w-px pointer-events-none invisible -z-50 h-[env(keyboard-inset-height,0px)]"
-        />
-      )}
+    <div ref={hostContainerRef} className={containerClass} aria-hidden={!isOpen}>
       {isLoading && isOpen && (
         <div className="absolute inset-0 z-20 bg-[#0B0812] text-white flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-[#D946EF]" />

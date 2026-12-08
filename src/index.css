@@ -1463,4 +1463,7 @@ body.dark {
   html[data-kb-open="1"] .bottom-nav {
     display: none !important;
   }
+  html[data-kb-open="1"] .sc-miniapp-host {
+    bottom: 0 !important;
+  }
 }

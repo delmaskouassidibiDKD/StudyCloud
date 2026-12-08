@@ -10,21 +10,94 @@
  */
 
 let initialized = false;
+let nativeResizesContentRefCount = 0;
+let baselineLayoutHeight = 0;
+let baselineViewportWidth = 0;
+let triggerGlobalSyncMetrics: (() => void) | null = null;
+
+function refreshBaselineLayoutHeight(): void {
+  if (typeof window === 'undefined') return;
+  const w = window.innerWidth || 0;
+  const h = window.innerHeight || 0;
+  if (!h) return;
+  if (!baselineLayoutHeight || Math.abs(w - baselineViewportWidth) > 30) {
+    baselineViewportWidth = w;
+    baselineLayoutHeight = h;
+  } else if (h > baselineLayoutHeight) {
+    baselineLayoutHeight = h;
+  }
+}
+
+function applyViewportInteractiveWidget(mode: 'resizes-content' | 'overlays-content'): void {
+  if (typeof document === 'undefined') return;
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (meta) {
+    const content = meta.getAttribute('content') || '';
+    const next = /interactive-widget=[^,\s]+/i.test(content)
+      ? content.replace(/interactive-widget=[^,\s]+/i, `interactive-widget=${mode}`)
+      : `${content}${content ? ', ' : ''}interactive-widget=${mode}`;
+    if (next !== content) {
+      meta.setAttribute('content', next);
+    }
+  }
+  if (typeof navigator !== 'undefined' && 'virtualKeyboard' in navigator) {
+    try {
+      (navigator as any).virtualKeyboard.overlaysContent = mode === 'overlays-content';
+    } catch {}
+  }
+}
+
+/**
+ * Active ou désactive le mode natif Android `interactive-widget=resizes-content`
+ * (synchronisation OS directe comme WhatsApp, zéro oscillation JS / zéro décalage au repli du clavier).
+ */
+export function setNativeResizesContentMode(enabled: boolean): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (enabled) {
+    nativeResizesContentRefCount += 1;
+  } else {
+    nativeResizesContentRefCount = Math.max(0, nativeResizesContentRefCount - 1);
+  }
+  const active = nativeResizesContentRefCount > 0;
+  refreshBaselineLayoutHeight();
+  if (active) {
+    document.documentElement.dataset.scNativeKb = '1';
+    applyViewportInteractiveWidget('resizes-content');
+  } else {
+    delete document.documentElement.dataset.scNativeKb;
+    applyViewportInteractiveWidget('overlays-content');
+  }
+  triggerGlobalSyncMetrics?.();
+}
 
 function readKeyboardHeightPx(): number {
   if (typeof window === 'undefined') return 0;
-  let vkH = 0;
-  if ('virtualKeyboard' in navigator) {
-    try {
-      vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
-    } catch {}
-  }
+  refreshBaselineLayoutHeight();
+
+  const isNativeResize =
+    typeof document !== 'undefined' && document.documentElement.dataset.scNativeKb === '1';
+
   let vvDiff = 0;
   if (window.visualViewport) {
     const layoutH = window.innerHeight;
     const visualH = window.visualViewport.height;
     const offsetTop = window.visualViewport.offsetTop || 0;
     vvDiff = Math.max(0, Math.round(layoutH - visualH - offsetTop));
+  }
+
+  if (isNativeResize) {
+    // En mode resizes-content sur Android Chrome, window.innerHeight rétrécit nativement de la hauteur du clavier.
+    // Le seuil > 110px ignore la barre d'adresse dynamique (~56px) tout en détectant tout clavier virtuel (220-380px).
+    const layoutDrop = Math.max(0, Math.round(baselineLayoutHeight - window.innerHeight));
+    const h = Math.max(layoutDrop, vvDiff);
+    return h > 110 ? h : 0;
+  }
+
+  let vkH = 0;
+  if ('virtualKeyboard' in navigator) {
+    try {
+      vkH = Math.round((navigator as any).virtualKeyboard?.boundingRect?.height || 0);
+    } catch {}
   }
   const h = Math.max(vkH, vvDiff);
   return h > 60 ? h : 0;
@@ -103,35 +176,47 @@ export function initMobileKeyboardManager(): void {
   };
 
   const syncMetrics = (explicitVkHeight?: number) => {
+    const isNativeResize = root.dataset.scNativeKb === '1';
     const detected = readKeyboardHeightPx();
-    const kbH = typeof explicitVkHeight === 'number' && explicitVkHeight > 60 ? Math.max(explicitVkHeight, detected) : detected;
+    const kbH =
+      !isNativeResize && typeof explicitVkHeight === 'number' && explicitVkHeight > 60
+        ? Math.max(explicitVkHeight, detected)
+        : detected;
     const rawVvH = window.visualViewport?.height
       ? Math.round(window.visualViewport.height)
       : window.innerHeight;
     const vvTop = Math.max(0, Math.round(window.visualViewport?.offsetTop || 0));
-    const vvH = Math.max(220, Math.min(rawVvH, window.innerHeight - kbH));
+    const vvH = isNativeResize
+      ? Math.max(220, Math.min(rawVvH, window.innerHeight))
+      : Math.max(220, Math.min(rawVvH, window.innerHeight - kbH));
 
     root.style.setProperty('--sc-kb-h', `${kbH}px`);
     root.style.setProperty('--sc-vv-h', `${vvH}px`);
     root.style.setProperty('--sc-vv-top', `${vvTop}px`);
-    root.dataset.kbOpen = kbH > 60 ? '1' : '0';
+    root.dataset.kbOpen = kbH > (isNativeResize ? 110 : 60) ? '1' : '0';
 
     if (kbH !== lastKbH) {
       lastKbH = kbH;
       try {
         window.dispatchEvent(new CustomEvent('sc-keyboard-change', { detail: { kbH, vvH, vvTop } }));
       } catch {}
-      if (kbH > 60 && isEditableElement(document.activeElement)) {
+      if (!isNativeResize && kbH > 60 && isEditableElement(document.activeElement)) {
         const activeEl = document.activeElement;
         window.requestAnimationFrame(() => ensureElementVisibleAboveKeyboard(activeEl));
       }
     }
   };
 
+  triggerGlobalSyncMetrics = () => syncMetrics();
+
   if ('virtualKeyboard' in navigator) {
     try {
-      (navigator as any).virtualKeyboard.overlaysContent = true;
+      (navigator as any).virtualKeyboard.overlaysContent = root.dataset.scNativeKb !== '1';
       (navigator as any).virtualKeyboard.addEventListener('geometrychange', (e: any) => {
+        if (root.dataset.scNativeKb === '1') {
+          syncMetrics();
+          return;
+        }
         const h = Math.round(e?.target?.boundingRect?.height || 0);
         syncMetrics(h);
       });
