@@ -4041,23 +4041,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )}
               </button>
 
-              {/* Bouton ClipChat — Logo officiel + nom ClipChat */}
+              {/* Bouton ClipChat — Logo bulle transparent agrandi + nom ClipChat */}
               <button
                 type="button"
                 onClick={() => onOpenClipTok && onOpenClipTok()}
-                className="px-1 py-0.5 md:px-3 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-[#190D2E] md:border md:border-[#EC4899]/40 md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(236,72,153,0.45)] active:scale-95 group"
+                className="px-1.5 py-0.5 md:px-3.5 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#7C3AED]/15 md:via-[#C026D3]/15 md:to-[#EC4899]/15 md:dark:from-[#7C3AED]/25 md:dark:via-[#C026D3]/25 md:dark:to-[#EC4899]/25 md:border md:border-[#EC4899]/35 md:hover:border-[#EC4899]/60 active:scale-95 group"
                 title="Ouvrir ClipChat — Discuter avec les clients et boutiques"
               >
-                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-[9px] shadow-[0_3px_10px_-2px_rgba(236,72,153,0.55)] group-hover:scale-105 transition-transform">
-                  <ClipChatLogo className="w-full h-full rounded-[9px]" />
+                <div className="relative w-8 h-8 md:w-9 md:h-9 flex items-center justify-center filter drop-shadow-[0_3px_10px_rgba(236,72,153,0.5)] group-hover:scale-105 transition-transform">
+                  <ClipChatLogo className="w-full h-full" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[8.5px] font-black flex items-center justify-center shadow-sm">
+                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[9px] font-black flex items-center justify-center shadow-sm">
                       {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
                     </span>
                   )}
                 </div>
-                <span className="text-[8.5px] md:text-[13px] font-black leading-none mt-0.5 md:mt-0 tracking-tight">
-                  <span className="text-stone-900 dark:text-white md:text-white">Clip</span>
+                <span className="text-[9.5px] md:text-[14px] font-black leading-none mt-0.5 md:mt-0 tracking-tight">
+                  <span className="text-stone-900 dark:text-white">Clip</span>
                   <span className="text-[#FF1E7A]">Chat</span>
                 </span>
               </button>

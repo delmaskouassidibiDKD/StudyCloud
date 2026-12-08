@@ -417,8 +417,10 @@ export default function App() {
     } catch {}
   }, [isClipTokOpen]);
 
+  const [clipTokHostTab, setClipTokHostTab] = useState<'library' | 'folders'>('library');
+
   const isClipTokVisible =
-    isAuthenticated && !needsOnboarding && !needsSecuritySetup && isClipTokOpen && currentTab === 'library';
+    isAuthenticated && !needsOnboarding && !needsSecuritySetup && isClipTokOpen && currentTab === clipTokHostTab;
 
   // Mode Keep-Alive instantané (0 ms) pour les 4 onglets principaux (Accueil, Partager, Liens, Profil) :
   // chargés en statique (zéro spinner Suspense) et pré-montés silencieusement juste après le 1er affichage.
@@ -474,11 +476,19 @@ export default function App() {
 
   const handleOpenClipTok = useCallback((target?: ClipTokInitialTarget) => {
     setClipTokTarget(target || null);
+    setClipTokHostTab('library');
     setIsClipTokOpen(true);
     try {
       localStorage.setItem('studycloud_library_subtab', 'librairie');
     } catch {}
     setCurrentTab('library');
+  }, []);
+
+  const handleOpenClipChatFromHome = useCallback(() => {
+    setClipTokTarget(null);
+    setClipTokHostTab('folders');
+    setIsClipTokOpen(true);
+    setCurrentTab('folders');
   }, []);
 
   const handleToggleClipTokCartItem = useCallback((productId: string) => {
@@ -633,8 +643,8 @@ export default function App() {
   });
 
   const handleSetTab = (tab: NavigationTab) => {
-    // Si l'utilisateur retape sur Explorer alors que ClipTok est déjà ouvert dessus, revenir au catalogue sans détruire l'iframe Keep-Alive
-    if (tab === 'library' && currentTab === 'library' && isClipTokOpen) {
+    // Si l'utilisateur retape sur l'onglet actif alors que ClipChat y est ouvert, refermer ClipChat sans détruire l'iframe Keep-Alive
+    if (tab === clipTokHostTab && currentTab === clipTokHostTab && isClipTokOpen) {
       setIsClipTokOpen(false);
       setClipTokTarget(null);
     }
@@ -2323,7 +2333,7 @@ export default function App() {
           {mountedCoreTabs.folders && (
             <div className={currentTab === 'folders' ? 'contents' : 'hidden'}>
               <FoldersView
-                isActive={currentTab === 'folders'}
+                isActive={currentTab === 'folders' && !isClipTokVisible}
                 onOpenUpload={() => setShowUploadModal(true)}
                 setTab={handleSetTab}
                 searchQuery={searchQuery}
@@ -2373,6 +2383,8 @@ export default function App() {
                 onOpenCreateShareLink={(items) => {
                   handleOpenExternalCreateShareLink(items);
                 }}
+                onOpenClipChat={handleOpenClipChatFromHome}
+                clipChatUnreadCount={clipTokUnreadCount}
               />
             </div>
           )}
