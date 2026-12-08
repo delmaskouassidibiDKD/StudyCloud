@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Camera, Download, Loader2, Mic, RefreshCw, X } from 'lucide-react';
+import { Camera, Loader2, Mic, RefreshCw, X } from 'lucide-react';
 import { getWorkerApiUrl } from '../services/api';
-import { ClipChatLogo } from './ClipChatLogo';
 import { setNativeResizesContentMode } from '../utils/mobileKeyboardManager';
 
 export interface MiniAppBridgeCallbacks {
@@ -95,15 +94,30 @@ export async function requestStudyCloudSsoTicket(targetApp: string): Promise<str
 }
 
 /**
- * Ouvre l'application autonome (ex. cliptok.dkd-technologies.com) dans un nouvel onglet
- * avec connexion automatique StudyCloud + bandeau d'installation PWA sur téléphone ou ordinateur.
+ * Déclenche l'installation directe de l'application autonome (ex. ClipChat Business) :
+ * 1. Utilise en priorité l'API native Web Install (`navigator.install`) directement sans quitter StudyCloud.
+ * 2. Repli automatique transparent vers le pont d'installation en 1 clic si le navigateur ne supporte pas encore `navigator.install`.
  */
-export async function launchStandaloneMiniAppInstall(appId: string, appOrigin: string): Promise<void> {
+export async function launchStandaloneMiniAppInstall(appId: string, appOrigin: string): Promise<'installed' | 'aborted' | 'fallback'> {
+  if (typeof navigator !== 'undefined' && typeof (navigator as any).install === 'function') {
+    try {
+      await (navigator as any).install({
+        manifest: `${appOrigin}/manifest.json`,
+        manifestId: `${appOrigin}/`,
+      });
+      return 'installed';
+    } catch (err: any) {
+      if (err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+        return 'aborted';
+      }
+    }
+  }
   const ticket = await requestStudyCloudSsoTicket(appId);
   const url = new URL(appOrigin);
-  url.searchParams.set('install', '1');
+  url.searchParams.set('autoinstall', '1');
   if (ticket) url.searchParams.set('sso', ticket);
   window.open(url.toString(), '_blank', 'noopener');
+  return 'fallback';
 }
 
 /**
@@ -313,7 +327,16 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           if (msg.product) onSelectProduct?.(msg.product);
           break;
         case 'SC_APP_REQUEST_INSTALL':
-          launchStandaloneMiniAppInstall(appId, appOrigin);
+          launchStandaloneMiniAppInstall(appId, appOrigin).then((status) => {
+            if (status === 'installed') {
+              try {
+                iframeRef.current?.contentWindow?.postMessage(
+                  { type: 'SC_APP_INSTALL_DONE', app: appId, installed: true },
+                  appOrigin
+                );
+              } catch {}
+            }
+          });
           break;
         default:
           break;
@@ -508,22 +531,6 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
             </div>
           </div>
         </div>
-      )}
-
-      {showInstallAction && !isLoading && isOpen && (
-        <button
-          type="button"
-          onClick={() => launchStandaloneMiniAppInstall(appId, appOrigin)}
-          title={`Installer ${appName} sur votre téléphone ou ordinateur`}
-          className="hidden sm:flex absolute bottom-3 left-3 z-20 px-2.5 py-1.5 rounded-xl bg-[#161028]/90 hover:bg-[#22193C] border border-[#C084FC]/40 text-[#E9D5FF] text-[10.5px] font-extrabold items-center gap-1.5 shadow-lg backdrop-blur-md cursor-pointer transition active:scale-95"
-        >
-          {appId === 'cliptok' ? (
-            <ClipChatLogo className="w-4 h-4 rounded-md" />
-          ) : (
-            <Download className="w-3.5 h-3.5 text-[#E879F9]" />
-          )}
-          <span>Installer {appName}</span>
-        </button>
       )}
 
       <iframe
