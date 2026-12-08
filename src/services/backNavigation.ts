@@ -11,11 +11,20 @@ class BackNavigationManager {
   private stack: HandlerEntry[] = [];
   private isHandlingPopstate = false;
   private programmaticBackCount = 0;
+  private suppressPopstateUntil = 0;
 
   constructor() {
     if (typeof window !== 'undefined') {
       window.addEventListener('popstate', this.onPopState);
     }
+  }
+
+  /**
+   * Ignore brièvement les événements popstate synthétiques déclenchés par le démontage
+   * ou le masquage d'une mini-app iframe (ex. ClipChat) lors d'un changement d'onglet StudyCloud.
+   */
+  public suppressPopstateFor(ms = 450) {
+    this.suppressPopstateUntil = Math.max(this.suppressPopstateUntil, Date.now() + ms);
   }
 
   /**
@@ -74,6 +83,10 @@ class BackNavigationManager {
   private onPopState = (_event: PopStateEvent) => {
     if (this.programmaticBackCount > 0) {
       this.programmaticBackCount--;
+      return;
+    }
+
+    if (Date.now() < this.suppressPopstateUntil) {
       return;
     }
 

@@ -72,7 +72,7 @@ import { sanitizeFoldersForStorage } from './utils/sanitizeFolders';
 export { sanitizeFoldersForStorage } from './utils/sanitizeFolders';
 import { invalidateCloudQueries } from './services/queryClient';
 import { CloudDataStore } from './services/cloudDataStore';
-import { useBackHandler } from './services/backNavigation';
+import { backNavigation, useBackHandler } from './services/backNavigation';
 import { useStagingShareFiles } from './hooks/useCloudQueries';
 
 export default function App() {
@@ -643,8 +643,14 @@ export default function App() {
   });
 
   const handleSetTab = (tab: NavigationTab) => {
-    // Si l'utilisateur retape sur l'onglet actif alors que ClipChat y est ouvert, refermer ClipChat sans détruire l'iframe Keep-Alive
-    if (tab === clipTokHostTab && currentTab === clipTokHostTab && isClipTokOpen) {
+    if (isClipTokVisible) {
+      // Bloquer les popstate synthétiques émis par l'iframe ClipChat lorsqu'elle se masque,
+      // sinon app-tab-navigation ramènerait immédiatement l'utilisateur sur Accueil / ClipChat.
+      backNavigation.suppressPopstateFor(500);
+    }
+    // Si ClipChat a été ouvert depuis l'Accueil (derrière NoteFlow) ou si l'utilisateur retape sur l'onglet actif,
+    // masquer proprement ClipChat (l'iframe reste montée en Keep-Alive 0 ms en arrière-plan).
+    if (isClipTokOpen && (clipTokHostTab === 'folders' || (tab === clipTokHostTab && currentTab === clipTokHostTab))) {
       setIsClipTokOpen(false);
       setClipTokTarget(null);
     }
