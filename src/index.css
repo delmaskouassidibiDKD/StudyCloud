@@ -1459,11 +1459,23 @@ body.dark {
 
 /* Masque proprement les barres de navigation/action fixes en bas quand le clavier virtuel mobile est ouvert */
 @media (max-width: 1023px) {
+  html[data-sc-native-kb="1"],
+  html[data-sc-native-kb="1"] body {
+    overflow: clip !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    background-color: #0B0812 !important;
+    background-image: none !important;
+  }
+  html[data-sc-native-kb="1"] .bottom-nav {
+    transition: none !important;
+  }
   html[data-kb-open="1"] .sc-hide-on-kb,
   html[data-kb-open="1"] .bottom-nav {
     display: none !important;
   }
   html[data-kb-open="1"] .sc-miniapp-host {
     bottom: 0 !important;
+    padding-bottom: 0 !important;
   }
 }

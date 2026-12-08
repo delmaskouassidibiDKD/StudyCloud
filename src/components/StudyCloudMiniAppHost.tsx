@@ -355,6 +355,9 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
     if (window.innerWidth >= 768) return;
 
     setNativeResizesContentMode(true);
+    try {
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    } catch {}
 
     const syncIosVisualViewportFallback = () => {
       const host = hostContainerRef.current;
@@ -410,7 +413,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   // pour préserver 100 % du layout, de la position de scroll et de la discussion active lors des changements d'onglet (0 ms).
   const containerClass = embedded
     ? `${isOpen ? '' : 'hidden pointer-events-none'} relative w-full h-[calc(100dvh-11.5rem)] min-h-[540px] sm:min-h-[620px] rounded-2xl border border-purple-200 dark:border-[#A855F7]/25 shadow-2xl overflow-hidden bg-[#0B0812]`
-    : `sc-miniapp-host fixed top-0 left-0 right-0 bottom-[calc(58px+env(safe-area-inset-bottom,0px))] md:bottom-0 ${
+    : `sc-miniapp-host fixed inset-0 pb-[calc(58px+env(safe-area-inset-bottom,0px))] md:pb-0 ${
         isSidebarHidden ? 'md:left-0' : 'md:left-64'
       } ${
         isOpen
