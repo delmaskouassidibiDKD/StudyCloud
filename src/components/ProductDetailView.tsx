@@ -351,6 +351,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
         window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
       StudyCloudAPI.trackProductInteraction(uid, itemId, exists ? 'unfavorite' : 'favorite').catch(() => {});
+      if (uid && uid !== 'default-user' && uid !== 'anonymous') {
+        StudyCloudAPI.toggleMarketplaceFavorite(uid, 'product', itemId, exists ? 'remove' : 'add').catch(() => {});
+      }
       triggerToast(exists ? 'Retiré des favoris' : 'Ajouté aux favoris');
       return next;
     });

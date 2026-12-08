@@ -21172,8 +21172,10 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === 'POST') {
+          await ensureShopAndProductTables(env.DB);
           const body: any = await request.json();
           const { userId, productId, quantity } = body;
+          if (!userId || !productId) return errorResponse('userId et productId requis', 400, origin);
           const safeQty = Math.max(1, Math.min(99, parseInt(String(quantity || 1), 10) || 1));
           const existingCart: any = await env.DB.prepare(
             'SELECT id FROM cart_items WHERE user_id = ? AND product_id = ? LIMIT 1'
@@ -21195,6 +21197,7 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === 'DELETE') {
+          await ensureShopAndProductTables(env.DB);
           const productId = url.searchParams.get('productId');
           const cartItemId = url.searchParams.get('id');
           if (userId && productId) {
@@ -21207,6 +21210,95 @@ a:hover{transform:translateY(-2px)}
             if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
           }
           return jsonResponse({ success: true, message: 'Article retiré du panier' }, 200, origin);
+        }
+      }
+
+      if (path === '/api/marketplace/favorites') {
+        await env.DB.prepare(`
+          CREATE TABLE IF NOT EXISTS user_marketplace_favorites (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            item_type TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, item_type, item_id)
+          )
+        `).run();
+
+        const fetchFavLists = async (uid: string) => {
+          const { results } = await env.DB.prepare(
+            'SELECT item_type, item_id FROM user_marketplace_favorites WHERE user_id = ? ORDER BY created_at DESC'
+          ).bind(uid).all<any>();
+          const productIds: string[] = [];
+          const shopIds: string[] = [];
+          for (const row of results || []) {
+            if (row.item_type === 'product' && row.item_id) productIds.push(String(row.item_id));
+            else if (row.item_type === 'shop' && row.item_id) shopIds.push(String(row.item_id));
+          }
+          return { productIds, shopIds };
+        };
+
+        if (method === 'GET') {
+          const userId = String(url.searchParams.get('userId') || '').trim();
+          if (!userId || userId === 'default-user' || userId === 'anonymous') {
+            return jsonResponse({ success: true, productIds: [], shopIds: [] }, 200, origin);
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, ...lists }, 200, origin);
+        }
+
+        if (method === 'POST') {
+          const body: any = await request.json().catch(() => ({}));
+          const userId = String(body?.userId || '').trim();
+          const itemType = body?.itemType === 'shop' ? 'shop' : body?.itemType === 'product' ? 'product' : '';
+          const itemId = String(body?.itemId || '').trim();
+          const action = String(body?.action || 'toggle').trim();
+          if (!userId || userId === 'default-user' || userId === 'anonymous' || !itemType || !itemId) {
+            return errorResponse('userId, itemType (product|shop) et itemId requis', 400, origin);
+          }
+          const existing = await env.DB.prepare(
+            'SELECT id FROM user_marketplace_favorites WHERE user_id = ? AND item_type = ? AND item_id = ? LIMIT 1'
+          ).bind(userId, itemType, itemId).first<any>().catch(() => null);
+          let isFavorite = !!existing?.id;
+          if (action === 'remove' || (action === 'toggle' && existing?.id)) {
+            await env.DB.prepare(
+              'DELETE FROM user_marketplace_favorites WHERE user_id = ? AND item_type = ? AND item_id = ?'
+            ).bind(userId, itemType, itemId).run();
+            isFavorite = false;
+          } else if (action === 'add' || (action === 'toggle' && !existing?.id)) {
+            await env.DB.prepare(
+              'INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)'
+            ).bind(crypto.randomUUID(), userId, itemType, itemId).run();
+            isFavorite = true;
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, isFavorite, ...lists }, 200, origin);
+        }
+
+        if (method === 'PUT') {
+          const body: any = await request.json().catch(() => ({}));
+          const userId = String(body?.userId || '').trim();
+          if (!userId || userId === 'default-user' || userId === 'anonymous') {
+            return jsonResponse({ success: true, productIds: [], shopIds: [] }, 200, origin);
+          }
+          const incomingProducts = Array.isArray(body?.productIds) ? body.productIds.slice(0, 100) : [];
+          const incomingShops = Array.isArray(body?.shopIds) ? body.shopIds.slice(0, 100) : [];
+          for (const pid of incomingProducts) {
+            const cleanId = String(pid || '').trim();
+            if (!cleanId) continue;
+            await env.DB.prepare(
+              'INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)'
+            ).bind(crypto.randomUUID(), userId, 'product', cleanId).run();
+          }
+          for (const sid of incomingShops) {
+            const cleanId = String(sid || '').trim();
+            if (!cleanId) continue;
+            await env.DB.prepare(
+              'INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)'
+            ).bind(crypto.randomUUID(), userId, 'shop', cleanId).run();
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, ...lists }, 200, origin);
         }
       }
 

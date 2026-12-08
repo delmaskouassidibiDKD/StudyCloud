@@ -559,6 +559,19 @@ export default function App() {
           }
         })
         .catch(() => {});
+
+      StudyCloudAPI.getCart(uid)
+        .then((res) => {
+          if (active && res.success && Array.isArray(res.data)) {
+            const ids = res.data.map((item: any) => String(item.product_id || item.id));
+            setClipTokCartItemIds(ids);
+            try {
+              localStorage.setItem('unifolder_cart', JSON.stringify(ids));
+            } catch {}
+            window.dispatchEvent(new CustomEvent('studycloud_cart_updated', { detail: { ids, source: 'app' } }));
+          }
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -566,6 +579,29 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [isAuthenticated, needsOnboarding, needsSecuritySetup, user?.id]);
+
+  // Rafraîchir le panier & abonnements depuis D1 à chaque ouverture de ClipChat
+  useEffect(() => {
+    if (!isClipTokOpen || !isAuthenticated) return;
+    const uid = user?.id || localStorage.getItem('unifolder_user_id') || '';
+    if (!uid || uid === 'default-user') return;
+    let active = true;
+    StudyCloudAPI.getCart(uid)
+      .then((res) => {
+        if (active && res.success && Array.isArray(res.data)) {
+          const ids = res.data.map((item: any) => String(item.product_id || item.id));
+          setClipTokCartItemIds(ids);
+          try {
+            localStorage.setItem('unifolder_cart', JSON.stringify(ids));
+          } catch {}
+          window.dispatchEvent(new CustomEvent('studycloud_cart_updated', { detail: { ids, source: 'app' } }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isClipTokOpen, isAuthenticated, user?.id]);
 
   // Écouter les clics sur les notifications push du Service Worker & deep-link ClipTok (?open=cliptok)
   useEffect(() => {

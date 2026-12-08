@@ -2880,6 +2880,31 @@ export const StudyCloudAPI = {
     return request(`/api/cart?userId=${encodeURIComponent(userId)}&productId=${encodeURIComponent(productId)}`, { method: 'DELETE' });
   },
 
+  async getMarketplaceFavorites(userId: string) {
+    return request<{ success: boolean; productIds: string[]; shopIds: string[] }>(
+      `/api/marketplace/favorites?userId=${encodeURIComponent(userId)}`
+    );
+  },
+
+  async toggleMarketplaceFavorite(
+    userId: string,
+    itemType: 'product' | 'shop',
+    itemId: string,
+    action: 'add' | 'remove' | 'toggle' = 'toggle'
+  ) {
+    return request<{ success: boolean; isFavorite: boolean; productIds: string[]; shopIds: string[] }>(
+      '/api/marketplace/favorites',
+      { method: 'POST', body: JSON.stringify({ userId, itemType, itemId, action }) }
+    );
+  },
+
+  async mergeMarketplaceFavorites(userId: string, productIds: string[], shopIds: string[]) {
+    return request<{ success: boolean; productIds: string[]; shopIds: string[] }>(
+      '/api/marketplace/favorites',
+      { method: 'PUT', body: JSON.stringify({ userId, productIds, shopIds }) }
+    );
+  },
+
   // --------------------------------------------------------------------------
   // Publications Universitaires (Bibliothèque & Ressources)
   // --------------------------------------------------------------------------

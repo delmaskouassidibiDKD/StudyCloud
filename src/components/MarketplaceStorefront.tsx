@@ -486,12 +486,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => window.removeEventListener('studycloud_favorite_shops_updated', onSyncFavShops);
   }, []);
   const toggleFavoriteShop = (shopId: string) => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
     setFavoriteShopIds((prev) => {
-      const next = prev.includes(shopId) ? prev.filter((id) => id !== shopId) : [...prev, shopId];
+      const exists = prev.includes(shopId);
+      const next = exists ? prev.filter((id) => id !== shopId) : [...prev, shopId];
       try {
         localStorage.setItem('studycloud_favorite_shops', JSON.stringify(next));
         window.dispatchEvent(new Event('studycloud_favorite_shops_updated'));
       } catch {}
+      if (uid && uid !== 'default-user' && uid !== 'anonymous') {
+        StudyCloudAPI.toggleMarketplaceFavorite(uid, 'shop', shopId, exists ? 'remove' : 'add').catch(() => {});
+      }
       return next;
     });
   };
@@ -1702,6 +1707,56 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => window.removeEventListener('studycloud-wishlist-updated', syncWishlist);
   }, []);
 
+  // Synchronisation D1 des favoris (produits & boutiques) pour partager avec ClipChat Business
+  useEffect(() => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
+    if (!uid || uid === 'default-user' || uid === 'anonymous') return;
+    let active = true;
+    const applyLists = (productIds: string[], shopIds: string[]) => {
+      if (!active) return;
+      setWishlistIds(productIds);
+      setFavoriteShopIds(shopIds);
+      try {
+        localStorage.setItem('studycloud_market_wishlist', JSON.stringify(productIds));
+        localStorage.setItem('studycloud_favorite_shops', JSON.stringify(shopIds));
+      } catch {}
+    };
+    StudyCloudAPI.getMarketplaceFavorites(uid)
+      .then((res) => {
+        if (!active || !res?.success) return;
+        const remoteProducts = Array.isArray(res.productIds) ? res.productIds.map(String) : [];
+        const remoteShops = Array.isArray(res.shopIds) ? res.shopIds.map(String) : [];
+        let localProducts: string[] = [];
+        let localShops: string[] = [];
+        try {
+          const lp = JSON.parse(localStorage.getItem('studycloud_market_wishlist') || '[]');
+          if (Array.isArray(lp)) localProducts = lp.map(String);
+        } catch {}
+        try {
+          const ls = JSON.parse(localStorage.getItem('studycloud_favorite_shops') || '[]');
+          if (Array.isArray(ls)) localShops = ls.map(String);
+        } catch {}
+        if (remoteProducts.length === 0 && remoteShops.length === 0 && (localProducts.length > 0 || localShops.length > 0)) {
+          StudyCloudAPI.mergeMarketplaceFavorites(uid, localProducts, localShops)
+            .then((merged) => {
+              if (active && merged?.success) {
+                applyLists(
+                  Array.isArray(merged.productIds) ? merged.productIds.map(String) : localProducts,
+                  Array.isArray(merged.shopIds) ? merged.shopIds.map(String) : localShops
+                );
+              }
+            })
+            .catch(() => {});
+        } else {
+          applyLists(remoteProducts, remoteShops);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const toggleWishlist = (productId: string) => {
     const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
     setWishlistIds((prev) => {
@@ -1712,6 +1767,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
       StudyCloudAPI.trackProductInteraction(uid, productId, exists ? 'unfavorite' : 'favorite').catch(() => {});
+      if (uid && uid !== 'default-user' && uid !== 'anonymous') {
+        StudyCloudAPI.toggleMarketplaceFavorite(uid, 'product', productId, exists ? 'remove' : 'add').catch(() => {});
+      }
       return next;
     });
   };
