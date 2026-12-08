@@ -208,8 +208,21 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
   );
 
   useEffect(() => {
-    if (!isOpen) setMediaPermPrompt(null);
-  }, [isOpen]);
+    if (!isOpen) {
+      setMediaPermPrompt(null);
+      if (appId === 'cliptok' && typeof window !== 'undefined') {
+        (window as any).__cliptokActiveConvId = '';
+        try {
+          window.dispatchEvent(new CustomEvent('cliptok_active_conv_changed', { detail: { convId: '' } }));
+        } catch {}
+      }
+    }
+    return () => {
+      if (appId === 'cliptok' && typeof window !== 'undefined') {
+        (window as any).__cliptokActiveConvId = '';
+      }
+    };
+  }, [isOpen, appId]);
 
   useEffect(() => {
     if (isOpen && !hasEverOpened) setHasEverOpened(true);
@@ -294,6 +307,15 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           break;
         case 'SC_APP_CONV_COUNT':
           if (typeof msg.count === 'number') onConversationsCountChange?.(msg.count);
+          break;
+        case 'SC_APP_ACTIVE_CONV':
+          if (appId === 'cliptok' && typeof window !== 'undefined') {
+            const activeId = isOpenRef.current ? String(msg.convId || '') : '';
+            (window as any).__cliptokActiveConvId = activeId;
+            try {
+              window.dispatchEvent(new CustomEvent('cliptok_active_conv_changed', { detail: { convId: activeId } }));
+            } catch {}
+          }
           break;
         case 'SC_APP_TOAST':
           if (msg.message) {

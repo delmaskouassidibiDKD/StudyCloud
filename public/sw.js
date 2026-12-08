@@ -3,7 +3,7 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-v89';
+const CACHE_NAME = 'studycloud-pwa-v90';
 const IS_DEV_PREVIEW_HOST =
   self.location.hostname === 'localhost' ||
   self.location.hostname === '127.0.0.1' ||
@@ -506,7 +506,12 @@ self.addEventListener('push', (event) => {
       if (totalUnread > 0 && self.navigator && typeof self.navigator.setAppBadge === 'function') {
         try { await self.navigator.setAppBadge(totalUnread); } catch {}
       }
-      await self.registration.showNotification(data.title, {
+      const isClipChatPush = Boolean(data.data && data.data.type === 'OPEN_CLIPTOK');
+      const cleanTitle = String(data.title || (isClipChatPush ? 'ClipChat' : 'StudyCloud'))
+        .replace(/\s*[—–-]\s*StudyCloud\s*$/i, '')
+        .replace(/^StudyCloud\s*[•·—–-]\s*/i, '')
+        .trim() || (isClipChatPush ? 'ClipChat' : 'StudyCloud');
+      await self.registration.showNotification(cleanTitle, {
         body: groupedBody,
         icon: data.icon || '/icons/clipchat-logo.png',
         badge: data.badge || '/icons/icon-72x72.png',

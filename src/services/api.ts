@@ -5341,6 +5341,13 @@ export async function fetchClipTokConversations(): Promise<{
   me?: { id: string; name: string; avatar: string; phone: string; isShop?: boolean; shopName?: string };
   totalUnread: number;
   conversations: ClipTokConversation[];
+  delmasMeta?: {
+    lastMessageAt: string;
+    lastMessagePreview: string;
+    lastAiMessageId: string;
+    lastAiMessageAt: string;
+    lastAiMessageText: string;
+  };
 }> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return { totalUnread: 0, conversations: [] };
@@ -5358,6 +5365,7 @@ export async function fetchClipTokConversations(): Promise<{
     me: data.me,
     totalUnread: Number(data.totalUnread || 0),
     conversations: Array.isArray(data.conversations) ? data.conversations : [],
+    delmasMeta: data.delmasMeta,
   };
 }
 

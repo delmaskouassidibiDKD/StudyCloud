@@ -148,6 +148,18 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
     return () => window.removeEventListener('studycloud_headsup_push', onPush);
   }, []);
 
+  // Supprimer immédiatement toute bannière et notification système de la discussion que l'utilisateur vient d'ouvrir
+  useEffect(() => {
+    const onActiveConv = (e: Event) => {
+      const cid = String((e as CustomEvent)?.detail?.convId || '');
+      if (!cid) return;
+      setItems((prev) => prev.filter((x) => x.convId !== cid));
+      PushNotificationService.closeConversationNotifications(cid).catch(() => {});
+    };
+    window.addEventListener('cliptok_active_conv_changed', onActiveConv);
+    return () => window.removeEventListener('cliptok_active_conv_changed', onActiveConv);
+  }, []);
+
   // Polling léger en arrière-plan des nouveaux messages ClipTok (bannières Heads-Up + Push OS)
   useEffect(() => {
     if (!isAuthenticated || !notifEnabled) {
@@ -177,6 +189,9 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
               lastSeenMapRef.current.set(c.id, `${c.lastMessageAt}::${c.unreadCount}`);
             }
           });
+          if (res.delmasMeta?.lastAiMessageId) {
+            lastSeenMapRef.current.set('delmas-ia', `${res.delmasMeta.lastAiMessageId}::${res.delmasMeta.lastAiMessageAt}`);
+          }
           hasBootstrappedRef.current = true;
           if (totalUnread === 0) {
             PushNotificationService.clearAppBadge().catch(() => {});
@@ -251,7 +266,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
               body: previewText,
               messages: mergedLines.slice(-5),
               unreadCount: Math.max(conv.unreadCount || 0, mergedLines.length),
-              appLabel: 'ClipChat Business',
+              appLabel: 'ClipChat',
               avatar: conv.peerAvatar || '',
               createdAt: Date.now(),
               kind: 'cliptok',
@@ -269,7 +284,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
           // Notification système groupée par expéditeur (déroulable avec les 5 derniers messages) + badge icône
           PushNotificationService.showGroupedChatNotification({
             convId: conv.id,
-            senderName: conv.peerName || 'ClipChat Business',
+            senderName: conv.peerName || 'ClipChat',
             latestText: previewText,
             recentMessages: decryptedLines,
             unreadCount: Math.max(conv.unreadCount || 1, decryptedLines.length),
@@ -287,6 +302,51 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
               url: `/?open=cliptok&convId=${encodeURIComponent(conv.id)}`,
             },
           }).catch(() => {});
+        }
+
+        // Notifier également quand Assistant Delmas envoie une nouvelle réponse (sauf si l'utilisateur est déjà dedans)
+        if (res.delmasMeta?.lastAiMessageId) {
+          const dSig = `${res.delmasMeta.lastAiMessageId}::${res.delmasMeta.lastAiMessageAt}`;
+          const prevDSig = lastSeenMapRef.current.get('delmas-ia');
+          lastSeenMapRef.current.set('delmas-ia', dSig);
+          const isReadingDelmas = isPageVisible && activeOpenConvId === 'delmas-ia';
+          if (prevDSig !== dSig && !isReadingDelmas) {
+            const aiText = String(res.delmasMeta.lastAiMessageText || 'Nouvelle réponse IA').replace(/[#*_`]+/g, '').trim() || 'Nouvelle réponse IA';
+            playClipTokReceiveSound();
+            setItems((prev) => {
+              const old = prev.find((x) => x.convId === 'delmas-ia');
+              const prevLines = old?.messages && old.messages.length > 0 ? old.messages : old?.body ? [old.body] : [];
+              const merged = [...prevLines, aiText].slice(-5);
+              const notifItem: HeadsUpNotificationItem = {
+                id: 'ct_delmas-ia',
+                title: 'Assistant Delmas',
+                body: aiText,
+                messages: merged,
+                unreadCount: (old?.unreadCount || 0) + 1,
+                appLabel: 'ClipChat',
+                avatar: '',
+                createdAt: Date.now(),
+                kind: 'cliptok',
+                convId: 'delmas-ia',
+                targetName: 'Assistant Delmas',
+              };
+              return [notifItem, ...prev.filter((x) => x.convId !== 'delmas-ia')].slice(0, 12);
+            });
+            PushNotificationService.showGroupedChatNotification({
+              convId: 'delmas-ia',
+              senderName: 'Assistant Delmas',
+              latestText: aiText,
+              unreadCount: 1,
+              totalUnread: Math.max(1, totalUnread + 1),
+              icon: '/icons/clipchat-logo.png',
+              badge: '/icons/icon-72x72.png',
+              data: {
+                type: 'OPEN_CLIPTOK',
+                convId: 'delmas-ia',
+                url: '/?open=cliptok&convId=delmas-ia',
+              },
+            }).catch(() => {});
+          }
         }
       } catch {
         // silencieux hors-ligne
@@ -454,7 +514,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black uppercase tracking-wider text-[#E879F9] truncate">
-                    {item.appLabel || 'ClipChat Business'}
+                    {item.appLabel || 'ClipChat'}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {item.unreadCount && item.unreadCount > 1 && (

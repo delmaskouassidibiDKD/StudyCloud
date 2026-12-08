@@ -1326,6 +1326,39 @@ export async function handleClipTokRoutes(
     );
     const totalUnread = conversations.reduce((sum: number, c: any) => sum + (c.unreadCount || 0), 0);
 
+    const [delmasConvRow, delmasLastAiRow] = await Promise.all([
+      db
+        .prepare(
+          `SELECT updated_at, last_message_preview
+           FROM cliptok_delmas_conversations
+           WHERE user_id = ?
+           ORDER BY datetime(updated_at) DESC
+           LIMIT 1`
+        )
+        .bind(actor.userId)
+        .first<any>()
+        .catch(() => null),
+      db
+        .prepare(
+          `SELECT id, content, created_at
+           FROM cliptok_delmas_messages
+           WHERE user_id = ? AND sender = 'ai'
+           ORDER BY datetime(created_at) DESC
+           LIMIT 1`
+        )
+        .bind(actor.userId)
+        .first<any>()
+        .catch(() => null),
+    ]);
+
+    const delmasMeta = {
+      lastMessageAt: String(delmasConvRow?.updated_at || delmasLastAiRow?.created_at || ''),
+      lastMessagePreview: String(delmasConvRow?.last_message_preview || delmasLastAiRow?.content || '').trim().slice(0, 180),
+      lastAiMessageId: String(delmasLastAiRow?.id || ''),
+      lastAiMessageAt: String(delmasLastAiRow?.created_at || ''),
+      lastAiMessageText: String(delmasLastAiRow?.content || '').trim().slice(0, 260),
+    };
+
     return jsonResponse(
       {
         success: true,
@@ -1339,6 +1372,7 @@ export async function handleClipTokRoutes(
         },
         totalUnread,
         conversations,
+        delmasMeta,
       },
       200,
       origin
