@@ -2634,7 +2634,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
         >
-          {/* Titre de l'écran actif + raccourci Mes apps & flèches rapides mobile */}
+          {/* Titre de l'écran actif & flèches rapides mobile */}
           <div className="flex items-center justify-between gap-2 mb-2 sm:mb-3 px-2 md:pl-16 shrink-0">
             <span className={`text-xs font-black select-none transition-all duration-200 truncate ${dashboardWallpaper
                 ? 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] bg-black/45 px-3 py-1 rounded-full border border-white/10'
@@ -2644,20 +2644,6 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             </span>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {orderedAppPages.length > 0 && activePageIndex >= orderedAppPages.length && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleGoToPage(0);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-orange-500 hover:bg-orange-600 text-white shadow-md border border-orange-300/40 cursor-pointer active:scale-95 transition-all touch-manipulation"
-                  title="Voir mes applications ajoutées depuis DKD Store"
-                >
-                  <span>✨ Mes apps ({installedSites.length})</span>
-                </button>
-              )}
-
               {/* Navigation tactile directe entre espaces sur téléphone */}
               <div className="flex md:hidden items-center gap-1">
                 <button
