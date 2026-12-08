@@ -73,6 +73,10 @@ import {
 } from '../utils/marketplaceFeedSession';
 import { getProductCardDkdSummary, getCurrencySymbol } from './seller-center/dkdMarketCatalog';
 import {
+  AdBannerTemplateCard,
+  getSponsoredProductThemeStyle,
+} from './marketplace/AdBannerTemplateCard';
+import {
   SHOP_SPECIALTIES,
   parseNumericPrice,
   getRealProductPromo,
@@ -2418,6 +2422,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         sellerId: string;
         adFormat: string;
         badge: string;
+        theme?: string;
         keywords: string[];
         targetCategory: string;
         priorityRank?: number;
@@ -3011,6 +3016,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       activeSponsor || item._ad_is_sponsored || item.isBoosted || item.is_boosted
     );
 
+    const sponsorThemeStyle = isSponsoredItem ? getSponsoredProductThemeStyle(activeSponsor?.theme) : null;
+
     const cardNode = (
       <div
         key={resolvedCampaignId ? undefined : item.id}
@@ -3023,7 +3030,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           onSelectProduct(item);
         }}
         style={{ animationDelay: `${Math.min(idx % 12, 10) * 50}ms` }}
-        className="market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border border-stone-200/75 dark:border-slate-800 shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer h-full"
+        className={`market-card-reveal group bg-[#FFFFFF] dark:bg-[#131926] rounded-xl border ${
+          sponsorThemeStyle ? sponsorThemeStyle.cardBorderCls : 'border-stone-200/75 dark:border-slate-800'
+        } shadow-[0_2px_10px_-4px_rgba(0,0,0,0.06)] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.14)] hover:border-stone-300 dark:hover:border-slate-600 hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden cursor-pointer h-full`}
       >
         <div>
           {/* Zone image studio neutre avec badge promo RÉEL + étiquette + mode de vente DKD-MARKET */}
@@ -3042,8 +3051,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   })()}
                 </div>
               ) : isSponsoredItem ? (
-                <div className="inline-flex items-center px-1.5 py-[2px] rounded bg-slate-900/90 dark:bg-slate-800 text-white text-[8px] font-bold uppercase tracking-wider border border-white/15 shadow-2xs">
-                  Sponsorisé
+                <div
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded text-[8px] font-bold uppercase tracking-wider shadow-2xs ${
+                    sponsorThemeStyle ? sponsorThemeStyle.badgeCls : 'bg-slate-900/90 dark:bg-slate-800 text-white border border-white/15'
+                  }`}
+                >
+                  {sponsorThemeStyle?.badgePrefix && <span>{sponsorThemeStyle.badgePrefix}</span>}
+                  <span>{activeSponsor?.badge || 'Sponsorisé'}</span>
                 </div>
               ) : null}
               {realPromo && !activeFlash && (
@@ -3283,6 +3297,12 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       subtitle: string;
       cta: string;
       image?: string;
+      theme: string;
+      adFormat?: 'carousel_banner' | 'flash_deal' | 'featured_shop';
+      discountPct?: number;
+      originalPrice?: number;
+      promoPrice?: number;
+      endAt?: string;
       variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
       priorityRank: number;
       onClick: () => void;
@@ -3305,20 +3325,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         return true;
       })
       .map((b) => {
-        const rem = b.adFormat === 'flash_deal' ? computeRealRemaining(b.endAt || b.endDate) : null;
         return {
           id: `live-ad-banner-${b.campaignId}`,
           campaignId: b.campaignId,
           productId: b.productId || '',
           targetCategory: b.targetCategory || '',
-          badge:
-            b.adFormat === 'flash_deal'
-              ? `${b.badge || 'VENTE FLASH'}${rem && !rem.expired ? ` · ${rem.shortLabel}` : ''}`
-              : b.badge || 'SPONSORISÉ',
+          badge: b.badge || (b.adFormat === 'flash_deal' ? 'VENTE FLASH' : 'SPONSORISÉ'),
           title: b.title,
           subtitle: b.subtitle,
           cta: b.cta || 'Découvrir',
           image: b.image || undefined,
+          theme: b.theme || (b.adFormat === 'flash_deal' ? 'flash' : 'dark'),
+          adFormat: b.adFormat,
+          discountPct: b.flashDiscountPct || 0,
+          originalPrice: b.flashOriginalPrice || 0,
+          promoPrice: b.flashPromoPrice || 0,
+          endAt: b.endAt || b.endDate || undefined,
           variant: mapThemeToVariant(b.theme, b.adFormat === 'flash_deal'),
           priorityRank: b.isFreePrivileged ? 1 : 0,
           onClick: async () => {
@@ -3372,6 +3394,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
           cta: 'Voir le produit',
           image: getProductImage(p),
+          theme: sp?.theme || 'orange',
+          adFormat: 'carousel_banner' as const,
           variant: 'boosted' as const,
           priorityRank: sp?.isFreePrivileged || sp?.priorityRank === 1 ? 1 : 0,
           onClick: () => {
@@ -3471,6 +3495,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         subtitle: sh.subtitle || `${[sh.city, sh.country].filter(Boolean).join(', ') || 'Boutique officielle'} • Catalogue vérifié`,
         cta: sh.cta || 'Visiter la boutique',
         image: sh.image || sh.shopBanner || sh.shopAvatar || undefined,
+        theme: sh.theme || (idx % 2 === 0 ? 'orange' : 'dark'),
+        adFormat: 'featured_shop' as const,
         variant:
           sh.theme === 'orange'
             ? ('boosted' as const)
@@ -3579,120 +3605,24 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         productId={ad.productId}
         onImpression={handleTrackCardImpression}
       >
-        <div
+        <AdBannerTemplateCard
+          templateId={ad.theme}
+          adFormat={ad.adFormat}
+          badge={ad.badge}
+          title={ad.title}
+          subtitle={ad.subtitle}
+          cta={ad.cta}
+          image={ad.image}
+          discountPct={ad.discountPct}
+          originalPrice={ad.originalPrice}
+          promoPrice={ad.promoPrice}
+          endAt={ad.endAt}
+          size="carousel"
           onClick={() => {
             if (checkDrag && promoDragStateRef.current.didDrag) return;
             ad.onClick();
           }}
-        className={`relative h-[116px] sm:h-[138px] lg:h-[152px] rounded-2xl overflow-hidden cursor-pointer group border transition-all shadow-[0_8px_22px_-10px_rgba(124,45,18,0.22)] hover:shadow-[0_12px_28px_-8px_rgba(234,88,12,0.38)] ${
-          ad.variant === 'hero'
-            ? 'bg-[#FFF7EE] dark:bg-[#171D2C] border-orange-200/90 dark:border-slate-700'
-            : ad.variant === 'amber'
-            ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] border-amber-300'
-            : ad.variant === 'flash'
-            ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] border-orange-400/50 text-white'
-            : ad.variant === 'terracotta'
-            ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] border-orange-300'
-            : ad.variant === 'boosted'
-            ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] border-orange-400/60 text-white'
-            : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] border-orange-500/40 text-white'
-        }`}
-      >
-        {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
-          <>
-            <img
-              src={ad.image}
-              alt={ad.title}
-              className="absolute inset-0 w-full h-full object-cover object-right group-hover:scale-105 transition-transform duration-500 pointer-events-none select-none"
-            />
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                background:
-                  ad.variant === 'hero'
-                    ? 'linear-gradient(90deg, rgba(255,247,238,0.98) 0%, rgba(255,247,238,0.92) 55%, rgba(255,247,238,0.18) 88%, transparent 100%)'
-                    : 'linear-gradient(90deg, rgba(251,191,36,0.97) 0%, rgba(251,191,36,0.86) 56%, rgba(251,191,36,0.15) 86%, transparent 100%)',
-              }}
-            />
-          </>
-        )}
-
-        <div className="relative z-10 h-full p-2.5 sm:p-4 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
-            <div className="space-y-1">
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[8.5px] sm:text-[9.5px] font-black uppercase tracking-wider ${
-                  ad.variant === 'hero' || ad.variant === 'terracotta'
-                    ? 'bg-[#EA580C] text-white'
-                    : ad.variant === 'amber'
-                    ? 'bg-stone-950 text-amber-300'
-                    : 'bg-[#FDE047] text-stone-950'
-                }`}
-              >
-                <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
-                <span className="truncate">{ad.badge}</span>
-              </span>
-
-              <h3
-                className={`text-[11.5px] sm:text-sm lg:text-[15px] font-black leading-tight line-clamp-2 ${
-                  ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                    ? 'text-stone-950'
-                    : 'text-white'
-                }`}
-              >
-                {ad.title}
-              </h3>
-
-              <p
-                className={`hidden sm:block text-[10.5px] lg:text-[11px] font-semibold line-clamp-1 ${
-                  ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                    ? 'text-stone-700'
-                    : 'text-orange-100/90'
-                }`}
-              >
-                {ad.subtitle}
-              </p>
-            </div>
-
-            <div className="pt-1">
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-extrabold shadow-xs ${
-                  ad.variant === 'hero' || ad.variant === 'terracotta'
-                    ? 'bg-gradient-to-r from-[#F97316] to-[#EA580C] text-white'
-                    : ad.variant === 'amber'
-                    ? 'bg-stone-950 text-white'
-                    : 'bg-[#FFFFFF] text-[#C2410C]'
-                }`}
-              >
-                <span>{ad.cta}</span>
-                <ArrowRight className="w-3 h-3" />
-              </span>
-            </div>
-          </div>
-
-          {(ad.variant === 'flash' || ad.variant === 'boosted' || ad.variant === 'dark') && ad.image && (
-            <div className="w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl bg-[#FFFFFF] p-1.5 shadow-md shrink-0 flex items-center justify-center overflow-hidden">
-              <img
-                src={ad.image}
-                alt={ad.title}
-                className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-              />
-            </div>
-          )}
-
-          {ad.variant === 'terracotta' && (
-            <div className="hidden sm:flex w-20 lg:w-24 h-24 shrink-0 items-end justify-end">
-              {ad.image ? (
-                <div className="w-20 h-20 rounded-xl bg-white p-1.5 shadow-md overflow-hidden flex items-center justify-center">
-                  <img src={ad.image} alt={ad.title} className="w-full h-full object-contain" />
-                </div>
-              ) : (
-                <WarmEssentialsStudioScene />
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+        />
       </SponsoredImpressionObserver>
     );
 
@@ -3749,74 +3679,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         onImpression={handleTrackCardImpression}
         className="w-full"
       >
-      <div
-        onClick={onCardClick}
-        className={`w-full relative h-[74px] sm:h-[86px] md:h-[92px] rounded-xl overflow-hidden cursor-pointer flex items-center justify-between gap-2.5 px-3 sm:px-4 shadow-xs ${
-          ad.variant === 'hero'
-            ? 'bg-[#FFF5E8] dark:bg-[#171D2C] text-stone-950 dark:text-white border border-orange-200/70 dark:border-slate-700'
-            : ad.variant === 'amber'
-            ? 'bg-gradient-to-r from-[#FCD34D] via-[#FBBF24] to-[#F59E0B] text-stone-950'
-            : ad.variant === 'flash'
-            ? 'bg-gradient-to-r from-[#1F120C] via-[#9A3412] to-[#EA580C] text-white'
-            : ad.variant === 'terracotta'
-            ? 'bg-gradient-to-r from-[#FFEDD5] via-[#FED7AA] to-[#FDBA74] text-stone-950'
-            : ad.variant === 'boosted'
-            ? 'bg-gradient-to-r from-[#2A140B] via-[#7C2D12] to-[#C2410C] text-white'
-            : 'bg-gradient-to-r from-[#1C1410] via-[#3B1E12] to-[#9A3412] text-white'
-        }`}
-      >
-        {(ad.variant === 'hero' || ad.variant === 'amber') && ad.image && (
-          <>
-            <img
-              src={ad.image}
-              alt={ad.title}
-              className="absolute inset-0 w-full h-full object-cover object-right pointer-events-none select-none"
-            />
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                background:
-                  ad.variant === 'hero'
-                    ? 'linear-gradient(90deg, rgba(255,245,232,0.97) 0%, rgba(255,245,232,0.90) 58%, rgba(255,245,232,0.18) 90%, transparent 100%)'
-                    : 'linear-gradient(90deg, rgba(251,191,36,0.96) 0%, rgba(251,191,36,0.85) 58%, rgba(251,191,36,0.15) 90%, transparent 100%)',
-              }}
-            />
-          </>
-        )}
-
-        <div className="relative z-10 min-w-0 flex-1 space-y-0.5">
-          <span
-            className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
-              ad.variant === 'hero' || ad.variant === 'terracotta'
-                ? 'bg-[#EA580C] text-white'
-                : ad.variant === 'amber'
-                ? 'bg-stone-950 text-amber-300'
-                : 'bg-[#FDE047] text-stone-950'
-            }`}
-          >
-            <Zap className="w-2.5 h-2.5 fill-current shrink-0" />
-            <span className="truncate">{ad.badge}</span>
-          </span>
-          <div className="text-[11.5px] sm:text-[13px] font-black leading-tight line-clamp-1">
-            {ad.title}
-          </div>
-          <div
-            className={`text-[9.5px] sm:text-[11px] font-medium line-clamp-1 ${
-              ad.variant === 'hero' || ad.variant === 'amber' || ad.variant === 'terracotta'
-                ? 'text-stone-700'
-                : 'text-orange-100/90'
-            }`}
-          >
-            {ad.subtitle}
-          </div>
-        </div>
-
-        {(ad.variant === 'flash' || ad.variant === 'boosted' || ad.variant === 'dark') && ad.image && (
-          <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-[#FFFFFF] p-1 shadow-sm shrink-0 flex items-center justify-center overflow-hidden">
-            <img src={ad.image} alt={ad.title} className="w-full h-full object-contain" />
-          </div>
-        )}
-      </div>
+        <AdBannerTemplateCard
+          templateId={ad.theme}
+          adFormat={ad.adFormat}
+          badge={ad.badge}
+          title={ad.title}
+          subtitle={ad.subtitle}
+          cta={ad.cta}
+          image={ad.image}
+          discountPct={ad.discountPct}
+          originalPrice={ad.originalPrice}
+          promoPrice={ad.promoPrice}
+          endAt={ad.endAt}
+          size="mini"
+          onClick={onCardClick}
+        />
       </SponsoredImpressionObserver>
     );
 

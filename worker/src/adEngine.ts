@@ -1602,6 +1602,7 @@ export async function getActiveStudyMarketAds(
             sellerId: sid,
             adFormat,
             badge: cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé'),
+            theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
             keywords,
             targetCategory,
             priorityRank,

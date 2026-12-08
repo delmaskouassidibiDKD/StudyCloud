@@ -63,6 +63,13 @@ import {
   readCachedPaymentGatewayConfig,
   type PaymentGatewayConfig,
 } from '../../services/paystackBillingApi';
+import {
+  AD_TEMPLATE_CATALOG,
+  AdBannerTemplateCard,
+  getAdTemplateSpec,
+  getSponsoredProductThemeStyle,
+  type AdTemplateCategory,
+} from '../marketplace/AdBannerTemplateCard';
 import { SellerCenterAPI, uploadSellerFileToR2 } from '../../services/sellerCenterApi';
 import type { SellerBootstrapData } from './types';
 
@@ -123,12 +130,13 @@ const OBJECTIVE_OPTIONS = [
   { id: 'followers', label: 'Abonnés boutique', desc: 'Développe votre communauté sur StudyMarket' },
 ] as const;
 
-const THEME_OPTIONS: Array<{ id: string; label: string; previewCls: string }> = [
-  { id: 'dark', label: 'Sombre Exécutif', previewCls: 'bg-gradient-to-br from-slate-900 via-slate-800 to-slate-950 text-white' },
-  { id: 'orange', label: 'Orange StudyMarket', previewCls: 'bg-gradient-to-br from-orange-600 via-orange-700 to-amber-900 text-white' },
-  { id: 'amber', label: 'Ambre Doré', previewCls: 'bg-gradient-to-br from-amber-500 via-amber-600 to-orange-700 text-white' },
-  { id: 'flash', label: 'Flash Conversion', previewCls: 'bg-gradient-to-br from-rose-700 via-red-700 to-orange-700 text-white' },
-  { id: 'slate', label: 'Ardoise Corporate', previewCls: 'bg-gradient-to-br from-slate-800 via-zinc-900 to-neutral-950 text-white' },
+const TEMPLATE_FILTER_TABS: Array<{ id: 'recommended' | 'all' | AdTemplateCategory; label: string }> = [
+  { id: 'recommended', label: 'Recommandés' },
+  { id: 'christmas', label: 'Noël & Fêtes' },
+  { id: 'flash', label: 'Vente Flash' },
+  { id: 'promo', label: 'Promo & Luxe' },
+  { id: 'classic', label: 'Classiques' },
+  { id: 'all', label: 'Tous' },
 ];
 
 const FORMAT_LABELS: Record<string, string> = {
@@ -240,6 +248,9 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     flash_end_at: '',
     payment_mode: 'auto' as 'auto' | 'wallet' | 'paystack_diff' | 'paystack_full',
   });
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<
+    'recommended' | 'all' | AdTemplateCategory
+  >('recommended');
 
   const loadAdsDashboard = useCallback(
     async (silent = false) => {
@@ -697,7 +708,140 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     [dailyStats]
   );
 
-  const selectedThemeSpec = THEME_OPTIONS.find((t) => t.id === form.creative_theme) || THEME_OPTIONS[0];
+  const selectedThemeSpec = getAdTemplateSpec(form.creative_theme);
+  const sponsoredThemeStyle = getSponsoredProductThemeStyle(form.creative_theme);
+
+  const visibleTemplates = useMemo(() => {
+    if (templateCategoryFilter === 'all') return AD_TEMPLATE_CATALOG;
+    if (templateCategoryFilter === 'recommended') {
+      const recommended = AD_TEMPLATE_CATALOG.filter((t) => t.recommendedFormats.includes(form.ad_format));
+      // Pour Vente Flash, mettre les modèles Flash et Noël Chrono en tête
+      if (form.ad_format === 'flash_deal') {
+        return [...recommended].sort((a, b) => {
+          const score = (x: typeof a) => (x.category === 'flash' ? 0 : x.hasCountdown ? 1 : 2);
+          return score(a) - score(b);
+        });
+      }
+      return recommended;
+    }
+    return AD_TEMPLATE_CATALOG.filter((t) => t.category === templateCategoryFilter);
+  }, [templateCategoryFilter, form.ad_format]);
+
+  const previewHeadlineText =
+    form.creative_headline.trim() ||
+    (form.ad_format === 'featured_shop'
+      ? data.shopProfile?.shop_name || 'Votre Boutique Officielle'
+      : primarySelectedProduct?.title || 'Offre Spéciale StudyMarket');
+
+  const previewSubtitleText =
+    form.creative_subtitle.trim() ||
+    (form.ad_format === 'featured_shop'
+      ? `${data.shopProfile?.shop_name || 'Boutique vérifiée'} · Catalogue officiel`
+      : `${data.shopProfile?.shop_name || 'Votre boutique'} · Disponible sur StudyMarket`);
+
+  const renderTemplateGalleryPicker = (compact = false) => (
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <label className="text-xs font-black block">
+            {compact ? 'Modèle visuel de la carte' : 'Choisissez un modèle de carte avant de commencer'}
+          </label>
+          <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            {form.ad_format === 'sponsored_product'
+              ? 'Sélectionnez un style (Noël, Flash, Luxe ou Classique) pour habiller le badge et le cadre de votre fiche sponsorisée.'
+              : 'Noël & Fêtes, Ventes Flash à compte à rebours ou bannières Studio : cliquez sur une carte pour l’appliquer en direct.'}
+          </p>
+        </div>
+        <span
+          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+            isDark
+              ? 'bg-slate-900 border-slate-700 text-orange-400'
+              : 'bg-orange-50 border-orange-200 text-orange-700'
+          }`}
+        >
+          Actif : {selectedThemeSpec.shortLabel}
+        </span>
+      </div>
+
+      {/* Filtres de catégories de modèles */}
+      <div className="flex flex-wrap gap-1.5">
+        {TEMPLATE_FILTER_TABS.map((tab) => {
+          const active = templateCategoryFilter === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setTemplateCategoryFilter(tab.id)}
+              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer border transition whitespace-nowrap ${
+                active
+                  ? 'border-orange-500 bg-orange-600 text-white shadow-2xs'
+                  : isDark
+                  ? 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Galerie visuelle des modèles */}
+      <div className={`grid gap-2.5 ${compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'}`}>
+        {visibleTemplates.map((tpl) => {
+          const isSelected = form.creative_theme === tpl.id;
+          return (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() =>
+                setForm((f) => ({
+                  ...f,
+                  creative_theme: tpl.id,
+                }))
+              }
+              className={`group text-left rounded-2xl p-2 border transition cursor-pointer flex flex-col gap-1.5 ${
+                isSelected
+                  ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/40'
+                  : isDark
+                  ? 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
+                  : 'border-slate-200 bg-slate-50/80 hover:border-slate-300'
+              }`}
+            >
+              <AdBannerTemplateCard
+                templateId={tpl.id}
+                adFormat={form.ad_format}
+                badge={form.creative_badge.trim() || tpl.defaultBadge}
+                title={
+                  tpl.category === 'christmas' && !form.creative_headline.trim()
+                    ? 'Offres Spéciales de Noël'
+                    : previewHeadlineText
+                }
+                subtitle={previewSubtitleText}
+                cta={form.creative_cta.trim() || tpl.defaultCta}
+                image={previewImage}
+                discountPct={form.ad_format === 'flash_deal' ? form.flash_discount_pct || 25 : tpl.id === 'promo_ticket' ? 20 : 0}
+                originalPrice={form.ad_format === 'flash_deal' ? form.flash_original_price : 0}
+                promoPrice={form.ad_format === 'flash_deal' ? form.flash_promo_price : 0}
+                endAt={form.ad_format === 'flash_deal' ? form.flash_end_at : undefined}
+                size="thumbnail"
+                className="pointer-events-none"
+              />
+              <div className="flex items-start justify-between gap-2 px-0.5">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-black leading-snug truncate">{tpl.label}</div>
+                  <div className={`text-[10px] leading-snug line-clamp-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {tpl.description}
+                  </div>
+                </div>
+                {isSelected && <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-4 animate-fadeIn">
@@ -1245,14 +1389,31 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           <button
                             key={card.id}
                             type="button"
-                            onClick={() =>
-                              setForm((f) => ({
-                                ...f,
-                                ad_format: card.id,
-                                target_scope: card.id === 'featured_shop' ? 'shop' : f.target_scope === 'shop' ? 'selected_products' : f.target_scope,
-                                creative_theme: card.id === 'flash_deal' ? 'flash' : f.creative_theme,
-                              }))
-                            }
+                            onClick={() => {
+                              setForm((f) => {
+                                const currentSpec = getAdTemplateSpec(f.creative_theme);
+                                const nextTheme =
+                                  card.id === 'flash_deal' && !currentSpec.hasCountdown
+                                    ? 'flash'
+                                    : f.creative_theme;
+                                return {
+                                  ...f,
+                                  ad_format: card.id,
+                                  target_scope:
+                                    card.id === 'featured_shop'
+                                      ? 'shop'
+                                      : f.target_scope === 'shop'
+                                      ? 'selected_products'
+                                      : f.target_scope,
+                                  creative_theme: nextTheme,
+                                };
+                              });
+                              if (card.id === 'flash_deal') {
+                                setTemplateCategoryFilter('flash');
+                              } else {
+                                setTemplateCategoryFilter('recommended');
+                              }
+                            }}
                             className={`p-3.5 rounded-2xl border text-left space-y-2 transition cursor-pointer ${
                               active
                                 ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/40'
@@ -1277,7 +1438,12 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                       })}
                     </div>
 
-                    <div className="space-y-2 pt-2">
+                    {/* Choix visuel du modèle de carte AVANT de commencer */}
+                    <div className="pt-2 border-t border-slate-500/15">
+                      {renderTemplateGalleryPicker(false)}
+                    </div>
+
+                    <div className="space-y-2 pt-2 border-t border-slate-500/15">
                       <label className="text-xs font-black block">Objectif principal de la campagne</label>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {OBJECTIVE_OPTIONS.map((obj) => (
@@ -1605,27 +1771,9 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                       </div>
                     )}
 
-                    {/* Thème + Upload image */}
-                    <div className="space-y-2">
-                      <label className="text-[11px] font-bold block">Style visuel de la bannière</label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {THEME_OPTIONS.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => setForm((f) => ({ ...f, creative_theme: t.id }))}
-                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer border transition ${
-                              form.creative_theme === t.id
-                                ? 'border-orange-500 bg-orange-600 text-white'
-                                : isDark
-                                ? 'border-slate-800 bg-slate-900 text-slate-300'
-                                : 'border-slate-200 bg-white text-slate-700'
-                            }`}
-                          >
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
+                    {/* Thème visuel de la carte (synchronisé avec l'étape 1) */}
+                    <div className="pt-1 border-t border-slate-500/15">
+                      {renderTemplateGalleryPicker(true)}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -2019,15 +2167,27 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   </div>
 
                   {/* Rendu fidèle de la bannière ou carte produit */}
-                  <div className={`mx-auto transition-all ${previewDevice === 'mobile' ? 'max-w-[280px]' : 'w-full'}`}>
+                  <div className={`mx-auto transition-all ${previewDevice === 'mobile' ? 'max-w-[290px]' : 'w-full'}`}>
                     {form.ad_format === 'sponsored_product' ? (
-                      <div className={`rounded-2xl border overflow-hidden shadow-md ${isDark ? 'bg-[#131926] border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div
+                        className={`rounded-2xl border overflow-hidden shadow-md transition-all ${
+                          isDark ? 'bg-[#131926]' : 'bg-white'
+                        } ${sponsoredThemeStyle.cardBorderCls}`}
+                      >
                         <div className="relative h-40 bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-3">
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/90 text-white text-[9px] font-bold uppercase tracking-wider">
-                            {form.creative_badge || 'Sponsorisé'}
+                          <span
+                            className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider inline-flex items-center gap-1 ${sponsoredThemeStyle.badgeCls}`}
+                          >
+                            {sponsoredThemeStyle.badgePrefix && <span>{sponsoredThemeStyle.badgePrefix}</span>}
+                            <span>{form.creative_badge || selectedThemeSpec.defaultBadge || 'Sponsorisé'}</span>
                           </span>
                           {previewImage ? (
-                            <img src={previewImage} alt="Aperçu" className="max-h-full max-w-full object-contain" />
+                            <img
+                              src={previewImage}
+                              alt="Aperçu"
+                              referrerPolicy="no-referrer"
+                              className="max-h-full max-w-full object-contain"
+                            />
                           ) : (
                             <Target className="w-8 h-8 opacity-30" />
                           )}
@@ -2037,59 +2197,70 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                             {form.creative_headline || primarySelectedProduct?.title || 'Titre de votre produit sponsorisé'}
                           </div>
                           <div className="text-[11px] opacity-65">{data.shopProfile?.shop_name || 'Votre boutique'}</div>
-                          <div className="text-sm font-black text-orange-500 pt-1">
+                          <div className={`text-sm font-black pt-1 tabular-nums ${sponsoredThemeStyle.accentPriceCls}`}>
                             {primarySelectedProduct?.price || fmt(5000)}
                           </div>
                         </div>
                       </div>
                     ) : (
-                      <div className={`rounded-2xl p-4 sm:p-5 relative overflow-hidden min-h-[150px] flex items-center justify-between gap-3 shadow-lg ${selectedThemeSpec.previewCls}`}>
-                        <div className="space-y-2 min-w-0 flex-1 z-10">
-                          <span className="inline-block px-2 py-0.5 rounded-full bg-white/15 border border-white/20 text-[9.5px] font-black uppercase tracking-wider">
-                            {form.creative_badge ||
-                              (form.ad_format === 'flash_deal'
-                                ? `FLASH -${form.flash_discount_pct || 20}% · 23h:59m`
-                                : form.ad_format === 'featured_shop'
-                                ? 'BOUTIQUE À LA UNE'
-                                : 'SPONSORISÉ')}
-                          </span>
-                          <div className="text-sm sm:text-base font-black leading-tight line-clamp-2">
-                            {form.creative_headline ||
-                              (form.ad_format === 'featured_shop'
-                                ? data.shopProfile?.shop_name || 'Votre Boutique'
-                                : primarySelectedProduct?.title || 'Votre offre mise en avant')}
-                          </div>
-                          <p className="text-[11px] text-white/80 line-clamp-2">
-                            {form.creative_subtitle ||
-                              `${data.shopProfile?.shop_name || 'Boutique'} · Disponible sur StudyMarket`}
-                          </p>
-                          <div className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white text-slate-950 text-[11px] font-black">
-                            <span>{form.creative_cta || (form.target_scope === 'shop' ? 'Voir la boutique' : 'Découvrir')}</span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          </div>
-                        </div>
-                        {previewImage && (
-                          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl bg-white/95 p-1.5 shrink-0 shadow-md flex items-center justify-center overflow-hidden">
-                            <img src={previewImage} alt="Aperçu visuel" className="w-full h-full object-contain" />
-                          </div>
-                        )}
-                      </div>
+                      <AdBannerTemplateCard
+                        templateId={form.creative_theme}
+                        adFormat={form.ad_format}
+                        badge={
+                          form.creative_badge.trim() ||
+                          (form.ad_format === 'flash_deal'
+                            ? selectedThemeSpec.defaultBadge || 'VENTE FLASH'
+                            : form.ad_format === 'featured_shop'
+                            ? selectedThemeSpec.isFestive
+                              ? selectedThemeSpec.defaultBadge
+                              : 'BOUTIQUE À LA UNE'
+                            : selectedThemeSpec.defaultBadge || 'SPONSORISÉ')
+                        }
+                        title={
+                          form.creative_headline.trim() ||
+                          (selectedThemeSpec.category === 'christmas'
+                            ? 'Offres Spéciales de Noël'
+                            : form.ad_format === 'featured_shop'
+                            ? data.shopProfile?.shop_name || 'Votre Boutique'
+                            : primarySelectedProduct?.title || 'Votre offre mise en avant')
+                        }
+                        subtitle={
+                          form.creative_subtitle.trim() ||
+                          `${data.shopProfile?.shop_name || 'Boutique'} · Disponible sur StudyMarket`
+                        }
+                        cta={
+                          form.creative_cta.trim() ||
+                          (form.target_scope === 'shop' ? 'Voir la boutique' : selectedThemeSpec.defaultCta || 'Découvrir')
+                        }
+                        image={previewImage}
+                        discountPct={form.ad_format === 'flash_deal' ? form.flash_discount_pct || 20 : 0}
+                        originalPrice={form.ad_format === 'flash_deal' ? form.flash_original_price : 0}
+                        promoPrice={form.ad_format === 'flash_deal' ? form.flash_promo_price : 0}
+                        endAt={form.ad_format === 'flash_deal' ? form.flash_end_at : undefined}
+                        fallbackCountdown={{ days: 0, hours: 11, minutes: 59, seconds: 54 }}
+                        size="preview"
+                        compactMobile={previewDevice === 'mobile'}
+                      />
                     )}
                   </div>
 
                   {/* Résumé paramètres configurés */}
                   <div className={`rounded-xl border p-3 text-[11px] space-y-1.5 ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span className="opacity-65">Format</span>
-                      <span className="font-bold">{FORMAT_LABELS[form.ad_format]}</span>
+                      <span className="font-bold text-right">{FORMAT_LABELS[form.ad_format]}</span>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
+                      <span className="opacity-65">Modèle visuel</span>
+                      <span className="font-bold text-right text-orange-500">{selectedThemeSpec.label}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
                       <span className="opacity-65">Portée cible</span>
-                      <span className="font-bold">{SCOPE_LABELS[form.target_scope]}</span>
+                      <span className="font-bold text-right">{SCOPE_LABELS[form.target_scope]}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="opacity-65">Modèle</span>
-                      <span className="font-bold">{BILLING_LABELS[form.billing_model]}</span>
+                    <div className="flex justify-between gap-2">
+                      <span className="opacity-65">Facturation</span>
+                      <span className="font-bold text-right">{BILLING_LABELS[form.billing_model]}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="opacity-65">Budget estimé</span>

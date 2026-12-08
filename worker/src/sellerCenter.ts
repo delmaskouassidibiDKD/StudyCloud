@@ -4709,7 +4709,22 @@ export async function handleSellerCenterRoutes(
     const creativeBadge = cleanAdText(body.creative_badge || '', 32);
     const creativeCta = cleanAdText(body.creative_cta || '', 32);
     const creativeImageUrl = sanitizeAdImageUrl(body.creative_image_url);
-    const creativeTheme = ['dark', 'orange', 'amber', 'flash', 'slate'].includes(String(body.creative_theme || ''))
+    const ALLOWED_AD_THEMES = [
+      'dark',
+      'orange',
+      'amber',
+      'flash',
+      'slate',
+      'xmas_countdown',
+      'xmas_emerald',
+      'xmas_midnight',
+      'flash_vip_black',
+      'flash_diagonal',
+      'flash_neon_pulse',
+      'minimal_white',
+      'promo_ticket',
+    ];
+    const creativeTheme = ALLOWED_AD_THEMES.includes(String(body.creative_theme || ''))
       ? String(body.creative_theme)
       : adFormat === 'flash_deal'
       ? 'flash'
