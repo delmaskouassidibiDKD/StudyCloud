@@ -2990,8 +2990,14 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     <div className="relative w-14 h-14 sm:w-16 sm:h-16 md:w-18 md:h-18 lg:w-20 lg:h-20 flex items-center justify-center overflow-visible filter drop-shadow-[0_8px_18px_rgba(236,72,153,0.45)] dark:drop-shadow-[0_10px_24px_rgba(236,72,153,0.55)] group-hover:drop-shadow-[0_14px_28px_rgba(236,72,153,0.75)] group-hover:scale-110 active:scale-95 transition-all duration-300">
                       <ClipChatLogo className="w-[92%] h-[92%]" />
                       {clipChatUnreadCount > 0 && (
-                        <span className="absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-[#FF1E7A] text-white text-[10px] font-black flex items-center justify-center border-2 border-slate-900 shadow-lg">
-                          {clipChatUnreadCount > 99 ? '99+' : clipChatUnreadCount}
+                        <span className="absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-[#FF1E7A] text-white text-[10px] font-black flex items-center justify-center border-2 border-slate-900 shadow-lg leading-none">
+                          {clipChatUnreadCount >= 99 ? (
+                            <span className="inline-flex items-start leading-none">
+                              99<sup className="text-[7px] font-black leading-none -mt-0.5 ml-[0.5px]">+</sup>
+                            </span>
+                          ) : (
+                            clipChatUnreadCount
+                          )}
                         </span>
                       )}
                     </div>

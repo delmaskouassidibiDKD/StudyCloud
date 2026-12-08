@@ -116,4 +116,119 @@ export class PushNotificationService {
       return false;
     }
   }
+
+  /**
+   * Synchronise le badge numérique sur l'icône de l'application installée (Badging API + Service Worker).
+   * Conforme au comportement WhatsApp : affiche le total des non lus, ou efface quand count <= 0.
+   */
+  public static async setAppBadge(count: number): Promise<void> {
+    if (typeof navigator === 'undefined') return;
+    const safeCount = Math.max(0, Math.floor(Number(count) || 0));
+    try {
+      const nav: any = navigator;
+      if (safeCount > 0) {
+        if (typeof nav.setAppBadge === 'function') await nav.setAppBadge(safeCount);
+      } else {
+        if (typeof nav.clearAppBadge === 'function') await nav.clearAppBadge();
+      }
+    } catch {}
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: safeCount > 0 ? 'CLIPCHAT_SET_BADGE' : 'CLIPCHAT_CLEAR_BADGE',
+          count: safeCount,
+        });
+      }
+    } catch {}
+  }
+
+  public static async clearAppBadge(): Promise<void> {
+    return this.setAppBadge(0);
+  }
+
+  /**
+   * Ferme la notification système d'une discussion lorsque l'utilisateur l'ouvre / la lit.
+   */
+  public static async closeConversationNotifications(convId?: string): Promise<void> {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    try {
+      const reg = (await navigator.serviceWorker.getRegistration('/')) || (await navigator.serviceWorker.getRegistration());
+      if (!reg || typeof reg.getNotifications !== 'function') return;
+      const list = await reg.getNotifications(convId ? { tag: `cliptok-${convId}` } : undefined);
+      list.forEach((n) => {
+        try {
+          if (!convId || n.tag === `cliptok-${convId}`) n.close();
+        } catch {}
+      });
+    } catch {}
+  }
+
+  /**
+   * Notification groupée style WhatsApp :
+   * - Un seul encart par expéditeur (même tag), déroulable sur Android avec les 5 derniers messages non lus.
+   * - Met à jour le badge sur l'icône de l'application avec le total des messages non lus.
+   */
+  public static async showGroupedChatNotification(params: {
+    convId: string;
+    senderName: string;
+    latestText: string;
+    recentMessages?: string[];
+    unreadCount: number;
+    totalUnread: number;
+    icon?: string;
+    badge?: string;
+    data?: any;
+  }): Promise<boolean> {
+    const tag = `cliptok-${params.convId}`;
+    let lines: string[] = Array.isArray(params.recentMessages)
+      ? params.recentMessages.map((m) => String(m || '').trim()).filter(Boolean)
+      : [];
+
+    if (lines.length === 0) {
+      // Fallback : fusionner avec la notification active existante du même expéditeur
+      try {
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          const reg = (await navigator.serviceWorker.getRegistration('/')) || (await navigator.serviceWorker.getRegistration());
+          if (reg && typeof reg.getNotifications === 'function') {
+            const existing = await reg.getNotifications({ tag });
+            const prevLines = existing?.[0]?.data?.lines;
+            if (Array.isArray(prevLines)) {
+              lines = prevLines.map((m: any) => String(m || '').trim()).filter(Boolean);
+            }
+          }
+        }
+      } catch {}
+      const latest = String(params.latestText || 'Nouveau message ClipChat').trim();
+      if (latest && lines[lines.length - 1] !== latest) {
+        lines.push(latest);
+      }
+    }
+
+    // Garder strictement les 5 derniers messages non lus
+    const lastFive = lines.slice(-5);
+    const body = lastFive.join('\n');
+    const countLabel = params.unreadCount >= 99 ? '99+' : String(params.unreadCount);
+    const title = params.unreadCount > 1 ? `${params.senderName} (${countLabel} messages)` : params.senderName;
+
+    if (params.totalUnread > 0) {
+      this.setAppBadge(params.totalUnread).catch(() => {});
+    }
+
+    return this.showNotification(title, {
+      body,
+      icon: params.icon || '/icons/clipchat-logo.png',
+      badge: params.badge || '/icons/icon-72x72.png',
+      tag,
+      renotify: true,
+      silent: false,
+      vibrate: [180, 70, 180],
+      data: {
+        ...(params.data || {}),
+        convId: params.convId,
+        lines: lastFive,
+        unreadCount: params.unreadCount,
+        totalUnread: params.totalUnread,
+      },
+    });
+  }
 }

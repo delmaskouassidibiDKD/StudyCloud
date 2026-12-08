@@ -17,6 +17,7 @@ import { HeaderMelodyControl } from './components/HeaderMelodyControl';
 import { StudyTimerModal, formatTimerDisplay } from './components/StudyTimerModal';
 import { StudyCloudAPI, generateCleanShareCode, getWorkerApiUrl, fetchClipTokConversations } from './services/api';
 import { ClipTokView, type ClipTokInitialTarget } from './components/ClipTokView';
+import { PushNotificationService } from './services/pushNotifications';
 import { getFileBlob, storeFileBlob } from './services/localFileStorage';
 import { buildSharedLinkFileKey, generateShareFileId, buildShareFileR2Key } from './services/storageUtils';
 import { useAuth } from './context/AuthContext';
@@ -399,6 +400,16 @@ export default function App() {
   });
   const [clipTokTarget, setClipTokTarget] = useState<ClipTokInitialTarget | null>(null);
   const [clipTokUnreadCount, setClipTokUnreadCount] = useState<number>(0);
+  const [clipTokBadgeDismissed, setClipTokBadgeDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cliptok_badge_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const clipTokBadgeDismissedRef = useRef<boolean>(clipTokBadgeDismissed);
+  clipTokBadgeDismissedRef.current = clipTokBadgeDismissed;
+  const prevClipTokUnreadRef = useRef<number>(0);
   const [clipTokCartItemIds, setClipTokCartItemIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('unifolder_cart');
@@ -543,13 +554,30 @@ export default function App() {
     const syncUnread = async () => {
       try {
         const res = await fetchClipTokConversations();
-        if (active) setClipTokUnreadCount(res.totalUnread || 0);
+        if (!active) return;
+        const nextTotal = Number(res.totalUnread || 0);
+        setClipTokUnreadCount(nextTotal);
+        if (nextTotal === 0) {
+          setClipTokBadgeDismissed(false);
+          try { localStorage.removeItem('cliptok_badge_dismissed'); } catch {}
+          PushNotificationService.clearAppBadge().catch(() => {});
+        } else if (nextTotal > prevClipTokUnreadRef.current && prevClipTokUnreadRef.current >= 0) {
+          // Un nouveau message est arrivé : réafficher le badge avec TOUS les non lus (style WhatsApp)
+          if (prevClipTokUnreadRef.current > 0 || !clipTokBadgeDismissedRef.current) {
+            setClipTokBadgeDismissed(false);
+            try { localStorage.removeItem('cliptok_badge_dismissed'); } catch {}
+            PushNotificationService.setAppBadge(nextTotal).catch(() => {});
+          }
+        } else if (!clipTokBadgeDismissedRef.current) {
+          PushNotificationService.setAppBadge(nextTotal).catch(() => {});
+        }
+        prevClipTokUnreadRef.current = nextTotal;
       } catch {
         // hors-ligne ou session expirée
       }
     };
     syncUnread();
-    const timer = window.setInterval(syncUnread, 30000);
+    const timer = window.setInterval(syncUnread, 15000);
 
     if (uid && uid !== 'default-user') {
       StudyCloudAPI.getSellerFollows(uid)
@@ -644,8 +672,32 @@ export default function App() {
       }
     } catch {}
 
+    const onBadgeSync = (e: Event) => {
+      const d = (e as CustomEvent)?.detail || {};
+      if (d.dismissed) {
+        setClipTokBadgeDismissed(true);
+        try { localStorage.setItem('cliptok_badge_dismissed', '1'); } catch {}
+        PushNotificationService.clearAppBadge().catch(() => {});
+      } else if (d.restored) {
+        const total = Number(d.totalUnread ?? 0);
+        setClipTokBadgeDismissed(false);
+        try { localStorage.removeItem('cliptok_badge_dismissed'); } catch {}
+        setClipTokUnreadCount(total);
+        prevClipTokUnreadRef.current = total;
+        if (total > 0) PushNotificationService.setAppBadge(total).catch(() => {});
+        else PushNotificationService.clearAppBadge().catch(() => {});
+      }
+    };
+    window.addEventListener('studycloud_cliptok_badge_sync', onBadgeSync);
+
     if ('serviceWorker' in navigator) {
       const handleSwMessage = (event: MessageEvent) => {
+        if (event.data && event.data.type === 'CLIPCHAT_NOTIFS_CLEARED') {
+          setClipTokBadgeDismissed(true);
+          try { localStorage.setItem('cliptok_badge_dismissed', '1'); } catch {}
+          PushNotificationService.clearAppBadge().catch(() => {});
+          return;
+        }
         if (event.data && event.data.type === 'OPEN_CLIPTOK') {
           openClipTokFromEvent(event.data.payload || {});
           return;
@@ -659,12 +711,14 @@ export default function App() {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
       return () => {
         window.removeEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
+        window.removeEventListener('studycloud_cliptok_badge_sync', onBadgeSync);
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       };
     }
 
     return () => {
       window.removeEventListener('studycloud_open_cliptok', onOpenClipTokGlobal);
+      window.removeEventListener('studycloud_cliptok_badge_sync', onBadgeSync);
     };
   }, [handleOpenClipTok]);
 
@@ -2426,7 +2480,7 @@ export default function App() {
                   handleOpenExternalCreateShareLink(items);
                 }}
                 onOpenClipChat={handleOpenClipChatFromHome}
-                clipChatUnreadCount={clipTokUnreadCount}
+                clipChatUnreadCount={clipTokBadgeDismissed ? 0 : clipTokUnreadCount}
               />
             </div>
           )}
@@ -2516,7 +2570,7 @@ export default function App() {
               onOpenCreateShareLink={(items) => {
                 handleOpenExternalCreateShareLink(items);
               }}
-              clipTokUnreadCount={clipTokUnreadCount}
+              clipTokUnreadCount={clipTokBadgeDismissed ? 0 : clipTokUnreadCount}
               onOpenClipTok={handleOpenClipTok}
             />
           ) : currentTab === 'teacher-classes' ? (

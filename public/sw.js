@@ -487,17 +487,55 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const options = {
-    body: data.body,
-    icon: data.icon || '/icons/icon-192x192.png',
-    badge: data.badge || '/icons/icon-72x72.png',
-    vibrate: [200, 100, 200],
-    tag: data.tag || 'studycloud-notification',
-    renotify: true,
-    data: data.data || { url: '/?view=notifications' },
-  };
+  event.waitUntil(
+    (async () => {
+      const tag = data.tag || (data.data && data.data.convId ? `cliptok-${data.data.convId}` : 'studycloud-notification');
+      let lines = Array.isArray(data.lines) ? data.lines.filter(Boolean).map(String) : [];
+      if (lines.length === 0) {
+        try {
+          const existing = await self.registration.getNotifications({ tag });
+          if (existing && existing.length > 0 && Array.isArray(existing[0].data && existing[0].data.lines)) {
+            lines = existing[0].data.lines.map(String);
+          }
+        } catch {}
+        if (data.body) lines.push(String(data.body));
+      }
+      const lastFive = lines.slice(-5);
+      const groupedBody = lastFive.length > 0 ? lastFive.join('\n') : data.body;
+      const totalUnread = Number(data.totalUnread || (data.data && data.data.totalUnread) || 0);
+      if (totalUnread > 0 && self.navigator && typeof self.navigator.setAppBadge === 'function') {
+        try { await self.navigator.setAppBadge(totalUnread); } catch {}
+      }
+      await self.registration.showNotification(data.title, {
+        body: groupedBody,
+        icon: data.icon || '/icons/clipchat-logo.png',
+        badge: data.badge || '/icons/icon-72x72.png',
+        vibrate: [200, 100, 200],
+        tag,
+        renotify: true,
+        data: { ...(data.data || { url: '/?view=notifications' }), lines: lastFive, totalUnread },
+      });
+    })()
+  );
+});
 
-  event.waitUntil(self.registration.showNotification(data.title, options));
+self.addEventListener('notificationclose', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const remaining = await self.registration.getNotifications();
+        if (!remaining || remaining.length === 0) {
+          if (self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+            try { await self.navigator.clearAppBadge(); } catch {}
+          }
+          const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          for (const client of windowClients) {
+            try { client.postMessage({ type: 'CLIPCHAT_NOTIFS_CLEARED' }); } catch {}
+          }
+        }
+      } catch {}
+    })()
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -519,4 +557,15 @@ self.addEventListener('notificationclick', (event) => {
       }
     })
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data.type === 'CLIPCHAT_SET_BADGE' && self.navigator && typeof self.navigator.setAppBadge === 'function') {
+    const c = Math.max(0, Math.floor(Number(event.data.count) || 0));
+    if (c > 0) self.navigator.setAppBadge(c).catch(() => {});
+    else if (typeof self.navigator.clearAppBadge === 'function') self.navigator.clearAppBadge().catch(() => {});
+  } else if (event.data.type === 'CLIPCHAT_CLEAR_BADGE' && self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+    self.navigator.clearAppBadge().catch(() => {});
+  }
 });

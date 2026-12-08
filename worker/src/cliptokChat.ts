@@ -1283,11 +1283,45 @@ export async function handleClipTokRoutes(
       getOnlineUsersSet(db, peerIds),
     ]);
 
-    // S'assurer que chaque conversation dispose de sa clé AES-256-GCM pour déchiffrement silencieux
+    // S'assurer que chaque conversation dispose de sa clé AES-256-GCM + des 5 derniers messages non lus (regroupement type WhatsApp)
     const conversations = await Promise.all(
       rows.map(async (row: any) => {
         const encKey = await ensureConversationEncryptionKey(db, row);
-        return formatConversationForActor({ ...row, encryption_key: encKey }, actor.userId, identitiesMap, true, onlineSet);
+        const formatted: any = formatConversationForActor({ ...row, encryption_key: encKey }, actor.userId, identitiesMap, true, onlineSet);
+        if (formatted.unreadCount > 0 && !formatted.isSelf) {
+          const unreadRows = await db
+            .prepare(
+              `SELECT body, message_type, attachment_name, product_title
+               FROM cliptok_messages
+               WHERE conversation_id = ?
+                 AND sender_id != ?
+                 AND COALESCE(is_read, 0) = 0
+                 AND COALESCE(deleted_for_all, 0) = 0
+               ORDER BY datetime(created_at) DESC
+               LIMIT 5`
+            )
+            .bind(String(row.id), actor.userId)
+            .all<any>()
+            .catch(() => ({ results: [] }));
+          const rawList = (unreadRows.results || []).reverse();
+          formatted.recentUnreadMessages = rawList
+            .map((m: any) => {
+              const b = String(m.body || '').trim();
+              if (b) return b;
+              const t = String(m.message_type || 'text');
+              if (t === 'voice' || t === 'audio') return '🎤 Message vocal';
+              if (t === 'image') return '📷 Photo';
+              if (t === 'video') return '🎬 Vidéo';
+              if (t === 'document') return `📄 ${String(m.attachment_name || 'Document').trim() || 'Document'}`;
+              if (t === 'product') return `🛍️ ${String(m.product_title || 'Produit').trim() || 'Produit'}`;
+              return 'Nouveau message';
+            })
+            .filter(Boolean)
+            .slice(-5);
+        } else {
+          formatted.recentUnreadMessages = [];
+        }
+        return formatted;
       })
     );
     const totalUnread = conversations.reduce((sum: number, c: any) => sum + (c.unreadCount || 0), 0);

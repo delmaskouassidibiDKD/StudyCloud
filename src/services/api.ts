@@ -5254,6 +5254,7 @@ export interface ClipTokConversation {
   productPrice?: string;
   productImage?: string;
   encryptionKey?: string;
+  recentUnreadMessages?: string[];
 }
 
 export interface ClipTokReplySnapshot {

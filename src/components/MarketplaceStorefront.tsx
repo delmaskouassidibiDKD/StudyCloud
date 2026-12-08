@@ -4109,8 +4109,14 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 <div className="relative w-8 h-8 md:w-9 md:h-9 flex items-center justify-center filter drop-shadow-[0_3px_10px_rgba(236,72,153,0.5)] group-hover:scale-105 transition-transform">
                   <ClipChatLogo className="w-full h-full" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[9px] font-black flex items-center justify-center shadow-sm">
-                      {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
+                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[9px] font-black flex items-center justify-center shadow-sm leading-none">
+                      {clipTokUnreadCount >= 99 ? (
+                        <span className="inline-flex items-start leading-none">
+                          99<sup className="text-[6.5px] font-black leading-none -mt-0.5 ml-[0.5px]">+</sup>
+                        </span>
+                      ) : (
+                        clipTokUnreadCount
+                      )}
                     </span>
                   )}
                 </div>
