@@ -147,13 +147,27 @@ export interface UserWallpaper {
 }
 
 // ─── Helper : fetch avec timeout strict (15s par défaut pour réseaux mobiles/stables) ───
+function isTransientNetworkOrAbortError(err: unknown): boolean {
+  if (!err) return false;
+  const name = typeof err === 'object' && 'name' in err ? String((err as any).name || '') : '';
+  const msg = typeof err === 'object' && 'message' in err ? String((err as any).message || '') : String(err);
+  return (
+    name === 'AbortError' ||
+    msg.includes('aborted') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
+    msg.includes('Load failed') ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  );
+}
+
 async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
   timeoutMs = 15000
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new DOMException('Request timeout', 'AbortError')), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
@@ -1263,8 +1277,10 @@ export const CloudStorageAPI = {
   // --------------------------------------------------------------------------
   async getFavorites(): Promise<{ itemId: string; item_id: string; id: string; category: string }[]> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return [];
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/favorites?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/favorites?userId=${uid}`, {
         headers: getAuthHeaders(),
       });
       if (!res.ok) return [];
@@ -1279,15 +1295,19 @@ export const CloudStorageAPI = {
         };
       });
     } catch (e) {
-      console.error('[CloudStorageAPI] getFavorites error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] getFavorites error:', e);
+      }
       return [];
     }
   },
 
   async getFavoritesList(): Promise<{ favIds: string[]; items: FileItem[] }> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return { favIds: [], items: [] };
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/favorites?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/favorites?userId=${uid}`, {
         headers: getAuthHeaders(),
       });
       if (!res.ok) return { favIds: [], items: [] };
@@ -1296,7 +1316,9 @@ export const CloudStorageAPI = {
       const items: FileItem[] = Array.isArray(json.items) ? json.items : [];
       return { favIds, items };
     } catch (e) {
-      console.error('[CloudStorageAPI] getFavoritesList error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] getFavoritesList error:', e);
+      }
       return { favIds: [], items: [] };
     }
   },
@@ -1335,8 +1357,10 @@ export const CloudStorageAPI = {
   // --------------------------------------------------------------------------
   async getPinned(): Promise<{ itemId: string; item_id: string; id: string; category: string }[]> {
     try {
+      const uid = getUserIdParam();
+      if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return [];
       const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/pinned?userId=${getUserIdParam()}`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/cloud/pinned?userId=${uid}`, {
         headers: getAuthHeaders(),
       });
       if (!res.ok) return [];
@@ -1351,7 +1375,9 @@ export const CloudStorageAPI = {
         };
       });
     } catch (e) {
-      console.error('[CloudStorageAPI] getPinned error:', e);
+      if (!isTransientNetworkOrAbortError(e)) {
+        console.warn('[CloudStorageAPI] getPinned error:', e);
+      }
       return [];
     }
   },
