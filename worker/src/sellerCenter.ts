@@ -4603,6 +4603,14 @@ export async function handleSellerCenterRoutes(
       if (!targetCategory) {
         return errorResponse('Choisissez une catégorie à promouvoir.', 400, origin);
       }
+      const catCntRow = await safeFirst(
+        db,
+        `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' AND LOWER(TRIM(COALESCE(category, ''))) = LOWER(TRIM(?))`,
+        [sellerId, targetCategory]
+      );
+      if (Number(catCntRow?.cnt || 0) === 0) {
+        return errorResponse('Publiez au moins un produit dans cette catégorie avant de lancer cette campagne.', 400, origin);
+      }
     } else if (targetScope === 'all_shop_products') {
       const cntRow = await safeFirst(
         db,

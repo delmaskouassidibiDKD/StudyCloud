@@ -515,15 +515,36 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     });
   };
 
+  const getTargetValidationError = (): string | null => {
+    if (form.target_scope === 'selected_products') {
+      if (publishedProducts.length === 0) {
+        return 'Publiez au moins un produit dans votre boutique avant de lancer une publicité produit.';
+      }
+      if (form.target_ids.length === 0) {
+        return 'Sélectionnez au moins un produit à promouvoir.';
+      }
+    }
+    if (form.target_scope === 'all_shop_products' && publishedProducts.length === 0) {
+      return 'Publiez au moins un produit dans votre boutique avant de promouvoir tous vos produits.';
+    }
+    if (form.target_scope === 'category') {
+      if (publishedProducts.length === 0) {
+        return 'Publiez au moins un produit dans votre boutique avant de promouvoir une catégorie.';
+      }
+      if (!form.target_category) {
+        return 'Choisissez une catégorie cible.';
+      }
+    }
+    return null;
+  };
+
+  const targetValidationError = getTargetValidationError();
+
   const handleSubmitCampaign = async () => {
     if (submittingCampaign) return;
-    if (form.target_scope === 'selected_products' && form.target_ids.length === 0) {
-      notify('Sélectionnez au moins un produit à promouvoir.');
-      setWizardStep(2);
-      return;
-    }
-    if (form.target_scope === 'category' && !form.target_category) {
-      notify('Choisissez une catégorie cible.');
+    const validationErr = getTargetValidationError();
+    if (validationErr) {
+      notify(validationErr);
       setWizardStep(2);
       return;
     }
@@ -1183,7 +1204,14 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     <button
                       key={st.n}
                       type="button"
-                      onClick={() => setWizardStep(st.n)}
+                      onClick={() => {
+                        if (st.n >= 3 && targetValidationError) {
+                          notify(targetValidationError);
+                          setWizardStep(2);
+                          return;
+                        }
+                        setWizardStep(st.n);
+                      }}
                       className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center transition cursor-pointer border ${
                         wizardStep === st.n
                           ? 'bg-orange-600 text-white border-orange-500'
@@ -1295,7 +1323,10 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           {
                             id: 'all_shop_products' as TargetScope,
                             title: 'Tous les produits de ma boutique',
-                            desc: `Pousse automatiquement vos ${publishedProducts.length} articles publiés.`,
+                            desc:
+                              publishedProducts.length > 0
+                                ? `Pousse automatiquement vos ${publishedProducts.length} article${publishedProducts.length > 1 ? 's' : ''} publié${publishedProducts.length > 1 ? 's' : ''}.`
+                                : 'Aucun produit publié pour le moment (au moins 1 produit requis).',
                           },
                           {
                             id: 'category' as TargetScope,
@@ -1435,9 +1466,18 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     )}
 
                     {form.target_scope === 'all_shop_products' && (
-                      <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
-                        Tous vos produits publiés et en stock ({publishedProducts.length} articles) seront promus automatiquement et synchronisés si vous ajoutez de nouveaux produits.
-                      </div>
+                      publishedProducts.length > 0 ? (
+                        <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                          Tous vos produits publiés et en stock ({publishedProducts.length} article{publishedProducts.length > 1 ? 's' : ''}) seront promus automatiquement et synchronisés si vous ajoutez de nouveaux produits.
+                        </div>
+                      ) : (
+                        <div className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${isDark ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            Vous n’avez aucun produit publié dans votre boutique pour le moment. Publiez au moins un produit avant de lancer une campagne sur tous vos produits, ou choisissez <strong>« La boutique elle-même »</strong>.
+                          </span>
+                        </div>
+                      )
                     )}
 
                     {form.target_scope === 'shop' && (
@@ -1916,17 +1956,27 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   {wizardStep < 4 ? (
                     <button
                       type="button"
-                      onClick={() => setWizardStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
-                      className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      onClick={() => {
+                        if (wizardStep === 2 && targetValidationError) {
+                          notify(targetValidationError);
+                          return;
+                        }
+                        setWizardStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4);
+                      }}
+                      className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition ${
+                        wizardStep === 2 && targetValidationError
+                          ? 'bg-slate-500/70 hover:bg-slate-500'
+                          : 'bg-orange-600 hover:bg-orange-500'
+                      }`}
                     >
                       Continuer <ChevronRight className="w-4 h-4" />
                     </button>
                   ) : (
                     <button
                       type="button"
-                      disabled={submittingCampaign}
+                      disabled={submittingCampaign || Boolean(targetValidationError)}
                       onClick={handleSubmitCampaign}
-                      className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black inline-flex items-center gap-2 cursor-pointer shadow-md disabled:opacity-60"
+                      className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black inline-flex items-center gap-2 cursor-pointer shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {submittingCampaign ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                       <span>
