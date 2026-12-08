@@ -32,6 +32,7 @@ interface SharedLinksViewProps {
   isLoading?: boolean;
   onRefresh?: () => void;
   userId?: string;
+  isActive?: boolean;
 }
 
 export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
@@ -45,6 +46,7 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
   isLoading = false,
   onRefresh,
   userId,
+  isActive = true,
 }) => {
   const [sortBy, setSortBy] = useState<'recent' | 'oldest' | 'size'>('recent');
   const [filterStatus, setFilterStatus] = useState<'all' | 'published' | 'unpublished'>('all');
@@ -52,8 +54,8 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
 
   // Gestion du bouton matériel / virtuel retour d'Android
-  useBackHandler(showDeleteAllModal, () => setShowDeleteAllModal(false), 'shared-delete-all-modal');
-  useBackHandler(menuOpen, () => setMenuOpen(false), 'shared-menu-open');
+  useBackHandler(isActive && showDeleteAllModal, () => setShowDeleteAllModal(false), 'shared-delete-all-modal');
+  useBackHandler(isActive && menuOpen, () => setMenuOpen(false), 'shared-menu-open');
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -289,14 +291,7 @@ export const SharedLinksView: React.FC<SharedLinksViewProps> = ({
 
       {/* Content Area */}
       <div className="pt-2 max-w-7xl mx-auto w-full">
-        {effectiveLoading && sortedFolders.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-24 text-center space-y-3">
-            <Loader2 className="w-8 h-8 text-[#EF4B34] animate-spin" />
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-400">
-              Chargement de vos liens actifs...
-            </p>
-          </div>
-        ) : sortedFolders.length === 0 ? (
+        {sortedFolders.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center space-y-4">
             <div className="w-14 h-14 bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl shadow-lg flex items-center justify-center text-[#EF4B34] dark:text-orange-400">
               <Share2 className="w-7 h-7 stroke-[1.8]" />

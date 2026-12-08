@@ -39,12 +39,13 @@ import { purgeVolatileStorage, safeLocalStorageRemove, sanitizeItemForStorage } 
 import { documentSpeechService, useDocumentSpeech } from './services/documentSpeechService';
 import { getLegalPortalUrl } from './services/api';
 
+import { FoldersView } from './components/FoldersView';
+import { UploadView } from './components/UploadView';
+import { SharedLinksView } from './components/SharedLinksView';
+import { SettingsView } from './components/SettingsView';
+
 const SharePortalView = React.lazy(() => import('./components/SharePortalView').then(m => ({ default: m.SharePortalView })));
 const LibraryView = React.lazy(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })));
-const FoldersView = React.lazy(() => import('./components/FoldersView').then(m => ({ default: m.FoldersView })));
-const UploadView = React.lazy(() => import('./components/UploadView').then(m => ({ default: m.UploadView })));
-const SharedLinksView = React.lazy(() => import('./components/SharedLinksView').then(m => ({ default: m.SharedLinksView })));
-const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 const AiSubscriptionsView = React.lazy(() => import('./components/AiSubscriptionsView').then(m => ({ default: m.AiSubscriptionsView })));
 const StorageMenuView = React.lazy(() => import('./components/StorageMenuView').then(m => ({ default: m.StorageMenuView })));
 const MySubscriptionsView = React.lazy(() => import('./components/MySubscriptionsView').then(m => ({ default: m.MySubscriptionsView })));
@@ -418,6 +419,49 @@ export default function App() {
 
   const isClipTokVisible =
     isAuthenticated && !needsOnboarding && !needsSecuritySetup && isClipTokOpen && currentTab === 'library';
+
+  // Mode Keep-Alive instantané (0 ms) pour les 4 onglets principaux (Accueil, Partager, Liens, Profil) :
+  // chargés en statique (zéro spinner Suspense) et pré-montés silencieusement juste après le 1er affichage.
+  const [mountedCoreTabs, setMountedCoreTabs] = useState<{
+    folders: boolean;
+    upload: boolean;
+    shared: boolean;
+    settings: boolean;
+  }>(() => ({
+    folders: true,
+    upload: currentTab === 'upload',
+    shared: currentTab === 'shared',
+    settings: currentTab === 'settings',
+  }));
+
+  useEffect(() => {
+    if (currentTab === 'folders' || currentTab === 'upload' || currentTab === 'shared' || currentTab === 'settings') {
+      setMountedCoreTabs((prev) => (prev[currentTab] ? prev : { ...prev, [currentTab]: true }));
+    }
+  }, [currentTab]);
+
+  useEffect(() => {
+    if (!isAuthenticated || needsOnboarding || needsSecuritySetup) return;
+    const warmAll = () => {
+      setMountedCoreTabs({ folders: true, upload: true, shared: true, settings: true });
+      import('./components/LibraryView').catch(() => {});
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(warmAll, { timeout: 600 });
+    } else {
+      timerId = window.setTimeout(warmAll, 350);
+    }
+    return () => {
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(idleId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [isAuthenticated, needsOnboarding, needsSecuritySetup]);
 
   useBackHandler(
     isClipTokVisible,
@@ -2275,106 +2319,140 @@ export default function App() {
       {/* Main Content Area */}
       <div className={`flex-1 min-w-0 max-w-full flex flex-col ${currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'h-dvh max-h-dvh overflow-hidden pb-0 md:pb-0 md:h-auto md:max-h-none md:overflow-visible' : currentTab === 'library' ? 'min-h-dvh pb-0' : 'min-h-dvh pb-20 md:pb-0'} ${viewerExpandLevel >= 2 ? 'md:ml-0' : 'md:ml-64'} ${isCloudSkyTab || isProfileTab || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'bg-transparent' : currentTab === 'library' ? 'bg-[#FAF8F6]' : currentTab === 'folders' ? 'bg-transparent' : 'bg-[#E9D7C9]'} dark:bg-[#0b0f19] transition-all duration-300`}>
         <main className={`flex-1 min-w-0 max-w-full ${currentTab === 'library' || isCloudSkyTab || currentTab === 'folders' || currentTab === 'teacher-classes' || currentTab === 'my-subscriptions' ? 'p-0 w-full h-full overflow-hidden' : isProfileTab ? 'p-0 w-full h-full min-h-full flex flex-col overflow-y-auto' : 'p-6 md:p-8 max-w-7xl w-full mx-auto'}`}>
+          {/* Onglets principaux en Keep-Alive persistant : affichage instantané (0 ms) sans aucun chargement */}
+          {mountedCoreTabs.folders && (
+            <div className={currentTab === 'folders' ? 'contents' : 'hidden'}>
+              <FoldersView
+                isActive={currentTab === 'folders'}
+                onOpenUpload={() => setShowUploadModal(true)}
+                setTab={handleSetTab}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                setActivePreviewItem={setActivePreviewItem}
+                activePreviewItem={activePreviewItemState}
+                onImportFile={() => {
+                  handleSetTab('upload');
+                }}
+                onOpenPublishView={() => {
+                  handleSetTab('publish-file');
+                }}
+                onOpenStudySpace={(file?: any, folderName?: string, folderFiles?: any[], isFullscreen?: boolean) => {
+                  if (isFullscreen) {
+                    setIsStudySpaceFullscreen(true);
+                  }
+                  if (file) {
+                    setActivePreviewItem(file);
+                  } else {
+                    setActivePreviewItem(null);
+                  }
+                  if (folderName) {
+                    const files = folderFiles || (file ? [file] : []);
+                    setActiveFolderDetail({
+                      id: `menu-${folderName}`,
+                      title: folderName,
+                      description: '',
+                      category: folderName,
+                      author: 'StudyCloud',
+                      school: '',
+                      country: "Côte d'Ivoire",
+                      createdAt: new Date().toISOString(),
+                      files,
+                      totalSize: 0,
+                      downloadsCount: 0,
+                      isPublic: false,
+                      isPasswordProtected: false,
+                      viewsCount: 0
+                    });
+                    try {
+                      localStorage.setItem(`unifolder_matiere_files_${folderName}`, JSON.stringify(files));
+                    } catch (err) { }
+                  }
+                  setPreviewOwnerTab('folders');
+                  setIsStudySpaceOpen(true);
+                }}
+                onOpenCreateShareLink={(items) => {
+                  handleOpenExternalCreateShareLink(items);
+                }}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs.upload && (
+            <div className={currentTab === 'upload' ? 'contents' : 'hidden'}>
+              <UploadView
+                currentTab={currentTab}
+                setTab={handleSetTab}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onOpenUploadModal={() => setShowUploadModal(true)}
+                onOpenAddMenu={() => setShowAddMenu(true)}
+                onOpenClearConfirm={(targetIds) => {
+                  if (uploadedItems.length > 0) {
+                    setItemsToDelete(targetIds && targetIds.length > 0 ? targetIds : null);
+                    setShowClearConfirmModal(true);
+                  }
+                }}
+                onOpenCreateShareLink={(items) => {
+                  setIsExternalShareActive(false);
+                  setExternalShareUploadedR2Keys([]);
+                  if (items && items.length > 0) {
+                    setShareModalTargetItems(items);
+                    setShareModalInitialName(
+                      items.length === 1 ? items[0].name.replace(/\.[^/.]+$/, '') : `Partage (${items.length} fichiers)`
+                    );
+                  } else {
+                    setShareModalTargetItems(null);
+                    setShareModalInitialName('');
+                  }
+                  setShowCreateShareLinkModal(true);
+                }}
+                uploadedItems={uploadedItems}
+                setUploadedItems={setUploadedItems}
+                selectedItemIds={selectedItemIds}
+                setSelectedItemIds={setSelectedItemIds}
+                setActivePreviewItem={setActivePreviewItem}
+                activeLongPressItem={activeLongPressItem}
+                setActiveLongPressItem={setActiveLongPressItem}
+                handleFilesSelected={handleFilesSelected}
+                handleReplaceFileSelected={handleReplaceFileSelected}
+                replaceInputRef={replaceInputRef}
+                handleTouchStart={handleTouchStart}
+                handleTouchMove={handleTouchMove}
+                handleTouchEnd={handleTouchEnd}
+                handleSelectAll={handleSelectAll}
+                setReplacingItemId={setReplacingItemId}
+                onFilesDropped={handleFilesDropped}
+                isLoading={isLoadingStagingFiles}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs.shared && (
+            <div className={currentTab === 'shared' ? 'contents' : 'hidden'}>
+              <SharedLinksView
+                isActive={currentTab === 'shared'}
+                folders={folders}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onSelectFolder={(folder) => setActiveFolderDetail(folder)}
+                onOpenQR={(folder) => setActiveQRCodeFolder(folder)}
+                onDeleteFolder={handleDeleteFolder}
+                setFolders={setFolders}
+                isLoading={isLoadingShares}
+                onRefresh={loadUserSharesFromD1}
+                userId={user?.id || localStorage.getItem('unifolder_user_id') || undefined}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs.settings && (
+            <div className={currentTab === 'settings' ? 'contents' : 'hidden'}>
+              <SettingsView isActive={currentTab === 'settings'} />
+            </div>
+          )}
+
           <React.Suspense fallback={<AppViewFallback />}>
-          {currentTab === 'folders' ? (
-            <FoldersView
-              onOpenUpload={() => setShowUploadModal(true)}
-              setTab={handleSetTab}
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              setActivePreviewItem={setActivePreviewItem}
-              activePreviewItem={activePreviewItemState}
-              onImportFile={() => {
-                handleSetTab('upload');
-              }}
-              onOpenPublishView={() => {
-                handleSetTab('publish-file');
-              }}
-              onOpenStudySpace={(file?: any, folderName?: string, folderFiles?: any[], isFullscreen?: boolean) => {
-                if (isFullscreen) {
-                  setIsStudySpaceFullscreen(true);
-                }
-                if (file) {
-                  setActivePreviewItem(file);
-                } else {
-                  setActivePreviewItem(null);
-                }
-                if (folderName) {
-                  const files = folderFiles || (file ? [file] : []);
-                  setActiveFolderDetail({
-                    id: `menu-${folderName}`,
-                    title: folderName,
-                    description: '',
-                    category: folderName,
-                    author: 'StudyCloud',
-                    school: '',
-                    country: "Côte d'Ivoire",
-                    createdAt: new Date().toISOString(),
-                    files,
-                    totalSize: 0,
-                    downloadsCount: 0,
-                    isPublic: false,
-                    isPasswordProtected: false,
-                    viewsCount: 0
-                  });
-                  try {
-                    localStorage.setItem(`unifolder_matiere_files_${folderName}`, JSON.stringify(files));
-                  } catch (err) { }
-                }
-                setPreviewOwnerTab('folders');
-                setIsStudySpaceOpen(true);
-              }}
-              onOpenCreateShareLink={(items) => {
-                handleOpenExternalCreateShareLink(items);
-              }}
-            />
-          ) : currentTab === 'upload' ? (
-            <UploadView
-              currentTab={currentTab}
-              setTab={handleSetTab}
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              onOpenUploadModal={() => setShowUploadModal(true)}
-              onOpenAddMenu={() => setShowAddMenu(true)}
-              onOpenClearConfirm={(targetIds) => {
-                if (uploadedItems.length > 0) {
-                  setItemsToDelete(targetIds && targetIds.length > 0 ? targetIds : null);
-                  setShowClearConfirmModal(true);
-                }
-              }}
-              onOpenCreateShareLink={(items) => {
-                setIsExternalShareActive(false);
-                setExternalShareUploadedR2Keys([]);
-                if (items && items.length > 0) {
-                  setShareModalTargetItems(items);
-                  setShareModalInitialName(
-                    items.length === 1 ? items[0].name.replace(/\.[^/.]+$/, '') : `Partage (${items.length} fichiers)`
-                  );
-                } else {
-                  setShareModalTargetItems(null);
-                  setShareModalInitialName('');
-                }
-                setShowCreateShareLinkModal(true);
-              }}
-              uploadedItems={uploadedItems}
-              setUploadedItems={setUploadedItems}
-              selectedItemIds={selectedItemIds}
-              setSelectedItemIds={setSelectedItemIds}
-              setActivePreviewItem={setActivePreviewItem}
-              activeLongPressItem={activeLongPressItem}
-              setActiveLongPressItem={setActiveLongPressItem}
-              handleFilesSelected={handleFilesSelected}
-              handleReplaceFileSelected={handleReplaceFileSelected}
-              replaceInputRef={replaceInputRef}
-              handleTouchStart={handleTouchStart}
-              handleTouchMove={handleTouchMove}
-              handleTouchEnd={handleTouchEnd}
-              handleSelectAll={handleSelectAll}
-              setReplacingItemId={setReplacingItemId}
-              onFilesDropped={handleFilesDropped}
-              isLoading={isLoadingStagingFiles}
-            />
-          ) : currentTab === 'library' ? (
+          {currentTab === 'library' ? (
             <LibraryView
               folders={folders}
               searchQuery={searchQuery}
@@ -2387,21 +2465,6 @@ export default function App() {
               clipTokUnreadCount={clipTokUnreadCount}
               onOpenClipTok={handleOpenClipTok}
             />
-          ) : currentTab === 'shared' ? (
-            <SharedLinksView
-              folders={folders}
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              onSelectFolder={(folder) => setActiveFolderDetail(folder)}
-              onOpenQR={(folder) => setActiveQRCodeFolder(folder)}
-              onDeleteFolder={handleDeleteFolder}
-              setFolders={setFolders}
-              isLoading={isLoadingShares}
-              onRefresh={loadUserSharesFromD1}
-              userId={user?.id || localStorage.getItem('unifolder_user_id') || undefined}
-            />
-          ) : currentTab === 'settings' ? (
-            <SettingsView />
           ) : currentTab === 'teacher-classes' ? (
             <AppAccessGate
               appKey="moyennes"

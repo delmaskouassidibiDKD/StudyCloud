@@ -64,6 +64,7 @@ interface FoldersViewProps {
   activePreviewItem?: any;
   onOpenCreateShareLink?: (items: any[]) => void;
   onOpenStudySpace?: (file?: any, folderName?: string, folderFiles?: any[], isFullscreen?: boolean) => void;
+  isActive?: boolean;
 }
 
 export const FoldersView: React.FC<FoldersViewProps> = ({
@@ -77,6 +78,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   activePreviewItem,
   onOpenCreateShareLink,
   onOpenStudySpace,
+  isActive = true,
 }) => {
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
@@ -529,7 +531,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
   // Navigation fluide au clavier (Flèches gauche / droite et touche Échap)
   useEffect(() => {
-    if (viewMode !== 'home') return;
+    if (!isActive || viewMode !== 'home') return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'Escape' && openedAppSite) {
@@ -544,11 +546,11 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewMode, maxPageIndex, openedAppSite]);
+  }, [isActive, viewMode, maxPageIndex, openedAppSite]);
 
   // Sur mobile, bloquer strictement tout défilement vertical parasite sur l'écran d'accueil
   useEffect(() => {
-    if (viewMode !== 'home') return;
+    if (!isActive || viewMode !== 'home') return;
     const prevOverflow = document.body.style.overflow;
     const prevOverscroll = document.body.style.overscrollBehavior;
     document.body.style.overflow = 'hidden';
@@ -558,7 +560,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       document.body.style.overflow = prevOverflow;
       document.body.style.overscrollBehavior = prevOverscroll;
     };
-  }, [viewMode]);
+  }, [isActive, viewMode]);
 
   // Sécurité globale : réinitialiser immédiatement l'état de glissement si le pointeur sort de la fenêtre ou relâche ailleurs
   useEffect(() => {
@@ -915,11 +917,11 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const [showThreeDotsMenu, setShowThreeDotsMenu] = useState(false);
 
   // Gestion du bouton matériel / virtuel retour d'Android
-  useBackHandler(viewMode !== 'home', () => setViewMode('home'), 'folders-viewmode');
-  useBackHandler(isAssistantOpen, () => setIsAssistantOpen(false), 'folders-assistant');
-  useBackHandler(isMatiereMenuOpen, () => setIsMatiereMenuOpen(false), 'folders-matiere');
-  useBackHandler(showThreeDotsMenu, () => setShowThreeDotsMenu(false), 'folders-threedots');
-  useBackHandler(isMobileOptionsOpen, () => {
+  useBackHandler(isActive && viewMode !== 'home', () => setViewMode('home'), 'folders-viewmode');
+  useBackHandler(isActive && isAssistantOpen, () => setIsAssistantOpen(false), 'folders-assistant');
+  useBackHandler(isActive && isMatiereMenuOpen, () => setIsMatiereMenuOpen(false), 'folders-matiere');
+  useBackHandler(isActive && showThreeDotsMenu, () => setShowThreeDotsMenu(false), 'folders-threedots');
+  useBackHandler(isActive && isMobileOptionsOpen, () => {
     setIsMobileOptionsOpen(false);
     setIsMobileLangExpanded(false);
   }, 'folders-mobile-options');

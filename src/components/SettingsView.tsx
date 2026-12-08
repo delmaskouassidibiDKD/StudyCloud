@@ -1,17 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { User, Share2, Crown, Settings as SettingsIcon, GraduationCap, Mail, Bell, Headphones, MessageCircle, Store, Users, AlertTriangle, X, Check, BookOpen, Home, Youtube, LogOut, Camera, Briefcase, Building2, Scale } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { PromotionView } from './PromotionView';
-import { SettingsPricingView } from './SettingsPricingView';
-import { UserSettingsView } from './UserSettingsView';
-import { ServiceProposalView } from './ServiceProposalView';
 import { getLegalPortalUrl, StudyCloudAPI } from '../services/api';
 import studentLogo from '../assets/student-logo.jpg';
 import proLogo from '../assets/pro-logo.jpg';
 import { useBackHandler } from '../services/backNavigation';
 import { isWallpaperAvatarPollution } from '../utils/wallpaperHelper';
 
-export const SettingsView: React.FC = () => {
+const PromotionView = React.lazy(() => import('./PromotionView').then((m) => ({ default: m.PromotionView })));
+const SettingsPricingView = React.lazy(() => import('./SettingsPricingView').then((m) => ({ default: m.SettingsPricingView })));
+const UserSettingsView = React.lazy(() => import('./UserSettingsView').then((m) => ({ default: m.UserSettingsView })));
+const ServiceProposalView = React.lazy(() => import('./ServiceProposalView').then((m) => ({ default: m.ServiceProposalView })));
+
+const SettingsSubViewFallback: React.FC = () => (
+  <div className="w-full h-full min-h-[60vh] flex items-center justify-center">
+    <div className="w-9 h-9 border-4 border-orange-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
+
+interface SettingsViewProps {
+  isActive?: boolean;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ isActive = true }) => {
   const { user, logout } = useAuth();
   const [activeSubView, setActiveSubView] = useState<'none' | 'promotion' | 'pricing' | 'user-settings' | 'service'>(() => {
     try {
@@ -44,8 +55,8 @@ export const SettingsView: React.FC = () => {
   const [showContactMenu, setShowContactMenu] = useState(false);
 
   // Gestion du bouton matériel / virtuel retour d'Android
-  useBackHandler(activeSubView !== 'none', () => setActiveSubView('none'), 'settings-subview');
-  useBackHandler(showContactMenu, () => setShowContactMenu(false), 'settings-contact-menu');
+  useBackHandler(isActive && activeSubView !== 'none', () => setActiveSubView('none'), 'settings-subview');
+  useBackHandler(isActive && showContactMenu, () => setShowContactMenu(false), 'settings-contact-menu');
 
   // Ouverture directe de l'espace boutique / création boutique depuis StudyMarket (bouton "Créer ma boutique")
   useEffect(() => {
@@ -71,19 +82,35 @@ export const SettingsView: React.FC = () => {
   }, [user?.id]);
 
   if (activeSubView === 'promotion') {
-    return <PromotionView onBack={() => setActiveSubView('none')} />;
+    return (
+      <React.Suspense fallback={<SettingsSubViewFallback />}>
+        <PromotionView onBack={() => setActiveSubView('none')} />
+      </React.Suspense>
+    );
   }
 
   if (activeSubView === 'pricing') {
-    return <SettingsPricingView onBack={() => setActiveSubView('none')} onSelectPlan={(plan) => alert(`Plan ${plan} sélectionné`)} />;
+    return (
+      <React.Suspense fallback={<SettingsSubViewFallback />}>
+        <SettingsPricingView onBack={() => setActiveSubView('none')} onSelectPlan={(plan) => alert(`Plan ${plan} sélectionné`)} />
+      </React.Suspense>
+    );
   }
 
   if (activeSubView === 'user-settings') {
-    return <UserSettingsView onBack={() => setActiveSubView('none')} />;
+    return (
+      <React.Suspense fallback={<SettingsSubViewFallback />}>
+        <UserSettingsView onBack={() => setActiveSubView('none')} />
+      </React.Suspense>
+    );
   }
 
   if (activeSubView === 'service') {
-    return <ServiceProposalView onBack={() => setActiveSubView('none')} />;
+    return (
+      <React.Suspense fallback={<SettingsSubViewFallback />}>
+        <ServiceProposalView onBack={() => setActiveSubView('none')} />
+      </React.Suspense>
+    );
   }
 
   const handleJoinGroup = () => {
