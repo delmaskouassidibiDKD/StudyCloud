@@ -4,6 +4,7 @@ import { fetchClipTokConversations } from '../services/api';
 import { PushNotificationService } from '../services/pushNotifications';
 import { decryptTextMessage } from '../utils/cliptokCrypto';
 import { playClipTokReceiveSound } from '../utils/cliptokSounds';
+import { ClipChatLogo } from './ClipChatLogo';
 
 export const CLIPTOK_NOTIF_PREF_KEY = 'cliptok_notifications_enabled';
 
@@ -199,19 +200,19 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
           if (isReadingThisNow) continue;
 
           // Déchiffrer silencieusement l'aperçu si le texte est chiffré
-          const rawPreview = conv.lastMessageText || 'Nouveau message ClipTok';
+          const rawPreview = conv.lastMessageText || 'Nouveau message ClipChat';
           const previewText =
             rawPreview.startsWith('enc1:') && conv.encryptionKey
-              ? (await decryptTextMessage(rawPreview, conv.encryptionKey)) || 'Nouveau message ClipTok'
+              ? (await decryptTextMessage(rawPreview, conv.encryptionKey)) || 'Nouveau message ClipChat'
               : rawPreview;
 
           playClipTokReceiveSound();
 
           const notifItem: HeadsUpNotificationItem = {
             id: `ct_${conv.id}_${conv.lastMessageAt}`,
-            title: conv.peerName || 'ClipTok Business',
+            title: conv.peerName || 'ClipChat',
             body: previewText,
-            appLabel: 'StudyCloud • ClipTok',
+            appLabel: 'StudyCloud • ClipChat',
             avatar: conv.peerAvatar || '',
             createdAt: Date.now(),
             kind: 'cliptok',
@@ -228,10 +229,10 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
             return [notifItem, ...withoutSameConv].slice(0, 12);
           });
 
-          // Notification Push native mode bannière système avec logo StudyCloud (Android / iOS PWA / Windows / macOS)
-          PushNotificationService.showNotification(`${conv.peerName || 'ClipTok Business'} — StudyCloud`, {
+          // Notification Push native mode bannière système avec logo ClipChat (Android / iOS PWA / Windows / macOS)
+          PushNotificationService.showNotification(`${conv.peerName || 'ClipChat'} — StudyCloud`, {
             body: previewText,
-            icon: conv.peerAvatar && conv.peerAvatar.startsWith('http') ? conv.peerAvatar : '/icons/icon-192x192.png',
+            icon: conv.peerAvatar && conv.peerAvatar.startsWith('http') ? conv.peerAvatar : '/icons/clipchat-logo.png',
             badge: '/icons/icon-72x72.png',
             tag: `cliptok-${conv.id}`,
             renotify: true,
@@ -391,8 +392,8 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
                     getInitials(item.title)
                   )}
                 </div>
-                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-gradient-to-br from-[#A855F7] to-[#EC4899] border-2 border-[#140F22] flex items-center justify-center">
-                  <MessageCircle className="w-2.5 h-2.5 text-white" />
+                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full overflow-hidden border border-[#140F22] flex items-center justify-center">
+                  <ClipChatLogo className="w-full h-full rounded-full" />
                 </span>
               </div>
 
@@ -400,7 +401,7 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black uppercase tracking-wider text-[#E879F9] truncate">
-                    {item.appLabel || 'ClipTok Business'}
+                    {item.appLabel || 'ClipChat'}
                   </span>
                   <span className="text-[10px] font-semibold text-[#A79BC2] shrink-0">
                     {formatAgo(item.createdAt)}

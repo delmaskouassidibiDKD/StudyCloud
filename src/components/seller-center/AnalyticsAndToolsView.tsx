@@ -62,7 +62,7 @@ const SELLER_GUIDE_LESSONS = [
     tips: [
       'Utilisez le Calculateur de marge avant de créer un code promo (% ou FCFA) pour protéger votre bénéfice net.',
       'Définissez un achat minimum ou une date de fin pour encourager un panier moyen plus élevé.',
-      'Relancez vos paniers abandonnés sur ClipTok en joignant directement un code promo actif.',
+      'Relancez vos paniers abandonnés sur ClipChat en joignant directement un code promo actif.',
     ],
   },
   {

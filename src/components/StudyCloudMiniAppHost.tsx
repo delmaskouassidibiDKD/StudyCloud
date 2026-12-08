@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, Download, Loader2, Mic, RefreshCw, X } from 'lucide-react';
 import { getWorkerApiUrl } from '../services/api';
+import { ClipChatLogo } from './ClipChatLogo';
 
 export interface MiniAppBridgeCallbacks {
   onClose?: () => void;
@@ -580,7 +581,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-extrabold text-white">
                     {mediaPermPrompt.kind === 'camera'
-                      ? 'Autoriser la caméra pour ClipTok'
+                      ? `Autoriser la caméra pour ${appName}`
                       : 'Autoriser le microphone pour les vocaux'}
                   </p>
                   <button
@@ -627,7 +628,7 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
                       onClick={() => launchStandaloneMiniAppInstall(appId, appOrigin)}
                       className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#E9D5FF] text-[11px] font-bold cursor-pointer"
                     >
-                      Ouvrir ClipTok direct
+                      Ouvrir {appName} direct
                     </button>
                   )}
                 </div>
@@ -644,7 +645,11 @@ export const StudyCloudMiniAppHost: React.FC<StudyCloudMiniAppHostProps> = ({
           title={`Installer ${appName} sur votre téléphone ou ordinateur`}
           className="hidden sm:flex absolute bottom-3 left-3 z-20 px-2.5 py-1.5 rounded-xl bg-[#161028]/90 hover:bg-[#22193C] border border-[#C084FC]/40 text-[#E9D5FF] text-[10.5px] font-extrabold items-center gap-1.5 shadow-lg backdrop-blur-md cursor-pointer transition active:scale-95"
         >
-          <Download className="w-3.5 h-3.5 text-[#E879F9]" />
+          {appId === 'cliptok' ? (
+            <ClipChatLogo className="w-4 h-4 rounded-md" />
+          ) : (
+            <Download className="w-3.5 h-3.5 text-[#E879F9]" />
+          )}
           <span>Installer {appName}</span>
         </button>
       )}

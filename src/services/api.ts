@@ -5326,7 +5326,7 @@ export async function fetchClipTokConversations(): Promise<{
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Impossible de charger vos discussions ClipTok.');
+    throw new Error(data?.error || 'Impossible de charger vos discussions ClipChat.');
   }
   return {
     me: data.me,
@@ -5360,7 +5360,7 @@ export async function openClipTokConversation(payload: {
   productImage?: string;
 }): Promise<ClipTokConversation> {
   const { headers, userId } = getClipTokAuthHeaders();
-  if (!userId) throw new Error('Veuillez vous connecter pour discuter sur ClipTok.');
+  if (!userId) throw new Error('Veuillez vous connecter pour discuter sur ClipChat.');
   const baseUrl = getWorkerApiUrl();
   const res = await fetch(`${baseUrl}/api/cliptok/conversations/open`, {
     method: 'POST',
@@ -5369,7 +5369,7 @@ export async function openClipTokConversation(payload: {
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.conversation) {
-    throw new Error(data?.error || "Impossible d'ouvrir la discussion ClipTok.");
+    throw new Error(data?.error || "Impossible d'ouvrir la discussion ClipChat.");
   }
   return data.conversation as ClipTokConversation;
 }
@@ -5511,10 +5511,10 @@ export async function uploadClipTokAttachment(
             payload.onProgress?.(100);
             resolve(data.message as ClipTokMessage);
           } else {
-            reject(new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipTok."));
+            reject(new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipChat."));
           }
         } catch {
-          reject(new Error("Impossible d'envoyer ce fichier sur ClipTok."));
+          reject(new Error("Impossible d'envoyer ce fichier sur ClipChat."));
         }
       };
       xhr.onerror = () => reject(new Error('Erreur réseau lors de l’envoi du fichier.'));
@@ -5525,7 +5525,7 @@ export async function uploadClipTokAttachment(
   const res = await fetch(endpoint, { method: 'POST', headers, body: fd });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.message) {
-    throw new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipTok.");
+    throw new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipChat.");
   }
   return data.message as ClipTokMessage;
 }

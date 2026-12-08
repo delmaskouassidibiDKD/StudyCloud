@@ -77,7 +77,7 @@ export const ClipTokView: React.FC<ClipTokViewProps> = ({
   return (
     <StudyCloudMiniAppHost
       appId="cliptok"
-      appName="ClipTok Business"
+      appName="ClipChat"
       appOrigin={CLIPTOK_APP_ORIGIN}
       appUrl={appUrl}
       isOpen={isOpen}

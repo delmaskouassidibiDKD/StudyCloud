@@ -16,6 +16,7 @@ import {
 import { SellerCard, SellerModal, sellerInputClass } from './SellerUiPrimitives';
 import type { SellerBootstrapData } from './types';
 import { ClipTokView, type ClipTokInitialTarget } from '../ClipTokView';
+import { ClipChatLogo } from '../ClipChatLogo';
 import type { MarketplaceProductItem } from '../MarketplaceStorefront';
 import { SellerCenterAPI, formatFcfa } from '../../services/sellerCenterApi';
 
@@ -235,8 +236,8 @@ export const MessagesAndCrmView: React.FC<Props> = ({ data, isDark, onRefresh, n
                 : 'bg-white border border-slate-200'
             }`}
           >
-            <MessageCircle className="w-4 h-4" />
-            <span>ClipTok Business{convCount > 0 ? ` (${convCount})` : ''}</span>
+            <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+            <span>ClipChat{convCount > 0 ? ` (${convCount})` : ''}</span>
             {unreadTotal > 0 && (
               <span className="px-1.5 py-0.5 rounded-full bg-white text-[#9333EA] text-[9.5px] font-black">
                 {unreadTotal}
@@ -419,11 +420,12 @@ export const MessagesAndCrmView: React.FC<Props> = ({ data, isDark, onRefresh, n
                         targetRole: 'client',
                       });
                       setMainTab('inbox');
-                      notify(`Discussion ClipTok ouverte avec ${c.name}.`);
+                      notify(`Discussion ClipChat ouverte avec ${c.name}.`);
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-[#A855F7]/20 hover:bg-[#A855F7]/30 text-[#E879F9] border border-[#A855F7]/35 text-xs font-bold shrink-0 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-[#A855F7]/20 hover:bg-[#A855F7]/30 text-[#E879F9] border border-[#A855F7]/35 text-xs font-bold shrink-0 cursor-pointer flex items-center gap-1.5"
                   >
-                    ClipTok
+                    <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                    <span>ClipChat</span>
                   </button>
                 </SellerCard>
               ))}

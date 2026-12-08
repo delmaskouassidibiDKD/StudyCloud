@@ -45,6 +45,7 @@ import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
 import { ReportContentTarget } from './ReportContentModal';
 import { MarketplaceProductItem } from './MarketplaceStorefront';
 import { ClipTokInitialTarget } from './ClipTokView';
+import { ClipChatLogo } from './ClipChatLogo';
 import { useBackHandler } from '../services/backNavigation';
 import {
   getAvailableOrderModes,
@@ -1042,7 +1043,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   const openClipTokForSeller = () => {
     if (!onOpenClipTok || !currentSellerId) {
-      triggerToast('Messagerie ClipTok indisponible pour ce vendeur');
+      triggerToast('Messagerie ClipChat indisponible pour ce vendeur');
       return;
     }
     onOpenClipTok({
@@ -1276,7 +1277,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   });
                 }}
                 className="py-2 px-1.5 sm:px-2 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 dark:hover:border-purple-500 text-stone-900 dark:text-white font-bold text-[10px] sm:text-[11px] transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
-                title={`Discuter avec ${item.sellerName || item.seller_name || 'la boutique'} sur ClipTok`}
+                title={`Discuter avec ${item.sellerName || item.seller_name || 'la boutique'} sur ClipChat`}
               >
                 <MessageCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
                 <span>Discuter</span>
@@ -2212,7 +2213,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               type="button"
               onClick={openClipTokForSeller}
               className="h-11 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 hover:border-purple-400 dark:hover:border-purple-500 bg-[#FFFFFF] dark:bg-[#192233] text-stone-950 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
-              title={`Discuter avec ${currentSellerName} sur ClipTok`}
+              title={`Discuter avec ${currentSellerName} sur ClipChat`}
             >
               <MessageCircle className="w-4 h-4 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
               <span>Discuter</span>
@@ -2599,7 +2600,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   type="button"
                   onClick={openClipTokForSeller}
                   className="h-11 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] text-stone-950 dark:text-white hover:border-purple-400 font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer active:scale-95"
-                  title={`Discuter avec ${currentSellerName} sur ClipTok`}
+                  title={`Discuter avec ${currentSellerName} sur ClipChat`}
                 >
                   <MessageCircle className="w-4 h-4 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
                   <span>Discuter</span>
@@ -2727,8 +2728,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       onClick={openClipTokForSeller}
                       className="flex-1 h-9 px-3 rounded-lg border border-stone-300 dark:border-slate-700 text-stone-900 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
                     >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>ClipTok</span>
+                      <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                      <span>ClipChat</span>
                     </button>
                   )}
 
@@ -2909,8 +2910,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       onClick={openClipTokForSeller}
                       className="h-9 px-3.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-stone-900 dark:hover:border-slate-400 text-stone-950 dark:text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
                     >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>ClipTok</span>
+                      <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                      <span>ClipChat</span>
                     </button>
                   )}
 

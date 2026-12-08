@@ -569,7 +569,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
         id: 'unread_msg',
         severity: 'warning',
         title: `${data.unreadMessages} message(s) client non lu(s)`,
-        detail: 'Répondre rapidement sur ClipTok augmente fortement la confiance acheteur.',
+        detail: 'Répondre rapidement sur ClipChat augmente fortement la confiance acheteur.',
         cta: 'Répondre',
         onAction: () => onNavigate('messages_crm'),
       });
@@ -745,7 +745,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
     {
       label: 'Messages non lus',
       value: String(metrics.unreadMessages),
-      subtext: 'Messagerie ClipTok',
+      subtext: 'Messagerie ClipChat',
       icon: <MessageSquare className="w-4 h-4" />,
       accent: 'text-amber-400 bg-amber-500/15',
       onClick: () => onNavigate('messages_crm'),
@@ -1241,7 +1241,7 @@ export const OverviewDashboardView: React.FC<Props> = ({
                 { label: 'Disponibilité du stock', val: healthScore.stockScore, emptyText: '' },
                 { label: 'Satisfaction clients (avis)', val: healthScore.satisfactionScore, emptyText: 'Aucun avis' },
                 { label: 'Fiabilité livraisons (sans retour)', val: healthScore.deliveryScore, emptyText: 'Aucune commande' },
-                { label: 'Réactivité messagerie ClipTok', val: healthScore.serviceScore, emptyText: '' },
+                { label: 'Réactivité messagerie ClipChat', val: healthScore.serviceScore, emptyText: '' },
               ].map((p, i) => (
                 <div key={i} className="space-y-1">
                   <div className="flex justify-between text-[11px] font-bold">

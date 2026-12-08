@@ -62,6 +62,7 @@ import {
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
+import { ClipChatLogo } from './ClipChatLogo';
 import { useBackHandler } from '../services/backNavigation';
 import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
@@ -3173,9 +3174,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   });
                 }}
                 className="py-2 px-1.5 sm:px-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 dark:hover:border-purple-500 text-stone-900 dark:text-white font-bold text-[10px] sm:text-[11.5px] active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0"
-                title={`Discuter avec ${sellerName} sur ClipTok`}
+                title={`Discuter avec ${sellerName} sur ClipChat`}
               >
-                <MessageCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                <ClipChatLogo className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[5px]" />
                 <span>Discuter</span>
               </button>
             )}
@@ -4040,23 +4041,24 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )}
               </button>
 
-              {/* Bouton ClipTok — Compact en hauteur sur mobile, mis en valeur sur ordinateur */}
+              {/* Bouton ClipChat — Logo officiel + nom ClipChat */}
               <button
                 type="button"
                 onClick={() => onOpenClipTok && onOpenClipTok()}
-                className="px-1 py-0.5 md:px-3.5 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#A855F7] md:via-[#C026D3] md:to-[#EC4899] md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(192,38,211,0.65)] active:scale-95 group"
-                title="Ouvrir ClipTok — Discuter avec les clients et boutiques"
+                className="px-1 py-0.5 md:px-3 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-[#190D2E] md:border md:border-[#EC4899]/40 md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(236,72,153,0.45)] active:scale-95 group"
+                title="Ouvrir ClipChat — Discuter avec les clients et boutiques"
               >
-                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] md:bg-none md:bg-black/20 text-white flex items-center justify-center shadow-[0_3px_10px_-2px_rgba(192,38,211,0.6)] md:shadow-none group-hover:scale-105 transition-transform">
-                  <MessageCircle className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[2.4] fill-white/15" />
+                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-[9px] shadow-[0_3px_10px_-2px_rgba(236,72,153,0.55)] group-hover:scale-105 transition-transform">
+                  <ClipChatLogo className="w-full h-full rounded-[9px]" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#EC4899] md:bg-amber-300 border border-white md:border-[#C026D3] text-white md:text-stone-950 text-[8.5px] font-black flex items-center justify-center shadow-sm">
+                    <span className="absolute -top-1 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[8.5px] font-black flex items-center justify-center shadow-sm">
                       {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
                     </span>
                   )}
                 </div>
-                <span className="text-[8.5px] md:text-[13px] font-black leading-none mt-0.5 md:mt-0 tracking-tight text-[#9333EA] dark:text-[#E879F9] md:text-white md:dark:text-white">
-                  ClipTok
+                <span className="text-[8.5px] md:text-[13px] font-black leading-none mt-0.5 md:mt-0 tracking-tight">
+                  <span className="text-stone-900 dark:text-white md:text-white">Clip</span>
+                  <span className="text-[#FF1E7A]">Chat</span>
                 </span>
               </button>
 
@@ -6191,8 +6193,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           }
                           className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"
                         >
-                          <MessageCircle className="w-3.5 h-3.5 fill-white/15" />
-                          <span>Discuter sur ClipTok</span>
+                          <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                          <span>Discuter sur ClipChat</span>
                         </button>
                       )}
                     </div>
@@ -7909,8 +7911,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 }
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
                               >
-                                <MessageCircle className="w-3.5 h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
-                                <span>ClipTok</span>
+                                <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                                <span>ClipChat</span>
                               </button>
                             )}
                           </div>

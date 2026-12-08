@@ -81,7 +81,7 @@ export const SELLER_PERMISSION_CATALOG: SellerPermissionOption[] = [
   { id: 'statistics', label: 'Statistiques', group: 'Croissance', desc: 'Consulter les performances réelles, prix marché, marge et géographie' },
   { id: 'ads', label: 'Publicités & marketing', group: 'Croissance', desc: 'Créer et piloter les campagnes sponsorisées StudyMarket et la Carte Pub Visa' },
   { id: 'promotions', label: 'Promotions & coupons', group: 'Croissance', desc: 'Créer des codes promo boutique et relancer les paniers abandonnés' },
-  { id: 'messages_crm', label: 'Messages & clients', group: 'Relation client', desc: 'Répondre aux clients ClipTok et gérer le CRM' },
+  { id: 'messages_crm', label: 'Messages & clients', group: 'Relation client', desc: 'Répondre aux clients ClipChat et gérer le CRM' },
   { id: 'reviews', label: 'Avis & évaluations', group: 'Relation client', desc: 'Consulter et répondre aux avis clients' },
   { id: 'loyalty', label: 'Communauté & annonces', group: 'Relation client', desc: 'Publier des annonces boutique, voir les abonnés et favoris' },
   { id: 'videos_lives', label: 'Vidéos produits', group: 'Contenu', desc: 'Publier des vidéos produits courtes (≤ 60s) sur votre vitrine' },

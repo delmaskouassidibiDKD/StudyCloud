@@ -416,7 +416,7 @@ export const ProductsCatalogView: React.FC<Props> = ({
             { l: 'Ajouts au panier', v: addToCart },
             { l: 'Favoris (❤️)', v: favoritesCount },
             { l: 'Partages uniques', v: sharesCount },
-            { l: 'Discussions ClipTok', v: messagesCount },
+            { l: 'Discussions ClipChat', v: messagesCount },
             { l: 'Commandes livrées', v: pDeliveredOrders.length },
             { l: 'Quantité livrée', v: qtySold },
             { l: 'CA encaissé', v: formatFcfa(revGen) },

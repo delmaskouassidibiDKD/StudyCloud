@@ -383,7 +383,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
           productImage: cart.product_image,
         });
       }
-      notify(`Message de relance envoyé à ${cart.buyer_name || 'cet acheteur'} sur ClipTok !`);
+      notify(`Message de relance envoyé à ${cart.buyer_name || 'cet acheteur'} sur ClipChat !`);
     } catch (e: any) {
       notify(e?.message || 'Impossible d’envoyer la relance.');
     }
@@ -760,7 +760,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
         <div className="space-y-3">
           {data.abandonedCarts.length > 0 && activePromoCodes.length > 0 && (
             <SellerCard isDark={isDark} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold">Joindre un code promo à vos relances ClipTok (optionnel) :</span>
+              <span className="font-bold">Joindre un code promo à vos relances ClipChat (optionnel) :</span>
               <select
                 value={selectedRecoveryCode}
                 onChange={(e) => setSelectedRecoveryCode(e.target.value)}
@@ -780,7 +780,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
             <EmptySellerState
               icon={<ShoppingCart className="w-6 h-6" />}
               title="Aucun panier abandonné détecté"
-              description="Lorsqu’un client ajoute l’un de vos produits à son panier sans finaliser sa commande, vous pourrez le relancer en un clic sur ClipTok ici."
+              description="Lorsqu’un client ajoute l’un de vos produits à son panier sans finaliser sa commande, vous pourrez le relancer en un clic sur ClipChat ici."
               isDark={isDark}
             />
           ) : (
@@ -801,7 +801,7 @@ export const AdsAndPromotionsView: React.FC<Props> = ({ mode, data, isDark, onRe
                   className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{selectedRecoveryCode ? `Relancer avec ${selectedRecoveryCode}` : 'Relancer sur ClipTok'}</span>
+                  <span>{selectedRecoveryCode ? `Relancer avec ${selectedRecoveryCode}` : 'Relancer sur ClipChat'}</span>
                 </button>
               </SellerCard>
             ))

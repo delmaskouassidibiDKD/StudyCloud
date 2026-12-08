@@ -661,7 +661,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     </span>
                     <div>
                       <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
-                        Boutique StudyMarket, Seller Center &amp; ClipTok (R2 &amp; D1)
+                        Boutique StudyMarket, Seller Center &amp; ClipChat (R2 &amp; D1)
                       </h3>
                       <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
                         Inclus dans votre consommation globale · {studyMarketStorage.tablesCount || 41} tables D1 &amp; médias R2 suivis
@@ -684,7 +684,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
                         <Server className="w-3.5 h-3.5 shrink-0" />
-                        <span>Médias Boutique &amp; ClipTok (R2)</span>
+                        <span>Médias Boutique &amp; ClipChat (R2)</span>
                       </div>
                       <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
                         {studyMarketStorage.r2FilesCount} fichier(s) · photos, vidéos, logos, bannières, pubs &amp; IA

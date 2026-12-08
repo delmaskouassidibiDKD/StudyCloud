@@ -623,7 +623,7 @@ export const OrdersAndShippingView: React.FC<Props> = ({
       ...(!String(o.buyer_id || '').startsWith('manual_')
         ? [
             {
-              label: 'Contacter le client (ClipTok)',
+              label: 'Contacter le client (ClipChat)',
               icon: <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />,
               onClick: () => handleContactBuyer(o),
             },

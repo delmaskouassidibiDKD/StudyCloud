@@ -564,7 +564,7 @@ export default function App() {
       if (detail?.targetUserId) {
         target = {
           targetUserId: String(detail.targetUserId),
-          targetName: String(detail.targetName || 'Contact ClipTok'),
+          targetName: String(detail.targetName || 'Contact ClipChat'),
           targetAvatar: String(detail.targetAvatar || ''),
           targetPhone: String(detail.targetPhone || ''),
           targetRole: String(detail.targetRole || 'boutique'),

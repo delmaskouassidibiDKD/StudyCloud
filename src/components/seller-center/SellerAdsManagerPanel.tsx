@@ -119,7 +119,7 @@ const OBJECTIVE_OPTIONS = [
   { id: 'sales', label: 'Ventes & commandes', desc: 'Optimisé pour convertir en commandes' },
   { id: 'clicks', label: 'Trafic & clics', desc: 'Attire des visiteurs qualifiés vers vos fiches' },
   { id: 'views', label: 'Notoriété & vues', desc: 'Maximise l’exposition de vos offres' },
-  { id: 'messages', label: 'Messages ClipTok', desc: 'Génère des discussions directes avec les acheteurs' },
+  { id: 'messages', label: 'Messages ClipChat', desc: 'Génère des discussions directes avec les acheteurs' },
   { id: 'followers', label: 'Abonnés boutique', desc: 'Développe votre communauté sur StudyMarket' },
 ] as const;
 
@@ -829,7 +829,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                         accent: 'text-orange-500',
                       },
                       {
-                        label: 'Panier & ClipTok',
+                        label: 'Panier & ClipChat',
                         value: (kpis.totalCart + kpis.totalCliptok).toLocaleString('fr-FR'),
                         sub: `${kpis.totalCart} paniers · ${kpis.totalCliptok} contacts`,
                         Icon: ShoppingBag,
@@ -2330,7 +2330,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   ['Part crédit cadeau / payé', `${fmt(detailCampaign.gift_used_fcfa)} / ${fmt(detailCampaign.paid_used_fcfa)}`],
                   ['Impressions / Portée', `${detailCampaign.impressions} / ${detailCampaign.reach}`],
                   ['Clics / CTR', `${detailCampaign.clicks} (${Number(detailCampaign.ctr || 0).toFixed(2)}%)`],
-                  ['Paniers / Contacts ClipTok', `${Number(detailCampaign.add_to_cart || 0)} / ${Number(detailCampaign.cliptok_leads || 0)}`],
+                  ['Paniers / Contacts ClipChat', `${Number(detailCampaign.add_to_cart || 0)} / ${Number(detailCampaign.cliptok_leads || 0)}`],
                   ['Commandes / CA', `${detailCampaign.orders_generated} (${fmt(detailCampaign.revenue_generated)})`],
                   ['ROAS', `${Number(detailCampaign.roas || 0).toFixed(2)}x`],
                 ].map(([k, v]) => (
