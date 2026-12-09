@@ -389,7 +389,6 @@ export async function computeStudyMarketStorageUsage(
         'payment_status', 'payment_reference', 'approval_status', 'rejection_reason',
         'reviewed_by', 'reviewed_at', 'creative_headline', 'creative_subtitle',
         'creative_badge', 'creative_cta', 'creative_image_url', 'creative_theme',
-        'card_customization_mode', 'product_cards_json',
         'keywords', 'flash_end_at',
       ],
       where: 'seller_id = ?',

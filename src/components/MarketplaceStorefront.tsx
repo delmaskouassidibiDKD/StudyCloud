@@ -20,6 +20,7 @@ import {
   MoreHorizontal,
   ArrowLeft,
   Sparkles,
+  ChevronLeft,
   ChevronRight,
   MapPin,
   SlidersHorizontal,
@@ -62,6 +63,7 @@ import {
 } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { ClipTokInitialTarget } from './ClipTokView';
+import { ClipChatLogo } from './ClipChatLogo';
 import { useBackHandler } from '../services/backNavigation';
 import { StudyCloudAPI, getWorkerApiUrl } from '../services/api';
 import { mapApiRowToMarketplaceProduct } from '../utils/mapMarketplaceProduct';
@@ -71,6 +73,10 @@ import {
   type MarketplaceFeedSession,
 } from '../utils/marketplaceFeedSession';
 import { getProductCardDkdSummary, getCurrencySymbol } from './seller-center/dkdMarketCatalog';
+import {
+  AdBannerTemplateCard,
+  getSponsoredProductThemeStyle,
+} from './marketplace/AdBannerTemplateCard';
 import {
   SHOP_SPECIALTIES,
   parseNumericPrice,
@@ -93,14 +99,11 @@ import {
 import {
   ShopSpecialtyMiniIcon,
   CategoryLogoTile,
+  WarmEssentialsStudioScene,
   ProgressiveProductImage,
   ProductCardSkeleton,
   ProductCardVariantStrip,
 } from './marketplace/MarketplaceVisualPrimitives';
-import {
-  AdBannerTemplateCard,
-  getSponsoredProductThemeStyle,
-} from './marketplace/AdBannerTemplateCard';
 import {
   MarketplaceUtilityDrawer,
   MarketplaceSortFilterSheet,
@@ -488,12 +491,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => window.removeEventListener('studycloud_favorite_shops_updated', onSyncFavShops);
   }, []);
   const toggleFavoriteShop = (shopId: string) => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
     setFavoriteShopIds((prev) => {
-      const next = prev.includes(shopId) ? prev.filter((id) => id !== shopId) : [...prev, shopId];
+      const exists = prev.includes(shopId);
+      const next = exists ? prev.filter((id) => id !== shopId) : [...prev, shopId];
       try {
         localStorage.setItem('studycloud_favorite_shops', JSON.stringify(next));
         window.dispatchEvent(new Event('studycloud_favorite_shops_updated'));
       } catch {}
+      if (uid && uid !== 'default-user' && uid !== 'anonymous') {
+        StudyCloudAPI.toggleMarketplaceFavorite(uid, 'shop', shopId, exists ? 'remove' : 'add').catch(() => {});
+      }
       return next;
     });
   };
@@ -1704,6 +1712,56 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return () => window.removeEventListener('studycloud-wishlist-updated', syncWishlist);
   }, []);
 
+  // Synchronisation D1 des favoris (produits & boutiques) pour partager avec ClipChat Business
+  useEffect(() => {
+    const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || '';
+    if (!uid || uid === 'default-user' || uid === 'anonymous') return;
+    let active = true;
+    const applyLists = (productIds: string[], shopIds: string[]) => {
+      if (!active) return;
+      setWishlistIds(productIds);
+      setFavoriteShopIds(shopIds);
+      try {
+        localStorage.setItem('studycloud_market_wishlist', JSON.stringify(productIds));
+        localStorage.setItem('studycloud_favorite_shops', JSON.stringify(shopIds));
+      } catch {}
+    };
+    StudyCloudAPI.getMarketplaceFavorites(uid)
+      .then((res) => {
+        if (!active || !res?.success) return;
+        const remoteProducts = Array.isArray(res.productIds) ? res.productIds.map(String) : [];
+        const remoteShops = Array.isArray(res.shopIds) ? res.shopIds.map(String) : [];
+        let localProducts: string[] = [];
+        let localShops: string[] = [];
+        try {
+          const lp = JSON.parse(localStorage.getItem('studycloud_market_wishlist') || '[]');
+          if (Array.isArray(lp)) localProducts = lp.map(String);
+        } catch {}
+        try {
+          const ls = JSON.parse(localStorage.getItem('studycloud_favorite_shops') || '[]');
+          if (Array.isArray(ls)) localShops = ls.map(String);
+        } catch {}
+        if (remoteProducts.length === 0 && remoteShops.length === 0 && (localProducts.length > 0 || localShops.length > 0)) {
+          StudyCloudAPI.mergeMarketplaceFavorites(uid, localProducts, localShops)
+            .then((merged) => {
+              if (active && merged?.success) {
+                applyLists(
+                  Array.isArray(merged.productIds) ? merged.productIds.map(String) : localProducts,
+                  Array.isArray(merged.shopIds) ? merged.shopIds.map(String) : localShops
+                );
+              }
+            })
+            .catch(() => {});
+        } else {
+          applyLists(remoteProducts, remoteShops);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const toggleWishlist = (productId: string) => {
     const uid = (typeof localStorage !== 'undefined' && localStorage.getItem('unifolder_user_id')) || 'anonymous';
     setWishlistIds((prev) => {
@@ -1714,6 +1772,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         window.dispatchEvent(new Event('studycloud-wishlist-updated'));
       } catch {}
       StudyCloudAPI.trackProductInteraction(uid, productId, exists ? 'unfavorite' : 'favorite').catch(() => {});
+      if (uid && uid !== 'default-user' && uid !== 'anonymous') {
+        StudyCloudAPI.toggleMarketplaceFavorite(uid, 'product', productId, exists ? 'remove' : 'add').catch(() => {});
+      }
       return next;
     });
   };
@@ -2362,12 +2423,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         sellerId: string;
         adFormat: string;
         badge: string;
-        theme?: string;
         headline?: string;
         subtitle?: string;
         cta?: string;
-        imageUrl?: string;
-        cardMode?: 'collective' | 'individual';
+        theme?: string;
         keywords: string[];
         targetCategory: string;
         priorityRank?: number;
@@ -2383,14 +2442,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       targetCategory: string;
       productId: string;
       productIds: string[];
-      productImages?: string[];
       productCount?: number;
-      cardMode?: 'collective' | 'individual';
       badge: string;
       title: string;
       subtitle: string;
       cta: string;
       image: string;
+      images?: string[];
       theme: string;
       endDate: string;
       endAt?: string;
@@ -2422,18 +2480,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       campaignId: string;
       sellerId: string;
       shopName: string;
+      adFormat?: 'flash_deal' | 'global_campaign';
       targetScope: string;
       targetCategory: string;
       productId: string;
-      productImages?: string[];
+      productIds?: string[];
       productCount?: number;
-      cardMode?: 'collective' | 'individual';
-      theme?: string;
       badge: string;
       title: string;
       subtitle: string;
       cta: string;
       image: string;
+      images?: string[];
+      theme?: string;
       endAt: string;
       discountPct: number;
       originalPrice: number;
@@ -2451,6 +2510,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         endDate: string;
         endAt?: string;
         badge: string;
+        headline?: string;
+        subtitle?: string;
+        cta?: string;
       }
     >;
     featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank?: number; isFreePrivileged?: boolean }>;
@@ -2464,7 +2526,29 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   });
 
   const [activeFlashHeroIdx, setActiveFlashHeroIdx] = useState(0);
+  const [isFlashHeroPaused, setIsFlashHeroPaused] = useState(false);
+  const [accueilFlashSlotIdx, setAccueilFlashSlotIdx] = useState(0);
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
+
+  // Défilement automatique 1-par-1 des cartes Vente Flash & Chrono dans le menu Offres
+  useEffect(() => {
+    if (activeSection !== 'offres' || isFlashHeroPaused) return;
+    if (liveAds.flashDealsHero.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveFlashHeroIdx((i) => (i + 1) % liveAds.flashDealsHero.length);
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeSection, isFlashHeroPaused, liveAds.flashDealsHero.length]);
+
+  // Rotation ponctuelle lente de l'unique carte Flash glissée dans l'Accueil
+  useEffect(() => {
+    const flashCount = liveAds.carouselBanners.filter((b) => b.adFormat === 'flash_deal').length;
+    if (flashCount <= 1) return;
+    const timer = window.setInterval(() => {
+      setAccueilFlashSlotIdx((i) => (i + 1) % flashCount);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [liveAds.carouselBanners]);
 
   // Horloge temps réel (1s) uniquement lorsqu'il existe au moins une vraie Offre Flash active
   useEffect(() => {
@@ -2504,13 +2588,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       const dedupeKey = `${campaignId}:${eventType}:${productId}`;
       if (eventType === 'impression' && trackedAdEventsRef.current.has(dedupeKey)) return;
       if (eventType === 'impression') trackedAdEventsRef.current.add(dedupeKey);
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_token') || '' : '';
+      const token =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || ''
+          : '';
       const uid =
         typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '').trim() : '';
       const cleanUid = uid && uid !== 'default-user' && uid !== 'anonymous' ? uid : '';
       const base = getWorkerApiUrl().replace(/\/+$/, '');
       fetch(`${base}/api/marketplace/ads/track`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -2938,6 +3026,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     return boostedFirst.slice(0, 2);
   }, [searchedProducts, getSponsoredProductRank]);
 
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+
   // =========================================================================
   // CARTE PRODUIT VERTICALE MODERNE (Style Loportunité + StudyCloud Orange)
   // =========================================================================
@@ -2959,17 +3049,41 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const showUnitSuffix = dkdInfo.saleMode === 'wholesale_only' || (dkdInfo.unitName && dkdInfo.unitName !== 'Pièce');
 
     const activeSponsor = liveAds.sponsoredProducts[item.id];
-    const activeFlash = liveAds.flashDealProductIds[item.id];
+    const rawActiveFlash = liveAds.flashDealProductIds[item.id];
+    const activeFlashRem = rawActiveFlash ? computeRealRemaining(rawActiveFlash.endAt || rawActiveFlash.endDate) : null;
+    // Retour automatique au prix initial à la seconde exacte où le chrono expire
+    const activeFlash = rawActiveFlash && (!activeFlashRem || !activeFlashRem.expired) ? rawActiveFlash : undefined;
     const resolvedCampaignId =
       activeSponsor?.campaignId || item._ad_campaign_id || activeFlash?.campaignId || '';
     const isSponsoredItem = Boolean(
       activeSponsor || item._ad_is_sponsored || item.isBoosted || item.is_boosted
     );
+
     const sponsorThemeStyle = isSponsoredItem ? getSponsoredProductThemeStyle(activeSponsor?.theme) : null;
-    const isIndividualCard = activeSponsor?.cardMode === 'individual';
-    const cardDisplayImg = (isIndividualCard && activeSponsor?.imageUrl) ? activeSponsor.imageUrl : imgUrl;
-    const cardDisplayTitle = (isIndividualCard && activeSponsor?.headline) ? activeSponsor.headline : item.title;
-    const cardDisplaySubtitle = (isIndividualCard && activeSponsor?.subtitle) ? activeSponsor.subtitle : '';
+    const customProductHeadline =
+      (activeFlash?.headline && activeFlash.headline.trim()) ||
+      (activeSponsor?.headline && activeSponsor.headline.trim()) ||
+      '';
+    const customProductSubtitle =
+      (activeFlash?.subtitle && activeFlash.subtitle.trim()) ||
+      (activeSponsor?.subtitle && activeSponsor.subtitle.trim()) ||
+      '';
+    const displayCardTitle = customProductHeadline || item.title;
+
+    const flashPromoPriceNum = activeFlash && activeFlash.promoPrice > 0 ? Math.round(activeFlash.promoPrice) : 0;
+    const flashOriginalPriceNum =
+      activeFlash && activeFlash.originalPrice > 0 ? Math.round(activeFlash.originalPrice) : 0;
+    const hasLiveFlashPrice = Boolean(activeFlash && flashPromoPriceNum > 0);
+    const displayMainPrice = hasLiveFlashPrice
+      ? `${flashPromoPriceNum.toLocaleString('fr-FR')} ${currSym}`
+      : item.price;
+    const displayStrikePrice = hasLiveFlashPrice
+      ? flashOriginalPriceNum > flashPromoPriceNum
+        ? `${flashOriginalPriceNum.toLocaleString('fr-FR')} ${currSym}`
+        : item.price !== displayMainPrice
+        ? item.price
+        : oldPrice
+      : oldPrice;
 
     const cardNode = (
       <div
@@ -2993,27 +3107,21 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             <div className="absolute top-1 left-1 z-10 flex flex-col items-start gap-1 max-w-[78%]">
               {activeFlash ? (
                 <div className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded bg-gradient-to-r from-orange-600 to-rose-600 text-white text-[8px] sm:text-[8.5px] font-black uppercase tracking-wide shadow-2xs">
-                  <span>
-                    {activeFlash.discountPct > 0
-                      ? `${activeFlash.badge && activeFlash.badge !== 'OFFRE FLASH' ? `${activeFlash.badge} ` : 'FLASH '}-${activeFlash.discountPct}%`
-                      : activeFlash.badge || 'OFFRE FLASH'}
-                  </span>
-                  {(() => {
-                    const rem = computeRealRemaining(activeFlash.endAt || activeFlash.endDate);
-                    return rem && !rem.expired ? (
-                      <span className="px-1 py-[1px] rounded bg-black/30 text-[7.5px] font-mono tabular-nums">
-                        {rem.shortLabel}
-                      </span>
-                    ) : null;
-                  })()}
+                  <span>{activeFlash.discountPct > 0 ? `FLASH -${activeFlash.discountPct}%` : activeFlash.badge || 'OFFRE FLASH'}</span>
+                  {activeFlashRem && !activeFlashRem.expired ? (
+                    <span className="px-1 py-[1px] rounded bg-black/30 text-[7.5px] font-mono tabular-nums">
+                      {activeFlashRem.shortLabel}
+                    </span>
+                  ) : null}
                 </div>
               ) : isSponsoredItem ? (
                 <div
-                  className={`inline-flex items-center px-1.5 py-[2px] rounded text-[8px] font-bold uppercase tracking-wider border border-white/15 shadow-2xs ${
-                    sponsorThemeStyle?.badgeCls || 'bg-slate-900/90 dark:bg-slate-800 text-white'
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded text-[8px] font-bold uppercase tracking-wider shadow-2xs ${
+                    sponsorThemeStyle ? sponsorThemeStyle.badgeCls : 'bg-slate-900/90 dark:bg-slate-800 text-white border border-white/15'
                   }`}
                 >
-                  {activeSponsor?.badge || 'Sponsorisé'}
+                  {sponsorThemeStyle?.badgePrefix && <span>{sponsorThemeStyle.badgePrefix}</span>}
+                  <span>{activeSponsor?.badge || 'Sponsorisé'}</span>
                 </div>
               ) : null}
               {realPromo && !activeFlash && (
@@ -3067,10 +3175,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </button>
 
             {/* Photo produit à apparition progressive */}
-            {cardDisplayImg ? (
+            {imgUrl ? (
               <ProgressiveProductImage
-                src={cardDisplayImg}
-                alt={cardDisplayTitle}
+                src={imgUrl}
+                alt={item.title}
                 className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
               />
             ) : (
@@ -3104,13 +3212,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           <div className="p-2.5 sm:p-3 space-y-1">
             <h3
               className="text-xs sm:text-[13.5px] font-bold text-stone-950 dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[38px]"
-              title={cardDisplayTitle}
+              title={displayCardTitle}
             >
-              {cardDisplayTitle}
+              {displayCardTitle}
             </h3>
-            {cardDisplaySubtitle && (
-              <p className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 line-clamp-1">
-                {cardDisplaySubtitle}
+            {customProductSubtitle && (
+              <p className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 truncate">
+                {customProductSubtitle}
               </p>
             )}
 
@@ -3155,18 +3263,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* Prix en NOIR franc + Unité + Indicateur Gros + Couleurs configurées */}
         <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-1.5">
           <div>
-            <div className="flex items-baseline gap-1 flex-wrap">
-              <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
-                {item.price}
+            <div className="flex items-baseline gap-1.5 flex-wrap tabular-nums">
+              <span
+                className={`text-sm sm:text-base font-black ${
+                  hasLiveFlashPrice ? 'text-rose-600 dark:text-rose-400' : 'text-stone-950 dark:text-white'
+                }`}
+              >
+                {displayMainPrice}
               </span>
               {showUnitSuffix && (
                 <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400">
                   /{dkdInfo.unitAbbr}
                 </span>
               )}
-              {oldPrice && dkdInfo.saleMode !== 'wholesale_only' && (
+              {displayStrikePrice && dkdInfo.saleMode !== 'wholesale_only' && (
                 <span className="text-[10px] sm:text-[11px] text-stone-400 line-through font-medium">
-                  {oldPrice}
+                  {displayStrikePrice}
                 </span>
               )}
             </div>
@@ -3207,9 +3319,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                   });
                 }}
                 className="py-2 px-1.5 sm:px-2.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 dark:hover:border-purple-500 text-stone-900 dark:text-white font-bold text-[10px] sm:text-[11.5px] active:scale-[0.98] transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0"
-                title={`Discuter avec ${sellerName} sur ClipTok`}
+                title={`Discuter avec ${sellerName} sur ClipChat`}
               >
-                <MessageCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
+                <ClipChatLogo className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[5px]" />
                 <span>Discuter</span>
               </button>
             )}
@@ -3253,8 +3365,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       campaignId?: string;
       productId?: string;
       targetCategory?: string;
-      adFormat?: 'carousel_banner' | 'flash_deal' | 'featured_shop' | 'sponsored_product';
-      theme: string;
       badge: string;
       title: string;
       subtitle: string;
@@ -3262,12 +3372,23 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       image?: string;
       images?: string[];
       productCount?: number;
-      endAt?: string;
+      theme: string;
+      adFormat?: 'carousel_banner' | 'flash_deal' | 'featured_shop';
       discountPct?: number;
       originalPrice?: number;
       promoPrice?: number;
+      endAt?: string;
+      variant: 'hero' | 'amber' | 'flash' | 'terracotta' | 'dark' | 'boosted';
       priorityRank: number;
       onClick: () => void;
+    };
+
+    const mapThemeToVariant = (theme: string, isFlash: boolean): PromoCardEntry['variant'] => {
+      if (isFlash || theme === 'flash') return 'flash';
+      if (theme === 'orange') return 'boosted';
+      if (theme === 'amber') return 'amber';
+      if (theme === 'slate') return 'terracotta';
+      return 'dark';
     };
 
     const realDbBanners: PromoCardEntry[] = liveAds.carouselBanners
@@ -3278,80 +3399,77 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         }
         return true;
       })
-      .map((b, idx) => ({
-        id: `live-ad-banner-${b.campaignId}-${b.productId || idx}`,
-        campaignId: b.campaignId,
-        productId: b.productId || '',
-        targetCategory: b.targetCategory || '',
-        adFormat: b.adFormat,
-        theme: b.theme || (b.adFormat === 'flash_deal' ? 'flash' : 'dark'),
-        badge: b.badge || (b.adFormat === 'flash_deal' ? 'VENTE FLASH' : 'SPONSORISÉ'),
-        title: b.title,
-        subtitle: b.subtitle,
-        cta: b.cta || 'Découvrir',
-        image: b.image || undefined,
-        images: Array.isArray(b.productImages) && b.productImages.length > 0 ? b.productImages : b.image ? [b.image] : [],
-        productCount: b.productCount || (Array.isArray(b.productIds) ? b.productIds.length : 1),
-        endAt: b.endAt || b.endDate || undefined,
-        discountPct: b.flashDiscountPct || 0,
-        originalPrice: b.flashOriginalPrice || 0,
-        promoPrice: b.flashPromoPrice || 0,
-        priorityRank: b.isFreePrivileged ? 1 : 0,
-        onClick: async () => {
-          trackAdEvent(b.campaignId, 'click', b.productId || '', activeSection);
-          if (b.targetScope === 'category' && b.targetCategory) {
-            openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
-            return;
-          }
-          if (b.targetScope === 'shop' || b.targetScope === 'all_shop_products') {
+      .map((b) => {
+        const isSingleProductCard = Boolean(b.productId);
+        return {
+          id: `live-ad-banner-${b.campaignId}-${b.productId || 'shop'}`,
+          campaignId: b.campaignId,
+          productId: b.productId || '',
+          targetCategory: b.targetCategory || '',
+          badge: b.badge || (b.adFormat === 'flash_deal' ? 'VENTE FLASH' : 'SPONSORISÉ'),
+          title: b.title,
+          subtitle: b.subtitle,
+          cta: b.cta || (isSingleProductCard ? 'Voir le produit' : 'Découvrir'),
+          image: b.image || undefined,
+          images: b.image ? [b.image] : undefined,
+          productCount: isSingleProductCard ? 1 : 0,
+          theme: b.theme || (b.adFormat === 'flash_deal' ? 'flash' : 'dark'),
+          adFormat: b.adFormat,
+          discountPct: b.flashDiscountPct || 0,
+          originalPrice: b.flashOriginalPrice || 0,
+          promoPrice: b.flashPromoPrice || 0,
+          endAt: b.endAt || b.endDate || undefined,
+          variant: mapThemeToVariant(b.theme, b.adFormat === 'flash_deal'),
+          priorityRank: b.isFreePrivileged ? 1 : 0,
+          onClick: async () => {
+            trackAdEvent(b.campaignId, 'click', b.productId || '', activeSection);
+            if (b.productId) {
+              const foundLocal = productsList.find((p) => p.id === b.productId);
+              if (foundLocal) {
+                onSelectProduct(foundLocal);
+                return;
+              }
+              try {
+                const detailRes = await StudyCloudAPI.getProductById(b.productId);
+                const rawProd = detailRes?.data || (detailRes as any)?.product;
+                if (detailRes?.success && rawProd) {
+                  onSelectProduct(mapApiRowToMarketplaceProduct(rawProd));
+                  return;
+                }
+              } catch {}
+            }
+            if (b.targetScope === 'category' && b.targetCategory) {
+              openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
+              return;
+            }
             setSelectedShop({ id: b.sellerId, name: b.shopName });
             setShopInsideSearch('');
             setIsShopInsideSearchOpen(false);
             navigateSection('boutiques');
-            return;
-          }
-          if (b.productId) {
-            const foundLocal = productsList.find((p) => p.id === b.productId);
-            if (foundLocal) {
-              onSelectProduct(foundLocal);
-              return;
-            }
-            try {
-              const detailRes = await StudyCloudAPI.getProductById(b.productId);
-              const rawProd = detailRes?.data || (detailRes as any)?.product;
-              if (detailRes?.success && rawProd) {
-                onSelectProduct(mapApiRowToMarketplaceProduct(rawProd));
-                return;
-              }
-            } catch {}
-          }
-          setSelectedShop({ id: b.sellerId, name: b.shopName });
-          navigateSection('boutiques');
-        },
-      }));
+          },
+        };
+      });
 
     const boostedAds: PromoCardEntry[] = productsList
-      .filter((p) => Boolean(liveAds.sponsoredProducts[p.id]) && (liveAds.sponsoredProducts[p.id]?.imageUrl || getProductImage(p)))
+      .filter((p) => Boolean(liveAds.sponsoredProducts[p.id]) && getProductImage(p))
       .filter((p) => !liveAds.carouselBanners.some((b) => b.productId === p.id))
       .sort((a, b) => getSponsoredProductRank(a) - getSponsoredProductRank(b))
       .slice(0, 6)
       .map((p) => {
         const sp = liveAds.sponsoredProducts[p.id];
-        const img = sp?.imageUrl || getProductImage(p);
         return {
           id: `ad-boost-${p.id}`,
           campaignId: sp?.campaignId || '',
           productId: p.id,
           targetCategory: sp?.targetCategory || p.category || '',
-          adFormat: 'sponsored_product',
-          theme: sp?.theme || 'orange',
           badge: sp?.badge || 'SPONSORISÉ',
-          title: sp?.cardMode === 'individual' && sp?.headline ? sp.headline : p.title,
-          subtitle: sp?.subtitle || `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
-          cta: sp?.cta || 'Voir le produit',
-          image: img,
-          images: img ? [img] : [],
-          productCount: 1,
+          title: p.title,
+          subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
+          cta: 'Voir le produit',
+          image: getProductImage(p),
+          theme: sp?.theme || 'orange',
+          adFormat: 'carousel_banner' as const,
+          variant: 'boosted' as const,
           priorityRank: sp?.isFreePrivileged || sp?.priorityRank === 1 ? 1 : 0,
           onClick: () => {
             if (sp?.campaignId) trackAdEvent(sp.campaignId, 'click', p.id, activeSection);
@@ -3360,13 +3478,37 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         };
       });
 
-    // Strict : toutes les campagnes payantes (priorityRank=0) AVANT les campagnes privilège gratuites (priorityRank=1)
-    return [...realDbBanners, ...boostedAds].sort((a, b) => a.priorityRank - b.priorityRank);
+    // Séparation propre Accueil vs Offres :
+    // - Les Bannières Carrousel (et le volet Carrousel des Campagnes Globales) défilent normalement sur l'Accueil
+    // - Les cartes Vente Flash & Chrono n'apparaissent sur l'Accueil que ponctuellement (1 seule carte en alternance),
+    //   tandis que le menu Offres affiche toutes les cartes Flash 1-par-1 !
+    const standardBanners = realDbBanners
+      .filter((b) => b.adFormat !== 'flash_deal')
+      .sort((a, b) => a.priorityRank - b.priorityRank);
+    const flashOnlyBanners = realDbBanners
+      .filter((b) => b.adFormat === 'flash_deal')
+      .sort((a, b) => a.priorityRank - b.priorityRank);
+
+    const combinedCarousel = [...standardBanners, ...boostedAds].sort((a, b) => a.priorityRank - b.priorityRank);
+    if (flashOnlyBanners.length > 0) {
+      const occasionalFlash = flashOnlyBanners[accueilFlashSlotIdx % flashOnlyBanners.length];
+      if (combinedCarousel.length === 0) {
+        return [occasionalFlash];
+      }
+      const insertAt = Math.min(1, combinedCarousel.length);
+      return [
+        ...combinedCarousel.slice(0, insertAt),
+        occasionalFlash,
+        ...combinedCarousel.slice(insertAt),
+      ];
+    }
+    return combinedCarousel;
   }, [
     productsList,
     liveAds.carouselBanners,
     liveAds.sponsoredProducts,
     activeSection,
+    accueilFlashSlotIdx,
     trackAdEvent,
     computeRealRemaining,
     getSponsoredProductRank,
@@ -3441,33 +3583,34 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   const shopPromoCards = useMemo(() => {
     type PromoCardItem = (typeof promoCards)[number];
     const realFeaturedShopAds: PromoCardItem[] = liveAds.featuredShops
-      .map((sh) => {
-        const shopImg = sh.image || sh.shopBanner || sh.shopAvatar || undefined;
-        return {
-          id: `live-shop-ad-${sh.campaignId}`,
-          campaignId: sh.campaignId,
-          productId: '',
-          adFormat: 'featured_shop' as const,
-          theme: sh.theme || 'dark',
-          badge: sh.badge || 'BOUTIQUE SPONSORISÉE',
-          title: sh.title || sh.shopName,
-          subtitle:
-            sh.subtitle ||
-            `${[sh.city, sh.country].filter(Boolean).join(', ') || 'Boutique officielle'} • Catalogue vérifié`,
-          cta: sh.cta || 'Visiter la boutique',
-          image: shopImg,
-          images: shopImg ? [shopImg] : [],
-          productCount: 1,
-          priorityRank: sh.isFreePrivileged ? 1 : 0,
-          onClick: () => {
-            trackAdEvent(sh.campaignId, 'click', '', 'boutiques');
-            setSelectedShop({ id: sh.sellerId, name: sh.shopName });
-            setShopInsideSearch('');
-            setIsShopInsideSearchOpen(false);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          },
-        };
-      })
+      .map((sh, idx) => ({
+        id: `live-shop-ad-${sh.campaignId}`,
+        campaignId: sh.campaignId,
+        productId: '',
+        badge: sh.badge || 'BOUTIQUE SPONSORISÉE',
+        title: sh.title || sh.shopName,
+        subtitle: sh.subtitle || `${[sh.city, sh.country].filter(Boolean).join(', ') || 'Boutique officielle'} • Catalogue vérifié`,
+        cta: sh.cta || 'Visiter la boutique',
+        image: sh.image || sh.shopBanner || sh.shopAvatar || undefined,
+        theme: sh.theme || (idx % 2 === 0 ? 'orange' : 'dark'),
+        adFormat: 'featured_shop' as const,
+        variant:
+          sh.theme === 'orange'
+            ? ('boosted' as const)
+            : sh.theme === 'amber'
+            ? ('amber' as const)
+            : idx % 2 === 0
+            ? ('boosted' as const)
+            : ('dark' as const),
+        priorityRank: sh.isFreePrivileged ? 1 : 0,
+        onClick: () => {
+          trackAdEvent(sh.campaignId, 'click', '', 'boutiques');
+          setSelectedShop({ id: sh.sellerId, name: sh.shopName });
+          setShopInsideSearch('');
+          setIsShopInsideSearchOpen(false);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+      }))
       .sort((a, b) => a.priorityRank - b.priorityRank);
 
     return realFeaturedShopAds;
@@ -3934,23 +4077,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 )}
               </button>
 
-              {/* Bouton ClipTok — Compact en hauteur sur mobile, mis en valeur sur ordinateur */}
+              {/* Bouton ClipChat — Logo bulle transparent agrandi + nom ClipChat */}
               <button
                 type="button"
                 onClick={() => onOpenClipTok && onOpenClipTok()}
-                className="px-1 py-0.5 md:px-3.5 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#A855F7] md:via-[#C026D3] md:to-[#EC4899] md:hover:brightness-110 md:shadow-[0_6px_20px_-4px_rgba(192,38,211,0.65)] active:scale-95 group"
-                title="Ouvrir ClipTok — Discuter avec les clients et boutiques"
+                className="px-1.5 py-0.5 md:px-3.5 md:py-1.5 rounded-xl md:rounded-2xl transition-all cursor-pointer relative flex flex-col md:flex-row items-center justify-center md:gap-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 md:bg-gradient-to-r md:from-[#7C3AED]/15 md:via-[#C026D3]/15 md:to-[#EC4899]/15 md:dark:from-[#7C3AED]/25 md:dark:via-[#C026D3]/25 md:dark:to-[#EC4899]/25 md:border md:border-[#EC4899]/35 md:hover:border-[#EC4899]/60 active:scale-95 group"
+                title="Ouvrir ClipChat — Discuter avec les clients et boutiques"
               >
-                <div className="relative w-6 h-6 md:w-7 md:h-7 rounded-full bg-gradient-to-br from-[#A855F7] via-[#C026D3] to-[#EC4899] md:bg-none md:bg-black/20 text-white flex items-center justify-center shadow-[0_3px_10px_-2px_rgba(192,38,211,0.6)] md:shadow-none group-hover:scale-105 transition-transform">
-                  <MessageCircle className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[2.4] fill-white/15" />
+                <div className="relative w-8 h-8 md:w-9 md:h-9 flex items-center justify-center filter drop-shadow-[0_3px_10px_rgba(236,72,153,0.5)] group-hover:scale-105 transition-transform">
+                  <ClipChatLogo className="w-full h-full" />
                   {clipTokUnreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#EC4899] md:bg-amber-300 border border-white md:border-[#C026D3] text-white md:text-stone-950 text-[8.5px] font-black flex items-center justify-center shadow-sm">
-                      {clipTokUnreadCount > 99 ? '99+' : clipTokUnreadCount}
+                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FF1E7A] border border-white text-white text-[9px] font-black flex items-center justify-center shadow-sm leading-none">
+                      {clipTokUnreadCount >= 99 ? (
+                        <span className="inline-flex items-start leading-none">
+                          99<sup className="text-[6.5px] font-black leading-none -mt-0.5 ml-[0.5px]">+</sup>
+                        </span>
+                      ) : (
+                        clipTokUnreadCount
+                      )}
                     </span>
                   )}
                 </div>
-                <span className="text-[8.5px] md:text-[13px] font-black leading-none mt-0.5 md:mt-0 tracking-tight text-[#9333EA] dark:text-[#E879F9] md:text-white md:dark:text-white">
-                  ClipTok
+                <span className="text-[9.5px] md:text-[14px] font-black leading-none mt-0.5 md:mt-0 tracking-tight">
+                  <span className="text-stone-900 dark:text-white">Clip</span>
+                  <span className="text-[#FF1E7A]">Chat</span>
                 </span>
               </button>
 
@@ -5331,17 +5481,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
           const handleOpenFlashHero = async (hero: (typeof liveAds.flashDealsHero)[number]) => {
             trackAdEvent(hero.campaignId, 'click', hero.productId || '', 'offres');
-            if (hero.targetScope === 'category' && hero.targetCategory) {
-              openCategoryFeedDirect(hero.targetCategory, 'accueil');
-              return;
-            }
-            if (hero.targetScope === 'shop' || hero.targetScope === 'all_shop_products') {
-              setSelectedShop({ id: hero.sellerId, name: hero.shopName });
-              setShopInsideSearch('');
-              setIsShopInsideSearchOpen(false);
-              navigateSection('boutiques');
-              return;
-            }
             if (hero.productId) {
               const foundLocal =
                 liveOfferProducts.find((p) => p.id === hero.productId) ||
@@ -5359,52 +5498,105 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 }
               } catch {}
             }
+            if (hero.targetScope === 'category' && hero.targetCategory) {
+              openCategoryFeedDirect(hero.targetCategory, 'accueil');
+              return;
+            }
             setSelectedShop({ id: hero.sellerId, name: hero.shopName });
+            setShopInsideSearch('');
+            setIsShopInsideSearchOpen(false);
             navigateSection('boutiques');
           };
 
           return (
           <div className="space-y-4 sm:space-y-5 animate-fadeIn">
-            {/* Hero Offre Flash 100 % RÉEL depuis D1 — masqué proprement si aucune campagne Vente Flash active */}
+            {/* Vitrine Offres Flash & Chrono 100 % RÉELLE — 1 produit = 1 carte dédiée, rotation intelligente */}
             {currentEntry && currentEntry.rem && (
               <SponsoredImpressionObserver
                 campaignId={currentEntry.hero.campaignId}
                 productId={currentEntry.hero.productId || ''}
                 onImpression={handleTrackCardImpression}
               >
-                <div className="space-y-2">
-                  <AdBannerTemplateCard
-                    templateId={currentEntry.hero.theme || 'flash'}
-                    adFormat="flash_deal"
-                    badge={currentEntry.hero.badge}
-                    title={currentEntry.hero.title}
-                    subtitle={currentEntry.hero.subtitle}
-                    cta={currentEntry.hero.cta}
-                    image={currentEntry.hero.image}
-                    images={currentEntry.hero.productImages}
-                    productCount={currentEntry.hero.productCount}
-                    discountPct={currentEntry.hero.discountPct}
-                    originalPrice={currentEntry.hero.originalPrice}
-                    promoPrice={currentEntry.hero.promoPrice}
-                    endAt={currentEntry.hero.endAt}
-                    size="hero"
-                    onClick={() => handleOpenFlashHero(currentEntry.hero)}
-                  />
-                  {activeFlashHeroes.length > 1 && (
-                    <div className="flex items-center justify-center gap-1.5">
-                      {activeFlashHeroes.map((entry, idx) => (
+                <div
+                  className="space-y-2"
+                  onMouseEnter={() => setIsFlashHeroPaused(true)}
+                  onMouseLeave={() => setIsFlashHeroPaused(false)}
+                >
+                  <div className="relative">
+                    <AdBannerTemplateCard
+                      templateId={currentEntry.hero.theme || 'flash'}
+                      adFormat="flash_deal"
+                      badge={currentEntry.hero.badge || 'VENTE FLASH'}
+                      title={currentEntry.hero.title}
+                      subtitle={currentEntry.hero.subtitle}
+                      cta={currentEntry.hero.cta || 'Profiter de l’offre'}
+                      image={currentEntry.hero.image || undefined}
+                      images={currentEntry.hero.image ? [currentEntry.hero.image] : undefined}
+                      productCount={currentEntry.hero.productId ? 1 : 0}
+                      discountPct={currentEntry.hero.discountPct || 0}
+                      originalPrice={currentEntry.hero.originalPrice || 0}
+                      promoPrice={currentEntry.hero.promoPrice || 0}
+                      endAt={currentEntry.hero.endAt}
+                      size="hero"
+                      onClick={() => handleOpenFlashHero(currentEntry.hero)}
+                    />
+
+                    {/* Flèches discrètes Précédent / Suivant si plusieurs offres Flash actives */}
+                    {activeFlashHeroes.length > 1 && (
+                      <>
                         <button
-                          key={`${entry.hero.campaignId}-${entry.hero.productId || idx}`}
                           type="button"
-                          onClick={() => setActiveFlashHeroIdx(idx)}
-                          aria-label={`Offre Flash ${idx + 1}`}
-                          className={`h-2 rounded-full transition-all cursor-pointer ${
-                            idx === activeFlashHeroIdx % activeFlashHeroes.length
-                              ? 'w-5 bg-[#EA580C]'
-                              : 'w-2 bg-stone-300 dark:bg-slate-600 hover:bg-orange-400'
-                          }`}
-                        />
-                      ))}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveFlashHeroIdx(
+                              (idx) => (idx - 1 + activeFlashHeroes.length) % activeFlashHeroes.length
+                            );
+                          }}
+                          aria-label="Offre Flash précédente"
+                          className="absolute left-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveFlashHeroIdx((idx) => (idx + 1) % activeFlashHeroes.length);
+                          }}
+                          aria-label="Offre Flash suivante"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Barre de navigation 1-par-1 propre sous la carte lorsque plusieurs Offres Flash défilent */}
+                  {activeFlashHeroes.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <span className="text-[11px] font-semibold text-stone-500 dark:text-slate-400 tabular-nums">
+                        Offre Flash {(activeFlashHeroIdx % activeFlashHeroes.length) + 1} / {activeFlashHeroes.length} ·{' '}
+                        {currentEntry.hero.shopName}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {activeFlashHeroes.map((entry, idx) => {
+                          const isCurrent = idx === activeFlashHeroIdx % activeFlashHeroes.length;
+                          return (
+                            <button
+                              key={entry.hero.campaignId}
+                              type="button"
+                              onClick={() => setActiveFlashHeroIdx(idx)}
+                              aria-label={`Offre Flash ${idx + 1}`}
+                              className={`h-2 rounded-full transition-all cursor-pointer ${
+                                isCurrent
+                                  ? 'w-6 bg-orange-600'
+                                  : 'w-2 bg-stone-300 dark:bg-slate-700 hover:bg-orange-400'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -6017,8 +6209,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                           }
                           className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#A855F7] via-[#C026D3] to-[#EC4899] hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition active:scale-95"
                         >
-                          <MessageCircle className="w-3.5 h-3.5 fill-white/15" />
-                          <span>Discuter sur ClipTok</span>
+                          <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                          <span>Discuter sur ClipChat</span>
                         </button>
                       )}
                     </div>
@@ -7735,8 +7927,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                                 }
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FFFFFF] dark:bg-[#192233] hover:border-purple-400 text-stone-900 dark:text-white font-bold text-[10.5px] sm:text-xs flex items-center gap-1 transition cursor-pointer active:scale-95"
                               >
-                                <MessageCircle className="w-3.5 h-3.5 text-[#C026D3] dark:text-[#E879F9] shrink-0" />
-                                <span>ClipTok</span>
+                                <ClipChatLogo className="w-4 h-4 rounded-[5px]" />
+                                <span>ClipChat</span>
                               </button>
                             )}
                           </div>

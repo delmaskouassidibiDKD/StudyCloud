@@ -3347,807 +3347,6 @@ function rankMarketplaceShops(input) {
   });
   return scored.map((x) => x.shop);
 }
-function computeWholesaleMetrics(prod) {
-  const saleMode = normalizeText(prod?.sale_mode);
-  const directWholesalePrice = parseNumericPrice(prod?.wholesale_price);
-  const rawParams = safeParseJson(prod?.wholesale_params_json, []);
-  const rawTiers = safeParseJson(prod?.tiered_pricing_json, []);
-  const paramsArr = Array.isArray(rawParams) ? rawParams : [];
-  const tiersArr = Array.isArray(rawTiers) ? rawTiers : [];
-  const tierPrices = [];
-  const tierMinQtys = [];
-  if (directWholesalePrice) {
-    tierPrices.push(directWholesalePrice);
-  }
-  const directMoq = Number(prod?.min_order_qty || 0);
-  if (Number.isFinite(directMoq) && directMoq > 0) {
-    tierMinQtys.push(directMoq);
-  }
-  for (const entry of [...paramsArr, ...tiersArr]) {
-    if (!entry || typeof entry !== "object") continue;
-    const p = parseNumericPrice(entry.price) || parseNumericPrice(entry.unitPrice) || parseNumericPrice(entry.unit_price) || parseNumericPrice(entry.wholesale_price) || parseNumericPrice(entry.wholesalePrice);
-    if (p) tierPrices.push(p);
-    const mq = Number(
-      entry.minQty ?? entry.min_qty ?? entry.minOrderQty ?? entry.min_order_qty ?? entry.min ?? entry.qty ?? 0
-    );
-    if (Number.isFinite(mq) && mq > 0) tierMinQtys.push(mq);
-  }
-  const isWholesale = saleMode === "wholesale_only" || saleMode === "normal_with_wholesale" || Boolean(directWholesalePrice) || paramsArr.length > 0 || tiersArr.length > 0;
-  const lowestWholesalePrice = tierPrices.length > 0 ? Math.min(...tierPrices) : null;
-  const minOrderQty = tierMinQtys.length > 0 ? Math.min(...tierMinQtys) : directMoq > 0 ? directMoq : 1;
-  const tiersCount = Math.max(paramsArr.length, tiersArr.length, directWholesalePrice ? 1 : 0);
-  const retailPrice = parseNumericPrice(prod?.price);
-  let savingsPct = 0;
-  if (retailPrice && lowestWholesalePrice && lowestWholesalePrice < retailPrice) {
-    savingsPct = Math.min(90, Math.round((retailPrice - lowestWholesalePrice) / retailPrice * 100));
-  }
-  return {
-    isWholesale,
-    lowestWholesalePrice,
-    savingsPct,
-    tiersCount,
-    minOrderQty
-  };
-}
-function isWholesaleProduct(prod) {
-  return computeWholesaleMetrics(prod).isWholesale;
-}
-function getEffectiveOfferPrice(prod, wholesale) {
-  const basePrice = parseNumericPrice(prod?.price);
-  const promoPrice = parseNumericPrice(prod?.promo_price);
-  if (basePrice && promoPrice && promoPrice < basePrice) return promoPrice;
-  if (basePrice) return basePrice;
-  if (promoPrice) return promoPrice;
-  if (wholesale.lowestWholesalePrice) return wholesale.lowestWholesalePrice;
-  return null;
-}
-function computeOfferFlashUrgency(prod, flashInfo, nowMs) {
-  const candidatesEndIso = [];
-  let isActiveFlash = false;
-  let flashDiscountPct = 0;
-  if (flashInfo?.isFlashCampaign) {
-    isActiveFlash = true;
-    flashDiscountPct = Math.max(flashDiscountPct, Number(flashInfo.discountPct || 0));
-    if (flashInfo.endAt) candidatesEndIso.push(flashInfo.endAt);
-  }
-  const promoEndRaw = String(prod?.promo_end || "").trim();
-  if (promoEndRaw) {
-    const endTs = Date.parse(promoEndRaw.length <= 10 ? `${promoEndRaw}T23:59:59Z` : promoEndRaw);
-    if (Number.isFinite(endTs) && endTs > nowMs) {
-      isActiveFlash = true;
-      candidatesEndIso.push(promoEndRaw);
-    }
-  }
-  if (!isActiveFlash) {
-    return { isActiveFlash: false, urgencyScore: 0, flashDiscountPct: 0 };
-  }
-  let minHoursLeft = Infinity;
-  for (const raw of candidatesEndIso) {
-    const ts = Date.parse(raw.length <= 10 ? `${raw}T23:59:59Z` : raw);
-    if (Number.isFinite(ts) && ts > nowMs) {
-      const h = (ts - nowMs) / (1e3 * 60 * 60);
-      if (h < minHoursLeft) minHoursLeft = h;
-    }
-  }
-  let urgencyScore = 8;
-  if (minHoursLeft <= 6) urgencyScore = 24;
-  else if (minHoursLeft <= 24) urgencyScore = 18;
-  else if (minHoursLeft <= 72) urgencyScore = 12;
-  return { isActiveFlash: true, urgencyScore, flashDiscountPct };
-}
-function applyOffersDiversity(ordered, maxSellerRun = 2, maxCatRun = 2) {
-  if (ordered.length <= 2) return ordered;
-  const remaining = [...ordered];
-  const result = [];
-  const recentSellers = [];
-  const recentCategories = [];
-  const canPlace = (item, sellerLimit, catLimit) => {
-    if (sellerLimit > 0 && item.sellerId) {
-      let run = 0;
-      for (let i = recentSellers.length - 1; i >= 0; i--) {
-        if (recentSellers[i] === item.sellerId) run++;
-        else break;
-      }
-      if (run >= sellerLimit) return false;
-    }
-    if (catLimit > 0 && item.primaryCategory) {
-      let run = 0;
-      for (let i = recentCategories.length - 1; i >= 0; i--) {
-        if (recentCategories[i] === item.primaryCategory) run++;
-        else break;
-      }
-      if (run >= catLimit) return false;
-    }
-    return true;
-  };
-  while (remaining.length > 0) {
-    const windowSize = Math.min(remaining.length, 30);
-    let pickIdx = -1;
-    for (let i = 0; i < windowSize; i++) {
-      if (canPlace(remaining[i], Math.min(1, maxSellerRun), maxCatRun)) {
-        pickIdx = i;
-        break;
-      }
-    }
-    if (pickIdx === -1) {
-      for (let i = 0; i < windowSize; i++) {
-        if (canPlace(remaining[i], maxSellerRun, maxCatRun)) {
-          pickIdx = i;
-          break;
-        }
-      }
-    }
-    if (pickIdx === -1) pickIdx = 0;
-    const [chosen] = remaining.splice(pickIdx, 1);
-    result.push(chosen);
-    recentSellers.push(chosen.sellerId);
-    recentCategories.push(chosen.primaryCategory);
-  }
-  return result;
-}
-function rankOffersProducts(input) {
-  const {
-    products,
-    offerMode = "all",
-    saleMode = "all",
-    sort = "recommended",
-    sponsoredCandidates = [],
-    userAdContext = {},
-    sessionSeed,
-    nowMs = Date.now(),
-    communitySignals = [],
-    userId = null,
-    sellerVideos = []
-  } = input;
-  if (!Array.isArray(products) || products.length === 0) return [];
-  const effectiveSeed = sessionSeed && sessionSeed.trim() || "offers-default-seed";
-  let filteredPool = products;
-  if (offerMode === "wholesale" || saleMode === "wholesale") {
-    filteredPool = products.filter((p) => isWholesaleProduct(p));
-  } else if (saleMode === "retail") {
-    filteredPool = products.filter((p) => normalizeText(p?.sale_mode) !== "wholesale_only");
-  }
-  if (filteredPool.length === 0) return [];
-  const cleanSort = normalizeText(sort || "recommended");
-  if (cleanSort === "price_asc" || cleanSort === "price_desc" || cleanSort === "popular" || cleanSort === "rating_desc" || cleanSort === "recent") {
-    return sortProductsServerSide(filteredPool, cleanSort);
-  }
-  const organicRanked = rankMarketplaceProducts({
-    ...input,
-    products: filteredPool,
-    sessionSeed: effectiveSeed,
-    nowMs
-  });
-  const organicScoreById = /* @__PURE__ */ new Map();
-  const qualityScoreById = /* @__PURE__ */ new Map();
-  const shopScoreById = /* @__PURE__ */ new Map();
-  for (const p of organicRanked) {
-    const pid = String(p.id || "");
-    organicScoreById.set(pid, Number(p._relevance_score || 0));
-    qualityScoreById.set(pid, Number(p._quality_score || 0));
-    shopScoreById.set(pid, Number(p._shop_quality_score || 0));
-  }
-  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
-  const videoProductIds = /* @__PURE__ */ new Set();
-  const videoSellerIds = /* @__PURE__ */ new Set();
-  for (const sv of sellerVideos) {
-    if (sv?.product_id) videoProductIds.add(String(sv.product_id));
-    if (sv?.seller_id) videoSellerIds.add(String(sv.seller_id));
-  }
-  const allowedIds = new Set(organicRanked.map((p) => String(p.id || "")));
-  const eligibleSponsoredForPool = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || "")));
-  const flashCampaignByProductId = /* @__PURE__ */ new Map();
-  for (const c of eligibleSponsoredForPool) {
-    if (c.adFormat === "flash_deal") {
-      const pid = String(c.product.id);
-      const prev = flashCampaignByProductId.get(pid);
-      const disc = Math.max(0, Number(c.flashDiscountPct || 0));
-      if (!prev || disc > Number(prev.discountPct || 0)) {
-        flashCampaignByProductId.set(pid, {
-          endAt: c.flashEndAt,
-          discountPct: disc,
-          isFlashCampaign: true
-        });
-      }
-    }
-  }
-  const wholesaleById = /* @__PURE__ */ new Map();
-  const effPriceById = /* @__PURE__ */ new Map();
-  const catPrices = /* @__PURE__ */ new Map();
-  const allValidPrices = [];
-  for (const p of organicRanked) {
-    const pid = String(p.id || "");
-    const ws = computeWholesaleMetrics(p);
-    wholesaleById.set(pid, ws);
-    const ep = getEffectiveOfferPrice(p, ws);
-    effPriceById.set(pid, ep);
-    if (ep && ep > 0) {
-      allValidPrices.push(ep);
-      const primaryCat = getProductCategories(p)[0] || "autres";
-      const arr = catPrices.get(primaryCat) || [];
-      arr.push(ep);
-      catPrices.set(primaryCat, arr);
-    }
-  }
-  allValidPrices.sort((a, b) => a - b);
-  const globalMedianPrice = allValidPrices.length > 0 ? allValidPrices[Math.floor(allValidPrices.length / 2)] : null;
-  const catMedianMap = /* @__PURE__ */ new Map();
-  for (const [cat, arr] of catPrices.entries()) {
-    arr.sort((a, b) => a - b);
-    if (arr.length >= 2) {
-      catMedianMap.set(cat, arr[Math.floor(arr.length / 2)]);
-    }
-  }
-  const priceSortedIds = organicRanked.map((p) => ({ id: String(p.id || ""), price: effPriceById.get(String(p.id || "")) })).filter((x) => Boolean(x.price && x.price > 0)).sort((a, b) => a.price - b.price);
-  const pricePercentileById = /* @__PURE__ */ new Map();
-  const denom = Math.max(1, priceSortedIds.length - 1);
-  priceSortedIds.forEach((entry, idx) => {
-    pricePercentileById.set(entry.id, priceSortedIds.length === 1 ? 0 : idx / denom);
-  });
-  const scoredItems = organicRanked.map((prod) => {
-    const pid = String(prod.id || "");
-    const sellerId = String(prod.seller_id || "");
-    const primaryCategory = getProductCategories(prod)[0] || "autres";
-    const ws = wholesaleById.get(pid) || computeWholesaleMetrics(prod);
-    const effPrice = effPriceById.get(pid);
-    const catMedian = catMedianMap.get(primaryCategory) ?? globalMedianPrice;
-    const organicScore = organicScoreById.get(pid) || 0;
-    const qualityScore = qualityScoreById.get(pid) || 0;
-    const shopScore = shopScoreById.get(pid) || 0;
-    const trendScore = collectiveTrendMap.get(pid)?.score || 0;
-    const flashMeta = computeOfferFlashUrgency(prod, flashCampaignByProductId.get(pid), nowMs);
-    const discountPct = Math.max(computeRealDiscountPercent(prod), flashMeta.flashDiscountPct);
-    const stockRaw = prod?.stock_qty;
-    const stockNum = stockRaw !== null && stockRaw !== void 0 && stockRaw !== "" ? Number(stockRaw) : null;
-    const isOutOfStock = stockNum !== null && Number.isFinite(stockNum) && stockNum <= 0;
-    const avgRating = Number(prod?.avg_rating || 0);
-    const reviewsCount = Number(prod?.reviews_count || 0);
-    const shopAvg = Number(prod?.shop_avg_rating || 0);
-    const shopReviews = Number(prod?.shop_reviews_count || 0);
-    const isVerified = Number(prod?.shop_is_verified || 0) === 1 || prod?.shop_is_verified === true;
-    const sales = Math.max(0, Number(prod?.sales || 0));
-    const favorites = Math.max(0, Number(prod?.favorites_count || 0));
-    const hasVideo = typeof prod?.video_url === "string" && prod.video_url.trim().length > 8 || videoProductIds.has(pid) || videoSellerIds.has(sellerId);
-    const images = safeParseJson(prod?.image_urls_json, []);
-    const hasImage = Array.isArray(images) && images.some((u) => typeof u === "string" && u.trim().length > 5);
-    const bayesianProdRating = reviewsCount > 0 ? (avgRating * reviewsCount + 3.6 * 2) / (reviewsCount + 2) : 0;
-    const isPoorlyRated = reviewsCount >= 2 && avgRating > 0 && avgRating < 2.8;
-    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
-    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
-    const ageHours = createdTs > 0 ? Math.max(0, (nowMs - createdTs) / (1e3 * 60 * 60)) : 24 * 90;
-    const ageDays = ageHours / 24;
-    let offerScore = 0;
-    if (offerMode === "all") {
-      if (flashMeta.isActiveFlash) {
-        offerScore += 58 + flashMeta.urgencyScore;
-      }
-      if (discountPct >= 40) offerScore += 56;
-      else if (discountPct >= 25) offerScore += 44;
-      else if (discountPct >= 15) offerScore += 34;
-      else if (discountPct >= 5) offerScore += 22;
-      else if (discountPct > 0) offerScore += 14;
-      if (ws.isWholesale) {
-        offerScore += ws.savingsPct >= 15 ? 24 : ws.savingsPct > 0 ? 16 : 10;
-      }
-      if (effPrice && catMedian && catMedian > 0) {
-        const ratio = effPrice / catMedian;
-        if (ratio <= 0.65) offerScore += 22;
-        else if (ratio <= 0.85) offerScore += 14;
-        else if (ratio <= 1) offerScore += 6;
-      }
-      offerScore += organicScore * 0.5;
-      if (isVerified) offerScore += 6;
-      if (isPoorlyRated) offerScore -= 22;
-      if (isOutOfStock) offerScore -= 65;
-    } else if (offerMode === "wholesale") {
-      offerScore += Math.min(38, ws.savingsPct * 1.15);
-      offerScore += Math.min(12, ws.tiersCount * 4);
-      if (ws.minOrderQty >= 2 && ws.minOrderQty <= 15) offerScore += 10;
-      else if (ws.minOrderQty <= 50) offerScore += 6;
-      else if (ws.minOrderQty <= 100) offerScore += 2;
-      if (discountPct > 0) offerScore += Math.min(20, discountPct * 0.6);
-      if (isVerified) offerScore += 10;
-      if (bayesianProdRating >= 4.2) offerScore += 16;
-      else if (bayesianProdRating >= 3.8) offerScore += 8;
-      if (shopReviews >= 2 && shopAvg >= 4.2) offerScore += 8;
-      offerScore += qualityScore * 0.35 + organicScore * 0.4 + trendScore * 0.4;
-      if (isPoorlyRated) offerScore -= 22;
-      if (isOutOfStock) {
-        offerScore -= 70;
-      } else if (stockNum !== null && ws.minOrderQty > 1 && stockNum < ws.minOrderQty) {
-        offerScore -= 35;
-      }
-    } else if (offerMode === "boosted") {
-      if (reviewsCount >= 1) {
-        const conf = Math.min(8, Math.log2(reviewsCount + 1) * 2.4);
-        if (bayesianProdRating >= 4.4) offerScore += 34 + conf;
-        else if (bayesianProdRating >= 4) offerScore += 22 + conf * 0.7;
-        else if (bayesianProdRating >= 3.6) offerScore += 10;
-        else if (isPoorlyRated) offerScore -= 30;
-      }
-      if (shopReviews >= 1 && shopAvg >= 4.2) {
-        offerScore += 12 + Math.min(6, Math.log2(shopReviews + 1) * 1.8);
-      }
-      if (isVerified) offerScore += 10;
-      offerScore += Math.min(34, Math.log1p(sales) * 12);
-      offerScore += Math.min(14, Math.log1p(favorites) * 5.2);
-      offerScore += trendScore * 0.85;
-      if (hasVideo) offerScore += 14;
-      if (discountPct >= 10) offerScore += 10;
-      offerScore += qualityScore * 0.35 + shopScore * 0.25 + organicScore * 0.3;
-      if (isOutOfStock) offerScore -= 75;
-    } else if (offerMode === "budget") {
-      if (!effPrice || effPrice <= 0) {
-        offerScore -= 120;
-      } else {
-        const pct = pricePercentileById.get(pid) ?? 0.5;
-        offerScore += (1 - pct) * 56;
-        offerScore += Math.max(0, 32 - Math.log10(Math.max(100, effPrice)) * 6.5);
-        if (catMedian && catMedian > 0) {
-          const ratio = effPrice / catMedian;
-          if (ratio <= 0.55) offerScore += 22;
-          else if (ratio <= 0.8) offerScore += 14;
-          else if (ratio <= 1) offerScore += 6;
-          else if (ratio >= 2.2) offerScore -= 10;
-        }
-      }
-      if (discountPct > 0) offerScore += Math.min(22, discountPct * 0.65);
-      if (hasImage) offerScore += 6;
-      if (bayesianProdRating >= 4) offerScore += 10;
-      else if (isPoorlyRated) offerScore -= 30;
-      if (isOutOfStock) offerScore -= 80;
-      offerScore += Math.max(-8, Math.min(16, organicScore * 0.14));
-      offerScore += (hashToUnit(`budget:${effectiveSeed}:${pid}`) - 0.5) * 6;
-    } else if (offerMode === "recent") {
-      if (ageHours < 6) offerScore += 115;
-      else if (ageHours < 24) offerScore += 102;
-      else if (ageHours < 72) offerScore += 86;
-      else if (ageDays < 7) offerScore += 68;
-      else if (ageDays < 14) offerScore += 48;
-      else if (ageDays < 30) offerScore += 28;
-      else offerScore += Math.max(0, 22 - Math.log1p(ageDays - 30) * 5);
-      offerScore -= Math.min(14, ageHours * 0.015);
-      offerScore += qualityScore * 0.28;
-      if (discountPct > 0) offerScore += 10;
-      offerScore += Math.max(-6, Math.min(18, organicScore * 0.15));
-      if (isPoorlyRated) offerScore -= 18;
-      if (isOutOfStock) offerScore -= 60;
-    }
-    return {
-      product: {
-        ...prod,
-        _offer_score: Math.round(offerScore),
-        _offer_mode: offerMode
-      },
-      offerScore,
-      sellerId,
-      primaryCategory,
-      createdTs,
-      effPrice: effPrice ?? 999999999,
-      isOutOfStock
-    };
-  });
-  scoredItems.sort((a, b) => {
-    if (a.isOutOfStock !== b.isOutOfStock) return a.isOutOfStock ? 1 : -1;
-    if (b.offerScore !== a.offerScore) return b.offerScore - a.offerScore;
-    if (offerMode === "recent" && b.createdTs !== a.createdTs) return b.createdTs - a.createdTs;
-    if (offerMode === "budget" && a.effPrice !== b.effPrice) return a.effPrice - b.effPrice;
-    return hashToUnit(`off:${effectiveSeed}:${b.product.id}`) - hashToUnit(`off:${effectiveSeed}:${a.product.id}`);
-  });
-  if (offerMode === "boosted") {
-    const scoredAdsByProd = /* @__PURE__ */ new Map();
-    for (const cand of eligibleSponsoredForPool) {
-      const pid = String(cand?.product?.id || "");
-      if (!pid) continue;
-      const evalRes = scoreSponsoredCandidate(cand, effectiveSeed, userAdContext);
-      if (!evalRes.eligible) continue;
-      const prev = scoredAdsByProd.get(pid);
-      if (!prev || evalRes.score > prev.score) {
-        scoredAdsByProd.set(pid, {
-          cand,
-          score: evalRes.score,
-          priorityRank: cand.isFreePrivileged || cand.priorityRank === 1 ? 1 : 0
-        });
-      }
-    }
-    const tier1AdsRaw = Array.from(scoredAdsByProd.values()).sort((a, b) => {
-      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
-      return b.score - a.score;
-    }).map((entry) => {
-      const pid = String(entry.cand.product.id);
-      const enrichedProd = organicRanked.find((p) => String(p.id) === pid) || entry.cand.product;
-      return {
-        product: {
-          ...enrichedProd,
-          _offer_mode: "boosted",
-          _ad_is_sponsored: true,
-          _ad_campaign_id: entry.cand.campaignId,
-          _ad_badge: entry.cand.badge || "Sponsoris\xE9",
-          _ad_priority_rank: entry.priorityRank,
-          _ad_is_free_privileged: entry.priorityRank === 1,
-          _ad_format: entry.cand.adFormat
-        },
-        sellerId: String(entry.cand.sellerId || enrichedProd?.seller_id || ""),
-        primaryCategory: getProductCategories(enrichedProd)[0] || "autres",
-        priorityRank: entry.priorityRank
-      };
-    });
-    const paidTier1 = applyOffersDiversity(
-      tier1AdsRaw.filter((x) => x.priorityRank === 0),
-      2,
-      3
-    );
-    const freeTier1 = applyOffersDiversity(
-      tier1AdsRaw.filter((x) => x.priorityRank === 1),
-      2,
-      3
-    );
-    const tier1 = [...paidTier1, ...freeTier1];
-    const tier1Ids = new Set(tier1.map((x) => String(x.product.id)));
-    const tier2Pool = scoredItems.filter((x) => !tier1Ids.has(String(x.product.id)));
-    const tier2InStock = applyOffersDiversity(tier2Pool.filter((x) => !x.isOutOfStock), 2, 2);
-    const tier2Oos = applyOffersDiversity(tier2Pool.filter((x) => x.isOutOfStock), 2, 2);
-    const tier2 = [...tier2InStock, ...tier2Oos];
-    return [...tier1.map((x) => x.product), ...tier2.map((x) => x.product)];
-  }
-  const catDiversity = offerMode === "recent" ? 3 : 2;
-  const diversified = [
-    ...applyOffersDiversity(scoredItems.filter((x) => !x.isOutOfStock), 2, catDiversity),
-    ...applyOffersDiversity(scoredItems.filter((x) => x.isOutOfStock), 2, catDiversity)
-  ].map((x) => x.product);
-  if (eligibleSponsoredForPool.length > 0 && offerMode !== "budget") {
-    const slotPositions = offerMode === "recent" ? [2, 8, 14, 20, 26, 32, 38, 44] : DEFAULT_NATIVE_AD_SLOTS;
-    return interleaveSponsoredProducts(diversified, eligibleSponsoredForPool, {
-      sessionSeed: effectiveSeed,
-      userContext: userAdContext,
-      slotPositions
-    });
-  }
-  return diversified;
-}
-function isProductOutOfStock(prod) {
-  const raw = prod?.stock_qty;
-  if (raw === null || raw === void 0 || raw === "") return false;
-  const qty = Number(raw);
-  return Number.isFinite(qty) && qty <= 0;
-}
-function sortProductsServerSide(products, sortMode) {
-  if (!Array.isArray(products) || products.length <= 1) return products;
-  const withMeta = products.map((prod) => {
-    const ws = computeWholesaleMetrics(prod);
-    const effPrice = getEffectiveOfferPrice(prod, ws);
-    const isOos = isProductOutOfStock(prod);
-    const pop = Number(prod?.sales || 0) * 6 + Number(prod?.favorites_count || 0) * 3 + Number(prod?.reviews_count || 0) * 4 + Number(prod?.views || 0) * 0.25;
-    const prodAvg = Number(prod?.avg_rating || 0);
-    const prodRev = Number(prod?.reviews_count || 0);
-    const shopAvg = Number(prod?.shop_avg_rating || 0);
-    const shopRev = Number(prod?.shop_reviews_count || 0);
-    const bayesianRating = (prodAvg * prodRev + shopAvg * Math.min(5, shopRev) * 0.5 + 3.5 * 2) / (prodRev + Math.min(5, shopRev) * 0.5 + 2);
-    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
-    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
-    return {
-      prod,
-      effPrice,
-      isOos,
-      pop,
-      bayesianRating,
-      totalReviews: prodRev + shopRev,
-      createdTs
-    };
-  });
-  if (sortMode === "price_asc") {
-    withMeta.sort((a, b) => {
-      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-      return (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999) || b.pop - a.pop;
-    });
-  } else if (sortMode === "price_desc") {
-    withMeta.sort((a, b) => {
-      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-      return (b.effPrice ?? -1) - (a.effPrice ?? -1) || b.pop - a.pop;
-    });
-  } else if (sortMode === "rating_desc") {
-    withMeta.sort((a, b) => {
-      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-      return b.bayesianRating - a.bayesianRating || b.totalReviews - a.totalReviews || b.pop - a.pop;
-    });
-  } else if (sortMode === "recent") {
-    withMeta.sort((a, b) => {
-      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-      return b.createdTs - a.createdTs || b.pop - a.pop;
-    });
-  } else {
-    withMeta.sort((a, b) => {
-      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
-      return b.pop - a.pop || (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999);
-    });
-  }
-  return withMeta.map((x) => x.prod);
-}
-function getNormalizedProductCategoryTokens(prod) {
-  const out = /* @__PURE__ */ new Set();
-  const addVal = (v) => {
-    const n = normalizeSearchText(v);
-    if (n) out.add(n);
-  };
-  addVal(prod?.category);
-  addVal(prod?.subcategory);
-  const rawArr = safeParseJson(prod?.categories_json, []);
-  if (Array.isArray(rawArr)) {
-    for (const item of rawArr) addVal(item);
-  }
-  if (Array.isArray(prod?.categories)) {
-    for (const item of prod.categories) addVal(item);
-  }
-  return Array.from(out);
-}
-function matchesOfficialCategory(prod, targetCategory, officialCategories = []) {
-  const targetNorm = normalizeSearchText(targetCategory);
-  if (!targetNorm || targetNorm === "tous" || targetNorm === "all") return true;
-  const prodTokens = getNormalizedProductCategoryTokens(prod);
-  if (prodTokens.length === 0) return false;
-  const matchedUniv = officialCategories.find(
-    (c) => normalizeSearchText(c.id) === targetNorm || normalizeSearchText(c.slug) === targetNorm || normalizeSearchText(c.name) === targetNorm || c.short_label && normalizeSearchText(c.short_label) === targetNorm
-  );
-  const acceptedSet = /* @__PURE__ */ new Set([targetNorm]);
-  if (matchedUniv) {
-    const addNorm = (v) => {
-      const n = normalizeSearchText(v);
-      if (n) acceptedSet.add(n);
-    };
-    addNorm(matchedUniv.id);
-    addNorm(matchedUniv.slug);
-    addNorm(matchedUniv.name);
-    addNorm(matchedUniv.short_label);
-    if (Array.isArray(matchedUniv.subcategories)) {
-      for (const sub of matchedUniv.subcategories) addNorm(sub);
-    }
-  }
-  for (const tok of prodTokens) {
-    if (acceptedSet.has(tok)) return true;
-  }
-  return false;
-}
-function rankCategoriesAndSubcategories(input) {
-  const {
-    categories,
-    products,
-    userId = null,
-    userProfile = null,
-    userMatiereNames = [],
-    interactions = [],
-    cartProductIds = [],
-    orders = [],
-    communitySignals = [],
-    communitySearches = [],
-    nowMs = Date.now()
-  } = input;
-  if (!Array.isArray(categories) || categories.length === 0) {
-    return { categories: [], recommendedCategoryIds: [] };
-  }
-  const productById = /* @__PURE__ */ new Map();
-  const productTokensById = /* @__PURE__ */ new Map();
-  for (const p of products || []) {
-    const pid = String(p?.id || "");
-    if (!pid) continue;
-    productById.set(pid, p);
-    productTokensById.set(pid, getNormalizedProductCategoryTokens(p));
-  }
-  const userTokenAffinity = /* @__PURE__ */ new Map();
-  const addUserProdAffinity = (pid, weight) => {
-    const toks = productTokensById.get(pid);
-    if (!toks) return;
-    for (const tk of toks) {
-      userTokenAffinity.set(tk, (userTokenAffinity.get(tk) || 0) + weight);
-    }
-  };
-  for (const inter of interactions) {
-    const pid = String(inter?.product_id || "");
-    if (!pid) continue;
-    const t = normalizeText(inter?.interaction_type || "view");
-    const baseW = INTERACTION_WEIGHTS[t] ?? 1;
-    const decay = Math.max(0.2, Math.exp(-getAgeDays(inter?.created_at, nowMs) / 14));
-    addUserProdAffinity(pid, baseW * decay);
-  }
-  for (const pid of cartProductIds) {
-    addUserProdAffinity(String(pid), 4.5);
-  }
-  for (const ord of orders) {
-    const pid = String(ord?.product_id || "");
-    if (!pid) continue;
-    const decay = Math.max(0.25, Math.exp(-getAgeDays(ord?.created_at, nowMs) / 30));
-    addUserProdAffinity(pid, 6 * decay);
-  }
-  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
-  const collectiveTokenTrend = /* @__PURE__ */ new Map();
-  for (const [pid, trend] of collectiveTrendMap.entries()) {
-    const toks = productTokensById.get(pid);
-    if (!toks) continue;
-    for (const tk of toks) {
-      collectiveTokenTrend.set(tk, (collectiveTokenTrend.get(tk) || 0) + trend.score);
-    }
-  }
-  const searchBoostForLabel = (labelNorm) => {
-    if (!labelNorm || labelNorm.length < 2) return 0;
-    let best = 0;
-    for (const sRow of communitySearches) {
-      const qn = normalizeSearchText(sRow?.query_norm);
-      const cnt = Number(sRow?.search_count || 0);
-      if (qn.length < 2 || cnt <= 0) continue;
-      if (hasWordStartMatch(labelNorm, qn) || qn.length >= 3 && hasWordStartMatch(qn, labelNorm)) {
-        const ageDays = sRow?.last_searched_at ? getAgeDays(sRow.last_searched_at, nowMs) : 3;
-        const decay = Math.max(0.25, Math.exp(-ageDays / 10));
-        best = Math.max(best, Math.min(20, Math.log1p(cnt) * 6.5 * decay));
-      }
-    }
-    return best;
-  };
-  const userFiliereNorm = normalizeSearchText(userProfile?.filiere);
-  const userMatieresNorm = userMatiereNames.map(normalizeSearchText).filter((m) => m.length >= 3);
-  const enriched = categories.map((cat) => {
-    const subs = Array.isArray(cat.subcategories) ? cat.subcategories.map((s) => String(s || "").trim()).filter(Boolean) : [];
-    const catAccepted = /* @__PURE__ */ new Set();
-    const addNorm = (v) => {
-      const n = normalizeSearchText(v);
-      if (n) catAccepted.add(n);
-    };
-    addNorm(cat.id);
-    addNorm(cat.slug);
-    addNorm(cat.name);
-    addNorm(cat.short_label);
-    const subNormToOriginal = /* @__PURE__ */ new Map();
-    for (const sub of subs) {
-      const sn = normalizeSearchText(sub);
-      if (sn) {
-        catAccepted.add(sn);
-        if (!subNormToOriginal.has(sn)) subNormToOriginal.set(sn, sub);
-      }
-    }
-    let productCount = 0;
-    let inStockCount = 0;
-    const subCounts = {};
-    const subDemand = /* @__PURE__ */ new Map();
-    for (const p of products || []) {
-      const pid = String(p?.id || "");
-      const toks = productTokensById.get(pid) || getNormalizedProductCategoryTokens(p);
-      let matchedCat = false;
-      const matchedSubsForProd = /* @__PURE__ */ new Set();
-      for (const tk of toks) {
-        if (catAccepted.has(tk)) matchedCat = true;
-        const origSub = subNormToOriginal.get(tk);
-        if (origSub) matchedSubsForProd.add(origSub);
-      }
-      if (matchedCat) {
-        productCount++;
-        if (!isProductOutOfStock(p)) inStockCount++;
-      }
-      if (matchedSubsForProd.size > 0) {
-        const prodMomentum = Number(p?.sales || 0) * 2.5 + Number(p?.favorites_count || 0) * 1.2 + Number(p?.views || 0) * 0.1 + (collectiveTrendMap.get(pid)?.score || 0);
-        for (const origSub of matchedSubsForProd) {
-          subCounts[origSub] = (subCounts[origSub] || 0) + 1;
-          subDemand.set(origSub, (subDemand.get(origSub) || 0) + prodMomentum);
-        }
-      }
-    }
-    const rankedSubs = subs.map((sub, origIdx) => {
-      const sn = normalizeSearchText(sub);
-      const cnt = subCounts[sub] || 0;
-      const uAff = userTokenAffinity.get(sn) || 0;
-      const cTrend = collectiveTokenTrend.get(sn) || 0;
-      const sDemand = searchBoostForLabel(sn);
-      const pMomentum = subDemand.get(sub) || 0;
-      const score = (cnt > 0 ? 1e3 : 0) + Math.min(40, Math.log1p(cnt) * 16) + Math.min(35, uAff * 4.5) + Math.min(25, Math.log1p(pMomentum) * 6) + Math.min(20, cTrend * 0.5) + sDemand;
-      return { sub, cnt, score, origIdx };
-    }).sort((a, b) => {
-      if (a.cnt > 0 !== b.cnt > 0) return a.cnt > 0 ? -1 : 1;
-      if (b.score !== a.score) return b.score - a.score;
-      return a.origIdx - b.origIdx;
-    }).map((x) => x.sub);
-    const activeSubcategoriesCount = Object.values(subCounts).filter((n) => n > 0).length;
-    let catUserAff = 0;
-    let catCollective = 0;
-    for (const tk of catAccepted) {
-      catUserAff += userTokenAffinity.get(tk) || 0;
-      catCollective += collectiveTokenTrend.get(tk) || 0;
-    }
-    const catTextNorm = normalizeSearchText(`${cat.name} ${cat.short_label || ""} ${cat.description || ""} ${subs.slice(0, 15).join(" ")}`);
-    let profileMatchScore = 0;
-    if (userFiliereNorm && userFiliereNorm.length >= 3 && catTextNorm.includes(userFiliereNorm)) {
-      profileMatchScore += 22;
-    }
-    for (const m of userMatieresNorm) {
-      if (catTextNorm.includes(m)) {
-        profileMatchScore += 14;
-        break;
-      }
-    }
-    const searchDemand = Math.max(
-      searchBoostForLabel(normalizeSearchText(cat.name)),
-      searchBoostForLabel(normalizeSearchText(cat.short_label || ""))
-    );
-    const categoryScore = (inStockCount > 0 ? 40 : productCount > 0 ? 15 : 0) + Math.min(28, Math.log1p(inStockCount) * 12) + Math.min(55, Math.log1p(catUserAff) * 18) + Math.min(24, Math.log1p(catCollective) * 8) + searchDemand + profileMatchScore;
-    return {
-      ...cat,
-      subcategories: rankedSubs,
-      product_count: productCount,
-      subcategory_counts: subCounts,
-      active_subcategories_count: activeSubcategoriesCount,
-      _category_score: Math.round(categoryScore),
-      _has_signal: inStockCount > 0 || catUserAff > 0 || profileMatchScore > 0
-    };
-  });
-  const recommendedCategoryIds = [...enriched].filter((c) => c._has_signal && c._category_score >= 25).sort((a, b) => {
-    if (b._category_score !== a._category_score) return b._category_score - a._category_score;
-    return Number(a.display_order || 999) - Number(b.display_order || 999);
-  }).slice(0, 5).map((c) => c.id);
-  return {
-    categories: enriched.map(({ _has_signal, ...rest }) => rest),
-    recommendedCategoryIds
-  };
-}
-function rankCategoryProducts(input) {
-  const {
-    products,
-    search = "",
-    saleMode = "all",
-    sort = "recommended",
-    sponsoredCandidates = [],
-    userAdContext = {},
-    sessionSeed,
-    nowMs = Date.now()
-  } = input;
-  if (!Array.isArray(products) || products.length === 0) return [];
-  const effectiveSeed = sessionSeed && sessionSeed.trim() || "cat-default-seed";
-  let pool = products;
-  if (saleMode === "wholesale") {
-    pool = products.filter((p) => isWholesaleProduct(p));
-  } else if (saleMode === "retail") {
-    pool = products.filter((p) => normalizeText(p?.sale_mode) !== "wholesale_only");
-  }
-  if (pool.length === 0) return [];
-  const cleanSearch = String(search || "").trim();
-  const cleanSort = normalizeText(sort || "recommended");
-  if (cleanSearch.length > 0) {
-    const searchSort = cleanSort === "recommended" ? "relevance" : cleanSort;
-    const searched = scoreMarketplaceSearchProducts(pool, cleanSearch, searchSort);
-    return [
-      ...searched.filter((p) => !isProductOutOfStock(p)),
-      ...searched.filter((p) => isProductOutOfStock(p))
-    ];
-  }
-  if (cleanSort === "price_asc" || cleanSort === "price_desc" || cleanSort === "popular" || cleanSort === "rating_desc" || cleanSort === "recent") {
-    return sortProductsServerSide(pool, cleanSort);
-  }
-  const organic = rankMarketplaceProducts({
-    ...input,
-    products: pool,
-    sessionSeed: effectiveSeed,
-    nowMs
-  });
-  const stockOrdered = [
-    ...organic.filter((p) => !isProductOutOfStock(p)),
-    ...organic.filter((p) => isProductOutOfStock(p))
-  ];
-  const allowedIds = new Set(stockOrdered.map((p) => String(p.id || "")));
-  const eligibleAds = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || "")));
-  if (eligibleAds.length > 0) {
-    return interleaveSponsoredProducts(stockOrdered, eligibleAds, {
-      sessionSeed: effectiveSeed,
-      userContext: userAdContext
-    });
-  }
-  return stockOrdered;
-}
-function buildCategoryFallbackSuggestions(allProducts, excludeProductIds, rankingInput, limit = 8) {
-  const candidates = (allProducts || []).filter(
-    (p) => p?.id && !excludeProductIds.has(String(p.id)) && !isProductOutOfStock(p)
-  );
-  if (candidates.length === 0) return [];
-  const ranked = rankMarketplaceProducts({
-    ...rankingInput,
-    products: candidates
-  });
-  return ranked.slice(0, Math.max(1, limit));
-}
 
 // worker/src/adEngine.ts
 var AD_CURRENCY_RATES_FROM_XOF = {
@@ -4345,28 +3544,6 @@ async function safeFirst(db, sql, params = []) {
 function cleanAdText(val, maxLen = 200) {
   return String(val ?? "").replace(/[\u0000-\u001F\u007F<>]/g, "").replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
-var VALID_AD_TEMPLATE_IDS = [
-  "flash",
-  "flash_vip_black",
-  "xmas_countdown",
-  "flash_diagonal",
-  "flash_neon_pulse",
-  "xmas_emerald",
-  "xmas_midnight",
-  "minimal_white",
-  "promo_ticket",
-  "orange",
-  "dark",
-  "amber",
-  "slate"
-];
-function sanitizeAdTemplateId(raw, fallback = "dark") {
-  const clean = String(raw || "").trim();
-  if (VALID_AD_TEMPLATE_IDS.includes(clean)) {
-    return clean;
-  }
-  return VALID_AD_TEMPLATE_IDS.includes(fallback) ? fallback : "dark";
-}
 function sanitizeAdImageUrl(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
@@ -4375,86 +3552,6 @@ function sanitizeAdImageUrl(raw) {
     return s.slice(0, 600);
   }
   return "";
-}
-function sanitizeProductAdCardsMap(raw, options) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const defaultTheme = sanitizeAdTemplateId(options?.defaultTheme, "dark");
-  const allowed = options?.allowedProductIds || null;
-  const maxEntries = Math.max(1, Math.min(120, Number(options?.maxEntries || 80)));
-  const out = {};
-  for (const [rawPid, rawCard] of Object.entries(raw)) {
-    if (Object.keys(out).length >= maxEntries) break;
-    const pid = cleanAdText(rawPid, 80);
-    if (!pid) continue;
-    if (allowed && !allowed.has(pid)) continue;
-    if (!rawCard || typeof rawCard !== "object" || Array.isArray(rawCard)) continue;
-    const c = rawCard;
-    out[pid] = {
-      theme: sanitizeAdTemplateId(c.theme, defaultTheme),
-      headline: cleanAdText(c.headline, 90),
-      subtitle: cleanAdText(c.subtitle, 150),
-      badge: cleanAdText(c.badge, 32),
-      cta: cleanAdText(c.cta, 32),
-      image_url: sanitizeAdImageUrl(c.image_url),
-      flash_discount_pct: Math.max(0, Math.min(95, Math.round(Number(c.flash_discount_pct || 0) || 0))),
-      flash_original_price: Math.max(0, Math.min(1e8, Math.round(Number(c.flash_original_price || 0) || 0))),
-      flash_promo_price: Math.max(0, Math.min(1e8, Math.round(Number(c.flash_promo_price || 0) || 0)))
-    };
-  }
-  return out;
-}
-function resolveProductCardCreative(camp, productId, productRow, shopFallbackImage = "") {
-  const adFormat = String(camp?.ad_format || "sponsored_product");
-  const cardMode = String(camp?.card_customization_mode || "") === "individual" && String(camp?.target_scope || "") !== "shop" ? "individual" : "collective";
-  const defaultTheme = sanitizeAdTemplateId(camp?.creative_theme, adFormat === "flash_deal" ? "flash" : "dark");
-  const productCards = parseJsonSafe(camp?.product_cards_json, {});
-  const entry = cardMode === "individual" && productId ? productCards?.[productId] || null : null;
-  const prodImgs = parseJsonSafe(productRow?.image_urls_json, []);
-  const productImg = sanitizeAdImageUrl(prodImgs[0] || "");
-  const collectiveImg = sanitizeAdImageUrl(camp?.creative_image_url);
-  const theme = entry?.theme ? sanitizeAdTemplateId(entry.theme, defaultTheme) : defaultTheme;
-  const prodTitle = cleanAdText(productRow?.title, 90);
-  const campHeadline = cleanAdText(camp?.creative_headline, 90);
-  const campName = cleanAdText(camp?.name, 90);
-  const headline = cleanAdText(entry?.headline, 90) || (cardMode === "individual" ? prodTitle || campHeadline || campName : campHeadline || prodTitle || campName);
-  const subtitle = cleanAdText(entry?.subtitle, 150) || cleanAdText(camp?.creative_subtitle, 150);
-  const badge = cleanAdText(entry?.badge, 32) || cleanAdText(camp?.creative_badge, 32);
-  const cta = cleanAdText(entry?.cta, 32) || cleanAdText(camp?.creative_cta, 32);
-  const entryImg = sanitizeAdImageUrl(entry?.image_url);
-  const imageUrl = cardMode === "individual" ? entryImg || productImg || collectiveImg || shopFallbackImage : collectiveImg || productImg || shopFallbackImage;
-  const flashDiscountPct = Math.max(
-    0,
-    Math.min(
-      95,
-      Math.round(
-        entry && Number(entry.flash_discount_pct || 0) > 0 ? Number(entry.flash_discount_pct) : Number(camp?.flash_discount_pct || 0)
-      )
-    )
-  );
-  const flashOriginalPrice = Math.max(
-    0,
-    Math.round(
-      entry && Number(entry.flash_original_price || 0) > 0 ? Number(entry.flash_original_price) : Number(camp?.flash_original_price || 0)
-    )
-  );
-  const flashPromoPrice = Math.max(
-    0,
-    Math.round(
-      entry && Number(entry.flash_promo_price || 0) > 0 ? Number(entry.flash_promo_price) : Number(camp?.flash_promo_price || 0)
-    )
-  );
-  return {
-    cardMode,
-    theme,
-    headline,
-    subtitle,
-    badge,
-    cta,
-    imageUrl,
-    flashDiscountPct,
-    flashOriginalPrice,
-    flashPromoPrice
-  };
 }
 function parseJsonSafe(raw, fallback) {
   if (raw === null || raw === void 0 || raw === "") return fallback;
@@ -4613,8 +3710,6 @@ async function ensureStudyMarketAdTables(db) {
     ["creative_cta", "TEXT DEFAULT ''"],
     ["creative_image_url", "TEXT DEFAULT ''"],
     ["creative_theme", "TEXT DEFAULT 'dark'"],
-    ["card_customization_mode", "TEXT DEFAULT 'collective'"],
-    ["product_cards_json", "TEXT DEFAULT '{}'"],
     ["flash_discount_pct", "REAL DEFAULT 0"],
     ["flash_original_price", "REAL DEFAULT 0"],
     ["flash_promo_price", "REAL DEFAULT 0"],
@@ -5384,14 +4479,12 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
     for (const pid of productIds) {
       const prod = productById.get(String(pid));
       if (!prod) continue;
-      const resolvedCard = resolveProductCardCreative(camp, String(pid), prod);
-      const badge2 = resolvedCard.badge || (adFormat === "flash_deal" ? "OFFRE FLASH" : "Sponsoris\xE9");
       candidates.push({
         product: prod,
         campaignId: cid,
         sellerId: sid,
         adFormat,
-        badge: badge2,
+        badge,
         priorityRank,
         isFreePrivileged: isFreePriv,
         dailyBudget: Math.max(0, Number(camp.daily_budget || 0)),
@@ -5403,9 +4496,7 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
         keywords,
         targetingJson: String(camp.targeting_json || "{}"),
         recentUserImpressions,
-        recentUserClicked,
-        flashEndAt: String(camp.flash_end_at || camp.end_date || ""),
-        flashDiscountPct: resolvedCard.flashDiscountPct
+        recentUserClicked
       });
     }
   }
@@ -5469,58 +4560,30 @@ async function getActiveStudyMarketAds(db, context = {}) {
     const productIds = await resolveCampaignProductIds(db, camp);
     const rawEndAt = String(camp.flash_end_at || camp.end_date || "").trim();
     const endAtIso = rawEndAt ? rawEndAt.length <= 10 ? `${rawEndAt}T23:59:59Z` : rawEndAt : "";
-    const shopFallbackImage = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
-    const productRowMap = /* @__PURE__ */ new Map();
+    let fallbackImage = sanitizeAdImageUrl(camp.creative_image_url);
+    let primaryProduct = null;
     if (productIds.length > 0) {
-      const sampleIds = productIds.slice(0, 60);
-      const placeholders = sampleIds.map(() => "?").join(",");
-      const prodRows = await safeAll(
+      primaryProduct = await safeFirst(
         db,
-        `SELECT id, title, price, promo_price, image_urls_json FROM products WHERE id IN (${placeholders})`,
-        sampleIds
+        `SELECT id, title, price, image_urls_json FROM products WHERE id = ? LIMIT 1`,
+        [productIds[0]]
       );
-      for (const pr of prodRows) {
-        if (pr?.id) productRowMap.set(String(pr.id), pr);
+      if (!fallbackImage && primaryProduct?.image_urls_json) {
+        const imgs = parseJsonSafe(primaryProduct.image_urls_json, []);
+        fallbackImage = sanitizeAdImageUrl(imgs[0] || "");
       }
     }
-    const primaryPid = productIds[0] || "";
-    const primaryProduct = primaryPid ? productRowMap.get(primaryPid) || null : null;
-    const productCardsRaw = parseJsonSafe(
-      camp.product_cards_json,
-      {}
-    );
-    const cardMode = String(camp.card_customization_mode || "") === "individual" && scope !== "shop" ? "individual" : "collective";
-    const collectiveGallery = [];
-    const customImgCollective = sanitizeAdImageUrl(camp.creative_image_url);
-    if (customImgCollective) collectiveGallery.push(customImgCollective);
-    for (const pid of productIds) {
-      const row = productRowMap.get(pid);
-      const imgs = parseJsonSafe(row?.image_urls_json, []);
-      const imgUrl = sanitizeAdImageUrl(imgs[0] || "");
-      if (imgUrl && !collectiveGallery.includes(imgUrl)) {
-        collectiveGallery.push(imgUrl);
-      }
-      if (collectiveGallery.length >= 4) break;
-    }
-    if (collectiveGallery.length === 0 && shopFallbackImage) {
-      collectiveGallery.push(shopFallbackImage);
+    if (!fallbackImage) {
+      fallbackImage = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
     }
     if (adFormat === "sponsored_product" || adFormat === "flash_deal") {
       for (const pid of productIds) {
-        const pRow = productRowMap.get(pid) || null;
-        const resolved = resolveProductCardCreative(camp, pid, pRow, shopFallbackImage);
         if (!sponsoredProducts[pid]) {
           sponsoredProducts[pid] = {
             campaignId: cid,
             sellerId: sid,
             adFormat,
-            badge: resolved.badge || (adFormat === "flash_deal" ? "OFFRE FLASH" : "Sponsoris\xE9"),
-            theme: resolved.theme,
-            headline: resolved.headline,
-            subtitle: resolved.subtitle,
-            cta: resolved.cta,
-            imageUrl: resolved.imageUrl,
-            cardMode: resolved.cardMode,
+            badge: cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? "OFFRE FLASH" : "Sponsoris\xE9"),
             keywords,
             targetCategory,
             priorityRank,
@@ -5530,141 +4593,66 @@ async function getActiveStudyMarketAds(db, context = {}) {
         if (adFormat === "flash_deal" && !flashDealProductIds[pid]) {
           flashDealProductIds[pid] = {
             campaignId: cid,
-            discountPct: resolved.flashDiscountPct,
-            originalPrice: resolved.flashOriginalPrice,
-            promoPrice: resolved.flashPromoPrice,
+            discountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
+            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
             endDate: String(camp.end_date || ""),
             endAt: endAtIso,
-            badge: resolved.badge || "OFFRE FLASH"
+            badge: cleanAdText(camp.creative_badge, 32) || "OFFRE FLASH"
           };
         }
       }
     }
     if (adFormat === "carousel_banner" || adFormat === "flash_deal") {
-      if (cardMode === "individual" && productIds.length > 0) {
-        const orderedPids = [
-          ...productIds.filter((pid) => Boolean(productCardsRaw?.[pid])),
-          ...productIds.filter((pid) => !productCardsRaw?.[pid])
-        ].slice(0, 12);
-        for (const pid of orderedPids) {
-          const pRow = productRowMap.get(pid) || null;
-          const resolved = resolveProductCardCreative(camp, pid, pRow, shopFallbackImage);
-          const pct = resolved.flashDiscountPct;
-          const bannerSub = resolved.subtitle || (adFormat === "flash_deal" && resolved.flashPromoPrice > 0 ? `Prix flash ${Math.round(resolved.flashPromoPrice).toLocaleString("fr-FR")} FCFA \u2022 ${camp.shop_name}` : `${camp.shop_name}${targetCategory ? ` \u2022 ${targetCategory}` : ""}`);
-          const bannerCta = resolved.cta || "D\xE9couvrir";
-          const bannerBadge = resolved.badge || (adFormat === "flash_deal" ? pct > 0 ? `FLASH -${pct}%` : "OFFRE FLASH" : "SPONSORIS\xC9");
-          const singleImg = resolved.imageUrl;
-          carouselBanners.push({
-            campaignId: cid,
-            sellerId: sid,
-            shopName: String(camp.shop_name || "Boutique"),
-            adFormat: adFormat === "flash_deal" ? "flash_deal" : "carousel_banner",
-            targetScope: "selected_products",
-            targetCategory,
-            productId: pid,
-            productIds: [pid],
-            productImages: singleImg ? [singleImg] : [],
-            productCount: 1,
-            cardMode: "individual",
-            badge: bannerBadge,
-            title: resolved.headline,
-            subtitle: bannerSub,
-            cta: bannerCta,
-            image: singleImg,
-            theme: resolved.theme,
-            endDate: String(camp.end_date || ""),
-            endAt: endAtIso,
-            flashDiscountPct: pct,
-            flashOriginalPrice: resolved.flashOriginalPrice,
-            flashPromoPrice: resolved.flashPromoPrice,
-            isFreePrivileged: isFreePriv
-          });
-          if (adFormat === "flash_deal") {
-            flashDealsHero.push({
-              campaignId: cid,
-              sellerId: sid,
-              shopName: String(camp.shop_name || "Boutique"),
-              targetScope: "selected_products",
-              targetCategory,
-              productId: pid,
-              productImages: singleImg ? [singleImg] : [],
-              productCount: 1,
-              cardMode: "individual",
-              theme: resolved.theme,
-              badge: bannerBadge,
-              title: resolved.headline,
-              subtitle: bannerSub,
-              cta: bannerCta,
-              image: singleImg,
-              endAt: endAtIso,
-              discountPct: pct,
-              originalPrice: resolved.flashOriginalPrice,
-              promoPrice: resolved.flashPromoPrice,
-              isFreePrivileged: isFreePriv
-            });
-          }
-        }
-      } else {
-        const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
-        const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
-        const bannerSub = cleanAdText(camp.creative_subtitle, 140) || (adFormat === "flash_deal" && Number(camp.flash_promo_price || 0) > 0 ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString("fr-FR")} FCFA \u2022 ${camp.shop_name}` : `${camp.shop_name}${targetCategory ? ` \u2022 ${targetCategory}` : ""}`);
-        const bannerCta = cleanAdText(camp.creative_cta, 32) || (scope === "shop" ? "Voir la boutique" : scope === "category" ? "Voir le rayon" : "D\xE9couvrir");
-        const bannerBadge = cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? pct > 0 ? `FLASH -${pct}%` : "OFFRE FLASH" : "SPONSORIS\xC9");
-        const fallbackImage = collectiveGallery[0] || shopFallbackImage;
-        const theme = sanitizeAdTemplateId(camp.creative_theme, adFormat === "flash_deal" ? "flash" : "dark");
-        carouselBanners.push({
+      const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
+      const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
+      const bannerSub = cleanAdText(camp.creative_subtitle, 140) || (adFormat === "flash_deal" && Number(camp.flash_promo_price || 0) > 0 ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString("fr-FR")} FCFA \u2022 ${camp.shop_name}` : `${camp.shop_name}${targetCategory ? ` \u2022 ${targetCategory}` : ""}`);
+      const bannerCta = cleanAdText(camp.creative_cta, 32) || (scope === "shop" ? "Voir la boutique" : scope === "category" ? "Voir le rayon" : "D\xE9couvrir");
+      const bannerBadge = cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? pct > 0 ? `FLASH -${pct}%` : "OFFRE FLASH" : "SPONSORIS\xC9");
+      carouselBanners.push({
+        campaignId: cid,
+        sellerId: sid,
+        shopName: String(camp.shop_name || "Boutique"),
+        adFormat: adFormat === "flash_deal" ? "flash_deal" : "carousel_banner",
+        targetScope: scope,
+        targetCategory,
+        productId: productIds[0] || "",
+        productIds,
+        badge: bannerBadge,
+        title: bannerTitle,
+        subtitle: bannerSub,
+        cta: bannerCta,
+        image: fallbackImage,
+        theme: String(camp.creative_theme || (adFormat === "flash_deal" ? "flash" : "dark")),
+        endDate: String(camp.end_date || ""),
+        endAt: endAtIso,
+        flashDiscountPct: pct,
+        flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+        flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+        isFreePrivileged: isFreePriv
+      });
+      if (adFormat === "flash_deal") {
+        flashDealsHero.push({
           campaignId: cid,
           sellerId: sid,
           shopName: String(camp.shop_name || "Boutique"),
-          adFormat: adFormat === "flash_deal" ? "flash_deal" : "carousel_banner",
           targetScope: scope,
           targetCategory,
-          productId: primaryPid,
-          productIds,
-          productImages: collectiveGallery,
-          productCount: productIds.length,
-          cardMode: "collective",
+          productId: productIds[0] || "",
           badge: bannerBadge,
           title: bannerTitle,
           subtitle: bannerSub,
           cta: bannerCta,
           image: fallbackImage,
-          theme,
-          endDate: String(camp.end_date || ""),
           endAt: endAtIso,
-          flashDiscountPct: pct,
-          flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-          flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+          discountPct: pct,
+          originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+          promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
           isFreePrivileged: isFreePriv
         });
-        if (adFormat === "flash_deal") {
-          flashDealsHero.push({
-            campaignId: cid,
-            sellerId: sid,
-            shopName: String(camp.shop_name || "Boutique"),
-            targetScope: scope,
-            targetCategory,
-            productId: primaryPid,
-            productImages: collectiveGallery,
-            productCount: productIds.length,
-            cardMode: "collective",
-            theme,
-            badge: bannerBadge,
-            title: bannerTitle,
-            subtitle: bannerSub,
-            cta: bannerCta,
-            image: fallbackImage,
-            endAt: endAtIso,
-            discountPct: pct,
-            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
-            isFreePrivileged: isFreePriv
-          });
-        }
       }
     }
     if (adFormat === "featured_shop") {
-      const shopFallback = customImgCollective || shopFallbackImage;
       if (!featuredShopIds[sid]) {
         featuredShopIds[sid] = {
           campaignId: cid,
@@ -5687,8 +4675,8 @@ async function getActiveStudyMarketAds(db, context = {}) {
         title: cleanAdText(camp.creative_headline, 90) || String(camp.shop_name || camp.name),
         subtitle: cleanAdText(camp.creative_subtitle, 140) || `${[camp.shop_city, camp.shop_country].filter(Boolean).join(", ") || "Boutique v\xE9rifi\xE9e"} \u2022 Catalogue officiel`,
         cta: cleanAdText(camp.creative_cta, 32) || "Visiter la boutique",
-        image: shopFallback,
-        theme: sanitizeAdTemplateId(camp.creative_theme, "dark"),
+        image: fallbackImage,
+        theme: String(camp.creative_theme || "dark"),
         keywords,
         isFreePrivileged: isFreePriv
       });
@@ -6053,9 +5041,7 @@ async function buildSellerAdsDashboardPayload(db, sellerId) {
       creative_badge: String(c.creative_badge || ""),
       creative_cta: String(c.creative_cta || ""),
       creative_image_url: String(c.creative_image_url || ""),
-      creative_theme: sanitizeAdTemplateId(c.creative_theme, "dark"),
-      card_customization_mode: String(c.card_customization_mode || "") === "individual" ? "individual" : "collective",
-      product_cards: parseJsonSafe(c.product_cards_json, {}),
+      creative_theme: String(c.creative_theme || "dark"),
       flash_discount_pct: Number(c.flash_discount_pct || 0),
       flash_original_price: Number(c.flash_original_price || 0),
       flash_promo_price: Number(c.flash_promo_price || 0),
@@ -22127,1042 +21113,10 @@ ${messageBody}` : messageBody;
   return null;
 }
 
-// worker/src/cliptokDelmasSearch.ts
-var ftsSchemaReady = false;
-var lastFtsCheckMs = 0;
-function safeJsonParse2(raw, fallback) {
-  if (raw === void 0 || raw === null || raw === "") return fallback;
-  if (typeof raw !== "string") return raw;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-function sanitizeDelmasText(raw, maxLen = 400) {
-  return String(raw || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]*\]\]/gi, "").replace(/<<<\s*(?:DELMAS_TOOL|END_TOOL)\s*>>>/gi, "").replace(/<\/?(?:script|iframe|object|embed|style|system|assistant|user|catalog_data_read_only|tool_result_read_only)[^>]*>/gi, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
-}
-function normSearch(raw) {
-  return String(raw || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
-}
-function parseNumericFcfa(val) {
-  if (typeof val === "number") return Number.isFinite(val) && val > 0 ? val : 0;
-  const s = String(val || "").trim();
-  if (!s) return 0;
-  const cleaned = s.replace(/\u00A0|\u202F/g, " ").replace(/(\d)\s+(?=\d)/g, "$1");
-  const m = cleaned.match(/\d+(?:[.,]\d+)?/);
-  if (!m) return 0;
-  const n = parseFloat(m[0].replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-function resolveDelmasProductPricing(p) {
-  const retailRaw = parseNumericFcfa(p?.price);
-  const promoRaw = parseNumericFcfa(p?.promo_price);
-  const compareRaw = parseNumericFcfa(p?.compare_at_price);
-  const wsDirect = parseNumericFcfa(p?.wholesale_price);
-  const unitPricing = safeJsonParse2(p?.unit_pricing_json ?? p?.unit_pricing, []);
-  const tieredPricing = safeJsonParse2(p?.tiered_pricing_json ?? p?.tiered_pricing, []);
-  const wholesaleParams = safeJsonParse2(p?.wholesale_params_json ?? p?.wholesale_params, []);
-  const unitPrices = [];
-  if (Array.isArray(unitPricing)) {
-    for (const u of unitPricing) {
-      const up = parseNumericFcfa(u?.price ?? u?.unit_price ?? u?.retail_price);
-      if (up > 0) unitPrices.push(up);
-    }
-  }
-  const tierEntries = [];
-  const collectTiers = (arr) => {
-    if (!Array.isArray(arr)) return;
-    for (const t of arr) {
-      const tp = parseNumericFcfa(t?.price ?? t?.unit_price ?? t?.unitPrice ?? t?.wholesale_price);
-      const minQ = Math.max(1, Number(t?.min_qty ?? t?.minQty ?? t?.min ?? 1));
-      const maxQ = t?.max_qty ?? t?.maxQty ?? t?.max;
-      if (tp > 0) {
-        tierEntries.push({ minQty: minQ, maxQty: maxQ ? Number(maxQ) : void 0, price: tp });
-      }
-      if (Array.isArray(t?.tiers)) collectTiers(t.tiers);
-    }
-  };
-  collectTiers(tieredPricing);
-  collectTiers(wholesaleParams);
-  const retailPrice = retailRaw > 0 ? retailRaw : unitPrices.length > 0 ? Math.min(...unitPrices) : 0;
-  const wsCandidates = [...tierEntries.map((t) => t.price), ...wsDirect > 0 ? [wsDirect] : []];
-  const wholesaleMinPrice = wsCandidates.length > 0 ? Math.min(...wsCandidates) : 0;
-  const activeRetail = promoRaw > 0 && (retailPrice === 0 || promoRaw < retailPrice) ? promoRaw : retailPrice;
-  const effectivePrice = p?.sale_mode === "wholesale_only" ? wholesaleMinPrice || activeRetail : activeRetail || wholesaleMinPrice;
-  let hasDiscount = false;
-  let discountPercent = 0;
-  if (promoRaw > 0 && retailPrice > promoRaw) {
-    hasDiscount = true;
-    discountPercent = Math.round((retailPrice - promoRaw) / retailPrice * 100);
-  } else if (compareRaw > 0 && effectivePrice > 0 && compareRaw > effectivePrice) {
-    hasDiscount = true;
-    discountPercent = Math.round((compareRaw - effectivePrice) / compareRaw * 100);
-  } else if (wholesaleMinPrice > 0 && retailPrice > wholesaleMinPrice) {
-    hasDiscount = true;
-    discountPercent = Math.round((retailPrice - wholesaleMinPrice) / retailPrice * 100);
-  } else if (tierEntries.length >= 2) {
-    const maxTier = Math.max(...tierEntries.map((t) => t.price));
-    const minTier = Math.min(...tierEntries.map((t) => t.price));
-    if (maxTier > minTier) {
-      hasDiscount = true;
-      discountPercent = Math.round((maxTier - minTier) / maxTier * 100);
-    }
-  }
-  const fmt = (n) => `${Math.round(n).toLocaleString("fr-FR").replace(/\u202F|\u00A0/g, " ")} FCFA`;
-  const displayPrice = effectivePrice > 0 ? p?.sale_mode === "wholesale_only" ? `D\xE8s ${fmt(effectivePrice)}` : fmt(effectivePrice) : "Prix sur demande";
-  let wholesaleSummary = "";
-  if (tierEntries.length > 0) {
-    const sorted = [...tierEntries].sort((a, b) => a.minQty - b.minQty);
-    wholesaleSummary = sorted.slice(0, 4).map((t) => `${t.minQty}${t.maxQty ? `-${t.maxQty}` : "+"} pcs : ${fmt(t.price)}/pcs`).join(" | ");
-  } else if (wholesaleMinPrice > 0) {
-    const minQ = Math.max(1, Number(p?.min_order_qty || 1));
-    wholesaleSummary = `Gros d\xE8s ${minQ} pcs : ${fmt(wholesaleMinPrice)}/pcs`;
-  }
-  return {
-    effectivePrice,
-    retailPrice,
-    promoPrice: promoRaw,
-    compareAtPrice: compareRaw,
-    wholesaleMinPrice,
-    hasDiscount,
-    discountPercent,
-    displayPrice,
-    wholesaleSummary
-  };
-}
-function flattenSpecsAndVariants(p) {
-  const parts = [];
-  const specs = safeJsonParse2(p?.custom_specs_json ?? p?.custom_specs, []);
-  if (Array.isArray(specs)) {
-    for (const s of specs) {
-      if (s && (s.label || s.key || s.name)) {
-        parts.push(`${s.label || s.key || s.name}: ${s.value || ""}`);
-      }
-    }
-  }
-  const variants = safeJsonParse2(p?.variants_json ?? p?.variants, []);
-  if (Array.isArray(variants)) {
-    for (const v of variants) {
-      if (!v) continue;
-      if (v.color) parts.push(String(v.color));
-      if (v.size) parts.push(String(v.size));
-      if (v.name) parts.push(String(v.name));
-      if (v.label) parts.push(String(v.label));
-    }
-  }
-  const cats = safeJsonParse2(p?.categories_json, []);
-  if (Array.isArray(cats)) parts.push(cats.map(String).join(" "));
-  const tags = safeJsonParse2(p?.tags_json, []);
-  if (Array.isArray(tags)) parts.push(tags.map(String).join(" "));
-  return parts.join(" ").slice(0, 800);
-}
-async function ensureDelmasFtsSynced(db, force = false) {
-  if (!db) return false;
-  const now = Date.now();
-  if (!force && ftsSchemaReady && now - lastFtsCheckMs < 15e3) return true;
-  try {
-    if (!ftsSchemaReady) {
-      await db.prepare(
-        `CREATE TABLE IF NOT EXISTS cliptok_fts_meta (
-            key TEXT PRIMARY KEY,
-            val TEXT DEFAULT '',
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )`
-      ).run();
-      await db.prepare(
-        `CREATE VIRTUAL TABLE IF NOT EXISTS cliptok_products_fts USING fts5(
-            product_id UNINDEXED,
-            seller_id UNINDEXED,
-            title,
-            description,
-            category,
-            brand_keywords,
-            specs_variants,
-            shop_info,
-            tokenize='unicode61 remove_diacritics 2'
-          )`
-      ).run();
-      await db.prepare(
-        `CREATE VIRTUAL TABLE IF NOT EXISTS cliptok_shops_fts USING fts5(
-            shop_id UNINDEXED,
-            shop_name,
-            shop_category,
-            shop_description,
-            location,
-            tokenize='unicode61 remove_diacritics 2'
-          )`
-      ).run();
-      ftsSchemaReady = true;
-    }
-    lastFtsCheckMs = now;
-    const [prodSig, shopSig, metaRow] = await Promise.all([
-      db.prepare(
-        `SELECT COUNT(*) AS cnt, MAX(COALESCE(updated_at, created_at)) AS last_ts
-           FROM products
-           WHERE COALESCE(moderation_status, 'active') = 'active'
-             AND COALESCE(status, 'published') = 'published'
-             AND COALESCE(visibility, 'public') = 'public'`
-      ).first().catch(() => null),
-      db.prepare(
-        `SELECT COUNT(*) AS cnt, MAX(COALESCE(updated_at, created_at)) AS last_ts
-           FROM shop_profiles
-           WHERE COALESCE(is_blocked, 0) = 0 AND COALESCE(TRIM(shop_name), '') != ''`
-      ).first().catch(() => null),
-      db.prepare("SELECT val FROM cliptok_fts_meta WHERE key = 'catalog_sig' LIMIT 1").first().catch(() => null)
-    ]);
-    const currentSig = `p:${Number(prodSig?.cnt || 0)}:${String(prodSig?.last_ts || "")}|s:${Number(shopSig?.cnt || 0)}:${String(shopSig?.last_ts || "")}`;
-    if (!force && metaRow && String(metaRow.val || "") === currentSig) {
-      return true;
-    }
-    const [allProdsRes, allShopsRes] = await Promise.all([
-      db.prepare(
-        `SELECT p.*,
-                  COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS resolved_shop_name,
-                  COALESCE(sp.city, '') AS resolved_shop_city,
-                  COALESCE(sp.shop_category, '') AS resolved_shop_category
-           FROM products p
-           LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-           WHERE COALESCE(p.moderation_status, 'active') = 'active'
-             AND COALESCE(p.status, 'published') = 'published'
-             AND COALESCE(p.visibility, 'public') = 'public'
-             AND COALESCE(sp.is_blocked, 0) = 0
-             AND COALESCE(umr.shop_blocked, 0) = 0`
-      ).all().catch(() => ({ results: [] })),
-      db.prepare(
-        `SELECT sp.user_id, sp.shop_name, sp.shop_category, sp.shop_specialties_json, sp.shop_description, sp.city, sp.country
-           FROM shop_profiles sp
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-           WHERE COALESCE(sp.is_blocked, 0) = 0
-             AND COALESCE(umr.shop_blocked, 0) = 0
-             AND COALESCE(TRIM(sp.shop_name), '') != ''`
-      ).all().catch(() => ({ results: [] }))
-    ]);
-    await db.prepare("DELETE FROM cliptok_products_fts").run();
-    const prods = allProdsRes.results || [];
-    const prodStmts = [];
-    for (const p of prods) {
-      prodStmts.push(
-        db.prepare(
-          `INSERT INTO cliptok_products_fts
-             (product_id, seller_id, title, description, category, brand_keywords, specs_variants, shop_info)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          String(p.id),
-          String(p.seller_id || ""),
-          sanitizeDelmasText(p.title, 200),
-          sanitizeDelmasText(p.description, 1200),
-          sanitizeDelmasText(`${p.category || ""} ${p.subcategory || ""} ${p.shop_category_name || ""}`, 240),
-          sanitizeDelmasText(`${p.brand || ""} ${p.keywords || ""} ${p.sku || ""} ${p.product_label || ""}`, 300),
-          sanitizeDelmasText(flattenSpecsAndVariants(p), 600),
-          sanitizeDelmasText(`${p.resolved_shop_name || ""} ${p.resolved_shop_city || ""} ${p.resolved_shop_category || ""}`, 240)
-        )
-      );
-    }
-    for (let i = 0; i < prodStmts.length; i += 50) {
-      await db.batch(prodStmts.slice(i, i + 50)).catch(() => {
-      });
-    }
-    await db.prepare("DELETE FROM cliptok_shops_fts").run();
-    const shops = allShopsRes.results || [];
-    const shopStmts = [];
-    for (const s of shops) {
-      const specs = safeJsonParse2(s.shop_specialties_json, []);
-      shopStmts.push(
-        db.prepare(
-          `INSERT INTO cliptok_shops_fts (shop_id, shop_name, shop_category, shop_description, location)
-             VALUES (?, ?, ?, ?, ?)`
-        ).bind(
-          String(s.user_id),
-          sanitizeDelmasText(s.shop_name, 140),
-          sanitizeDelmasText(`${s.shop_category || ""} ${Array.isArray(specs) ? specs.join(" ") : ""}`, 240),
-          sanitizeDelmasText(s.shop_description, 600),
-          sanitizeDelmasText(`${s.city || ""} ${s.country || ""}`, 140)
-        )
-      );
-    }
-    for (let i = 0; i < shopStmts.length; i += 50) {
-      await db.batch(shopStmts.slice(i, i + 50)).catch(() => {
-      });
-    }
-    await db.prepare(
-      `INSERT INTO cliptok_fts_meta (key, val, updated_at)
-         VALUES ('catalog_sig', ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET val = excluded.val, updated_at = CURRENT_TIMESTAMP`
-    ).bind(currentSig).run().catch(() => {
-    });
-    return true;
-  } catch (e) {
-    console.warn("[Delmas FTS5 Sync Warning]", e);
-    return false;
-  }
-}
-function buildFtsMatchQuery(rawQuery, mode = "and") {
-  const stopWords = /* @__PURE__ */ new Set([
-    "le",
-    "la",
-    "les",
-    "un",
-    "une",
-    "des",
-    "du",
-    "de",
-    "au",
-    "aux",
-    "et",
-    "ou",
-    "en",
-    "sur",
-    "pour",
-    "avec",
-    "sans",
-    "dans",
-    "par",
-    "est",
-    "sont",
-    "je",
-    "tu",
-    "il",
-    "elle",
-    "nous",
-    "vous",
-    "moi",
-    "mon",
-    "ma",
-    "mes",
-    "ce",
-    "cette",
-    "produit",
-    "produits",
-    "article",
-    "articles",
-    "boutique",
-    "boutiques",
-    "acheter",
-    "commander",
-    "prix",
-    "fcfa",
-    "moins",
-    "plus",
-    "cher",
-    "chers",
-    "pas",
-    "tres",
-    "bien",
-    "tout",
-    "tous",
-    "toutes",
-    "quel",
-    "quelle",
-    "quels",
-    "disponible",
-    "disponibles",
-    "studymarket",
-    "studycloud",
-    "cliptok",
-    "delmas"
-  ]);
-  const tokens = normSearch(rawQuery).split(/\s+/).filter((t) => t.length >= 2 && !stopWords.has(t)).slice(0, 7);
-  if (tokens.length === 0) return "";
-  const joiner = mode === "or" ? " OR " : " ";
-  return tokens.map((t) => `${t.replace(/[^a-z0-9]/g, "")}*`).filter((t) => t.length >= 3).join(joiner);
-}
-async function enrichProductsList(db, rows, userId) {
-  if (!rows || rows.length === 0) return [];
-  const ids = rows.map((r) => String(r.id)).filter(Boolean);
-  const ratingMap = /* @__PURE__ */ new Map();
-  try {
-    const ph = ids.map(() => "?").join(",");
-    const revRes = await db.prepare(
-      `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
-         FROM product_reviews pr
-         LEFT JOIN products p ON p.id = pr.product_id
-         WHERE pr.product_id IN (${ph}) AND COALESCE(pr.user_id, '') != ''
-         ORDER BY datetime(pr.created_at) DESC`
-    ).bind(...ids).all();
-    const seen = /* @__PURE__ */ new Set();
-    const acc = /* @__PURE__ */ new Map();
-    for (const r of revRes.results || []) {
-      const pid = String(r.product_id || "");
-      const uid = String(r.user_id || "").trim();
-      const sid = String(r.seller_id || "").trim();
-      if (!pid || !uid || sid && uid === sid) continue;
-      const pk = `${pid}::${uid}`;
-      if (seen.has(pk)) continue;
-      seen.add(pk);
-      const cur = acc.get(pid) || { sum: 0, count: 0 };
-      cur.sum += Math.max(1, Math.min(5, Number(r.rating) || 5));
-      cur.count += 1;
-      acc.set(pid, cur);
-    }
-    for (const [pid, v] of acc.entries()) {
-      ratingMap.set(pid, { avg: Number((v.sum / v.count).toFixed(1)), count: v.count });
-    }
-  } catch {
-  }
-  const prodById = /* @__PURE__ */ new Map();
-  for (const r of rows) prodById.set(String(r.id), r);
-  const sponsoredByProdId = /* @__PURE__ */ new Map();
-  try {
-    const candidates = await getEligibleSponsoredProductCandidates(db, prodById, userId || null);
-    for (const c of candidates || []) {
-      const pid = String(c?.product?.id || c?.productId || "");
-      if (pid) {
-        sponsoredByProdId.set(pid, {
-          campaignId: String(c?.campaign?.id || c?.campaignId || ""),
-          badge: String(c?.badge || "Sponsoris\xE9")
-        });
-      }
-    }
-  } catch {
-  }
-  return rows.map((r) => {
-    const pid = String(r.id);
-    const pricing = resolveDelmasProductPricing(r);
-    const rat = ratingMap.get(pid) || { avg: 0, count: 0 };
-    const adInfo = sponsoredByProdId.get(pid);
-    const isSponsored = Boolean(adInfo || Number(r.is_boosted || 0) === 1);
-    const shopName = sanitizeDelmasText(r.shop_name || r.seller_name || "Boutique", 90);
-    return {
-      ...r,
-      id: pid,
-      title: sanitizeDelmasText(r.title, 160),
-      description: sanitizeDelmasText(r.description, 1e3),
-      shop_name: shopName,
-      seller_name: shopName,
-      shop_city: sanitizeDelmasText(r.shop_city || "", 80),
-      avg_rating: rat.avg,
-      reviews_count: rat.count,
-      resolved_pricing: pricing,
-      _ad_is_sponsored: isSponsored,
-      _ad_badge: isSponsored ? adInfo?.badge || "Sponsoris\xE9" : void 0,
-      _ad_campaign_id: adInfo?.campaignId || void 0
-    };
-  });
-}
-var PRODUCT_BASE_SELECT = `
-  SELECT p.*,
-         COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
-         COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
-         COALESCE(sp.is_verified, 0) AS shop_is_verified,
-         COALESCE(sp.city, '') AS shop_city,
-         COALESCE(sp.country, p.seller_country, '') AS shop_country,
-         COALESCE(sp.shop_category, '') AS shop_category
-  FROM products p
-  LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-  LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-  WHERE COALESCE(p.moderation_status, 'active') = 'active'
-    AND COALESCE(p.status, 'published') = 'published'
-    AND COALESCE(p.visibility, 'public') = 'public'
-    AND COALESCE(sp.is_blocked, 0) = 0
-    AND COALESCE(umr.shop_blocked, 0) = 0
-`;
-function formatProductLineForAi(p, includeFullDetails = false) {
-  const pr = p.resolved_pricing || resolveDelmasProductPricing(p);
-  const verified = Number(p.shop_is_verified || 0) === 1 ? "Certifi\xE9e" : "Standard";
-  const sponsored = p._ad_is_sponsored ? " | [SPONSORIS\xC9 / PUB ACTIVE]" : "";
-  const promo = pr.hasDiscount && pr.discountPercent > 0 ? ` | R\xE9duction -${pr.discountPercent}%` : "";
-  const ws = pr.wholesaleSummary ? ` | Paliers gros: ${pr.wholesaleSummary}` : "";
-  const rating = Number(p.reviews_count || 0) > 0 ? ` | Note: ${p.avg_rating}/5 (${p.reviews_count} avis)` : "";
-  const mode = p.sale_mode === "wholesale_only" ? "Gros uniquement" : p.sale_mode === "normal_with_wholesale" ? "Unit\xE9 & Gros" : "\xC0 l'unit\xE9";
-  const stock = p.stock_qty !== void 0 && p.stock_qty !== null ? `Stock: ${p.stock_qty}` : "";
-  const base = `- ID=${p.id} | Titre="${p.title}" | Prix exact=${pr.displayPrice}${promo}${ws}${sponsored} | Mode=${mode} | Cat\xE9gorie=${p.category || "Autre"}${p.subcategory ? ` > ${p.subcategory}` : ""} | ${stock}${rating} | Boutique="${p.shop_name}" (ID=${p.seller_id}, ${verified}${p.shop_city ? `, ${p.shop_city}` : ""})`;
-  if (!includeFullDetails) {
-    const shortDesc = sanitizeDelmasText(p.description, 180);
-    return shortDesc ? `${base}
-  Aper\xE7u: "${shortDesc}"` : base;
-  }
-  const specs = safeJsonParse2(p.custom_specs_json, []);
-  const specsTxt = Array.isArray(specs) && specs.length > 0 ? specs.map((s) => `${s.label || s.key || s.name}: ${s.value || ""}`).join(" ; ") : "";
-  const variants = safeJsonParse2(p.variants_json, []);
-  const variantsTxt = Array.isArray(variants) && variants.length > 0 ? variants.slice(0, 12).map((v) => [v.color, v.size, v.name, v.price ? `${v.price} FCFA` : ""].filter(Boolean).join(" / ")).filter(Boolean).join(" ; ") : "";
-  return [
-    base,
-    p.description ? `  Description compl\xE8te: "${sanitizeDelmasText(p.description, 850)}"` : "",
-    p.brand || p.condition_state || p.warranty || p.prep_delay ? `  Infos: Marque=${p.brand || "\u2014"} | \xC9tat=${p.condition_state || "Neuf"} | Garantie=${p.warranty || "\u2014"} | Pr\xE9paration=${p.prep_delay || "\u2014"}` : "",
-    specsTxt ? `  Caract\xE9ristiques: ${sanitizeDelmasText(specsTxt, 450)}` : "",
-    variantsTxt ? `  Variantes disponibles: ${sanitizeDelmasText(variantsTxt, 350)}` : ""
-  ].filter(Boolean).join("\n");
-}
-function formatShopLineForAi(s) {
-  const verified = Number(s.is_verified || 0) === 1 ? "Certifi\xE9e" : "Standard";
-  const specs = safeJsonParse2(s.shop_specialties_json, []);
-  const specsStr = Array.isArray(specs) && specs.length > 0 ? specs.join(", ") : s.shop_category || "G\xE9n\xE9ral";
-  return `- SHOP_ID=${s.id} | Nom="${sanitizeDelmasText(s.shop_name, 90)}" (${verified}) | ${Number(s.subscriber_count || 0)} abonn\xE9s | ${Number(s.product_count || 0)} produits | Sp\xE9cialit\xE9s: ${sanitizeDelmasText(specsStr, 120)} | Ville: ${sanitizeDelmasText(s.city || "Non pr\xE9cis\xE9e", 60)}${s.shop_description ? ` | Description: "${sanitizeDelmasText(s.shop_description, 180)}"` : ""}`;
-}
-async function executeDelmasShoppingTool(db, tool, rawArgs = {}, userId) {
-  const ftsReady = await ensureDelmasFtsSynced(db);
-  if (tool === "search_products") {
-    const query = sanitizeDelmasText(rawArgs.query || "", 200);
-    const category = sanitizeDelmasText(rawArgs.category || "", 100);
-    const saleMode = String(rawArgs.saleMode || rawArgs.sale_mode || "all").toLowerCase();
-    const promoOnly = Boolean(rawArgs.promoOnly || rawArgs.promo_only);
-    const verifiedOnly = Boolean(rawArgs.verifiedOnly || rawArgs.verified_only);
-    const city = sanitizeDelmasText(rawArgs.city || "", 80);
-    const sellerId = String(rawArgs.sellerId || rawArgs.seller_id || "").trim().slice(0, 100);
-    const minPrice = rawArgs.minPrice ? parseNumericFcfa(rawArgs.minPrice) : 0;
-    const maxPrice = rawArgs.maxPrice ? parseNumericFcfa(rawArgs.maxPrice) : 0;
-    const sort = String(rawArgs.sort || "relevance").toLowerCase();
-    const limit = Math.max(1, Math.min(12, Number(rawArgs.limit || 8)));
-    let candidateRows = [];
-    const ftsScores = /* @__PURE__ */ new Map();
-    if (query && ftsReady) {
-      const ftsAnd = buildFtsMatchQuery(query, "and");
-      if (ftsAnd) {
-        const ftsRes = await db.prepare(
-          `SELECT product_id, bm25(cliptok_products_fts, 10.0, 4.0, 5.0, 6.0, 4.0, 3.0) AS rank
-             FROM cliptok_products_fts
-             WHERE cliptok_products_fts MATCH ?
-             ORDER BY rank ASC
-             LIMIT 120`
-        ).bind(ftsAnd).all().catch(() => ({ results: [] }));
-        for (const r of ftsRes.results || []) {
-          ftsScores.set(String(r.product_id), -Number(r.rank || 0) + 20);
-        }
-      }
-      if (ftsScores.size < 3) {
-        const ftsOr = buildFtsMatchQuery(query, "or");
-        if (ftsOr && ftsOr !== ftsAnd) {
-          const ftsRes2 = await db.prepare(
-            `SELECT product_id, bm25(cliptok_products_fts, 10.0, 4.0, 5.0, 6.0, 4.0, 3.0) AS rank
-               FROM cliptok_products_fts
-               WHERE cliptok_products_fts MATCH ?
-               ORDER BY rank ASC
-               LIMIT 120`
-          ).bind(ftsOr).all().catch(() => ({ results: [] }));
-          for (const r of ftsRes2.results || []) {
-            const pid = String(r.product_id);
-            if (!ftsScores.has(pid)) ftsScores.set(pid, -Number(r.rank || 0) + 5);
-          }
-        }
-      }
-      if (ftsScores.size > 0) {
-        const matchedIds = Array.from(ftsScores.keys()).slice(0, 100);
-        const ph = matchedIds.map(() => "?").join(",");
-        const res = await db.prepare(`${PRODUCT_BASE_SELECT} AND p.id IN (${ph})`).bind(...matchedIds).all().catch(() => ({ results: [] }));
-        candidateRows = res.results || [];
-      }
-    }
-    if (candidateRows.length === 0) {
-      let sql = PRODUCT_BASE_SELECT;
-      const binds = [];
-      if (sellerId) {
-        sql += " AND p.seller_id = ?";
-        binds.push(sellerId);
-      }
-      if (verifiedOnly) {
-        sql += " AND COALESCE(sp.is_verified, 0) = 1";
-      }
-      if (city) {
-        sql += " AND LOWER(COALESCE(sp.city, '')) LIKE LOWER(?)";
-        binds.push(`%${city}%`);
-      }
-      if (query) {
-        const qTokens = normSearch(query).split(/\s+/).filter((t) => t.length >= 2).slice(0, 4);
-        if (qTokens.length > 0) {
-          const orClauses = qTokens.map(
-            () => `(LOWER(p.title) LIKE ? OR LOWER(COALESCE(p.description, '')) LIKE ? OR LOWER(COALESCE(p.category, '')) LIKE ? OR LOWER(COALESCE(p.brand, '')) LIKE ? OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?)`
-          );
-          sql += ` AND (${orClauses.join(" OR ")})`;
-          for (const tk of qTokens) {
-            const lk = `%${tk}%`;
-            binds.push(lk, lk, lk, lk, lk);
-          }
-        }
-      }
-      sql += " ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 150";
-      const res = await db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
-      candidateRows = res.results || [];
-    }
-    let enriched2 = await enrichProductsList(db, candidateRows, userId);
-    if (sellerId) enriched2 = enriched2.filter((p) => String(p.seller_id) === sellerId);
-    if (verifiedOnly) enriched2 = enriched2.filter((p) => Number(p.shop_is_verified || 0) === 1);
-    if (city) {
-      const cNorm = normSearch(city);
-      enriched2 = enriched2.filter((p) => normSearch(p.shop_city).includes(cNorm));
-    }
-    if (category) {
-      const catNorm = normSearch(category);
-      enriched2 = enriched2.filter(
-        (p) => normSearch(`${p.category} ${p.subcategory} ${p.categories_json || ""} ${p.shop_category || ""}`).includes(catNorm)
-      );
-    }
-    if (saleMode === "wholesale") {
-      enriched2 = enriched2.filter(
-        (p) => p.sale_mode === "wholesale_only" || p.sale_mode === "normal_with_wholesale" || p.resolved_pricing.wholesaleMinPrice > 0
-      );
-    } else if (saleMode === "retail") {
-      enriched2 = enriched2.filter((p) => p.sale_mode !== "wholesale_only");
-    }
-    if (promoOnly) {
-      enriched2 = enriched2.filter((p) => p.resolved_pricing.hasDiscount);
-    }
-    if (minPrice > 0) {
-      enriched2 = enriched2.filter((p) => p.resolved_pricing.effectivePrice >= minPrice);
-    }
-    if (maxPrice > 0) {
-      enriched2 = enriched2.filter(
-        (p) => p.resolved_pricing.effectivePrice > 0 && p.resolved_pricing.effectivePrice <= maxPrice
-      );
-    }
-    enriched2.sort((a, b) => {
-      if (sort === "price_asc") {
-        const pa = a.resolved_pricing.effectivePrice || 999999999;
-        const pb = b.resolved_pricing.effectivePrice || 999999999;
-        return pa - pb;
-      }
-      if (sort === "price_desc") {
-        return (b.resolved_pricing.effectivePrice || 0) - (a.resolved_pricing.effectivePrice || 0);
-      }
-      if (sort === "popular") {
-        return Number(b.sales || 0) - Number(a.sales || 0) || Number(b.views || 0) - Number(a.views || 0);
-      }
-      if (sort === "rating_desc") {
-        return Number(b.avg_rating || 0) - Number(a.avg_rating || 0) || Number(b.reviews_count || 0) - Number(a.reviews_count || 0);
-      }
-      if (sort === "recent") {
-        return new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime();
-      }
-      const sa = (ftsScores.get(a.id) || 0) + (a._ad_is_sponsored ? 4 : 0) + (Number(a.shop_is_verified || 0) === 1 ? 2 : 0);
-      const sb = (ftsScores.get(b.id) || 0) + (b._ad_is_sponsored ? 4 : 0) + (Number(b.shop_is_verified || 0) === 1 ? 2 : 0);
-      return sb - sa || Number(b.sales || 0) - Number(a.sales || 0);
-    });
-    const selected = enriched2.slice(0, limit);
-    const summaryText2 = selected.length === 0 ? `Aucun produit trouv\xE9 pour ces crit\xE8res (query="${query}", category="${category}", maxPrice=${maxPrice || "aucun"}, saleMode=${saleMode}). Tu peux essayer d'autres mots-cl\xE9s/synonymes ou v\xE9rifier get_offers_and_categories.` : `Trouv\xE9 ${enriched2.length} produit(s) (affichage des ${selected.length} meilleurs) :
-` + selected.map((p) => formatProductLineForAi(p, false)).join("\n");
-    return {
-      tool,
-      summaryText: summaryText2,
-      products: selected,
-      shops: [],
-      meta: { totalFound: enriched2.length, shown: selected.length, ftsUsed: ftsScores.size > 0 }
-    };
-  }
-  if (tool === "get_product_details") {
-    const rawIds = Array.isArray(rawArgs.productIds) ? rawArgs.productIds.map(String) : rawArgs.productId || rawArgs.id ? [String(rawArgs.productId || rawArgs.id)] : [];
-    const ids = Array.from(new Set(rawIds.map((x) => x.trim()).filter(Boolean))).slice(0, 5);
-    if (ids.length === 0) {
-      return { tool, summaryText: "Aucun productId fourni.", products: [], shops: [] };
-    }
-    const ph = ids.map(() => "?").join(",");
-    const [prodRes, revRes] = await Promise.all([
-      db.prepare(`${PRODUCT_BASE_SELECT} AND p.id IN (${ph})`).bind(...ids).all().catch(() => ({ results: [] })),
-      db.prepare(
-        `SELECT product_id, user_name, rating, comment, created_at
-           FROM product_reviews
-           WHERE product_id IN (${ph}) AND COALESCE(TRIM(comment), '') != ''
-           ORDER BY datetime(created_at) DESC
-           LIMIT 15`
-      ).bind(...ids).all().catch(() => ({ results: [] }))
-    ]);
-    const enriched2 = await enrichProductsList(db, prodRes.results || [], userId);
-    const reviewsByProd = /* @__PURE__ */ new Map();
-    for (const r of revRes.results || []) {
-      const pid = String(r.product_id);
-      const list = reviewsByProd.get(pid) || [];
-      if (list.length < 4) list.push(r);
-      reviewsByProd.set(pid, list);
-    }
-    const lines = enriched2.map((p) => {
-      const revs = reviewsByProd.get(p.id) || [];
-      const revBlock = revs.length > 0 ? `
-  Avis acheteurs r\xE9cents:
-` + revs.map(
-        (r) => `    \u2022 ${sanitizeDelmasText(r.user_name || "Acheteur", 40)} (${r.rating}/5) : "${sanitizeDelmasText(r.comment, 180)}"`
-      ).join("\n") : "";
-      return formatProductLineForAi(p, true) + revBlock;
-    });
-    return {
-      tool,
-      summaryText: lines.length > 0 ? `Fiches d\xE9taill\xE9es compl\xE8tes (${lines.length}) :
-${lines.join("\n\n")}` : "Produit introuvable ou indisponible.",
-      products: enriched2,
-      shops: []
-    };
-  }
-  if (tool === "search_shops") {
-    const query = sanitizeDelmasText(rawArgs.query || "", 160);
-    const category = sanitizeDelmasText(rawArgs.category || "", 100);
-    const city = sanitizeDelmasText(rawArgs.city || "", 80);
-    const verifiedOnly = Boolean(rawArgs.verifiedOnly || rawArgs.verified_only);
-    const limit = Math.max(1, Math.min(8, Number(rawArgs.limit || 6)));
-    let matchedShopIds = [];
-    if (query && ftsReady) {
-      const ftsQ = buildFtsMatchQuery(query, "or");
-      if (ftsQ) {
-        const res = await db.prepare(
-          `SELECT shop_id, bm25(cliptok_shops_fts, 10.0, 5.0, 3.0, 4.0) AS rank
-             FROM cliptok_shops_fts
-             WHERE cliptok_shops_fts MATCH ?
-             ORDER BY rank ASC
-             LIMIT 40`
-        ).bind(ftsQ).all().catch(() => ({ results: [] }));
-        matchedShopIds = (res.results || []).map((r) => String(r.shop_id));
-      }
-    }
-    let sql = `
-      SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
-             sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
-             sp.return_policy, sp.terms_of_sale, sp.promo_banner_text, sp.theme_accent,
-             COALESCE(sp.is_verified, 0) AS is_verified,
-             (SELECT COUNT(*) FROM products p2
-              WHERE p2.seller_id = sp.user_id
-                AND COALESCE(p2.moderation_status, 'active') = 'active'
-                AND COALESCE(p2.status, 'published') = 'published'
-                AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
-             (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-      FROM shop_profiles sp
-      LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-      WHERE COALESCE(sp.is_blocked, 0) = 0
-        AND COALESCE(umr.shop_blocked, 0) = 0
-        AND COALESCE(TRIM(sp.shop_name), '') != ''
-    `;
-    const binds = [];
-    if (matchedShopIds.length > 0) {
-      sql += ` AND sp.user_id IN (${matchedShopIds.map(() => "?").join(",")})`;
-      binds.push(...matchedShopIds);
-    } else if (query) {
-      const lk = `%${query}%`;
-      sql += ` AND (LOWER(sp.shop_name) LIKE LOWER(?) OR LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?) OR LOWER(COALESCE(sp.shop_description, '')) LIKE LOWER(?) OR LOWER(COALESCE(sp.city, '')) LIKE LOWER(?))`;
-      binds.push(lk, lk, lk, lk);
-    }
-    if (verifiedOnly) sql += " AND COALESCE(sp.is_verified, 0) = 1";
-    if (city) {
-      sql += " AND LOWER(COALESCE(sp.city, '')) LIKE LOWER(?)";
-      binds.push(`%${city}%`);
-    }
-    sql += " ORDER BY COALESCE(sp.is_verified, 0) DESC, subscriber_count DESC, product_count DESC LIMIT 30";
-    const shopsRes = await db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
-    let shops = shopsRes.results || [];
-    if (category) {
-      const cNorm = normSearch(category);
-      shops = shops.filter(
-        (s) => normSearch(`${s.shop_category} ${s.shop_specialties_json || ""} ${s.shop_description || ""}`).includes(cNorm)
-      );
-    }
-    shops = shops.slice(0, limit).map((s) => ({
-      ...s,
-      shop_name: sanitizeDelmasText(s.shop_name, 90),
-      shop_description: sanitizeDelmasText(s.shop_description, 260)
-    }));
-    const summaryText2 = shops.length === 0 ? `Aucune boutique trouv\xE9e pour "${query || category || city}".` : `Boutiques trouv\xE9es (${shops.length}) :
-` + shops.map(formatShopLineForAi).join("\n");
-    return { tool, summaryText: summaryText2, products: [], shops };
-  }
-  if (tool === "get_shop_catalog") {
-    const rawShopId = String(rawArgs.shopId || rawArgs.shop_id || "").trim();
-    const rawShopName = sanitizeDelmasText(rawArgs.shopName || rawArgs.shop_name || "", 120);
-    const prodQuery = sanitizeDelmasText(rawArgs.query || "", 140);
-    const saleMode = String(rawArgs.saleMode || rawArgs.sale_mode || "all").toLowerCase();
-    const sort = String(rawArgs.sort || "popular").toLowerCase();
-    const limit = Math.max(1, Math.min(12, Number(rawArgs.limit || 8)));
-    let shopRow = null;
-    if (rawShopId) {
-      shopRow = await db.prepare(
-        `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
-                  sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
-                  sp.return_policy, sp.terms_of_sale, sp.hours_json, sp.promo_banner_text,
-                  COALESCE(sp.is_verified, 0) AS is_verified,
-                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-           FROM shop_profiles sp
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-           WHERE sp.user_id = ? AND COALESCE(sp.is_blocked, 0) = 0 AND COALESCE(umr.shop_blocked, 0) = 0
-           LIMIT 1`
-      ).bind(rawShopId).first().catch(() => null);
-    } else if (rawShopName) {
-      shopRow = await db.prepare(
-        `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
-                  sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
-                  sp.return_policy, sp.terms_of_sale, sp.hours_json, sp.promo_banner_text,
-                  COALESCE(sp.is_verified, 0) AS is_verified,
-                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-           FROM shop_profiles sp
-           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-           WHERE LOWER(sp.shop_name) LIKE LOWER(?) AND COALESCE(sp.is_blocked, 0) = 0 AND COALESCE(umr.shop_blocked, 0) = 0
-           LIMIT 1`
-      ).bind(`%${rawShopName}%`).first().catch(() => null);
-    }
-    if (!shopRow) {
-      return { tool, summaryText: `Boutique introuvable ("${rawShopName || rawShopId}").`, products: [], shops: [] };
-    }
-    const prodsRes = await db.prepare(`${PRODUCT_BASE_SELECT} AND p.seller_id = ? ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 80`).bind(String(shopRow.id)).all().catch(() => ({ results: [] }));
-    let enriched2 = await enrichProductsList(db, prodsRes.results || [], userId);
-    if (prodQuery) {
-      const pq = normSearch(prodQuery);
-      enriched2 = enriched2.filter(
-        (p) => normSearch(`${p.title} ${p.description} ${p.category} ${p.subcategory} ${p.brand || ""}`).includes(pq)
-      );
-    }
-    if (saleMode === "wholesale") {
-      enriched2 = enriched2.filter(
-        (p) => p.sale_mode === "wholesale_only" || p.sale_mode === "normal_with_wholesale" || p.resolved_pricing.wholesaleMinPrice > 0
-      );
-    } else if (saleMode === "retail") {
-      enriched2 = enriched2.filter((p) => p.sale_mode !== "wholesale_only");
-    }
-    if (sort === "price_asc") {
-      enriched2.sort((a, b) => (a.resolved_pricing.effectivePrice || 999999999) - (b.resolved_pricing.effectivePrice || 999999999));
-    } else if (sort === "price_desc") {
-      enriched2.sort((a, b) => (b.resolved_pricing.effectivePrice || 0) - (a.resolved_pricing.effectivePrice || 0));
-    }
-    const cleanShop = {
-      ...shopRow,
-      product_count: (prodsRes.results || []).length,
-      shop_name: sanitizeDelmasText(shopRow.shop_name, 90),
-      shop_description: sanitizeDelmasText(shopRow.shop_description, 320)
-    };
-    const shown = enriched2.slice(0, limit);
-    const hoursObj = safeJsonParse2(shopRow.hours_json, {});
-    const summaryText2 = [
-      `VITRINE DE LA BOUTIQUE :`,
-      formatShopLineForAi(cleanShop),
-      shopRow.return_policy ? `Politique retour: ${sanitizeDelmasText(shopRow.return_policy, 180)}` : "",
-      hoursObj?.text ? `Horaires: ${sanitizeDelmasText(hoursObj.text, 120)}` : "",
-      shopRow.promo_banner_text ? `Annonce promo boutique: ${sanitizeDelmasText(shopRow.promo_banner_text, 160)}` : "",
-      `
-PRODUITS DE CETTE BOUTIQUE (${shown.length} affich\xE9s sur ${enriched2.length} correspondants) :`,
-      shown.length > 0 ? shown.map((p) => formatProductLineForAi(p, false)).join("\n") : "Aucun produit trouv\xE9 dans cette boutique pour ce filtre."
-    ].filter(Boolean).join("\n");
-    return { tool, summaryText: summaryText2, products: shown, shops: [cleanShop] };
-  }
-  const [catsRes, allProdsRes, topShopsRes] = await Promise.all([
-    db.prepare(
-      `SELECT COALESCE(NULLIF(TRIM(p.category), ''), 'Autres') AS cat, COUNT(*) AS cnt
-         FROM products p
-         LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-         LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-         WHERE COALESCE(p.moderation_status, 'active') = 'active'
-           AND COALESCE(p.status, 'published') = 'published'
-           AND COALESCE(p.visibility, 'public') = 'public'
-           AND COALESCE(sp.is_blocked, 0) = 0
-           AND COALESCE(umr.shop_blocked, 0) = 0
-         GROUP BY cat
-         ORDER BY cnt DESC
-         LIMIT 30`
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(`${PRODUCT_BASE_SELECT} ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 100`).all().catch(() => ({ results: [] })),
-    db.prepare(
-      `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
-                sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
-                COALESCE(sp.is_verified, 0) AS is_verified,
-                (SELECT COUNT(*) FROM products p2
-                 WHERE p2.seller_id = sp.user_id
-                   AND COALESCE(p2.moderation_status, 'active') = 'active'
-                   AND COALESCE(p2.status, 'published') = 'published'
-                   AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
-                (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-         FROM shop_profiles sp
-         LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-         WHERE COALESCE(sp.is_blocked, 0) = 0
-           AND COALESCE(umr.shop_blocked, 0) = 0
-           AND COALESCE(TRIM(sp.shop_name), '') != ''
-         ORDER BY COALESCE(sp.is_verified, 0) DESC, subscriber_count DESC, product_count DESC
-         LIMIT 6`
-    ).all().catch(() => ({ results: [] }))
-  ]);
-  const enriched = await enrichProductsList(db, allProdsRes.results || [], userId);
-  const sponsoredProds = enriched.filter((p) => p._ad_is_sponsored).slice(0, 4);
-  const promoProds = enriched.filter((p) => p.resolved_pricing.hasDiscount).slice(0, 5);
-  const cheapestProds = [...enriched].filter((p) => p.resolved_pricing.effectivePrice > 0).sort((a, b) => a.resolved_pricing.effectivePrice - b.resolved_pricing.effectivePrice).slice(0, 4);
-  const combinedProdsMap = /* @__PURE__ */ new Map();
-  for (const p of [...sponsoredProds, ...promoProds, ...cheapestProds]) {
-    combinedProdsMap.set(p.id, p);
-  }
-  const combinedProds = Array.from(combinedProdsMap.values());
-  const topShops = (topShopsRes.results || []).filter((s) => Number(s.product_count || 0) > 0).map((s) => ({
-    ...s,
-    shop_name: sanitizeDelmasText(s.shop_name, 90),
-    shop_description: sanitizeDelmasText(s.shop_description, 220)
-  }));
-  const catsLine = (catsRes.results || []).map((c) => `${sanitizeDelmasText(c.cat, 60)} (${Number(c.cnt || 0)})`).join(", ");
-  const summaryText = [
-    `CAT\xC9GORIES ACTIVES SUR STUDYMARKET : ${catsLine || "Aucune"}`,
-    sponsoredProds.length > 0 ? `
-PRODUITS SPONSORIS\xC9S / PUBLICIT\xC9S ACTIVES (${sponsoredProds.length}) :
-${sponsoredProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
-    promoProds.length > 0 ? `
-OFFRES & R\xC9DUCTIONS ACTIVES (${promoProds.length}) :
-${promoProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
-    cheapestProds.length > 0 ? `
-PRODUITS LES PLUS ABORDABLES (${cheapestProds.length}) :
-${cheapestProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
-    topShops.length > 0 ? `
-BOUTIQUES POPULAIRES (${topShops.length}) :
-${topShops.map(formatShopLineForAi).join("\n")}` : ""
-  ].filter(Boolean).join("\n");
-  return {
-    tool: "get_offers_and_categories",
-    summaryText,
-    products: combinedProds,
-    shops: topShops
-  };
-}
-
 // worker/src/cliptokChat.ts
 var WORKER_PUBLIC_BASE_URL2 = "https://api-worker.dkd-technologies.com";
-var MAX_CLIPTOK_IMAGE_BYTES = 10 * 1024 * 1024;
-var MAX_CLIPTOK_VOICE_BYTES = 12 * 1024 * 1024;
-var MAX_CLIPTOK_VIDEO_BYTES = 28 * 1024 * 1024;
-var MAX_CLIPTOK_DOC_BYTES = 22 * 1024 * 1024;
-var MAX_CLIPTOK_VIDEO_DURATION_SEC = 60;
-var MAX_CLIPTOK_VOICE_DURATION_SEC = 360;
-var AUTO_DOWNLOAD_VOICE_LIMIT_SEC = 120;
-var ONLINE_WINDOW_MS = 35e3;
+var MAX_CLIPTOK_IMAGE_BYTES = 5 * 1024 * 1024;
 var cliptokSchemaReady = false;
-var BLOCKED_DANGEROUS_EXTENSIONS = /* @__PURE__ */ new Set([
-  "exe",
-  "dll",
-  "sys",
-  "scr",
-  "com",
-  "pif",
-  "msi",
-  "msp",
-  "msu",
-  "cpl",
-  "bat",
-  "cmd",
-  "ps1",
-  "psm1",
-  "psd1",
-  "vbs",
-  "vbe",
-  "js",
-  "jse",
-  "mjs",
-  "cjs",
-  "wsf",
-  "wsh",
-  "apk",
-  "aab",
-  "xapk",
-  "apkm",
-  "ipa",
-  "dmg",
-  "pkg",
-  "app",
-  "deb",
-  "rpm",
-  "appimage",
-  "flatpak",
-  "snap",
-  "sh",
-  "bash",
-  "zsh",
-  "csh",
-  "ksh",
-  "fish",
-  "py",
-  "pyc",
-  "pyo",
-  "rb",
-  "pl",
-  "php",
-  "phtml",
-  "jsp",
-  "asp",
-  "aspx",
-  "cgi",
-  "jar",
-  "war",
-  "ear",
-  "class",
-  "hta",
-  "reg",
-  "lnk",
-  "url",
-  "inf",
-  "html",
-  "htm",
-  "xhtml",
-  "mhtml",
-  "svg",
-  "svgz",
-  "xml",
-  "xsl",
-  "swf",
-  "wasm",
-  "zip",
-  "rar",
-  "7z",
-  "tar",
-  "gz",
-  "tgz",
-  "bz2",
-  "xz",
-  "cab",
-  "iso",
-  "img",
-  "vmdk",
-  "vhd",
-  "torrent",
-  "bin",
-  "elf",
-  "so",
-  "dylib",
-  "o",
-  "ko",
-  "drv",
-  "ocx",
-  "crx",
-  "xpi"
-]);
-var ALLOWED_IMAGE_EXTENSIONS = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "webp", "gif"]);
-var ALLOWED_VIDEO_EXTENSIONS = /* @__PURE__ */ new Set(["mp4", "webm", "mov", "m4v"]);
-var ALLOWED_DOC_EXTENSIONS = /* @__PURE__ */ new Set([
-  "pdf",
-  "doc",
-  "docx",
-  "xls",
-  "xlsx",
-  "ppt",
-  "pptx",
-  "odt",
-  "ods",
-  "odp",
-  "txt",
-  "csv",
-  "rtf",
-  "md"
-]);
-var OFFICE_ZIP_EXTENSIONS = /* @__PURE__ */ new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp"]);
-var LEGACY_OLE_EXTENSIONS = /* @__PURE__ */ new Set(["doc", "xls", "ppt"]);
-function sanitizeClipTokAvatarUrl(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  const low = s.toLowerCase();
-  if (low.includes("wallpaper") || low.includes("fond-ecran") || low.includes("unsplash.com/photo-155768")) {
-    return "";
-  }
-  if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("data:image/") || s.startsWith("/")) {
-    return s;
-  }
-  return "";
-}
-function generateAes256KeyBase64() {
-  const raw = new Uint8Array(32);
-  crypto.getRandomValues(raw);
-  let bin = "";
-  for (let i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i]);
-  return btoa(bin);
-}
-function getFileExtension(fileName) {
-  const clean = String(fileName || "").trim().toLowerCase();
-  const idx = clean.lastIndexOf(".");
-  if (idx <= 0 || idx === clean.length - 1) return "";
-  return clean.slice(idx + 1).replace(/[^a-z0-9]/g, "");
-}
-function sanitizeAttachmentFileName(fileName, fallbackExt = "bin") {
-  const raw = String(fileName || "").trim().replace(/[\\/:"*?<>|\r\n]+/g, "_");
-  return raw.slice(0, 120) || `fichier.${fallbackExt}`;
-}
-function formatDurationLabel(sec) {
-  const s = Math.max(0, Math.round(Number(sec || 0)));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${String(r).padStart(2, "0")}`;
-}
 function decodeBase64DataUrl3(dataUrl) {
   const m = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
@@ -23178,211 +21132,29 @@ function decodeBase64DataUrl3(dataUrl) {
     return null;
   }
 }
-function hasDangerousMagicBytes(bytes) {
-  if (!bytes || bytes.length < 4) return null;
-  if (bytes[0] === 77 && bytes[1] === 90) return "Ex\xE9cutable Windows (.exe/.dll) bloqu\xE9 par s\xE9curit\xE9.";
-  if (bytes[0] === 127 && bytes[1] === 69 && bytes[2] === 76 && bytes[3] === 70) {
-    return "Binaire ex\xE9cutable Linux (ELF) bloqu\xE9 par s\xE9curit\xE9.";
-  }
-  if (bytes[0] === 254 && bytes[1] === 237 && bytes[2] === 250 && (bytes[3] === 206 || bytes[3] === 207) || (bytes[0] === 206 || bytes[0] === 207) && bytes[1] === 250 && bytes[2] === 237 && bytes[3] === 254 || bytes[0] === 202 && bytes[1] === 254 && bytes[2] === 186 && bytes[3] === 190) {
-    return "Application macOS / binaire Java bloqu\xE9 par s\xE9curit\xE9.";
-  }
-  if (bytes[0] === 100 && bytes[1] === 101 && bytes[2] === 120 && bytes[3] === 10) {
-    return "Application Android (.apk/.dex) bloqu\xE9e par s\xE9curit\xE9.";
-  }
-  if (bytes[0] === 35 && bytes[1] === 33) {
-    return "Script ex\xE9cutable bloqu\xE9 par s\xE9curit\xE9.";
-  }
-  if (bytes[0] === 82 && bytes[1] === 97 && bytes[2] === 114 && bytes[3] === 33) {
-    return "Archive compress\xE9e (.rar) bloqu\xE9e par s\xE9curit\xE9.";
-  }
-  if (bytes.length >= 6 && bytes[0] === 55 && bytes[1] === 122 && bytes[2] === 188 && bytes[3] === 175 && bytes[4] === 39 && bytes[5] === 28) {
-    return "Archive compress\xE9e (.7z) bloqu\xE9e par s\xE9curit\xE9.";
-  }
-  if (bytes[0] === 31 && bytes[1] === 139) {
-    return "Archive compress\xE9e (.gz) bloqu\xE9e par s\xE9curit\xE9.";
-  }
-  const headText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(256, bytes.length))).trimStart().toLowerCase();
-  if (headText.startsWith("<!doctype html") || headText.startsWith("<html") || headText.startsWith("<svg") || headText.startsWith("<script") || headText.startsWith("<?php")) {
-    return "Fichier HTML/SVG/script bloqu\xE9 par s\xE9curit\xE9.";
-  }
-  return null;
-}
 function validateClipTokImage(bytes, declaredMime, fileName) {
-  if (!bytes || bytes.byteLength === 0) return { valid: false, error: "Image vide ou invalide." };
-  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: "Image trop volumineuse (10 Mo maximum)." };
+  if (!bytes || bytes.byteLength === 0) {
+    return { valid: false, error: "Image vide ou invalide." };
+  }
+  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) {
+    return { valid: false, error: "Image trop volumineuse (5 Mo maximum)." };
+  }
   const lowerMime = String(declaredMime || "").toLowerCase().trim();
   const lowerName = String(fileName || "").toLowerCase().trim();
   if (lowerMime.includes("svg") || lowerName.endsWith(".svg") || lowerMime.includes("html")) {
-    return { valid: false, error: "Seules les images JPG, PNG, WEBP ou GIF sont autoris\xE9es." };
+    return { valid: false, error: "Seules les images JPG, PNG ou WEBP sont autoris\xE9es." };
   }
   const isJpeg = bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-  const isPng = bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+  const isPng = bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10;
   const isWebp = bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
-  const isGif = bytes.length >= 6 && bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 56;
   if (isJpeg) return { valid: true, mimeType: "image/jpeg", ext: "jpg" };
   if (isPng) return { valid: true, mimeType: "image/png", ext: "png" };
   if (isWebp) return { valid: true, mimeType: "image/webp", ext: "webp" };
-  if (isGif) return { valid: true, mimeType: "image/gif", ext: "gif" };
-  return { valid: false, error: "Format refus\xE9 : seules les images JPG, PNG, WEBP ou GIF sont autoris\xE9es." };
-}
-function validateClipTokAttachment(params) {
-  const { bytes, kind, fileName, declaredMime, durationSec, isEncrypted, encryptionIv, originalMime } = params;
-  if (!bytes || bytes.byteLength === 0) return { valid: false, error: "Fichier vide ou invalide." };
-  const ext = getFileExtension(fileName);
-  const cleanOrigMime = String(originalMime || declaredMime || "application/octet-stream").toLowerCase().trim();
-  if (kind !== "voice" && ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
-    return {
-      valid: false,
-      error: `Type de fichier bloqu\xE9 (.${ext.toUpperCase()}) : les logiciels, applications, scripts et archives ne sont pas autoris\xE9s sur ClipTok.`
-    };
-  }
-  if (kind === "voice") {
-    if (bytes.byteLength > MAX_CLIPTOK_VOICE_BYTES) return { valid: false, error: "Message vocal trop volumineux (12 Mo maximum)." };
-    if (durationSec > MAX_CLIPTOK_VOICE_DURATION_SEC) return { valid: false, error: "Message vocal limit\xE9 \xE0 6 minutes maximum." };
-    const isSafeAudioMime = cleanOrigMime.startsWith("audio/webm") || cleanOrigMime.startsWith("audio/mp4") || cleanOrigMime.startsWith("audio/ogg") || cleanOrigMime.startsWith("audio/mpeg") || cleanOrigMime.startsWith("audio/wav") || cleanOrigMime.startsWith("audio/aac") || cleanOrigMime.startsWith("audio/x-m4a");
-    if (!isSafeAudioMime) return { valid: false, error: "Format audio vocal non support\xE9." };
-    if (isEncrypted) {
-      if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
-        return { valid: false, error: "Param\xE8tres de chiffrement vocal invalides." };
-      }
-      return { valid: true, resolvedKind: "voice", mimeType: cleanOrigMime, ext: "enc" };
-    }
-    const danger = hasDangerousMagicBytes(bytes);
-    if (danger) return { valid: false, error: danger };
-    return { valid: true, resolvedKind: "voice", mimeType: cleanOrigMime, ext: "webm" };
-  }
-  if (isEncrypted) {
-    if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
-      return { valid: false, error: "Param\xE8tres de chiffrement invalides." };
-    }
-    if (kind === "image" || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("image/")) {
-      if (cleanOrigMime.includes("svg") || ext === "svg") {
-        return { valid: false, error: "Images SVG bloqu\xE9es par s\xE9curit\xE9." };
-      }
-      if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: "Image trop volumineuse (10 Mo max)." };
-      return { valid: true, resolvedKind: "image", mimeType: cleanOrigMime.startsWith("image/") ? cleanOrigMime : "image/jpeg", ext: "enc" };
-    }
-    if (kind === "video" || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("video/")) {
-      if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"].includes(cleanOrigMime)) {
-        return { valid: false, error: "Format vid\xE9o refus\xE9. Utilisez MP4, MOV ou WebM (max 60 secondes)." };
-      }
-      if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: "Vid\xE9o trop lourde (25 Mo maximum sur ClipTok)." };
-      if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
-        return { valid: false, error: `Vid\xE9o trop longue (${Math.round(durationSec)}s) : maximum 60 secondes autoris\xE9es.` };
-      }
-      return { valid: true, resolvedKind: "video", mimeType: cleanOrigMime.startsWith("video/") ? cleanOrigMime : "video/mp4", ext: "enc" };
-    }
-    if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
-      if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: "Document trop lourd (20 Mo maximum sur ClipTok)." };
-      const mimeByExt = {
-        pdf: "application/pdf",
-        doc: "application/msword",
-        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        xls: "application/vnd.ms-excel",
-        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        ppt: "application/vnd.ms-powerpoint",
-        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        odt: "application/vnd.oasis.opendocument.text",
-        ods: "application/vnd.oasis.opendocument.spreadsheet",
-        odp: "application/vnd.oasis.opendocument.presentation",
-        txt: "text/plain; charset=utf-8",
-        csv: "text/csv; charset=utf-8",
-        rtf: "application/rtf",
-        md: "text/markdown; charset=utf-8"
-      };
-      return { valid: true, resolvedKind: "document", mimeType: mimeByExt[ext] || cleanOrigMime, ext: "enc" };
-    }
-    return {
-      valid: false,
-      error: "Format de fichier non autoris\xE9 sur ClipTok. Seuls les images, vid\xE9os (\u2264 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont accept\xE9s."
-    };
-  }
-  const magicDanger = hasDangerousMagicBytes(bytes);
-  if (magicDanger) return { valid: false, error: magicDanger };
-  const isPkZip = bytes.length >= 4 && bytes[0] === 80 && bytes[1] === 75 && bytes[2] === 3 && bytes[3] === 4;
-  if (isPkZip && !OFFICE_ZIP_EXTENSIONS.has(ext)) {
-    return {
-      valid: false,
-      error: "Les archives compress\xE9es (.zip, .apk, .jar...) sont bloqu\xE9es sur ClipTok. Seuls les documents Word, Excel, PowerPoint, PDF, images et vid\xE9os (\u2264 60s) sont autoris\xE9s."
-    };
-  }
-  if (kind === "image" || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("image/")) {
-    const imgCheck = validateClipTokImage(bytes, cleanOrigMime, fileName);
-    if (!imgCheck.valid) return { valid: false, error: imgCheck.error };
-    return { valid: true, resolvedKind: "image", mimeType: imgCheck.mimeType, ext: imgCheck.ext };
-  }
-  if (kind === "video" || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("video/")) {
-    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"].includes(cleanOrigMime)) {
-      return { valid: false, error: "Format vid\xE9o refus\xE9. Utilisez MP4, MOV ou WebM (max 60 secondes)." };
-    }
-    if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: "Vid\xE9o trop lourde (25 Mo maximum sur ClipTok)." };
-    if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
-      return { valid: false, error: `Vid\xE9o trop longue (${Math.round(durationSec)}s) : la dur\xE9e maximale autoris\xE9e sur ClipTok est de 60 secondes.` };
-    }
-    const isMp4Box = bytes.length >= 12 && bytes[4] === 102 && bytes[5] === 116 && bytes[6] === 121 && bytes[7] === 112;
-    const isWebm = bytes.length >= 4 && bytes[0] === 26 && bytes[1] === 69 && bytes[2] === 223 && bytes[3] === 163;
-    if (!isMp4Box && !isWebm) {
-      return { valid: false, error: "Signature vid\xE9o invalide : seules les vraies vid\xE9os MP4, MOV et WebM sont accept\xE9es." };
-    }
-    return {
-      valid: true,
-      resolvedKind: "video",
-      mimeType: isWebm ? "video/webm" : ext === "mov" ? "video/quicktime" : "video/mp4",
-      ext: isWebm ? "webm" : ext === "mov" ? "mov" : "mp4"
-    };
-  }
-  if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
-    if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: "Document trop lourd (20 Mo maximum sur ClipTok)." };
-    if (ext === "pdf") {
-      const isPdf = bytes.length >= 5 && bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70 && bytes[4] === 45;
-      if (!isPdf) return { valid: false, error: "Fichier PDF corrompu ou falsifi\xE9 refus\xE9." };
-      return { valid: true, resolvedKind: "document", mimeType: "application/pdf", ext: "pdf" };
-    }
-    if (OFFICE_ZIP_EXTENSIONS.has(ext)) {
-      if (!isPkZip) return { valid: false, error: `Document .${ext.toUpperCase()} invalide ou falsifi\xE9 refus\xE9.` };
-      const mimeByOfficeExt = {
-        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        odt: "application/vnd.oasis.opendocument.text",
-        ods: "application/vnd.oasis.opendocument.spreadsheet",
-        odp: "application/vnd.oasis.opendocument.presentation"
-      };
-      return { valid: true, resolvedKind: "document", mimeType: mimeByOfficeExt[ext] || "application/octet-stream", ext };
-    }
-    if (LEGACY_OLE_EXTENSIONS.has(ext)) {
-      const isOle = bytes.length >= 8 && bytes[0] === 208 && bytes[1] === 207 && bytes[2] === 17 && bytes[3] === 224;
-      if (!isOle) return { valid: false, error: `Document .${ext.toUpperCase()} invalide refus\xE9.` };
-      const mimeByOle = {
-        doc: "application/msword",
-        xls: "application/vnd.ms-excel",
-        ppt: "application/vnd.ms-powerpoint"
-      };
-      return { valid: true, resolvedKind: "document", mimeType: mimeByOle[ext] || "application/octet-stream", ext };
-    }
-    const plainMimeMap = {
-      txt: "text/plain; charset=utf-8",
-      csv: "text/csv; charset=utf-8",
-      rtf: "application/rtf",
-      md: "text/markdown; charset=utf-8"
-    };
-    return { valid: true, resolvedKind: "document", mimeType: plainMimeMap[ext] || "text/plain; charset=utf-8", ext };
-  }
-  return {
-    valid: false,
-    error: "Format de fichier non autoris\xE9 sur ClipTok. Seuls les images, vid\xE9os (\u2264 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont accept\xE9s."
-  };
+  return { valid: false, error: "Format refus\xE9 : seules les images JPG, PNG et WEBP sont autoris\xE9es." };
 }
 function makeDeterministicConversationId(idA, idB) {
   const [first, second] = [idA.trim(), idB.trim()].sort();
   return `ct_${first}__${second}`;
-}
-async function safeAlter(db, sql) {
-  try {
-    await db.prepare(sql).run();
-  } catch {
-  }
 }
 async function ensureClipTokTables(db) {
   if (!db || cliptokSchemaReady) return;
@@ -23411,7 +21183,6 @@ async function ensureClipTokTables(db) {
         unread_b INTEGER DEFAULT 0,
         favorite_a INTEGER DEFAULT 0,
         favorite_b INTEGER DEFAULT 0,
-        encryption_key TEXT DEFAULT '',
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`
@@ -23427,339 +21198,59 @@ async function ensureClipTokTables(db) {
         message_type TEXT DEFAULT 'text',
         image_key TEXT DEFAULT '',
         image_url TEXT DEFAULT '',
-        attachment_key TEXT DEFAULT '',
-        attachment_url TEXT DEFAULT '',
-        attachment_name TEXT DEFAULT '',
-        attachment_mime TEXT DEFAULT '',
-        attachment_size INTEGER DEFAULT 0,
-        audio_duration_sec REAL DEFAULT 0,
-        audio_waveform TEXT DEFAULT '',
-        is_encrypted INTEGER DEFAULT 0,
-        encryption_iv TEXT DEFAULT '',
-        media_key TEXT DEFAULT '',
-        owner_user_id TEXT DEFAULT '',
-        preview_data_url TEXT DEFAULT '',
-        page_count INTEGER DEFAULT 0,
-        reply_to_id TEXT DEFAULT '',
-        reply_to_json TEXT DEFAULT '',
-        reactions_json TEXT DEFAULT '{}',
-        is_pinned INTEGER DEFAULT 0,
-        pinned_at TEXT DEFAULT '',
-        pinned_by TEXT DEFAULT '',
-        is_delivered INTEGER DEFAULT 0,
-        delivered_at TEXT DEFAULT '',
-        is_read INTEGER DEFAULT 0,
-        read_at TEXT DEFAULT '',
-        downloaded_by_receiver INTEGER DEFAULT 0,
-        deleted_for_all INTEGER DEFAULT 0,
-        deleted_for_a INTEGER DEFAULT 0,
-        deleted_for_b INTEGER DEFAULT 0,
-        forwarded_from_id TEXT DEFAULT '',
         product_id TEXT DEFAULT '',
         product_title TEXT DEFAULT '',
         product_price TEXT DEFAULT '',
         product_image TEXT DEFAULT '',
+        is_read INTEGER DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`
   ).run();
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS cliptok_presence (
-        user_id TEXT PRIMARY KEY,
-        last_seen_at TEXT NOT NULL,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`
-  ).run();
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS cliptok_user_storage_entries (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        message_id TEXT NOT NULL,
-        conversation_id TEXT NOT NULL,
-        role TEXT NOT NULL,
-        r2_key TEXT DEFAULT '',
-        r2_bytes INTEGER DEFAULT 0,
-        d1_bytes INTEGER DEFAULT 0,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`
-  ).run();
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS cliptok_delmas_conversations (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        title TEXT DEFAULT 'Nouvelle discussion',
-        language TEXT DEFAULT 'fr',
-        is_pinned INTEGER DEFAULT 0,
-        last_message_preview TEXT DEFAULT '',
-        message_count INTEGER DEFAULT 0,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`
-  ).run();
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS cliptok_delmas_messages (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        conversation_id TEXT DEFAULT '',
-        sender TEXT NOT NULL,
-        content TEXT DEFAULT '',
-        attachments_json TEXT DEFAULT '[]',
-        products_json TEXT DEFAULT '[]',
-        shops_json TEXT DEFAULT '[]',
-        tokens INTEGER DEFAULT 0,
-        credits REAL DEFAULT 0,
-        model_used TEXT DEFAULT '',
-        language TEXT DEFAULT 'fr',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`
-  ).run();
-  await db.prepare(
-    `CREATE TABLE IF NOT EXISTS cliptok_delmas_files (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        conversation_id TEXT DEFAULT '',
-        file_name TEXT NOT NULL,
-        file_type TEXT DEFAULT 'document',
-        mime_type TEXT DEFAULT '',
-        size_bytes INTEGER DEFAULT 0,
-        r2_key TEXT DEFAULT '',
-        file_url TEXT DEFAULT '',
-        extracted_text TEXT DEFAULT '',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`
-  ).run();
-  const msgAlters = [
-    "ALTER TABLE cliptok_conversations ADD COLUMN encryption_key TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN attachment_key TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN attachment_url TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN attachment_name TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN attachment_mime TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN attachment_size INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN audio_duration_sec REAL DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN audio_waveform TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN is_encrypted INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN encryption_iv TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN media_key TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN owner_user_id TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN preview_data_url TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN page_count INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_id TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_json TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN reactions_json TEXT DEFAULT '{}'",
-    "ALTER TABLE cliptok_messages ADD COLUMN is_pinned INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN pinned_at TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN pinned_by TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN is_delivered INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN delivered_at TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN read_at TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_messages ADD COLUMN downloaded_by_receiver INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_all INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_a INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_b INTEGER DEFAULT 0",
-    "ALTER TABLE cliptok_messages ADD COLUMN forwarded_from_id TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_delmas_messages ADD COLUMN conversation_id TEXT DEFAULT ''",
-    "ALTER TABLE cliptok_delmas_files ADD COLUMN conversation_id TEXT DEFAULT ''"
-  ];
-  for (const sql of msgAlters) await safeAlter(db, sql);
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_conv_a ON cliptok_conversations(participant_a, last_message_at)").run().catch(() => {
   });
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_conv_b ON cliptok_conversations(participant_b, last_message_at)").run().catch(() => {
   });
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_msg_conv ON cliptok_messages(conversation_id, created_at)").run().catch(() => {
   });
-  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_cliptok_storage_user_msg ON cliptok_user_storage_entries(user_id, message_id)").run().catch(() => {
-  });
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_storage_user ON cliptok_user_storage_entries(user_id)").run().catch(() => {
-  });
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_conv_user ON cliptok_delmas_conversations(user_id, is_pinned, updated_at)").run().catch(() => {
-  });
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_msg_conv ON cliptok_delmas_messages(user_id, conversation_id, created_at)").run().catch(() => {
-  });
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_file_conv ON cliptok_delmas_files(user_id, conversation_id, created_at)").run().catch(() => {
-  });
   cliptokSchemaReady = true;
 }
-async function touchUserPresenceAndMarkDelivered(db, userId) {
-  if (!db || !userId) return;
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  await Promise.all([
-    db.prepare(
-      `INSERT INTO cliptok_presence (user_id, last_seen_at, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET last_seen_at = excluded.last_seen_at, updated_at = excluded.updated_at`
-    ).bind(userId, nowIso, nowIso).run().catch(() => {
-    }),
-    db.prepare(
-      `UPDATE cliptok_messages
-         SET is_delivered = 1, delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END
-         WHERE receiver_id = ? AND COALESCE(is_delivered, 0) = 0`
-    ).bind(nowIso, userId).run().catch(() => {
-    })
-  ]);
-}
-async function getOnlineUsersSet(db, userIds) {
-  const online = /* @__PURE__ */ new Set();
-  const uniq = Array.from(new Set(userIds.map((x) => String(x || "").trim()).filter(Boolean)));
-  if (!db || uniq.length === 0) return online;
-  const placeholders = uniq.map(() => "?").join(",");
-  const res = await db.prepare(`SELECT user_id, last_seen_at FROM cliptok_presence WHERE user_id IN (${placeholders})`).bind(...uniq).all().catch(() => ({ results: [] }));
-  const nowMs = Date.now();
-  for (const row of res.results || []) {
-    const ts = new Date(String(row.last_seen_at || "")).getTime();
-    if (!Number.isNaN(ts) && nowMs - ts <= ONLINE_WINDOW_MS) {
-      online.add(String(row.user_id));
-    }
-  }
-  return online;
-}
-async function recordUserStorageEntry(db, entry) {
-  if (!db || !entry.userId || !entry.messageId) return false;
-  const id = `cts_${entry.userId}_${entry.messageId}`;
-  const res = await db.prepare(
-    `INSERT OR IGNORE INTO cliptok_user_storage_entries
-       (id, user_id, message_id, conversation_id, role, r2_key, r2_bytes, d1_bytes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
-  ).bind(
-    id,
-    entry.userId,
-    entry.messageId,
-    entry.conversationId,
-    entry.role,
-    String(entry.r2Key || ""),
-    Math.max(0, Math.round(Number(entry.r2Bytes || 0))),
-    Math.max(160, Math.round(Number(entry.d1Bytes || 160)))
-  ).run().catch(() => null);
-  return Boolean(res?.meta?.changes && Number(res.meta.changes) > 0);
-}
-function isGenericPlaceholderName(name) {
-  const n = String(name || "").trim().toLowerCase();
-  return !n || n === "client studycloud" || n === "contact studycloud" || n === "utilisateur studycloud";
-}
-function emailToFallbackName(email) {
-  const raw = String(email || "").trim();
-  if (!raw || !raw.includes("@")) return "";
-  return raw.split("@")[0].replace(/[._-]+/g, " ").trim();
-}
-async function resolveBestIdentitiesMap(db, rawIds) {
-  const result = /* @__PURE__ */ new Map();
-  const uniqueIds = Array.from(new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean)));
-  if (!db || uniqueIds.length === 0) return result;
-  const placeholders = uniqueIds.map(() => "?").join(",");
-  const [usersRes, shopRes, storesRes] = await Promise.all([
-    db.prepare(`SELECT id, name, email, avatar_url, phone FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(
-      async () => db.prepare(`SELECT id, name, email, avatar_url FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] }))
-    ),
-    db.prepare(
-      `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`
-    ).bind(...uniqueIds).all().catch(
-      async () => db.prepare(
-        `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id IN (${placeholders})`
-      ).bind(...uniqueIds).all().catch(() => ({ results: [] }))
-    ),
-    db.prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] }))
-  ]);
-  const userById = /* @__PURE__ */ new Map();
-  for (const r of usersRes.results || []) userById.set(String(r.id), r);
-  const shopById = /* @__PURE__ */ new Map();
-  for (const r of shopRes.results || []) shopById.set(String(r.user_id), r);
-  const storesBySeller = /* @__PURE__ */ new Map();
-  for (const r of storesRes.results || []) {
-    const sid = String(r.seller_id);
-    const list = storesBySeller.get(sid) || [];
-    list.push(r);
-    storesBySeller.set(sid, list);
-  }
-  for (const uid of uniqueIds) {
-    const u = userById.get(uid);
-    const sp = shopById.get(uid);
-    const stores = storesBySeller.get(uid) || [];
-    const activeStoreId = String(sp?.active_store_id || "").trim();
-    const activeStore = (activeStoreId ? stores.find((st) => String(st.id) === activeStoreId) : null) || stores.find((st) => Number(st.is_default || 0) === 1) || stores[0] || null;
-    const shopName = String(activeStore?.name || sp?.shop_name || "").trim();
-    const isShop = Boolean(shopName || sp || stores.length > 0);
-    const shopLogo = sanitizeClipTokAvatarUrl(activeStore?.logo_url) || sanitizeClipTokAvatarUrl(sp?.shop_avatar_url) || "";
-    const accountAvatar = sanitizeClipTokAvatarUrl(u?.avatar_url) || "";
-    const bestAvatar = isShop ? shopLogo || accountAvatar : accountAvatar;
-    const rawAccountName = String(u?.name || "").trim();
-    const accountName = !isGenericPlaceholderName(rawAccountName) ? rawAccountName : emailToFallbackName(u?.email);
-    const displayName = (!isGenericPlaceholderName(shopName) ? shopName : "") || accountName || "Utilisateur StudyCloud";
-    const phone = String(sp?.shop_phone || sp?.shop_whatsapp || u?.phone || "").trim();
-    result.set(uid, {
-      userId: uid,
-      displayName,
-      accountName,
-      shopName,
-      avatar: bestAvatar,
-      accountAvatar,
-      shopLogo,
-      phone,
-      isShop
-    });
-  }
-  return result;
-}
-async function ensureConversationEncryptionKey(db, conv) {
-  const existingKey = String(conv?.encryption_key || "").trim();
-  if (existingKey && existingKey.length >= 32) return existingKey;
-  const freshKey = generateAes256KeyBase64();
-  if (db && conv?.id) {
-    await db.prepare("UPDATE cliptok_conversations SET encryption_key = ? WHERE id = ?").bind(freshKey, conv.id).run().catch(() => {
-    });
-  }
-  return freshKey;
-}
-var CLIPTOK_RATE_STORE_KEY = "__cliptokRateLimitStore";
-function checkClipTokRateLimit(userId, scope, maxPerMinute) {
-  const g = globalThis[CLIPTOK_RATE_STORE_KEY] = globalThis[CLIPTOK_RATE_STORE_KEY] || {};
-  const now = Date.now();
-  const key = `${scope}:${userId}`;
-  const entry = g[key];
-  if (!entry || entry.resetAt <= now) {
-    g[key] = { count: 1, resetAt: now + 6e4 };
-    return true;
-  }
-  if (entry.count >= maxPerMinute) return false;
-  entry.count += 1;
-  return true;
-}
-function safeParseJsonField(raw, fallback) {
-  if (raw === void 0 || raw === null || raw === "") return fallback;
-  if (typeof raw !== "string") return raw;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-function sanitizeDelmasCatalogText(raw, maxLen = 280) {
-  return String(raw || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]*\]\]/gi, "").replace(/<\/?(?:script|iframe|object|embed|style|system|assistant|user)[^>]*>/gi, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
-}
-async function resolveClipTokActor(request, _url, ctx, _bodyUserId) {
+async function resolveClipTokActor(request, url, ctx, bodyUserId) {
   let user = null;
   try {
     user = await ctx.getAuthUser(request);
   } catch {
   }
-  const uid = String(user?.userId || user?.id || "").trim();
+  let uid = String(user?.id || "").trim();
+  if (!uid && ctx.extractUserId) {
+    try {
+      uid = String(await ctx.extractUserId() || "").trim();
+    } catch {
+    }
+  }
+  if (!uid) {
+    const claimed = String(bodyUserId || url.searchParams.get("userId") || request.headers.get("x-user-id") || "").trim();
+    if (claimed && claimed !== "default-user") {
+      if (ctx.db) {
+        const activeSess = await ctx.db.prepare("SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1").bind(claimed).first().catch(() => null);
+        if (activeSess) {
+          return null;
+        }
+      }
+      uid = claimed;
+    }
+  }
   if (!uid || uid === "default-user") return null;
-  let userEmail = String(user?.email || "").trim();
   let userName = String(user?.name || "").trim();
-  let userAvatar = sanitizeClipTokAvatarUrl(user?.avatar_url);
+  let userEmail = String(user?.email || "").trim();
+  let userAvatar = String(user?.avatar_url || "").trim();
   let userPhone = String(user?.phone || "").trim();
-  let isShop = false;
-  let shopName = "";
-  if (ctx.db) {
-    const [identities, emailRow] = await Promise.all([
-      resolveBestIdentitiesMap(ctx.db, [uid]),
-      !userEmail ? ctx.db.prepare("SELECT email FROM users WHERE id = ? LIMIT 1").bind(uid).first().catch(() => null) : Promise.resolve(null)
-    ]);
-    if (emailRow?.email) userEmail = String(emailRow.email).trim();
-    const resolved = identities.get(uid);
-    if (resolved) {
-      isShop = resolved.isShop;
-      shopName = resolved.shopName;
-      userName = resolved.displayName || userName;
-      userAvatar = resolved.avatar || userAvatar;
-      userPhone = resolved.phone || userPhone;
+  if (ctx.db && (!userName || !userAvatar || !userPhone)) {
+    const row = await ctx.db.prepare("SELECT name, email, avatar_url, phone FROM users WHERE id = ? LIMIT 1").bind(uid).first().catch(() => null);
+    if (row) {
+      userName = userName || String(row.name || "").trim();
+      userEmail = userEmail || String(row.email || "").trim();
+      userAvatar = userAvatar || String(row.avatar_url || "").trim();
+      userPhone = userPhone || String(row.phone || "").trim();
     }
   }
   return {
@@ -23767,24 +21258,19 @@ async function resolveClipTokActor(request, _url, ctx, _bodyUserId) {
     userName: userName || "Client StudyCloud",
     userEmail,
     userAvatar,
-    userPhone,
-    isShop,
-    shopName
+    userPhone
   };
 }
-function formatConversationForActor(row, actorId, identitiesMap, includeKey = false, onlineUsers) {
+function formatConversationForActor(row, actorId) {
   const isA = String(row.participant_a) === actorId;
   const isSelf = String(row.participant_a) === String(row.participant_b);
   const peerId = isA ? String(row.participant_b) : String(row.participant_a);
-  const livePeer = identitiesMap?.get(peerId);
-  const storedPeerName = isA ? String(row.participant_b_name || "") : String(row.participant_a_name || "");
-  const rawPeerName = (livePeer && !isGenericPlaceholderName(livePeer.displayName) ? livePeer.displayName : "") || (!isGenericPlaceholderName(storedPeerName) ? storedPeerName : "") || livePeer?.displayName || storedPeerName || "Utilisateur StudyCloud";
-  const peerAvatar = livePeer?.avatar || sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
-  const peerPhone = livePeer?.phone || (isA ? String(row.participant_b_phone || "") : String(row.participant_a_phone || ""));
-  const peerRole = livePeer ? livePeer.isShop ? "boutique" : "client" : isA ? String(row.participant_b_role || "boutique") : String(row.participant_a_role || "client");
+  const rawPeerName = isA ? String(row.participant_b_name || "") : String(row.participant_a_name || "");
+  const peerAvatar = isA ? String(row.participant_b_avatar || "") : String(row.participant_a_avatar || "");
+  const peerPhone = isA ? String(row.participant_b_phone || "") : String(row.participant_a_phone || "");
+  const peerRole = isA ? String(row.participant_b_role || "boutique") : String(row.participant_a_role || "client");
   const unreadCount = isA ? Number(row.unread_a || 0) : Number(row.unread_b || 0);
   const isFavorite = isA ? Number(row.favorite_a || 0) === 1 : Number(row.favorite_b || 0) === 1;
-  const peerOnline = isSelf ? true : Boolean(onlineUsers?.has(peerId));
   return {
     id: String(row.id),
     peerId,
@@ -23792,7 +21278,6 @@ function formatConversationForActor(row, actorId, identitiesMap, includeKey = fa
     peerAvatar,
     peerPhone,
     peerRole: isSelf ? "vous" : peerRole,
-    peerOnline,
     isSelf,
     unreadCount,
     isFavorite,
@@ -23803,40 +21288,7 @@ function formatConversationForActor(row, actorId, identitiesMap, includeKey = fa
     productId: String(row.product_id || ""),
     productTitle: String(row.product_title || ""),
     productPrice: String(row.product_price || ""),
-    productImage: String(row.product_image || ""),
-    ...includeKey && row.encryption_key ? { encryptionKey: String(row.encryption_key) } : {}
-  };
-}
-function formatMessageForActor(m, actorId) {
-  const isMine = String(m.sender_id) === actorId;
-  const isSelf = String(m.sender_id) === String(m.receiver_id);
-  const deletedForAll = Number(m.deleted_for_all || 0) === 1;
-  const downloadedByMe = isMine || isSelf || Number(m.downloaded_by_receiver || 0) === 1;
-  if (deletedForAll) {
-    return {
-      ...m,
-      body: "",
-      image_key: "",
-      image_url: "",
-      attachment_key: "",
-      attachment_url: "",
-      attachment_name: "",
-      preview_data_url: "",
-      product_id: "",
-      product_title: "",
-      product_price: "",
-      product_image: "",
-      deleted_for_all: 1,
-      downloaded_by_me: true
-    };
-  }
-  return {
-    ...m,
-    is_delivered: Number(m.is_delivered || 0),
-    is_read: Number(m.is_read || 0),
-    is_pinned: Number(m.is_pinned || 0),
-    downloaded_by_receiver: Number(m.downloaded_by_receiver || 0),
-    downloaded_by_me: downloadedByMe
+    productImage: String(row.product_image || "")
   };
 }
 async function handleClipTokRoutes(request, url, path, method, ctx) {
@@ -23853,113 +21305,31 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       return errorResponse2("M\xE9dia invalide", 400, origin);
     }
     if (!bucket) return errorResponse2("Stockage indisponible", 503, origin);
-    const isEncryptedBlob = key.endsWith(".enc");
-    await ensureClipTokTables(db);
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Authentification requise pour acc\xE9der \xE0 ce m\xE9dia.", 401, origin);
-    const parts = key.split("/");
-    const keyConvId = parts[1] || "";
-    const directConv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(keyConvId).first().catch(() => null);
-    let allowed = Boolean(
-      directConv && (String(directConv.participant_a) === actor.userId || String(directConv.participant_b) === actor.userId)
-    );
-    if (!allowed) {
-      const forwardedCheck = await db.prepare(
-        `SELECT 1 AS ok FROM cliptok_messages m
-           INNER JOIN cliptok_conversations c ON c.id = m.conversation_id
-           WHERE (m.attachment_key = ? OR m.image_key = ?)
-             AND (c.participant_a = ? OR c.participant_b = ?)
-           LIMIT 1`
-      ).bind(key, key, actor.userId, actor.userId).first().catch(() => null);
-      allowed = Boolean(forwardedCheck?.ok);
-    }
-    if (!allowed) {
-      return errorResponse2("Acc\xE8s refus\xE9 \xE0 ce m\xE9dia ClipTok.", 403, origin);
-    }
-    const rangeHeader = request.headers.get("range");
-    let obj = null;
-    if (rangeHeader && !isEncryptedBlob) {
-      const rangeMatch = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-      if (rangeMatch) {
-        const start = Number(rangeMatch[1]);
-        const endRaw = rangeMatch[2] ? Number(rangeMatch[2]) : void 0;
-        const headObj = await bucket.head(key).catch(() => null);
-        if (!headObj) return errorResponse2("M\xE9dia introuvable", 404, origin);
-        const total = Number(headObj.size || 0);
-        const end = endRaw !== void 0 ? Math.min(endRaw, total - 1) : total - 1;
-        if (start >= total || end < start) {
-          return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${total}` } });
-        }
-        const length = end - start + 1;
-        obj = await bucket.get(key, { range: { offset: start, length } }).catch(() => null);
-        if (!obj) return errorResponse2("M\xE9dia introuvable", 404, origin);
-        const rawCt2 = String(obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
-        const headers2 = new Headers();
-        headers2.set("Content-Type", rawCt2);
-        headers2.set("Accept-Ranges", "bytes");
-        headers2.set("Content-Range", `bytes ${start}-${end}/${total}`);
-        headers2.set("Content-Length", String(length));
-        headers2.set("X-Content-Type-Options", "nosniff");
-        headers2.set("Cross-Origin-Resource-Policy", "cross-origin");
-        headers2.set("Access-Control-Allow-Origin", origin || "*");
-        if (origin) headers2.set("Vary", "Origin");
-        return new Response(obj.body, { status: 206, headers: headers2 });
-      }
-    }
-    obj = await bucket.get(key).catch(() => null);
-    if (!obj) return errorResponse2("M\xE9dia introuvable", 404, origin);
-    const rawCt = String(obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
-    const isSafeInline = rawCt === "image/jpeg" || rawCt === "image/png" || rawCt === "image/webp" || rawCt === "image/gif" || rawCt === "video/mp4" || rawCt === "video/webm" || rawCt === "video/quicktime" || rawCt === "application/pdf";
-    const downloadRequested = url.searchParams.get("download") === "1";
-    const customName = sanitizeAttachmentFileName(obj.customMetadata?.originalName || key.split("/").pop() || "fichier");
+    const obj = await bucket.get(key).catch(() => null);
+    if (!obj) return errorResponse2("Image introuvable", 404, origin);
+    const rawCt = String(obj.httpMetadata?.contentType || "image/jpeg").toLowerCase();
+    const safeCt = ["image/jpeg", "image/png", "image/webp"].includes(rawCt) ? rawCt : "image/jpeg";
     const headers = new Headers();
-    headers.set("Content-Type", isEncryptedBlob ? "application/octet-stream" : rawCt);
-    headers.set(
-      "Content-Disposition",
-      isEncryptedBlob || downloadRequested || !isSafeInline ? `attachment; filename="${customName.replace(/"/g, "")}"` : "inline"
-    );
-    headers.set("Accept-Ranges", "bytes");
+    headers.set("Content-Type", safeCt);
+    headers.set("Content-Disposition", "inline");
     headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("Referrer-Policy", "no-referrer");
-    if (!isEncryptedBlob && !rawCt.startsWith("video/")) {
-      headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-    }
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
     headers.set("Cross-Origin-Resource-Policy", "cross-origin");
-    headers.set("Cache-Control", isEncryptedBlob ? "private, max-age=86400" : "private, max-age=3600");
-    headers.set("Access-Control-Allow-Origin", origin || "*");
-    if (origin) headers.set("Vary", "Origin");
+    headers.set("Cache-Control", "private, max-age=3600");
     return new Response(obj.body, { status: 200, headers });
   }
   await ensureClipTokTables(db);
-  if (path === "/api/cliptok/presence" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    await touchUserPresenceAndMarkDelivered(db, actor.userId);
-    return jsonResponse2({ success: true, now: (/* @__PURE__ */ new Date()).toISOString() }, 200, origin);
-  }
   if (path === "/api/cliptok/conversations" && method === "GET") {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse2("Connexion requise pour acc\xE9der \xE0 ClipTok.", 401, origin);
-    await touchUserPresenceAndMarkDelivered(db, actor.userId);
     const rowsRes = await db.prepare(
       `SELECT * FROM cliptok_conversations
          WHERE participant_a = ? OR participant_b = ?
          ORDER BY datetime(last_message_at) DESC, datetime(updated_at) DESC
          LIMIT 100`
     ).bind(actor.userId, actor.userId).all().catch(() => ({ results: [] }));
-    const rows = rowsRes.results || [];
-    const peerIds = rows.map(
-      (row) => String(row.participant_a) === actor.userId ? String(row.participant_b) : String(row.participant_a)
-    );
-    const [identitiesMap, onlineSet] = await Promise.all([
-      resolveBestIdentitiesMap(db, peerIds),
-      getOnlineUsersSet(db, peerIds)
-    ]);
-    const conversations = await Promise.all(
-      rows.map(async (row) => {
-        const encKey = await ensureConversationEncryptionKey(db, row);
-        return formatConversationForActor({ ...row, encryption_key: encKey }, actor.userId, identitiesMap, true, onlineSet);
-      })
+    const conversations = (rowsRes.results || []).map(
+      (row) => formatConversationForActor(row, actor.userId)
     );
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     return jsonResponse2(
@@ -23969,9 +21339,7 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
           id: actor.userId,
           name: actor.userName,
           avatar: actor.userAvatar,
-          phone: actor.userPhone,
-          isShop: actor.isShop,
-          shopName: actor.shopName
+          phone: actor.userPhone
         },
         totalUnread,
         conversations
@@ -23986,59 +21354,30 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
     const likePattern = `%${q}%`;
     const usersRes = q ? await db.prepare(
-      `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
-                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
-             FROM users u
-             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
-             WHERE u.id != 'default-user'
-               AND EXISTS (
-                 SELECT 1 FROM cliptok_conversations c
-                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
-                    OR (c.participant_b = ? AND c.participant_a = u.id)
-               )
-               AND (
-                 LOWER(COALESCE(u.name, '')) LIKE ?
-                 OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?
-                 OR LOWER(COALESCE(u.phone, '')) LIKE ?
-                 OR LOWER(COALESCE(sp.shop_phone, '')) LIKE ?
-               )
-             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
-             LIMIT 60`
-    ).bind(actor.userId, actor.userId, likePattern, likePattern, likePattern, likePattern).all().catch(() => ({ results: [] })) : await db.prepare(
-      `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
-                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
-             FROM users u
-             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
-             WHERE u.id != 'default-user'
-               AND EXISTS (
-                 SELECT 1 FROM cliptok_conversations c
-                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
-                    OR (c.participant_b = ? AND c.participant_a = u.id)
-               )
-             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
-             LIMIT 60`
-    ).bind(actor.userId, actor.userId).all().catch(() => ({ results: [] }));
-    const userRows = usersRes.results || [];
-    const identitiesMap = await resolveBestIdentitiesMap(
-      db,
-      userRows.map((u) => String(u.id))
-    );
-    const contacts = userRows.map((u) => {
-      const uid = String(u.id);
-      const resolved = identitiesMap.get(uid);
-      const fallbackName = String(u.shop_name || u.name || emailToFallbackName(u.email) || "Utilisateur StudyCloud").trim();
-      return {
-        id: uid,
-        name: resolved?.displayName || fallbackName,
-        ownerName: String(u.name || "").trim(),
-        avatar: resolved?.avatar || sanitizeClipTokAvatarUrl(u.shop_avatar_url) || sanitizeClipTokAvatarUrl(u.avatar_url),
-        phone: resolved?.phone || String(u.shop_phone || u.phone || "").trim(),
-        school: String(u.school || "").trim(),
-        filiere: String(u.filiere || "").trim(),
-        role: resolved?.isShop || Boolean(String(u.shop_name || "").trim()) ? "boutique" : "client",
-        isSelf: uid === actor.userId
-      };
-    });
+      `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
+             FROM users
+             WHERE id != 'default-user'
+               AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(COALESCE(shop_name, '')) LIKE ? OR LOWER(COALESCE(phone, '')) LIKE ? OR LOWER(COALESCE(email, '')) LIKE ?)
+             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
+             LIMIT 35`
+    ).bind(likePattern, likePattern, likePattern, likePattern).all().catch(() => ({ results: [] })) : await db.prepare(
+      `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
+             FROM users
+             WHERE id != 'default-user'
+             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
+             LIMIT 30`
+    ).all().catch(() => ({ results: [] }));
+    const contacts = (usersRes.results || []).map((u) => ({
+      id: String(u.id),
+      name: String(u.shop_name || u.name || "Utilisateur StudyCloud").trim(),
+      ownerName: String(u.name || "").trim(),
+      avatar: String(u.avatar_url || "").trim(),
+      phone: String(u.phone || "").trim(),
+      school: String(u.school || "").trim(),
+      filiere: String(u.filiere || "").trim(),
+      role: Number(u.is_seller || 0) === 1 || u.shop_name ? "boutique" : "client",
+      isSelf: String(u.id) === actor.userId
+    }));
     return jsonResponse2({ success: true, contacts }, 200, origin);
   }
   if (path === "/api/cliptok/conversations/open" && method === "POST") {
@@ -24051,27 +21390,33 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
     if (!actor) return errorResponse2("Connexion requise pour d\xE9marrer une discussion ClipTok.", 401, origin);
     const targetUserId = String(body?.targetUserId || "").trim();
-    if (!targetUserId) return errorResponse2("Destinataire manquant.", 400, origin);
-    const [identitiesMap, onlineSet] = await Promise.all([
-      resolveBestIdentitiesMap(db, [actor.userId, targetUserId]),
-      getOnlineUsersSet(db, [targetUserId])
-    ]);
-    const targetResolved = identitiesMap.get(targetUserId);
-    const targetName = targetResolved?.displayName || String(body?.targetName || "Contact StudyCloud").trim();
-    const targetAvatar = targetResolved?.avatar || sanitizeClipTokAvatarUrl(body?.targetAvatar);
-    const targetPhone = targetResolved?.phone || String(body?.targetPhone || "").trim();
-    const targetRole = targetResolved ? targetResolved.isShop ? "boutique" : "client" : String(body?.targetRole || "boutique").trim();
+    if (!targetUserId) {
+      return errorResponse2("Destinataire manquant.", 400, origin);
+    }
+    let targetName = String(body?.targetName || "").trim();
+    let targetAvatar = String(body?.targetAvatar || "").trim();
+    let targetPhone = String(body?.targetPhone || "").trim();
+    let targetRole = String(body?.targetRole || "boutique").trim();
+    const targetRow = await db.prepare("SELECT id, name, shop_name, avatar_url, phone, is_seller FROM users WHERE id = ? LIMIT 1").bind(targetUserId).first().catch(() => null);
+    if (targetRow) {
+      targetName = targetName || String(targetRow.shop_name || targetRow.name || "Contact StudyCloud").trim();
+      targetAvatar = targetAvatar || String(targetRow.avatar_url || "").trim();
+      targetPhone = targetPhone || String(targetRow.phone || "").trim();
+      if (!body?.targetRole) {
+        targetRole = Number(targetRow.is_seller || 0) === 1 || targetRow.shop_name ? "boutique" : "client";
+      }
+    }
     const convId = makeDeterministicConversationId(actor.userId, targetUserId);
     const [pA, pB] = [actor.userId, targetUserId].sort();
     const actorIsA = pA === actor.userId;
-    const pAName = actorIsA ? actor.userName : targetName;
-    const pBName = actorIsA ? targetName : actor.userName;
+    const pAName = actorIsA ? actor.userName : targetName || "Contact StudyCloud";
+    const pBName = actorIsA ? targetName || "Contact StudyCloud" : actor.userName;
     const pAAvatar = actorIsA ? actor.userAvatar : targetAvatar;
     const pBAvatar = actorIsA ? targetAvatar : actor.userAvatar;
     const pAPhone = actorIsA ? actor.userPhone : targetPhone;
     const pBPhone = actorIsA ? targetPhone : actor.userPhone;
-    const pARole = actorIsA ? actor.isShop ? "boutique" : "client" : targetRole;
-    const pBRole = actorIsA ? targetRole : actor.isShop ? "boutique" : "client";
+    const pARole = actorIsA ? "client" : targetRole;
+    const pBRole = actorIsA ? targetRole : "client";
     const productId = String(body?.productId || "").trim();
     const productTitle = String(body?.productTitle || "").trim().slice(0, 180);
     const productPrice = String(body?.productPrice || "").trim().slice(0, 60);
@@ -24079,7 +21424,6 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const existing = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
     if (!existing) {
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const encKey = generateAes256KeyBase64();
       await db.prepare(
         `INSERT INTO cliptok_conversations (
             id, participant_a, participant_b,
@@ -24089,8 +21433,8 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
             participant_a_role, participant_b_role,
             product_id, product_title, product_price, product_image,
             last_message_text, last_message_type, last_message_sender_id, last_message_at,
-            unread_a, unread_b, favorite_a, favorite_b, encryption_key, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
+            unread_a, unread_b, favorite_a, favorite_b, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?)`
       ).bind(
         convId,
         pA,
@@ -24108,12 +21452,10 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         productPrice,
         productImage,
         nowIso,
-        encKey,
         nowIso,
         nowIso
       ).run();
     } else {
-      await ensureConversationEncryptionKey(db, existing);
       await db.prepare(
         `UPDATE cliptok_conversations
            SET participant_a_name = CASE WHEN ? != '' THEN ? ELSE participant_a_name END,
@@ -24156,215 +21498,11 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     return jsonResponse2(
       {
         success: true,
-        conversation: formatConversationForActor(fresh, actor.userId, identitiesMap, true, onlineSet)
+        conversation: formatConversationForActor(fresh, actor.userId)
       },
       200,
       origin
     );
-  }
-  const uploadMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/upload$/);
-  if (uploadMatch && method === "POST") {
-    const convId = decodeURIComponent(uploadMatch[1]);
-    if (!bucket) return errorResponse2("Stockage de fichiers indisponible.", 503, origin);
-    let formData;
-    try {
-      formData = await request.formData();
-    } catch {
-      return errorResponse2("Formulaire multipart invalide.", 400, origin);
-    }
-    const bodyUserId = String(formData.get("userId") || "").trim();
-    const actor = await resolveClipTokActor(request, url, ctx, bodyUserId);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
-    if (!conv) return errorResponse2("Conversation introuvable.", 404, origin);
-    if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
-      return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
-    }
-    const fileEntry = formData.get("file");
-    if (!fileEntry || typeof fileEntry === "string") return errorResponse2("Aucun fichier re\xE7u.", 400, origin);
-    const fileBlob = fileEntry;
-    const rawBytes = new Uint8Array(await fileBlob.arrayBuffer());
-    const kind = String(formData.get("kind") || "document").trim().toLowerCase();
-    const textBody = String(formData.get("body") || "").trim().slice(0, 8e3);
-    const originalName = sanitizeAttachmentFileName(String(formData.get("originalName") || fileBlob.name || "fichier"));
-    const declaredMime = String(fileBlob.type || formData.get("originalMime") || "application/octet-stream");
-    const originalMime = String(formData.get("originalMime") || declaredMime);
-    const durationSec = Math.max(0, Number(formData.get("durationSec") || 0));
-    const isEncrypted = String(formData.get("isEncrypted") || "0") === "1";
-    const encryptionIv = String(formData.get("encryptionIv") || "").trim().slice(0, 64);
-    const mediaKey = String(formData.get("mediaKey") || "").trim().slice(0, 96);
-    const rawWaveform = String(formData.get("waveform") || "").trim().slice(0, 600);
-    const previewDataUrl = String(formData.get("previewDataUrl") || "").trim().slice(0, 9e4);
-    const pageCount = Math.max(0, Math.round(Number(formData.get("pageCount") || 0)));
-    const replyToId = String(formData.get("replyToId") || "").trim().slice(0, 120);
-    const replyToJson = String(formData.get("replyToJson") || "").trim().slice(0, 1500);
-    const validation = validateClipTokAttachment({
-      bytes: rawBytes,
-      kind,
-      fileName: originalName,
-      declaredMime,
-      durationSec,
-      isEncrypted,
-      encryptionIv,
-      originalMime
-    });
-    if (!validation.valid || !validation.resolvedKind) {
-      return errorResponse2(validation.error || "Fichier bloqu\xE9 par s\xE9curit\xE9.", 400, origin);
-    }
-    const d1EstimateBytes = new TextEncoder().encode(textBody + originalName + rawWaveform + previewDataUrl + replyToJson).byteLength + 256;
-    const totalIncomingBytes = rawBytes.byteLength + d1EstimateBytes;
-    if (ctx.checkStorageQuota) {
-      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
-      if (!quota.allowed) {
-        return jsonResponse2(
-          {
-            success: false,
-            code: "STORAGE_LIMIT_EXCEEDED",
-            isStorageLimitExceeded: true,
-            error: quota.error || "Votre espace de stockage StudyCloud est plein. Lib\xE9rez de l'espace ou augmentez votre forfait."
-          },
-          413,
-          origin
-        );
-      }
-    }
-    const msgId = `ctm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const resolvedKind = validation.resolvedKind;
-    const safeExt = validation.ext || "bin";
-    const storedKey = resolvedKind === "voice" ? `cliptok-media/${convId}/voice_${actor.userId}_${msgId}.${safeExt}` : `cliptok-media/${convId}/${resolvedKind}_${actor.userId}_${msgId}.${safeExt}`;
-    await bucket.put(storedKey, rawBytes, {
-      httpMetadata: {
-        contentType: isEncrypted ? "application/octet-stream" : validation.mimeType || "application/octet-stream"
-      },
-      customMetadata: {
-        ownerUserId: actor.userId,
-        conversationId: convId,
-        originalName,
-        originalMime: validation.mimeType || originalMime,
-        encrypted: isEncrypted ? "1" : "0",
-        iv: isEncrypted ? encryptionIv : ""
-      }
-    });
-    const mediaUrl = `${WORKER_PUBLIC_BASE_URL2}/api/cliptok/media/${encodeURIComponent(storedKey)}`;
-    const isImage = resolvedKind === "image";
-    const isA = String(conv.participant_a) === actor.userId;
-    const isSelf = String(conv.participant_a) === String(conv.participant_b);
-    const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const onlineSet = isSelf ? /* @__PURE__ */ new Set([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
-    const receiverOnline = isSelf || onlineSet.has(receiverId);
-    const convEncKey = await ensureConversationEncryptionKey(db, conv);
-    const resolvedMediaKey = mediaKey || convEncKey;
-    await db.prepare(
-      `INSERT INTO cliptok_messages (
-          id, conversation_id, sender_id, sender_name, receiver_id,
-          body, message_type, image_key, image_url,
-          attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
-          audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
-          preview_data_url, page_count, reply_to_id, reply_to_json,
-          is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
-          product_id, product_title, product_price, product_image,
-          created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?)`
-    ).bind(
-      msgId,
-      convId,
-      actor.userId,
-      actor.userName,
-      receiverId,
-      textBody,
-      resolvedKind,
-      isImage ? storedKey : "",
-      isImage ? mediaUrl : "",
-      storedKey,
-      mediaUrl,
-      originalName,
-      validation.mimeType || originalMime,
-      rawBytes.byteLength,
-      durationSec,
-      rawWaveform,
-      isEncrypted ? 1 : 0,
-      isEncrypted ? encryptionIv : "",
-      isEncrypted ? resolvedMediaKey : "",
-      actor.userId,
-      previewDataUrl,
-      pageCount,
-      replyToId,
-      replyToJson,
-      receiverOnline ? 1 : 0,
-      receiverOnline ? nowIso : "",
-      isSelf ? 1 : 0,
-      isSelf ? nowIso : "",
-      isSelf ? 1 : 0,
-      nowIso
-    ).run();
-    await recordUserStorageEntry(db, {
-      userId: actor.userId,
-      messageId: msgId,
-      conversationId: convId,
-      role: "sender",
-      r2Key: storedKey,
-      r2Bytes: rawBytes.byteLength,
-      d1Bytes: d1EstimateBytes
-    });
-    const preview = resolvedKind === "voice" ? `\u{1F3A4} Message vocal (${formatDurationLabel(durationSec)})` : resolvedKind === "video" ? `\u{1F3AC} Vid\xE9o (${formatDurationLabel(durationSec)})` : resolvedKind === "document" ? `\u{1F4C4} ${originalName.slice(0, 60)}` : "\u{1F4F7} Photo";
-    const unreadUpdateSql = isSelf ? "unread_a = 0, unread_b = 0" : isA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
-    await db.prepare(
-      `UPDATE cliptok_conversations
-         SET last_message_text = ?,
-             last_message_type = ?,
-             last_message_sender_id = ?,
-             last_message_at = ?,
-             ${unreadUpdateSql},
-             updated_at = ?
-         WHERE id = ?`
-    ).bind(preview, resolvedKind, actor.userId, nowIso, nowIso, convId).run();
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    const msgObj = {
-      id: msgId,
-      conversation_id: convId,
-      sender_id: actor.userId,
-      sender_name: actor.userName,
-      receiver_id: receiverId,
-      body: textBody,
-      message_type: resolvedKind,
-      image_key: isImage ? storedKey : "",
-      image_url: isImage ? mediaUrl : "",
-      attachment_key: storedKey,
-      attachment_url: mediaUrl,
-      attachment_name: originalName,
-      attachment_mime: validation.mimeType || originalMime,
-      attachment_size: rawBytes.byteLength,
-      audio_duration_sec: durationSec,
-      audio_waveform: rawWaveform,
-      is_encrypted: isEncrypted ? 1 : 0,
-      encryption_iv: isEncrypted ? encryptionIv : "",
-      media_key: isEncrypted ? resolvedMediaKey : "",
-      owner_user_id: actor.userId,
-      preview_data_url: previewDataUrl,
-      page_count: pageCount,
-      reply_to_id: replyToId,
-      reply_to_json: replyToJson,
-      reactions_json: "{}",
-      is_pinned: 0,
-      is_delivered: receiverOnline ? 1 : 0,
-      delivered_at: receiverOnline ? nowIso : "",
-      is_read: isSelf ? 1 : 0,
-      read_at: isSelf ? nowIso : "",
-      downloaded_by_receiver: isSelf ? 1 : 0,
-      downloaded_by_me: true,
-      deleted_for_all: 0,
-      product_id: "",
-      product_title: "",
-      product_price: "",
-      product_image: "",
-      created_at: nowIso
-    };
-    return jsonResponse2({ success: true, message: msgObj }, 200, origin);
   }
   const msgMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/messages$/);
   if (msgMatch) {
@@ -24377,83 +21515,24 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
       }
-      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const isA = String(conv.participant_a) === actor.userId;
-      const peerId = isA ? String(conv.participant_b) : String(conv.participant_a);
-      await touchUserPresenceAndMarkDelivered(db, actor.userId);
-      const [encKey, identitiesMap, onlineSet] = await Promise.all([
-        ensureConversationEncryptionKey(db, conv),
-        resolveBestIdentitiesMap(db, [peerId]),
-        getOnlineUsersSet(db, [peerId])
-      ]);
+      await db.prepare("UPDATE cliptok_messages SET is_read = 1 WHERE conversation_id = ? AND receiver_id = ? AND is_read = 0").bind(convId, actor.userId).run().catch(() => {
+      });
       await db.prepare(
-        `UPDATE cliptok_messages
-           SET is_delivered = 1,
-               delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END,
-               is_read = 1,
-               read_at = CASE WHEN COALESCE(read_at, '') = '' THEN ? ELSE read_at END
-           WHERE conversation_id = ? AND receiver_id = ? AND (COALESCE(is_read, 0) = 0 OR COALESCE(is_delivered, 0) = 0)`
-      ).bind(nowIso, nowIso, convId, actor.userId).run().catch(() => {
+        isA ? "UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?" : "UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?"
+      ).bind(convId).run().catch(() => {
       });
-      await db.prepare(isA ? "UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?" : "UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?").bind(convId).run().catch(() => {
-      });
-      const deleteFilterSql = isA ? "COALESCE(deleted_for_a, 0) = 0" : "COALESCE(deleted_for_b, 0) = 0";
       const msgsRes = await db.prepare(
         `SELECT * FROM cliptok_messages
-           WHERE conversation_id = ? AND ${deleteFilterSql}
+           WHERE conversation_id = ?
            ORDER BY datetime(created_at) ASC, rowid ASC
-           LIMIT 300`
+           LIMIT 250`
       ).bind(convId).all().catch(() => ({ results: [] }));
-      const rawRows = msgsRes.results || [];
-      let newlyClaimedForReceiver = false;
-      const autoClaimIds = [];
-      for (const m of rawRows) {
-        if (String(m.receiver_id) !== actor.userId || String(m.sender_id) === actor.userId) continue;
-        if (Number(m.deleted_for_all || 0) === 1) continue;
-        if (Number(m.downloaded_by_receiver || 0) === 1) continue;
-        const mType = String(m.message_type || "text");
-        const isAutoText = mType === "text" || mType === "product";
-        const isAutoShortVoice = mType === "voice" && Number(m.audio_duration_sec || 0) < AUTO_DOWNLOAD_VOICE_LIMIT_SEC;
-        if (isAutoText || isAutoShortVoice) {
-          const d1Bytes = new TextEncoder().encode(String(m.body || "") + String(m.audio_waveform || "") + String(m.reply_to_json || "")).byteLength + 160;
-          const r2Bytes = isAutoShortVoice ? Math.max(0, Number(m.attachment_size || 0)) : 0;
-          const r2Key = isAutoShortVoice ? String(m.attachment_key || "") : "";
-          const inserted = await recordUserStorageEntry(db, {
-            userId: actor.userId,
-            messageId: String(m.id),
-            conversationId: convId,
-            role: "receiver",
-            r2Key,
-            r2Bytes,
-            d1Bytes
-          });
-          if (inserted) newlyClaimedForReceiver = true;
-          autoClaimIds.push(String(m.id));
-          m.downloaded_by_receiver = 1;
-        }
-      }
-      if (autoClaimIds.length > 0) {
-        const ph = autoClaimIds.map(() => "?").join(",");
-        await db.prepare(`UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id IN (${ph})`).bind(...autoClaimIds).run().catch(() => {
-        });
-      }
-      if (newlyClaimedForReceiver && ctx.recalculateUserStorage) {
-        const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-        });
-        if (ctx.waitUntil) ctx.waitUntil(p);
-      }
-      const formattedMessages = rawRows.map((m) => formatMessageForActor(m, actor.userId));
       return jsonResponse2(
         {
           success: true,
-          conversation: formatConversationForActor(
-            { ...conv, encryption_key: encKey, ...isA ? { unread_a: 0 } : { unread_b: 0 } },
-            actor.userId,
-            identitiesMap,
-            true,
-            onlineSet
-          ),
-          messages: formattedMessages
+          conversation: formatConversationForActor({ ...conv, ...isA ? { unread_a: 0 } : { unread_b: 0 } }, actor.userId),
+          messages: msgsRes.results || []
         },
         200,
         origin
@@ -24473,18 +21552,13 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
       }
-      const textBody = String(body?.body || "").trim().slice(0, 8e3);
-      const isEncrypted = Boolean(body?.isEncrypted);
-      const encryptionIv = String(body?.encryptionIv || "").trim().slice(0, 64);
-      const previewCipher = String(body?.previewText || "").trim().slice(0, 320);
+      const textBody = String(body?.body || "").trim().slice(0, 4e3);
       const imageBase64 = String(body?.imageBase64 || "").trim();
       const imageName = String(body?.imageName || "").trim();
       const productId = String(body?.productId || "").trim();
       const productTitle = String(body?.productTitle || "").trim().slice(0, 180);
       const productPrice = String(body?.productPrice || "").trim().slice(0, 60);
       const productImage = String(body?.productImage || "").trim().slice(0, 500);
-      const replyToId = String(body?.replyToId || "").trim().slice(0, 120);
-      const replyToJson = String(body?.replyToJson || "").trim().slice(0, 1500);
       if (!textBody && !imageBase64 && !productTitle) {
         return errorResponse2("Votre message ne peut pas \xEAtre vide.", 400, origin);
       }
@@ -24498,13 +21572,15 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         const decoded = decodeBase64DataUrl3(imageBase64);
         if (!decoded) return errorResponse2("Format image invalide.", 400, origin);
         const validation = validateClipTokImage(decoded.bytes, decoded.mimeType, imageName);
-        if (!validation.valid) return errorResponse2(validation.error || "Image refus\xE9e.", 400, origin);
+        if (!validation.valid) {
+          return errorResponse2(validation.error || "Image refus\xE9e.", 400, origin);
+        }
         decodedImage = { bytes: decoded.bytes, mimeType: validation.mimeType || "image/jpeg", ext: validation.ext };
       }
-      const d1Bytes = new TextEncoder().encode(textBody + productTitle + productImage + replyToJson).byteLength + 160;
-      const r2Bytes = decodedImage ? decodedImage.bytes.byteLength : 0;
       if (ctx.checkStorageQuota) {
-        const quota = await ctx.checkStorageQuota(actor.userId, d1Bytes + r2Bytes);
+        const textBytes = new TextEncoder().encode(textBody + productTitle + productImage).byteLength;
+        const incomingBytes = textBytes + (decodedImage ? decodedImage.bytes.byteLength : 0) + 160;
+        const quota = await ctx.checkStorageQuota(actor.userId, incomingBytes);
         if (!quota.allowed) {
           return jsonResponse2(
             {
@@ -24520,7 +21596,9 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       }
       if (decodedImage) {
         imageKey = `cliptok-media/${convId}/${msgId}.${decodedImage.ext || "jpg"}`;
-        await bucket.put(imageKey, decodedImage.bytes, { httpMetadata: { contentType: decodedImage.mimeType } });
+        await bucket.put(imageKey, decodedImage.bytes, {
+          httpMetadata: { contentType: decodedImage.mimeType }
+        });
         imageUrl = `${WORKER_PUBLIC_BASE_URL2}/api/cliptok/media/${encodeURIComponent(imageKey)}`;
         messageType = "image";
       } else if (productTitle) {
@@ -24530,19 +21608,13 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       const isSelf = String(conv.participant_a) === String(conv.participant_b);
       const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-      const onlineSet = isSelf ? /* @__PURE__ */ new Set([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
-      const receiverOnline = isSelf || onlineSet.has(receiverId);
       await db.prepare(
         `INSERT INTO cliptok_messages (
             id, conversation_id, sender_id, sender_name, receiver_id,
             body, message_type, image_key, image_url,
-            attachment_key, attachment_url, attachment_size,
-            is_encrypted, encryption_iv, owner_user_id,
-            reply_to_id, reply_to_json,
-            is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
             product_id, product_title, product_price, product_image,
-            created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            is_read, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         msgId,
         convId,
@@ -24553,35 +21625,14 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         messageType,
         imageKey,
         imageUrl,
-        imageKey,
-        imageUrl,
-        r2Bytes,
-        isEncrypted ? 1 : 0,
-        isEncrypted ? encryptionIv : "",
-        actor.userId,
-        replyToId,
-        replyToJson,
-        receiverOnline ? 1 : 0,
-        receiverOnline ? nowIso : "",
-        isSelf ? 1 : 0,
-        isSelf ? nowIso : "",
-        isSelf ? 1 : 0,
         productId,
         productTitle,
         productPrice,
         productImage,
+        isSelf ? 1 : 0,
         nowIso
       ).run();
-      await recordUserStorageEntry(db, {
-        userId: actor.userId,
-        messageId: msgId,
-        conversationId: convId,
-        role: "sender",
-        r2Key: imageKey,
-        r2Bytes,
-        d1Bytes
-      });
-      const preview = messageType === "image" ? "\u{1F4F7} Photo" : messageType === "product" ? `\u{1F6CD}\uFE0F ${productTitle}` : previewCipher || (isEncrypted ? textBody : textBody.slice(0, 140));
+      const preview = textBody ? textBody.slice(0, 140) : messageType === "image" ? "\u{1F4F7} Photo" : `\u{1F6CD}\uFE0F ${productTitle}`;
       const unreadUpdateSql = isSelf ? "unread_a = 0, unread_b = 0" : isA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
       await db.prepare(
         `UPDATE cliptok_conversations
@@ -24611,27 +21662,11 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
             message_type: messageType,
             image_key: imageKey,
             image_url: imageUrl,
-            attachment_key: imageKey,
-            attachment_url: imageUrl,
-            attachment_size: r2Bytes,
-            is_encrypted: isEncrypted ? 1 : 0,
-            encryption_iv: isEncrypted ? encryptionIv : "",
-            owner_user_id: actor.userId,
-            reply_to_id: replyToId,
-            reply_to_json: replyToJson,
-            reactions_json: "{}",
-            is_pinned: 0,
-            is_delivered: receiverOnline ? 1 : 0,
-            delivered_at: receiverOnline ? nowIso : "",
-            is_read: isSelf ? 1 : 0,
-            read_at: isSelf ? nowIso : "",
-            downloaded_by_receiver: isSelf ? 1 : 0,
-            downloaded_by_me: true,
-            deleted_for_all: 0,
             product_id: productId,
             product_title: productTitle,
             product_price: productPrice,
             product_image: productImage,
+            is_read: isSelf ? 1 : 0,
             created_at: nowIso
           }
         },
@@ -24639,302 +21674,6 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         origin
       );
     }
-  }
-  const claimMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/download-claim$/);
-  if (claimMatch && method === "POST") {
-    const msgId = decodeURIComponent(claimMatch[1]);
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
-    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
-    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
-    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
-      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
-    }
-    if (String(msg.sender_id) === actor.userId) {
-      return jsonResponse2({ success: true, downloaded: true, alreadyOwned: true }, 200, origin);
-    }
-    const r2Key = String(msg.attachment_key || msg.image_key || "");
-    const r2Bytes = Math.max(0, Number(msg.attachment_size || 0));
-    const d1Bytes = new TextEncoder().encode(String(msg.body || "") + String(msg.attachment_name || "") + String(msg.preview_data_url || "")).byteLength + 160;
-    if (Number(msg.downloaded_by_receiver || 0) !== 1 && ctx.checkStorageQuota && r2Bytes > 0) {
-      const quota = await ctx.checkStorageQuota(actor.userId, r2Bytes + d1Bytes);
-      if (!quota.allowed) {
-        return jsonResponse2(
-          {
-            success: false,
-            code: "STORAGE_LIMIT_EXCEEDED",
-            isStorageLimitExceeded: true,
-            error: quota.error || "Votre espace de stockage StudyCloud est plein. Augmentez votre forfait pour t\xE9l\xE9charger ce fichier."
-          },
-          413,
-          origin
-        );
-      }
-    }
-    const inserted = await recordUserStorageEntry(db, {
-      userId: actor.userId,
-      messageId: msgId,
-      conversationId: String(msg.conversation_id),
-      role: "receiver",
-      r2Key,
-      r2Bytes,
-      d1Bytes
-    });
-    await db.prepare("UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id = ?").bind(msgId).run().catch(() => {
-    });
-    if (inserted && ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true, downloaded: true, billedBytes: r2Bytes + d1Bytes }, 200, origin);
-  }
-  const reactMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/react$/);
-  if (reactMatch && method === "POST") {
-    const msgId = decodeURIComponent(reactMatch[1]);
-    const body = await request.json().catch(() => ({}));
-    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const emoji = String(body?.emoji || "").replace(/[<>"'`\u0000-\u001F\u007F]/g, "").trim().slice(0, 12);
-    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
-    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
-    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
-    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
-      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
-    }
-    let map = {};
-    try {
-      const parsed = JSON.parse(String(msg.reactions_json || "{}"));
-      if (parsed && typeof parsed === "object") map = parsed;
-    } catch {
-    }
-    if (!emoji || map[actor.userId] === emoji) {
-      delete map[actor.userId];
-    } else {
-      map[actor.userId] = emoji;
-    }
-    const nextJson = JSON.stringify(map);
-    await db.prepare("UPDATE cliptok_messages SET reactions_json = ? WHERE id = ?").bind(nextJson, msgId).run();
-    return jsonResponse2({ success: true, reactions: map, reactions_json: nextJson }, 200, origin);
-  }
-  const pinMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/pin$/);
-  if (pinMatch && method === "POST") {
-    const msgId = decodeURIComponent(pinMatch[1]);
-    const body = await request.json().catch(() => ({}));
-    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
-    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
-    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
-    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
-      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
-    }
-    const nextPinned = Number(msg.is_pinned || 0) === 1 ? 0 : 1;
-    const nowIso = nextPinned ? (/* @__PURE__ */ new Date()).toISOString() : "";
-    await db.prepare("UPDATE cliptok_messages SET is_pinned = ?, pinned_at = ?, pinned_by = ? WHERE id = ?").bind(nextPinned, nowIso, nextPinned ? actor.userId : "", msgId).run();
-    return jsonResponse2({ success: true, is_pinned: nextPinned }, 200, origin);
-  }
-  if (path === "/api/cliptok/messages/delete" && method === "POST") {
-    const body = await request.json().catch(() => ({}));
-    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const messageIds = Array.isArray(body?.messageIds) ? body.messageIds.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 50) : [];
-    const scope = body?.scope === "everyone" ? "everyone" : "me";
-    if (messageIds.length === 0) return errorResponse2("Aucun message s\xE9lectionn\xE9.", 400, origin);
-    const affectedUsers = /* @__PURE__ */ new Set([actor.userId]);
-    const deletedIds = [];
-    for (const msgId of messageIds) {
-      const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
-      if (!msg) continue;
-      const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
-      if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) continue;
-      const isA = String(conv.participant_a) === actor.userId;
-      if (scope === "everyone" && String(msg.sender_id) === actor.userId) {
-        const oldKey = String(msg.attachment_key || msg.image_key || "");
-        await db.prepare(
-          `UPDATE cliptok_messages
-             SET deleted_for_all = 1,
-                 body = '',
-                 image_key = '',
-                 image_url = '',
-                 attachment_key = '',
-                 attachment_url = '',
-                 attachment_name = '',
-                 attachment_size = 0,
-                 preview_data_url = '',
-                 is_pinned = 0
-             WHERE id = ?`
-        ).bind(msgId).run();
-        await db.prepare("DELETE FROM cliptok_user_storage_entries WHERE message_id = ?").bind(msgId).run().catch(() => {
-        });
-        affectedUsers.add(String(msg.receiver_id));
-        if (oldKey && bucket) {
-          const refRow = await db.prepare("SELECT 1 AS ok FROM cliptok_messages WHERE (attachment_key = ? OR image_key = ?) AND id != ? LIMIT 1").bind(oldKey, oldKey, msgId).first().catch(() => null);
-          if (!refRow?.ok) {
-            await bucket.delete(oldKey).catch(() => {
-            });
-          }
-        }
-        deletedIds.push(msgId);
-      } else {
-        await db.prepare(isA ? "UPDATE cliptok_messages SET deleted_for_a = 1 WHERE id = ?" : "UPDATE cliptok_messages SET deleted_for_b = 1 WHERE id = ?").bind(msgId).run();
-        await db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?").bind(actor.userId, msgId).run().catch(() => {
-        });
-        deletedIds.push(msgId);
-      }
-    }
-    if (ctx.recalculateUserStorage) {
-      for (const uid of affectedUsers) {
-        const p = ctx.recalculateUserStorage(uid).catch(() => {
-        });
-        if (ctx.waitUntil) ctx.waitUntil(p);
-      }
-    }
-    return jsonResponse2({ success: true, deletedIds, scope }, 200, origin);
-  }
-  if (path === "/api/cliptok/messages/forward" && method === "POST") {
-    const body = await request.json().catch(() => ({}));
-    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const items = Array.isArray(body?.items) ? body.items.slice(0, 25) : Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 25).map((id) => ({ messageId: String(id || "") })) : [];
-    const targetUserIds = Array.isArray(body?.targetUserIds) ? Array.from(new Set(body.targetUserIds.map((x) => String(x || "").trim()).filter(Boolean))).slice(0, 25) : [];
-    if (items.length === 0 || targetUserIds.length === 0) {
-      return errorResponse2("S\xE9lectionnez au moins un message et un contact StudyCloud.", 400, origin);
-    }
-    const identitiesMap = await resolveBestIdentitiesMap(db, [actor.userId, ...targetUserIds]);
-    const onlineSet = await getOnlineUsersSet(db, targetUserIds);
-    let forwardedCount = 0;
-    for (const targetUid of targetUserIds) {
-      const convId = makeDeterministicConversationId(actor.userId, targetUid);
-      const [pA, pB] = [actor.userId, targetUid].sort();
-      const actorIsA = pA === actor.userId;
-      const tInfo = identitiesMap.get(targetUid);
-      const tName = tInfo?.displayName || "Contact StudyCloud";
-      const tAvatar = tInfo?.avatar || "";
-      const tPhone = tInfo?.phone || "";
-      const tRole = tInfo?.isShop ? "boutique" : "client";
-      const isSelf = actor.userId === targetUid;
-      const receiverOnline = isSelf || onlineSet.has(targetUid);
-      let conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
-      if (!conv) {
-        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const freshKey = generateAes256KeyBase64();
-        await db.prepare(
-          `INSERT INTO cliptok_conversations (
-              id, participant_a, participant_b,
-              participant_a_name, participant_b_name,
-              participant_a_avatar, participant_b_avatar,
-              participant_a_phone, participant_b_phone,
-              participant_a_role, participant_b_role,
-              last_message_text, last_message_type, last_message_sender_id, last_message_at,
-              unread_a, unread_b, favorite_a, favorite_b, encryption_key, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
-        ).bind(
-          convId,
-          pA,
-          pB,
-          actorIsA ? actor.userName : tName,
-          actorIsA ? tName : actor.userName,
-          actorIsA ? actor.userAvatar : tAvatar,
-          actorIsA ? tAvatar : actor.userAvatar,
-          actorIsA ? actor.userPhone : tPhone,
-          actorIsA ? tPhone : actor.userPhone,
-          actorIsA ? actor.isShop ? "boutique" : "client" : tRole,
-          actorIsA ? tRole : actor.isShop ? "boutique" : "client",
-          nowIso,
-          freshKey,
-          nowIso,
-          nowIso
-        ).run();
-        conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first();
-      }
-      const targetConvKey = await ensureConversationEncryptionKey(db, conv);
-      for (const item of items) {
-        const src = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(item.messageId).first().catch(() => null);
-        if (!src || Number(src.deleted_for_all || 0) === 1) continue;
-        const srcConv = await db.prepare("SELECT participant_a, participant_b, encryption_key FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(src.conversation_id).first().catch(() => null);
-        if (!srcConv || String(srcConv.participant_a) !== actor.userId && String(srcConv.participant_b) !== actor.userId) continue;
-        const newMsgId = `ctm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-        const mType = String(src.message_type || "text");
-        const hasMedia = Boolean(src.attachment_key || src.image_key);
-        const mediaKeyToKeep = hasMedia ? String(src.media_key || srcConv.encryption_key || targetConvKey) : "";
-        const forwardBody = typeof item.decryptedBody === "string" && item.decryptedBody.trim() ? item.decryptedBody.trim().slice(0, 4e3) : String(src.body || "");
-        const keepEncryptedFlag = hasMedia ? Number(src.is_encrypted || 0) : 0;
-        const keepIv = hasMedia ? String(src.encryption_iv || "") : "";
-        await db.prepare(
-          `INSERT INTO cliptok_messages (
-              id, conversation_id, sender_id, sender_name, receiver_id,
-              body, message_type, image_key, image_url,
-              attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
-              audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
-              preview_data_url, page_count,
-              is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
-              forwarded_from_id,
-              product_id, product_title, product_price, product_image,
-              created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          newMsgId,
-          convId,
-          actor.userId,
-          actor.userName,
-          targetUid,
-          forwardBody,
-          mType,
-          String(src.image_key || ""),
-          String(src.image_url || ""),
-          String(src.attachment_key || ""),
-          String(src.attachment_url || ""),
-          String(src.attachment_name || ""),
-          String(src.attachment_mime || ""),
-          Number(src.attachment_size || 0),
-          Number(src.audio_duration_sec || 0),
-          String(src.audio_waveform || ""),
-          keepEncryptedFlag,
-          keepIv,
-          mediaKeyToKeep,
-          actor.userId,
-          String(src.preview_data_url || ""),
-          Number(src.page_count || 0),
-          receiverOnline ? 1 : 0,
-          receiverOnline ? nowIso : "",
-          isSelf ? 1 : 0,
-          isSelf ? nowIso : "",
-          isSelf ? 1 : 0,
-          String(src.id),
-          String(src.product_id || ""),
-          String(src.product_title || ""),
-          String(src.product_price || ""),
-          String(src.product_image || ""),
-          nowIso
-        ).run();
-        await recordUserStorageEntry(db, {
-          userId: actor.userId,
-          messageId: newMsgId,
-          conversationId: convId,
-          role: "sender",
-          r2Key: String(src.attachment_key || src.image_key || ""),
-          r2Bytes: Number(src.attachment_size || 0),
-          d1Bytes: new TextEncoder().encode(forwardBody + String(src.attachment_name || "")).byteLength + 160
-        });
-        const preview = mType === "voice" ? `\u{1F3A4} Message vocal (${formatDurationLabel(Number(src.audio_duration_sec || 0))})` : mType === "video" ? "\u{1F3AC} Vid\xE9o" : mType === "document" ? `\u{1F4C4} ${String(src.attachment_name || "Document").slice(0, 60)}` : mType === "image" ? "\u{1F4F7} Photo" : forwardBody.slice(0, 140) || "Message transf\xE9r\xE9";
-        const unreadSql = isSelf ? "unread_a = 0, unread_b = 0" : actorIsA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
-        await db.prepare(
-          `UPDATE cliptok_conversations
-             SET last_message_text = ?, last_message_type = ?, last_message_sender_id = ?, last_message_at = ?, ${unreadSql}, updated_at = ?
-             WHERE id = ?`
-        ).bind(preview, mType, actor.userId, nowIso, nowIso, convId).run();
-        forwardedCount++;
-      }
-    }
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true, forwardedCount, targetsCount: targetUserIds.length }, 200, origin);
   }
   const favMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/favorite$/);
   if (favMatch && method === "POST") {
@@ -24948,800 +21687,10 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     }
     const isA = String(conv.participant_a) === actor.userId;
     const nextFav = (isA ? Number(conv.favorite_a || 0) : Number(conv.favorite_b || 0)) === 1 ? 0 : 1;
-    await db.prepare(isA ? "UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?" : "UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?").bind(nextFav, convId).run();
+    await db.prepare(
+      isA ? "UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?" : "UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?"
+    ).bind(nextFav, convId).run();
     return jsonResponse2({ success: true, isFavorite: nextFav === 1 }, 200, origin);
-  }
-  const formatDelmasMsgRow = (r) => ({
-    id: String(r.id),
-    conversationId: String(r.conversation_id || ""),
-    sender: r.sender === "user" ? "user" : "ai",
-    content: String(r.content || ""),
-    attachments: safeParseJsonField(r.attachments_json, []),
-    products: safeParseJsonField(r.products_json, []),
-    shops: safeParseJsonField(r.shops_json, []),
-    tokens: Number(r.tokens || 0) || void 0,
-    credits: Number(r.credits || 0) || void 0,
-    credits_deducted: Number(r.credits || 0) || void 0,
-    modelUsed: String(r.model_used || ""),
-    language: String(r.language || "fr"),
-    createdAt: r.created_at ? new Date(String(r.created_at)).getTime() || Date.now() : Date.now(),
-    createdAtIso: String(r.created_at || "")
-  });
-  const formatDelmasFileRow = (f) => ({
-    id: String(f.id),
-    conversationId: String(f.conversation_id || ""),
-    fileName: String(f.file_name || "Fichier"),
-    fileType: String(f.file_type || "document"),
-    mimeType: String(f.mime_type || ""),
-    sizeBytes: Number(f.size_bytes || 0),
-    r2Key: String(f.r2_key || ""),
-    url: String(f.file_url || ""),
-    extractedText: String(f.extracted_text || ""),
-    createdAt: String(f.created_at || "")
-  });
-  if (path === "/api/cliptok/delmas/conversations" && method === "GET") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const orphanCountRow = await db.prepare("SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(actor.userId).first().catch(() => null);
-    if (Number(orphanCountRow?.cnt || 0) > 0) {
-      const legacyConvId = `dconv_legacy_${actor.userId.slice(0, 12)}`;
-      const lastLegacy = await db.prepare("SELECT content, created_at FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = '' ORDER BY datetime(created_at) DESC LIMIT 1").bind(actor.userId).first().catch(() => null);
-      const preview = String(lastLegacy?.content || "").replace(/\[\[(?:PRODUCT|SHOP):[^\]]+\]\]/g, "").trim().slice(0, 90);
-      const ts = String(lastLegacy?.created_at || (/* @__PURE__ */ new Date()).toISOString());
-      await db.prepare(
-        `INSERT OR IGNORE INTO cliptok_delmas_conversations
-           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
-           VALUES (?, ?, 'Discussion pr\xE9c\xE9dente', 'fr', 0, ?, ?, ?, ?)`
-      ).bind(legacyConvId, actor.userId, preview, Number(orphanCountRow.cnt || 0), ts, ts).run().catch(() => {
-      });
-      await db.prepare("UPDATE cliptok_delmas_messages SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(legacyConvId, actor.userId).run().catch(() => {
-      });
-      await db.prepare("UPDATE cliptok_delmas_files SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(legacyConvId, actor.userId).run().catch(() => {
-      });
-    }
-    const res = await db.prepare(
-      `SELECT id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at
-         FROM cliptok_delmas_conversations
-         WHERE user_id = ?
-         ORDER BY COALESCE(is_pinned, 0) DESC, datetime(updated_at) DESC
-         LIMIT 80`
-    ).bind(actor.userId).all().catch(() => ({ results: [] }));
-    const conversations = (res.results || []).map((c) => ({
-      id: String(c.id),
-      title: String(c.title || "Nouvelle discussion"),
-      language: String(c.language || "fr"),
-      isPinned: Number(c.is_pinned || 0) === 1,
-      lastMessagePreview: String(c.last_message_preview || ""),
-      messageCount: Number(c.message_count || 0),
-      createdAt: c.created_at ? new Date(String(c.created_at)).getTime() || Date.now() : Date.now(),
-      updatedAt: c.updated_at ? new Date(String(c.updated_at)).getTime() || Date.now() : Date.now()
-    }));
-    return jsonResponse2({ success: true, conversations }, 200, origin);
-  }
-  if (path === "/api/cliptok/delmas/conversations" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_conv", 40)) {
-      return errorResponse2("Trop de requ\xEAtes. Veuillez patienter un instant.", 429, origin);
-    }
-    const body = await request.json().catch(() => ({}));
-    const id = `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const title = sanitizeDelmasCatalogText(body?.title || "Nouvelle discussion", 90) || "Nouvelle discussion";
-    const language = String(body?.language || "fr").replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr";
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.prepare(
-      `INSERT INTO cliptok_delmas_conversations
-         (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
-    ).bind(id, actor.userId, title, language, nowIso, nowIso).run();
-    return jsonResponse2(
-      {
-        success: true,
-        conversation: {
-          id,
-          title,
-          language,
-          isPinned: false,
-          lastMessagePreview: "",
-          messageCount: 0,
-          createdAt: Date.now(),
-          updatedAt: Date.now()
-        }
-      },
-      200,
-      origin
-    );
-  }
-  const delmasConvSingleMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)$/);
-  if (delmasConvSingleMatch && method === "PATCH") {
-    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const existing = await db.prepare("SELECT id, title, language, is_pinned FROM cliptok_delmas_conversations WHERE id = ? AND user_id = ? LIMIT 1").bind(convId, actor.userId).first().catch(() => null);
-    if (!existing) return errorResponse2("Conversation introuvable.", 404, origin);
-    const body = await request.json().catch(() => ({}));
-    const nextTitle = body?.title !== void 0 ? sanitizeDelmasCatalogText(body.title, 90) || String(existing.title || "Discussion") : String(existing.title || "Discussion");
-    const nextPinned = body?.isPinned !== void 0 ? body.isPinned ? 1 : 0 : Number(existing.is_pinned || 0);
-    const nextLang = body?.language !== void 0 ? String(body.language).replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr" : String(existing.language || "fr");
-    await db.prepare(
-      `UPDATE cliptok_delmas_conversations
-         SET title = ?, is_pinned = ?, language = ?, updated_at = ?
-         WHERE id = ? AND user_id = ?`
-    ).bind(nextTitle, nextPinned, nextLang, (/* @__PURE__ */ new Date()).toISOString(), convId, actor.userId).run();
-    return jsonResponse2({ success: true, id: convId, title: nextTitle, isPinned: nextPinned === 1, language: nextLang }, 200, origin);
-  }
-  if (delmasConvSingleMatch && method === "DELETE") {
-    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const filesRes = await db.prepare("SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).all().catch(() => ({ results: [] }));
-    const bucket2 = ctx.bucket;
-    if (bucket2) {
-      for (const f of filesRes.results || []) {
-        const k = String(f?.r2_key || "").trim();
-        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
-          await bucket2.delete(k).catch(() => {
-          });
-        }
-      }
-    }
-    await Promise.all([
-      db.prepare("DELETE FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_delmas_conversations WHERE user_id = ? AND id = ?").bind(actor.userId, convId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, `delmas_${convId}`).run().catch(() => {
-      })
-    ]);
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true }, 200, origin);
-  }
-  const delmasConvMsgsMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)\/messages$/);
-  if ((delmasConvMsgsMatch || path === "/api/cliptok/delmas/messages") && method === "GET") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const convId = delmasConvMsgsMatch ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120) : String(url.searchParams.get("conversationId") || "").trim().slice(0, 120);
-    const [msgsRes, filesRes] = await Promise.all([
-      convId ? db.prepare(
-        `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
-                      tokens, credits, model_used, language, created_at
-               FROM cliptok_delmas_messages
-               WHERE user_id = ? AND conversation_id = ?
-               ORDER BY datetime(created_at) ASC, rowid ASC
-               LIMIT 250`
-      ).bind(actor.userId, convId).all().catch(() => ({ results: [] })) : db.prepare(
-        `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
-                      tokens, credits, model_used, language, created_at
-               FROM cliptok_delmas_messages
-               WHERE user_id = ?
-               ORDER BY datetime(created_at) ASC, rowid ASC
-               LIMIT 250`
-      ).bind(actor.userId).all().catch(() => ({ results: [] })),
-      convId ? db.prepare(
-        `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
-               FROM cliptok_delmas_files
-               WHERE user_id = ? AND conversation_id = ?
-               ORDER BY datetime(created_at) DESC
-               LIMIT 100`
-      ).bind(actor.userId, convId).all().catch(() => ({ results: [] })) : db.prepare(
-        `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
-               FROM cliptok_delmas_files
-               WHERE user_id = ?
-               ORDER BY datetime(created_at) DESC
-               LIMIT 100`
-      ).bind(actor.userId).all().catch(() => ({ results: [] }))
-    ]);
-    return jsonResponse2(
-      {
-        success: true,
-        messages: (msgsRes.results || []).map(formatDelmasMsgRow),
-        files: (filesRes.results || []).map(formatDelmasFileRow)
-      },
-      200,
-      origin
-    );
-  }
-  if ((delmasConvMsgsMatch || path === "/api/cliptok/delmas/messages") && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_save", 60)) {
-      return errorResponse2("Trop de requ\xEAtes. Veuillez patienter un instant.", 429, origin);
-    }
-    const body = await request.json().catch(() => ({}));
-    const rawConvId = delmasConvMsgsMatch ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120) : String(body?.conversationId || "").trim().slice(0, 120);
-    const convId = rawConvId || `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const list = Array.isArray(body?.messages) ? body.messages.slice(0, 12) : [];
-    if (list.length === 0) return jsonResponse2({ success: true, saved: 0, conversationId: convId }, 200, origin);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const existingConv = await db.prepare("SELECT id, user_id, title, message_count FROM cliptok_delmas_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
-    if (existingConv && String(existingConv.user_id) !== actor.userId) {
-      return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette conversation.", 403, origin);
-    }
-    let totalIncomingBytes = 0;
-    const preparedRows = [];
-    for (const m of list) {
-      const rawId = String(m?.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
-      const id = rawId ? `${actor.userId.slice(0, 8)}_${rawId}` : `dm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-      const sender = m?.sender === "ai" ? "ai" : "user";
-      const content = String(m?.content || "").slice(0, 45e3);
-      const attachmentsJson = JSON.stringify(Array.isArray(m?.attachments) ? m.attachments.slice(0, 10) : []);
-      const productsJson = JSON.stringify(Array.isArray(m?.products) ? m.products.slice(0, 12) : []);
-      const shopsJson = JSON.stringify(Array.isArray(m?.shops) ? m.shops.slice(0, 8) : []);
-      const tokens = Math.max(0, Math.round(Number(m?.tokens || 0)));
-      const credits = Math.max(0, Number(m?.credits || m?.credits_deducted || 0));
-      const modelUsed = String(m?.modelUsed || m?.model_used || "").slice(0, 120);
-      const language = String(m?.language || "fr").replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr";
-      const createdAt = typeof m?.createdAt === "number" && Number.isFinite(m.createdAt) ? new Date(m.createdAt).toISOString() : String(m?.createdAtIso || nowIso);
-      const d1Bytes = new TextEncoder().encode(content + attachmentsJson + productsJson + shopsJson + modelUsed).byteLength + 160;
-      totalIncomingBytes += d1Bytes;
-      preparedRows.push({
-        id,
-        sender,
-        content,
-        attachmentsJson,
-        productsJson,
-        shopsJson,
-        tokens,
-        credits,
-        modelUsed,
-        language,
-        createdAt,
-        d1Bytes
-      });
-    }
-    if (ctx.checkStorageQuota && totalIncomingBytes > 0) {
-      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
-      if (!quota.allowed) {
-        return jsonResponse2(
-          {
-            success: false,
-            error: quota.error || "Espace de stockage StudyCloud satur\xE9. Lib\xE9rez de l\u2019espace ou augmentez votre stockage pour enregistrer vos discussions.",
-            quotaExceeded: true
-          },
-          403,
-          origin
-        );
-      }
-    }
-    if (!existingConv) {
-      const autoTitle = sanitizeDelmasCatalogText(body?.conversationTitle || preparedRows[0]?.content || "Nouvelle discussion", 72) || "Nouvelle discussion";
-      const lang = preparedRows[0]?.language || "fr";
-      await db.prepare(
-        `INSERT INTO cliptok_delmas_conversations
-           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
-      ).bind(convId, actor.userId, autoTitle, lang, nowIso, nowIso).run();
-    }
-    let saved = 0;
-    for (const r of preparedRows) {
-      await db.prepare(
-        `INSERT INTO cliptok_delmas_messages
-           (id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json, tokens, credits, model_used, language, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             content = excluded.content,
-             attachments_json = excluded.attachments_json,
-             products_json = excluded.products_json,
-             shops_json = excluded.shops_json,
-             tokens = excluded.tokens,
-             credits = excluded.credits,
-             model_used = excluded.model_used
-           WHERE cliptok_delmas_messages.user_id = excluded.user_id`
-      ).bind(
-        r.id,
-        actor.userId,
-        convId,
-        r.sender,
-        r.content,
-        r.attachmentsJson,
-        r.productsJson,
-        r.shopsJson,
-        r.tokens,
-        r.credits,
-        r.modelUsed,
-        r.language,
-        r.createdAt
-      ).run();
-      await recordUserStorageEntry(db, {
-        userId: actor.userId,
-        messageId: r.id,
-        conversationId: `delmas_${convId}`,
-        role: "sender",
-        r2Key: "",
-        r2Bytes: 0,
-        d1Bytes: r.d1Bytes
-      });
-      saved++;
-    }
-    const lastMsg = preparedRows[preparedRows.length - 1];
-    const cleanPreview = String(lastMsg?.content || "").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]+\]\]/gi, "").replace(/\s+/g, " ").trim().slice(0, 110);
-    const countRow = await db.prepare("SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).first().catch(() => null);
-    const desiredTitle = body?.conversationTitle ? sanitizeDelmasCatalogText(body.conversationTitle, 72) : void 0;
-    await db.prepare(
-      `UPDATE cliptok_delmas_conversations
-         SET title = COALESCE(NULLIF(?, ''), title),
-             last_message_preview = ?,
-             message_count = ?,
-             updated_at = ?
-         WHERE id = ? AND user_id = ?`
-    ).bind(desiredTitle || "", cleanPreview, Number(countRow?.cnt || saved), nowIso, convId, actor.userId).run().catch(() => {
-    });
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true, saved, conversationId: convId }, 200, origin);
-  }
-  if (path === "/api/cliptok/delmas/messages" && method === "DELETE") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const filesRes = await db.prepare("SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ?").bind(actor.userId).all().catch(() => ({ results: [] }));
-    const bucket2 = ctx.bucket;
-    if (bucket2) {
-      for (const f of filesRes.results || []) {
-        const k = String(f?.r2_key || "").trim();
-        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
-          await bucket2.delete(k).catch(() => {
-          });
-        }
-      }
-    }
-    await Promise.all([
-      db.prepare("DELETE FROM cliptok_delmas_messages WHERE user_id = ?").bind(actor.userId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_delmas_files WHERE user_id = ?").bind(actor.userId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_delmas_conversations WHERE user_id = ?").bind(actor.userId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id LIKE 'delmas_%'").bind(actor.userId).run().catch(() => {
-      })
-    ]);
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true }, 200, origin);
-  }
-  const delmasDeleteFileMatch = path.match(/^\/api\/cliptok\/delmas\/files\/([^/]+)$/);
-  if (delmasDeleteFileMatch && method === "DELETE") {
-    const fileId = decodeURIComponent(delmasDeleteFileMatch[1]).slice(0, 120);
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    const row = await db.prepare("SELECT id, r2_key FROM cliptok_delmas_files WHERE id = ? AND user_id = ? LIMIT 1").bind(fileId, actor.userId).first().catch(() => null);
-    if (!row) return errorResponse2("Fichier introuvable.", 404, origin);
-    const k = String(row.r2_key || "").trim();
-    if (k && ctx.bucket && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
-      await ctx.bucket.delete(k).catch(() => {
-      });
-    }
-    await Promise.all([
-      db.prepare("DELETE FROM cliptok_delmas_files WHERE id = ? AND user_id = ?").bind(fileId, actor.userId).run().catch(() => {
-      }),
-      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?").bind(actor.userId, fileId).run().catch(() => {
-      })
-    ]);
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2({ success: true }, 200, origin);
-  }
-  if (path === "/api/cliptok/delmas/upload" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_upload", 30)) {
-      return errorResponse2("Trop de t\xE9l\xE9versements. Veuillez patienter une minute.", 429, origin);
-    }
-    const formData = await request.formData().catch(() => null);
-    if (!formData) return errorResponse2("Fichier invalide.", 400, origin);
-    const file = formData.get("file");
-    if (!file || typeof file.arrayBuffer !== "function") {
-      return errorResponse2("Aucun fichier re\xE7u.", 400, origin);
-    }
-    const fileName = sanitizeAttachmentFileName(String(formData.get("fileName") || file.name || "fichier"), "bin");
-    const ext = getFileExtension(fileName);
-    const ALLOWED_DELMAS_AUDIO_EXT = /* @__PURE__ */ new Set(["mp3", "wav", "ogg", "m4a", "webm", "aac", "opus", "flac"]);
-    const isAllowedExt = ALLOWED_IMAGE_EXTENSIONS.has(ext) || ALLOWED_DOC_EXTENSIONS.has(ext) || ALLOWED_DELMAS_AUDIO_EXT.has(ext);
-    if (ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext) || !isAllowedExt) {
-      return errorResponse2(
-        `Type de fichier bloqu\xE9 (.${(ext || "inconnu").toUpperCase()}) par s\xE9curit\xE9. Seuls les images, audio, PDF, Word, Excel, PowerPoint et texte sont autoris\xE9s.`,
-        400,
-        origin
-      );
-    }
-    const rawBuf = await file.arrayBuffer();
-    const bytes = new Uint8Array(rawBuf);
-    const sizeBytes = bytes.byteLength;
-    if (sizeBytes <= 0 || sizeBytes > 15 * 1024 * 1024) {
-      return errorResponse2("Fichier vide ou sup\xE9rieur \xE0 15 Mo.", 400, origin);
-    }
-    const magicDanger = hasDangerousMagicBytes(bytes);
-    if (magicDanger) {
-      return errorResponse2(magicDanger, 400, origin);
-    }
-    if (ctx.checkStorageQuota) {
-      const quota = await ctx.checkStorageQuota(actor.userId, sizeBytes);
-      if (!quota.allowed) {
-        return jsonResponse2(
-          {
-            success: false,
-            error: quota.error || "Espace de stockage StudyCloud insuffisant pour enregistrer ce fichier.",
-            quotaExceeded: true
-          },
-          403,
-          origin
-        );
-      }
-    }
-    const convId = String(formData.get("conversationId") || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
-    const rawMime = String(formData.get("mimeType") || file.type || "application/octet-stream").toLowerCase().trim().slice(0, 120);
-    const mimeType = rawMime.includes("html") || rawMime.includes("svg") || rawMime.includes("javascript") ? "application/octet-stream" : rawMime;
-    const fileType = String(
-      formData.get("fileType") || (ALLOWED_IMAGE_EXTENSIONS.has(ext) ? "image" : ALLOWED_DELMAS_AUDIO_EXT.has(ext) ? "audio" : ext === "pdf" ? "pdf" : "document")
-    ).slice(0, 30);
-    const extractedText = String(formData.get("extractedText") || "").slice(0, 3e4);
-    const fileId = `df_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
-    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${safeName}`;
-    const bucket2 = ctx.bucket;
-    if (!bucket2) return errorResponse2("Stockage R2 indisponible.", 503, origin);
-    await bucket2.put(r2Key, rawBuf, {
-      httpMetadata: { contentType: mimeType || "application/octet-stream" }
-    });
-    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    await db.prepare(
-      `INSERT INTO cliptok_delmas_files
-         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(fileId, actor.userId, convId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, extractedText, nowIso).run();
-    await recordUserStorageEntry(db, {
-      userId: actor.userId,
-      messageId: fileId,
-      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
-      role: "sender",
-      r2Key,
-      r2Bytes: sizeBytes,
-      d1Bytes: new TextEncoder().encode(fileName + extractedText).byteLength + 180
-    });
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2(
-      {
-        success: true,
-        file: {
-          id: fileId,
-          conversationId: convId,
-          fileName,
-          fileType,
-          mimeType,
-          sizeBytes,
-          r2Key,
-          url: fileUrl,
-          extractedText,
-          createdAt: nowIso
-        }
-      },
-      200,
-      origin
-    );
-  }
-  const delmasFileMatch = path.match(/^\/api\/cliptok\/delmas\/file\/(.+)$/);
-  if (delmasFileMatch && method === "GET") {
-    let r2Key = "";
-    try {
-      r2Key = decodeURIComponent(delmasFileMatch[1]);
-    } catch {
-      return errorResponse2("Fichier invalide.", 400, origin);
-    }
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!r2Key || !r2Key.startsWith(`cliptok-delmas/${actor.userId}/`) || r2Key.includes("..") || r2Key.includes("\\")) {
-      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
-    }
-    const row = await db.prepare("SELECT user_id, mime_type, file_name FROM cliptok_delmas_files WHERE r2_key = ? AND user_id = ? LIMIT 1").bind(r2Key, actor.userId).first().catch(() => null);
-    if (!row) return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
-    const obj = ctx.bucket ? await ctx.bucket.get(r2Key) : null;
-    if (!obj) return errorResponse2("Fichier introuvable.", 404, origin);
-    const rawCt = String(row.mime_type || obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
-    const safeInline = rawCt === "image/jpeg" || rawCt === "image/png" || rawCt === "image/webp" || rawCt === "image/gif" || rawCt.startsWith("audio/");
-    const safeFileName = sanitizeAttachmentFileName(row.file_name || "fichier").replace(/"/g, "");
-    const headers = new Headers();
-    headers.set("Content-Type", safeInline ? rawCt : "application/octet-stream");
-    headers.set("Content-Disposition", safeInline ? "inline" : `attachment; filename="${safeFileName}"`);
-    headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-    headers.set("Referrer-Policy", "no-referrer");
-    headers.set("Cache-Control", "private, max-age=3600");
-    if (origin) {
-      headers.set("Access-Control-Allow-Origin", origin);
-      headers.set("Access-Control-Allow-Credentials", "true");
-      headers.set("Vary", "Origin");
-    }
-    return new Response(obj.body, { status: 200, headers });
-  }
-  if (path === "/api/cliptok/delmas/tool" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_tool", 60)) {
-      return errorResponse2("Trop de recherches simultan\xE9es. Veuillez patienter un instant.", 429, origin);
-    }
-    const body = await request.json().catch(() => ({}));
-    const ALLOWED_TOOLS = /* @__PURE__ */ new Set([
-      "search_products",
-      "get_product_details",
-      "search_shops",
-      "get_shop_catalog",
-      "get_offers_and_categories"
-    ]);
-    const rawCalls = Array.isArray(body?.calls) ? body.calls.slice(0, 3) : body?.tool ? [{ tool: String(body.tool), args: body.args || {} }] : [];
-    const validCalls = rawCalls.filter((c) => ALLOWED_TOOLS.has(String(c?.tool)));
-    if (validCalls.length === 0) {
-      return errorResponse2("Outil de recherche non reconnu.", 400, origin);
-    }
-    const results = await Promise.all(
-      validCalls.map(
-        (c) => executeDelmasShoppingTool(db, c.tool, c.args || {}, actor.userId).catch((err) => ({
-          tool: c.tool,
-          summaryText: `Erreur temporaire sur ${c.tool}: ${String(err?.message || "indisponible")}`,
-          products: [],
-          shops: []
-        }))
-      )
-    );
-    const mergedProductsMap = /* @__PURE__ */ new Map();
-    const mergedShopsMap = /* @__PURE__ */ new Map();
-    for (const r of results) {
-      for (const p of r.products || []) mergedProductsMap.set(String(p.id), p);
-      for (const s of r.shops || []) mergedShopsMap.set(String(s.id || s.user_id), s);
-    }
-    return jsonResponse2(
-      {
-        success: true,
-        results,
-        products: Array.from(mergedProductsMap.values()),
-        shops: Array.from(mergedShopsMap.values())
-      },
-      200,
-      origin
-    );
-  }
-  if (path === "/api/cliptok/delmas/catalog-match" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_catalog", 45)) {
-      return errorResponse2("Trop de recherches simultan\xE9es. Veuillez patienter un instant.", 429, origin);
-    }
-    const body = await request.json().catch(() => ({}));
-    const rawQuery = sanitizeDelmasCatalogText(body?.query || "", 300);
-    const limit = Math.max(1, Math.min(10, Number(body?.limit || 8)));
-    const [prodRes, shopRes] = await Promise.all([
-      executeDelmasShoppingTool(db, "search_products", { query: rawQuery, limit }, actor.userId),
-      executeDelmasShoppingTool(db, "search_shops", { query: rawQuery, limit: 4 }, actor.userId)
-    ]);
-    return jsonResponse2(
-      {
-        success: true,
-        isShoppingIntent: prodRes.products.length > 0 || shopRes.shops.length > 0,
-        noExactMatch: prodRes.products.length === 0,
-        products: prodRes.products,
-        shops: shopRes.shops
-      },
-      200,
-      origin
-    );
-  }
-  if (path === "/api/cliptok/delmas/generate-image" && method === "POST") {
-    const actor = await resolveClipTokActor(request, url, ctx);
-    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
-    if (!checkClipTokRateLimit(actor.userId, "delmas_gen_image", 12)) {
-      return errorResponse2("Trop de g\xE9n\xE9rations d\u2019images en peu de temps. Veuillez patienter une minute.", 429, origin);
-    }
-    const aiBinding = ctx.rawEnv?.AI;
-    if (!aiBinding || typeof aiBinding.run !== "function") {
-      return errorResponse2("Le moteur de g\xE9n\xE9ration d\u2019images IA est temporairement indisponible.", 503, origin);
-    }
-    if (!ctx.bucket) {
-      return errorResponse2("Stockage R2 indisponible.", 503, origin);
-    }
-    const body = await request.json().catch(() => ({}));
-    const rawPrompt = sanitizeDelmasCatalogText(body?.prompt || "", 900);
-    if (!rawPrompt || rawPrompt.length < 3) {
-      return errorResponse2("Veuillez d\xE9crire l\u2019image que vous souhaitez g\xE9n\xE9rer.", 400, origin);
-    }
-    const mode = body?.mode === "enhance" ? "enhance" : "generate";
-    const convId = String(body?.conversationId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
-    const refImgRaw = String(body?.referenceImageBase64 || "").trim();
-    const IMAGE_GEN_CREDIT_COST = 0.5;
-    try {
-      const creditRow = await db.prepare("SELECT credits_balance, gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ? LIMIT 1").bind(actor.userId).first().catch(() => null);
-      if (creditRow) {
-        const avail = Math.max(
-          Number(creditRow.credits_balance || 0),
-          Math.max(0, Number(creditRow.gift_remaining || 0)) + Math.max(0, Number(creditRow.purchased_remaining || 0))
-        );
-        if (avail < IMAGE_GEN_CREDIT_COST) {
-          return jsonResponse2(
-            {
-              success: false,
-              code: "INSUFFICIENT_CREDITS",
-              error: "Solde de cr\xE9dits IA insuffisant pour g\xE9n\xE9rer une image (0,5 cr\xE9dit requis)."
-            },
-            402,
-            origin
-          );
-        }
-      }
-    } catch {
-    }
-    if (ctx.checkStorageQuota) {
-      const quota = await ctx.checkStorageQuota(actor.userId, 512 * 1024);
-      if (!quota.allowed) {
-        return jsonResponse2(
-          {
-            success: false,
-            quotaExceeded: true,
-            error: quota.error || "Votre espace de stockage StudyCloud est plein. Lib\xE9rez de l'espace pour g\xE9n\xE9rer une image."
-          },
-          403,
-          origin
-        );
-      }
-    }
-    let imageBytes = null;
-    let outMime = "image/jpeg";
-    let outExt = "jpg";
-    if (mode === "enhance" && refImgRaw) {
-      try {
-        const decodedRef = decodeBase64DataUrl3(refImgRaw);
-        if (decodedRef && decodedRef.bytes.byteLength > 0 && decodedRef.bytes.byteLength <= 4 * 1024 * 1024) {
-          const img2imgRes = await aiBinding.run("@cf/runwayml/stable-diffusion-v1-5-img2img", {
-            prompt: `${rawPrompt}, high resolution, crisp details, professional lighting, clean composition`,
-            image: Array.from(decodedRef.bytes),
-            strength: 0.42,
-            guidance: 7.5,
-            num_steps: 20
-          });
-          if (img2imgRes instanceof ReadableStream) {
-            const arrBuf = await new Response(img2imgRes).arrayBuffer();
-            if (arrBuf.byteLength > 500) {
-              imageBytes = new Uint8Array(arrBuf);
-              outMime = "image/png";
-              outExt = "png";
-            }
-          } else if (img2imgRes instanceof Uint8Array && img2imgRes.byteLength > 500) {
-            imageBytes = img2imgRes;
-            outMime = "image/png";
-            outExt = "png";
-          }
-        }
-      } catch {
-      }
-    }
-    if (!imageBytes) {
-      try {
-        const fluxRes = await aiBinding.run("@cf/black-forest-labs/flux-1-schnell", {
-          prompt: rawPrompt,
-          steps: 6
-        });
-        const b64Str = typeof fluxRes?.image === "string" ? fluxRes.image : "";
-        if (b64Str) {
-          const bin = atob(b64Str);
-          const arr = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-          if (arr.byteLength > 500) {
-            imageBytes = arr;
-            outMime = arr[0] === 137 && arr[1] === 80 ? "image/png" : "image/jpeg";
-            outExt = outMime === "image/png" ? "png" : "jpg";
-          }
-        } else if (fluxRes instanceof ReadableStream) {
-          const arrBuf = await new Response(fluxRes).arrayBuffer();
-          if (arrBuf.byteLength > 500) {
-            imageBytes = new Uint8Array(arrBuf);
-            outMime = imageBytes[0] === 137 && imageBytes[1] === 80 ? "image/png" : "image/jpeg";
-            outExt = outMime === "image/png" ? "png" : "jpg";
-          }
-        }
-      } catch (err) {
-        return errorResponse2(
-          `Impossible de g\xE9n\xE9rer l\u2019image pour le moment : ${String(err?.message || "erreur moteur IA")}`,
-          502,
-          origin
-        );
-      }
-    }
-    if (!imageBytes || imageBytes.byteLength < 500) {
-      return errorResponse2("La g\xE9n\xE9ration d\u2019image n\u2019a retourn\xE9 aucun visuel exploitable. R\xE9essayez avec une description plus pr\xE9cise.", 502, origin);
-    }
-    const fileId = `dimg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const fileName = `Delmas_Image_${Date.now()}.${outExt}`;
-    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${fileName}`;
-    await ctx.bucket.put(r2Key, imageBytes, {
-      httpMetadata: { contentType: outMime }
-    });
-    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const sizeBytes = imageBytes.byteLength;
-    await db.prepare(
-      `INSERT INTO cliptok_delmas_files
-         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(fileId, actor.userId, convId, fileName, "generated_image", outMime, sizeBytes, r2Key, fileUrl, rawPrompt.slice(0, 1e3), nowIso).run();
-    await recordUserStorageEntry(db, {
-      userId: actor.userId,
-      messageId: fileId,
-      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
-      role: "sender",
-      r2Key,
-      r2Bytes: sizeBytes,
-      d1Bytes: 280
-    });
-    try {
-      await db.prepare(
-        `UPDATE user_ai_credits
-           SET
-             gift_remaining = CASE
-               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
-               ELSE 0
-             END,
-             purchased_remaining = CASE
-               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
-               ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
-             END,
-             credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-             remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
-             total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
-             last_usage_at = CURRENT_TIMESTAMP,
-             updated_at = CURRENT_TIMESTAMP
-           WHERE user_id = ?`
-      ).bind(
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        IMAGE_GEN_CREDIT_COST,
-        actor.userId
-      ).run();
-    } catch {
-    }
-    if (ctx.recalculateUserStorage) {
-      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
-      });
-      if (ctx.waitUntil) ctx.waitUntil(p);
-    }
-    return jsonResponse2(
-      {
-        success: true,
-        creditsDeducted: IMAGE_GEN_CREDIT_COST,
-        file: {
-          id: fileId,
-          conversationId: convId,
-          fileName,
-          fileType: "generated_image",
-          mimeType: outMime,
-          sizeBytes,
-          url: fileUrl,
-          extractedText: rawPrompt.slice(0, 500),
-          createdAt: nowIso
-        }
-      },
-      200,
-      origin
-    );
   }
   return null;
 }
@@ -26160,8 +22109,6 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
         "creative_cta",
         "creative_image_url",
         "creative_theme",
-        "card_customization_mode",
-        "product_cards_json",
         "keywords",
         "flash_end_at"
       ],
@@ -26477,45 +22424,12 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
         "message_type",
         "image_key",
         "image_url",
-        "attachment_key",
-        "attachment_url",
-        "attachment_name",
-        "attachment_mime",
-        "audio_waveform",
-        "encryption_iv",
-        "preview_data_url",
-        "reply_to_json",
-        "reactions_json",
         "product_id",
         "product_title",
         "product_price",
         "product_image"
       ],
-      where: "sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)",
-      params: [userId, userId]
-    },
-    {
-      name: "cliptok_user_storage_entries",
-      cols: ["id", "user_id", "message_id", "conversation_id", "role", "r2_key"],
-      where: "user_id = ?",
-      params: [userId]
-    },
-    {
-      name: "cliptok_delmas_conversations",
-      cols: ["id", "user_id", "title", "last_message_preview", "language"],
-      where: "user_id = ?",
-      params: [userId]
-    },
-    {
-      name: "cliptok_delmas_messages",
-      cols: ["id", "user_id", "conversation_id", "sender", "content", "attachments_json", "products_json", "shops_json", "model_used"],
-      where: "user_id = ?",
-      params: [userId]
-    },
-    {
-      name: "cliptok_delmas_files",
-      cols: ["id", "user_id", "conversation_id", "file_name", "file_type", "mime_type", "r2_key", "file_url", "extracted_text"],
-      where: "user_id = ?",
+      where: "sender_id = ?",
       params: [userId]
     }
   ];
@@ -26602,8 +22516,7 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     aiFileRows,
     orderProofRows,
     reviewMediaRows,
-    cliptokMediaRows,
-    cliptokLedgerRows
+    cliptokMediaRows
   ] = await Promise.all([
     db.prepare("SELECT image_urls_json, video_url FROM products WHERE seller_id = ?").bind(userId).all().catch(
       () => db.prepare("SELECT image_urls_json FROM products WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] }))
@@ -26618,8 +22531,7 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     db.prepare("SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT image_key, image_url, attachment_key, attachment_url, attachment_size FROM cliptok_messages WHERE (sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)) AND COALESCE(deleted_for_all, 0) = 0 AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '' OR COALESCE(attachment_key, '') != '' OR COALESCE(attachment_url, '') != '')").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT r2_key, r2_bytes FROM cliptok_user_storage_entries WHERE user_id = ? AND COALESCE(r2_key, '') != ''").bind(userId).all().catch(() => ({ results: [] }))
+    db.prepare("SELECT image_key, image_url FROM cliptok_messages WHERE sender_id = ? AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '')").bind(userId).all().catch(() => ({ results: [] }))
   ]);
   const missingKeysWithFallbackSize = /* @__PURE__ */ new Map();
   const registerUrlOrKey = (rawVal, fallbackBytes = 0) => {
@@ -26680,15 +22592,8 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     }
   }
   for (const m of cliptokMediaRows?.results || []) {
-    const sz = Math.max(0, Number(m.attachment_size || 0));
-    if (m.attachment_key) registerUrlOrKey(m.attachment_key, sz);
-    else if (m.attachment_url) registerUrlOrKey(m.attachment_url, sz);
-    if (m.image_key) registerUrlOrKey(m.image_key, sz);
-    else if (m.image_url) registerUrlOrKey(m.image_url, sz);
-  }
-  for (const e of cliptokLedgerRows?.results || []) {
-    const sz = Math.max(0, Number(e.r2_bytes || 0));
-    if (e.r2_key) registerUrlOrKey(e.r2_key, sz);
+    if (m.image_key) registerUrlOrKey(m.image_key, 0);
+    else if (m.image_url) registerUrlOrKey(m.image_url, 0);
   }
   const pendingEntries = Array.from(missingKeysWithFallbackSize.entries()).slice(0, 120);
   if (pendingEntries.length > 0) {
@@ -31803,36 +27708,7 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
       const creativeBadge = cleanAdText(body.creative_badge || "", 32);
       const creativeCta = cleanAdText(body.creative_cta || "", 32);
       const creativeImageUrl = sanitizeAdImageUrl(body.creative_image_url);
-      const creativeTheme = sanitizeAdTemplateId(
-        body.creative_theme,
-        adFormat === "flash_deal" ? "flash" : "dark"
-      );
-      const cardCustomizationMode = String(body.card_customization_mode || "").trim() === "individual" && targetScope !== "shop" ? "individual" : "collective";
-      let sanitizedProductCards = {};
-      if (cardCustomizationMode === "individual" && body.product_cards && typeof body.product_cards === "object") {
-        let allowedIds = null;
-        if (targetScope === "selected_products") {
-          allowedIds = new Set(verifiedProductIds);
-        } else {
-          const candidateKeys = Object.keys(body.product_cards).map((k) => cleanAdText(k, 80)).filter(Boolean).slice(0, 80);
-          if (candidateKeys.length > 0) {
-            const placeholders = candidateKeys.map(() => "?").join(",");
-            const ownedCardProds = await safeAll2(
-              db,
-              `SELECT id FROM products WHERE seller_id = ? AND id IN (${placeholders})`,
-              [sellerId, ...candidateKeys]
-            );
-            allowedIds = new Set(ownedCardProds.map((r) => String(r.id)));
-          } else {
-            allowedIds = /* @__PURE__ */ new Set();
-          }
-        }
-        sanitizedProductCards = sanitizeProductAdCardsMap(body.product_cards, {
-          allowedProductIds: allowedIds,
-          defaultTheme: creativeTheme,
-          maxEntries: 80
-        });
-      }
+      const creativeTheme = ["dark", "orange", "amber", "flash", "slate"].includes(String(body.creative_theme || "")) ? String(body.creative_theme) : adFormat === "flash_deal" ? "flash" : "dark";
       const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
       const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
       const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
@@ -31906,10 +27782,9 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
         ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
-        creative_cta, creative_image_url, creative_theme, card_customization_mode, product_cards_json,
-        flash_discount_pct, flash_original_price,
+        creative_cta, creative_image_url, creative_theme, flash_discount_pct, flash_original_price,
         flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [
           campaignId,
           sellerId,
@@ -31943,8 +27818,6 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           creativeCta,
           creativeImageUrl,
           creativeTheme,
-          cardCustomizationMode,
-          JSON.stringify(sanitizedProductCards),
           flashDiscountPct,
           flashOriginalPrice,
           flashPromoPrice,
@@ -38680,7 +34553,7 @@ a:hover{transform:translateY(-2px)}
           console.error("[StudyCloud Auto-Purge Error]", e);
         }
       }
-      if (path.startsWith("/api/") && env.DB && path !== "/api/auth/register" && path !== "/api/auth/login" && path !== "/api/auth/google" && path !== "/api/auth/sso-exchange" && path !== "/api/auth/logout" && path !== "/api/auth/cancel-unfinalized-account" && path !== "/api/health") {
+      if (path.startsWith("/api/") && env.DB && path !== "/api/auth/register" && path !== "/api/auth/login" && path !== "/api/auth/google" && path !== "/api/auth/logout" && path !== "/api/auth/cancel-unfinalized-account" && path !== "/api/health") {
         const authHeader = request.headers.get("Authorization") || "";
         const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
         if (bearerToken) {
@@ -39297,101 +35170,6 @@ a:hover{transform:translateY(-2px)}
           console.error("Erreur verify:", err);
           return htmlResponse("Erreur serveur", "Une erreur technique est survenue lors de la validation.", false);
         }
-      }
-      if (path === "/api/auth/sso-ticket" && method === "POST") {
-        const authUser = await getAuthUser(request);
-        const uid = String(authUser?.userId || authUser?.id || "").trim();
-        if (!uid || uid === "default-user") {
-          return errorResponse("Authentification StudyCloud requise.", 401, origin);
-        }
-        const body = await request.json().catch(() => ({}));
-        const targetApp = String(body?.targetApp || "cliptok").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "cliptok";
-        await env.DB.prepare(
-          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
-            ticket_hash TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            target_app TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            used INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )`
-        ).run();
-        const randBytes = new Uint8Array(32);
-        crypto.getRandomValues(randBytes);
-        const rawTicket = "sc_sso_" + Array.from(randBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
-        const ticketHash = await hashToken(rawTicket);
-        const nowMs = Date.now();
-        const expiresAt = nowMs + 6e4;
-        await env.DB.prepare("DELETE FROM sso_exchange_tickets WHERE expires_at < ? OR used = 1").bind(nowMs).run().catch(() => {
-        });
-        await env.DB.prepare(
-          `INSERT INTO sso_exchange_tickets (ticket_hash, user_id, target_app, expires_at, used, created_at)
-           VALUES (?, ?, ?, ?, 0, ?)`
-        ).bind(ticketHash, uid, targetApp, expiresAt, new Date(nowMs).toISOString()).run();
-        return jsonResponse(
-          { success: true, ticket: rawTicket, targetApp, expiresInSec: 60 },
-          200,
-          origin
-        );
-      }
-      if (path === "/api/auth/sso-exchange" && method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const rawTicket = String(body?.ticket || "").trim();
-        const targetApp = String(body?.targetApp || "cliptok").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "cliptok";
-        if (!rawTicket || !rawTicket.startsWith("sc_sso_") || rawTicket.length < 24) {
-          return errorResponse("Ticket SSO invalide ou expir\xE9.", 401, origin);
-        }
-        await env.DB.prepare(
-          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
-            ticket_hash TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            target_app TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            used INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-          )`
-        ).run();
-        const ticketHash = await hashToken(rawTicket);
-        const nowMs = Date.now();
-        const consumed = await env.DB.prepare(
-          `UPDATE sso_exchange_tickets
-           SET used = 1
-           WHERE ticket_hash = ? AND target_app = ? AND used = 0 AND expires_at > ?
-           RETURNING user_id`
-        ).bind(ticketHash, targetApp, nowMs).first().catch(() => null);
-        if (!consumed?.user_id) {
-          return errorResponse("Ticket SSO expir\xE9 ou d\xE9j\xE0 utilis\xE9.", 401, origin);
-        }
-        const userRow = await env.DB.prepare(
-          "SELECT id, name, email, avatar_url, phone, role, is_blocked FROM users WHERE id = ? LIMIT 1"
-        ).bind(String(consumed.user_id)).first().catch(() => null);
-        if (!userRow || Number(userRow.is_blocked || 0) === 1) {
-          return errorResponse("Compte StudyCloud introuvable ou suspendu.", 403, origin);
-        }
-        const token = await createJWT(
-          {
-            userId: String(userRow.id),
-            email: String(userRow.email || ""),
-            name: String(userRow.name || "")
-          },
-          720
-        );
-        return jsonResponse(
-          {
-            success: true,
-            token,
-            user: {
-              id: String(userRow.id),
-              name: String(userRow.name || ""),
-              email: String(userRow.email || ""),
-              avatar_url: String(userRow.avatar_url || ""),
-              phone: String(userRow.phone || ""),
-              role: String(userRow.role || "student")
-            }
-          },
-          200,
-          origin
-        );
       }
       if (path === "/api/auth/login" && method === "POST") {
         await ensureUsersTableUniqueIndex(env.DB);
@@ -48059,73 +43837,11 @@ a:hover{transform:translateY(-2px)}
       }
       if (path === "/api/marketplace/categories" && method === "GET") {
         await ensureShopAndProductTables(env.DB);
-        await ensureModerationAndSupportTables(env.DB);
         await ensureSellerCenterTables(env.DB);
-        const rawCategories = await ensureMarketplaceCategoriesSeeded(env.DB);
+        const categories = await ensureMarketplaceCategoriesSeeded(env.DB);
         const sellerIdParam = url.searchParams.get("sellerId");
-        const reqUserId = (url.searchParams.get("userId") || "").trim();
-        const hasRealUser = Boolean(reqUserId && reqUserId !== "default-user");
         let shopCategories = [];
         let recentSellerCategories = [];
-        let enrichedCategories = rawCategories;
-        let recommendedCategoryIds = [];
-        try {
-          const [
-            activeProdsRes,
-            communityRes,
-            userRes,
-            matieresRes,
-            interactionsRes,
-            cartRes,
-            ordersRes
-          ] = await Promise.all([
-            env.DB.prepare(
-              `SELECT p.id, p.category, p.subcategory, p.categories_json, p.sales, p.views, p.favorites_count, p.stock_qty, p.created_at
-               FROM products p
-               LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-               LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-               WHERE COALESCE(p.moderation_status, 'active') = 'active'
-                 AND COALESCE(p.status, 'published') = 'published'
-                 AND COALESCE(p.visibility, 'public') = 'public'
-                 AND COALESCE(sp.is_blocked, 0) = 0
-                 AND COALESCE(umr.shop_blocked, 0) = 0`
-            ).all().catch(() => ({ results: [] })),
-            !sellerIdParam ? loadMarketplaceCommunitySignals(env.DB) : Promise.resolve({ communitySignals: [], communitySearches: [] }),
-            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT school, filiere, country FROM users WHERE id = ?").bind(reqUserId).first().catch(() => null) : Promise.resolve(null),
-            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT name FROM matieres WHERE user_id = ?").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-            !sellerIdParam && hasRealUser ? env.DB.prepare(
-              `SELECT product_id, interaction_type, created_at
-                   FROM user_product_interactions
-                   WHERE user_id = ?
-                   ORDER BY datetime(created_at) DESC
-                   LIMIT 120`
-            ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-            !sellerIdParam && hasRealUser ? env.DB.prepare(
-              `SELECT product_id, seller_id, created_at
-                   FROM marketplace_orders
-                   WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
-                   ORDER BY datetime(created_at) DESC
-                   LIMIT 40`
-            ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] })
-          ]);
-          const rankedResult = rankCategoriesAndSubcategories({
-            categories: rawCategories,
-            products: activeProdsRes?.results || [],
-            userId: hasRealUser ? reqUserId : null,
-            userProfile: userRes || null,
-            userMatiereNames: (matieresRes?.results || []).map((m) => String(m.name || "").trim()).filter(Boolean),
-            interactions: interactionsRes?.results || [],
-            cartProductIds: (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
-            orders: ordersRes?.results || [],
-            communitySignals: communityRes.communitySignals,
-            communitySearches: communityRes.communitySearches
-          });
-          enrichedCategories = rankedResult.categories;
-          recommendedCategoryIds = rankedResult.recommendedCategoryIds;
-        } catch (catRankErr) {
-          console.warn("[Categories Phase 8 Intelligence Warning]", catRankErr);
-        }
         try {
           if (sellerIdParam) {
             const [scRes, prodCatsRes] = await Promise.all([
@@ -48170,19 +43886,7 @@ a:hover{transform:translateY(-2px)}
           }
         } catch {
         }
-        const resp = jsonResponse(
-          {
-            success: true,
-            categories: enrichedCategories,
-            recommendedCategoryIds,
-            shopCategories,
-            recentSellerCategories
-          },
-          200,
-          origin
-        );
-        resp.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
-        return resp;
+        return jsonResponse({ success: true, categories, shopCategories, recentSellerCategories }, 200, origin);
       }
       if (path === "/api/marketplace/shop-specialties" && method === "GET") {
         await ensureShopAndProductTables(env.DB);
@@ -48499,437 +44203,6 @@ a:hover{transform:translateY(-2px)}
           {
             success: true,
             shops: enriched,
-            pagination: { page, limit, total, hasMore: offset + limit < total }
-          },
-          200,
-          origin
-        );
-      }
-      if (path === "/api/marketplace/video-feed" && method === "GET") {
-        await ensureShopAndProductTables(env.DB);
-        await ensureModerationAndSupportTables(env.DB);
-        await ensureSellerCenterTables(env.DB);
-        const sellerIdFilter = (url.searchParams.get("sellerId") || "").trim().slice(0, 120);
-        const search = (url.searchParams.get("search") || "").trim().slice(0, 80);
-        const reqUserId = (url.searchParams.get("userId") || "").trim().slice(0, 120);
-        const sessionSeed = (url.searchParams.get("seed") || "").trim().slice(0, 80);
-        const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
-        const limit = Math.max(1, Math.min(40, parseInt(url.searchParams.get("limit") || "20", 10) || 20));
-        const hasRealUser = Boolean(reqUserId && reqUserId !== "default-user");
-        const [
-          videoProductsRes,
-          sellerVideosRes,
-          shopsRes,
-          revRowsRes,
-          communityRes,
-          activeAdsRes,
-          userProfileRes,
-          userFollowsRes,
-          userInteractionsRes,
-          userCartRes,
-          userOrdersRes
-        ] = await Promise.all([
-          env.DB.prepare(
-            `SELECT
-              p.id, p.seller_id, p.seller_name, p.seller_school, p.seller_filiere,
-              p.seller_country, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
-              p.title, p.description, p.price, p.currency, p.category, p.subcategory,
-              p.categories_json, p.shop_category_id, p.shop_category_name,
-              p.image_urls_json, p.views, p.sales, p.is_boosted,
-              p.boost_formula, p.boost_views_target, p.boost_end_date,
-              p.created_at, p.updated_at, p.sku, p.brand,
-              p.origin_country, p.condition_state, p.warranty, p.prep_delay, p.origin_type,
-              p.promo_price, p.promo_start, p.promo_end,
-              p.compare_at_price, p.original_price, p.wholesale_price, p.min_order_qty,
-              p.stock_qty, p.low_stock_threshold, p.video_url, p.favorites_count,
-              p.variants_json, p.tiered_pricing_json, p.dimensions_json, p.custom_specs_json,
-              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
-              p.product_label, p.diff_prices,
-              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
-              COALESCE(sp.shop_category, '') AS shop_category,
-              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
-              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
-              COALESCE(sp.shop_description, '') AS shop_description,
-              COALESCE(sp.city, '') AS shop_city,
-              COALESCE(sp.country, '') AS shop_country,
-              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
-              COALESCE(sp.is_verified, 0) AS shop_is_verified,
-              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = p.seller_id) AS shop_subscriber_count
-            FROM products p
-            LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
-            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
-            WHERE COALESCE(p.moderation_status, 'active') = 'active'
-              AND COALESCE(p.status, 'published') = 'published'
-              AND COALESCE(p.visibility, 'public') = 'public'
-              AND COALESCE(sp.is_blocked, 0) = 0
-              AND COALESCE(umr.shop_blocked, 0) = 0
-              AND COALESCE(TRIM(p.video_url), '') != ''
-            ORDER BY COALESCE(p.is_boosted, 0) DESC, datetime(p.created_at) DESC
-            LIMIT 400`
-          ).all().catch(() => ({ results: [] })),
-          env.DB.prepare(
-            `SELECT
-              sv.id AS video_id, sv.seller_id, sv.title AS video_title, sv.description AS video_description,
-              sv.video_url, sv.thumbnail_url, sv.duration_sec, sv.product_id, sv.product_title,
-              COALESCE(sv.views, 0) AS video_views, sv.created_at AS video_created_at,
-              p.id AS linked_prod_id, p.seller_name, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
-              p.title AS prod_title, p.description AS prod_description, p.price, p.currency, p.category,
-              p.subcategory, p.categories_json, p.image_urls_json, p.views AS prod_views, p.sales,
-              p.is_boosted, p.promo_price, p.compare_at_price, p.original_price, p.wholesale_price,
-              p.min_order_qty, p.stock_qty, p.favorites_count, p.variants_json, p.tiered_pricing_json,
-              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
-              p.product_label, p.diff_prices, p.created_at AS prod_created_at,
-              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name, 'Boutique') AS shop_name,
-              COALESCE(sp.shop_category, '') AS shop_category,
-              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
-              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
-              COALESCE(sp.shop_description, '') AS shop_description,
-              COALESCE(sp.city, '') AS shop_city,
-              COALESCE(sp.country, '') AS shop_country,
-              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
-              COALESCE(sp.is_verified, 0) AS shop_is_verified,
-              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sv.seller_id) AS shop_subscriber_count
-            FROM seller_videos sv
-            LEFT JOIN products p ON p.id = sv.product_id
-              AND COALESCE(p.moderation_status, 'active') = 'active'
-              AND COALESCE(p.status, 'published') = 'published'
-              AND COALESCE(p.visibility, 'public') = 'public'
-            LEFT JOIN shop_profiles sp ON sp.user_id = sv.seller_id
-            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sv.seller_id
-            WHERE sv.status = 'published'
-              AND COALESCE(TRIM(sv.video_url), '') != ''
-              AND COALESCE(sp.is_blocked, 0) = 0
-              AND COALESCE(umr.shop_blocked, 0) = 0
-            ORDER BY datetime(sv.created_at) DESC
-            LIMIT 400`
-          ).all().catch(() => ({ results: [] })),
-          env.DB.prepare(
-            `SELECT
-              sp.user_id AS id, sp.shop_name, sp.shop_category,
-              COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
-              sp.shop_avatar_url, sp.shop_banner_url, sp.shop_description,
-              sp.shop_phone, sp.shop_whatsapp, sp.city, sp.country,
-              sp.theme_accent, sp.updated_at, COALESCE(sp.is_verified, 0) AS is_verified,
-              (SELECT COUNT(*) FROM products p
-               WHERE p.seller_id = sp.user_id
-                 AND COALESCE(p.moderation_status, 'active') = 'active'
-                 AND COALESCE(p.status, 'published') = 'published'
-                 AND COALESCE(p.visibility, 'public') = 'public') AS product_count,
-              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
-            FROM shop_profiles sp
-            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
-            WHERE COALESCE(sp.is_blocked, 0) = 0
-              AND COALESCE(umr.shop_blocked, 0) = 0
-              AND COALESCE(TRIM(sp.shop_name), '') != ''`
-          ).all().catch(() => ({ results: [] })),
-          env.DB.prepare(
-            `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
-             FROM product_reviews pr
-             LEFT JOIN products p ON p.id = pr.product_id
-             WHERE COALESCE(pr.user_id, '') != ''`
-          ).all().catch(() => ({ results: [] })),
-          loadMarketplaceCommunitySignals(env.DB),
-          getActiveStudyMarketAds(env.DB, {
-            userId: hasRealUser ? reqUserId : null
-          }).catch(() => null),
-          hasRealUser ? env.DB.prepare("SELECT country, filiere, school FROM users WHERE id = ?").bind(reqUserId).first().catch(() => null) : Promise.resolve(null),
-          hasRealUser ? env.DB.prepare("SELECT seller_id FROM seller_follows WHERE user_id = ?").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-          hasRealUser ? env.DB.prepare(
-            `SELECT product_id, interaction_type, created_at
-                 FROM user_product_interactions
-                 WHERE user_id = ?
-                 ORDER BY datetime(created_at) DESC
-                 LIMIT 120`
-          ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-          hasRealUser ? env.DB.prepare("SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
-          hasRealUser ? env.DB.prepare(
-            `SELECT product_id, seller_id, created_at
-                 FROM marketplace_orders
-                 WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
-                 ORDER BY datetime(created_at) DESC
-                 LIMIT 40`
-          ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] })
-        ]);
-        const seenPairs = /* @__PURE__ */ new Set();
-        const prodRatings = /* @__PURE__ */ new Map();
-        const shopRatings = /* @__PURE__ */ new Map();
-        for (const r of revRowsRes?.results || []) {
-          const pid = String(r.product_id || "");
-          const uid = String(r.user_id || "").trim();
-          const sid = String(r.seller_id || "").trim();
-          if (!pid || !uid || sid && uid === sid) continue;
-          const pairKey = `${pid}::${uid}`;
-          if (seenPairs.has(pairKey)) continue;
-          seenPairs.add(pairKey);
-          const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
-          const pCur = prodRatings.get(pid) || { sum: 0, count: 0 };
-          pCur.sum += rating;
-          pCur.count += 1;
-          prodRatings.set(pid, pCur);
-          if (sid) {
-            const sCur = shopRatings.get(sid) || { sum: 0, count: 0 };
-            sCur.sum += rating;
-            sCur.count += 1;
-            shopRatings.set(sid, sCur);
-          }
-        }
-        const sellerVideoByProdUrl = /* @__PURE__ */ new Map();
-        for (const sv of sellerVideosRes?.results || []) {
-          const k = `${String(sv.seller_id || "")}::${String(sv.video_url || "").trim()}`;
-          sellerVideoByProdUrl.set(k, sv);
-        }
-        const dedupedKeys = /* @__PURE__ */ new Set();
-        const combinedVideos = [];
-        for (const p of videoProductsRes?.results || []) {
-          const sid = String(p.seller_id || "").trim();
-          const vUrl = String(p.video_url || "").trim();
-          if (!sid || !vUrl) continue;
-          const dedupKey = `${sid}::${vUrl}`;
-          if (dedupedKeys.has(dedupKey)) continue;
-          dedupedKeys.add(dedupKey);
-          const svMatch = sellerVideoByProdUrl.get(dedupKey);
-          const pStat = prodRatings.get(String(p.id));
-          combinedVideos.push({
-            ...p,
-            video_entry_id: svMatch?.video_id || `prod_vid_${p.id}`,
-            seller_video_id: svMatch?.video_id || "",
-            video_title: svMatch?.video_title || p.title,
-            video_description: svMatch?.video_description || p.description || "",
-            thumbnail_url: svMatch?.thumbnail_url || "",
-            video_duration_sec: Number(svMatch?.duration_sec || 0),
-            video_views: Number(svMatch?.video_views || p.views || 0),
-            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
-            reviews_count: pStat ? pStat.count : 0
-          });
-        }
-        for (const sv of sellerVideosRes?.results || []) {
-          const sid = String(sv.seller_id || "").trim();
-          const vUrl = String(sv.video_url || "").trim();
-          if (!sid || !vUrl) continue;
-          const dedupKey = `${sid}::${vUrl}`;
-          if (dedupedKeys.has(dedupKey)) continue;
-          dedupedKeys.add(dedupKey);
-          const prodId = String(sv.linked_prod_id || sv.product_id || "").trim();
-          const pStat = prodId ? prodRatings.get(prodId) : null;
-          combinedVideos.push({
-            id: prodId || `sv_${sv.video_id}`,
-            has_linked_product: Boolean(sv.linked_prod_id),
-            seller_id: sid,
-            seller_name: sv.shop_name || sv.seller_name || "Boutique",
-            seller_phone: sv.seller_phone || "",
-            seller_whatsapp: sv.seller_whatsapp || "",
-            seller_avatar_url: sv.shop_avatar_url || sv.seller_avatar_url || "",
-            title: sv.prod_title || sv.product_title || sv.video_title || "Pr\xE9sentation boutique",
-            description: sv.prod_description || sv.video_description || "",
-            price: sv.price || "",
-            currency: sv.currency || "FCFA",
-            category: sv.category || sv.shop_category || "",
-            subcategory: sv.subcategory || "",
-            categories_json: sv.categories_json || "[]",
-            image_urls_json: sv.image_urls_json || "[]",
-            views: Number(sv.prod_views || sv.video_views || 0),
-            sales: Number(sv.sales || 0),
-            is_boosted: Number(sv.is_boosted || 0),
-            promo_price: sv.promo_price,
-            compare_at_price: sv.compare_at_price,
-            original_price: sv.original_price,
-            wholesale_price: sv.wholesale_price,
-            min_order_qty: sv.min_order_qty,
-            stock_qty: sv.stock_qty,
-            favorites_count: Number(sv.favorites_count || 0),
-            variants_json: sv.variants_json,
-            tiered_pricing_json: sv.tiered_pricing_json,
-            sale_mode: sv.sale_mode,
-            unit: sv.unit,
-            units_json: sv.units_json,
-            unit_pricing_json: sv.unit_pricing_json,
-            wholesale_params_json: sv.wholesale_params_json,
-            product_label: sv.product_label,
-            diff_prices: sv.diff_prices,
-            video_url: vUrl,
-            created_at: sv.video_created_at || sv.prod_created_at || (/* @__PURE__ */ new Date()).toISOString(),
-            shop_name: sv.shop_name || "Boutique",
-            shop_category: sv.shop_category || "",
-            shop_avatar_url: sv.shop_avatar_url || "",
-            shop_banner_url: sv.shop_banner_url || "",
-            shop_description: sv.shop_description || "",
-            shop_city: sv.shop_city || "",
-            shop_country: sv.shop_country || "",
-            shop_theme_accent: sv.shop_theme_accent || "#f97316",
-            shop_is_verified: Number(sv.shop_is_verified || 0),
-            shop_subscriber_count: Number(sv.shop_subscriber_count || 0),
-            video_entry_id: sv.video_id,
-            seller_video_id: sv.video_id,
-            video_title: sv.video_title || sv.prod_title || "Vid\xE9o produit",
-            video_description: sv.video_description || sv.prod_description || "",
-            thumbnail_url: sv.thumbnail_url || "",
-            video_duration_sec: Number(sv.duration_sec || 0),
-            video_views: Number(sv.video_views || 0),
-            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
-            reviews_count: pStat ? pStat.count : 0
-          });
-        }
-        const videosBySeller = /* @__PURE__ */ new Map();
-        for (const v of combinedVideos) {
-          const sid = String(v.seller_id || "").trim();
-          if (!sid) continue;
-          const list = videosBySeller.get(sid) || [];
-          list.push(v);
-          videosBySeller.set(sid, list);
-        }
-        const followedIds = (userFollowsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean);
-        const featuredAdRankBySeller = /* @__PURE__ */ new Map();
-        for (const fShop of activeAdsRes?.featuredShops || []) {
-          const fSid = String(fShop?.sellerId || fShop?.seller_id || "").trim();
-          if (!fSid) continue;
-          const rank = fShop?.isFreePrivileged || Number(fShop?.priorityRank) === 1 ? 1 : 0;
-          const prev = featuredAdRankBySeller.get(fSid);
-          if (prev === void 0 || rank < prev) featuredAdRankBySeller.set(fSid, rank);
-        }
-        const shopsById = /* @__PURE__ */ new Map();
-        for (const sh of shopsRes?.results || []) {
-          shopsById.set(String(sh.id), sh);
-        }
-        let rawVideoShops = [];
-        for (const [sid, vList] of videosBySeller.entries()) {
-          const sh = shopsById.get(sid);
-          const sample = vList[0];
-          const sStat = shopRatings.get(sid);
-          const firstThumb = (() => {
-            if (sample?.thumbnail_url) return sample.thumbnail_url;
-            try {
-              const arr = typeof sample?.image_urls_json === "string" ? JSON.parse(sample.image_urls_json || "[]") : [];
-              if (Array.isArray(arr) && arr[0]) return String(arr[0]);
-            } catch {
-            }
-            return "";
-          })();
-          rawVideoShops.push({
-            id: sid,
-            shop_name: sh?.shop_name || sample?.shop_name || sample?.seller_name || "Boutique StudyMarket",
-            shop_category: sh?.shop_category || sample?.shop_category || "",
-            shop_specialties: normalizeShopSpecialtiesInput(sh?.shop_specialties_json, sh?.shop_category),
-            shop_avatar_url: sh?.shop_avatar_url || sample?.shop_avatar_url || "",
-            shop_banner_url: sh?.shop_banner_url || sample?.shop_banner_url || "",
-            shop_description: sh?.shop_description || sample?.shop_description || "",
-            shop_phone: sh?.shop_phone || sample?.seller_phone || "",
-            city: sh?.city || sample?.shop_city || "",
-            country: sh?.country || sample?.shop_country || "",
-            theme_accent: sh?.theme_accent || sample?.shop_theme_accent || "#f97316",
-            is_verified: Number(sh?.is_verified ?? sample?.shop_is_verified ?? 0),
-            product_count: Number(sh?.product_count || vList.length),
-            subscriber_count: Number(sh?.subscriber_count ?? sample?.shop_subscriber_count ?? 0),
-            video_count: vList.length,
-            latest_thumbnail: firstThumb,
-            has_active_ad: featuredAdRankBySeller.has(sid) || vList.some((x) => Number(x.is_boosted || 0) === 1),
-            avg_rating: sStat && sStat.count > 0 ? Number((sStat.sum / sStat.count).toFixed(1)) : 0,
-            reviews_count: sStat ? sStat.count : 0,
-            updated_at: sh?.updated_at || sample?.created_at || (/* @__PURE__ */ new Date()).toISOString()
-          });
-        }
-        if (search) {
-          const ql = search.toLowerCase();
-          rawVideoShops = rawVideoShops.filter(
-            (sh) => String(sh.shop_name || "").toLowerCase().includes(ql) || String(sh.shop_category || "").toLowerCase().includes(ql) || String(sh.city || "").toLowerCase().includes(ql) || (videosBySeller.get(sh.id) || []).some(
-              (v) => `${v.title || ""} ${v.video_title || ""}`.toLowerCase().includes(ql)
-            )
-          );
-        }
-        let rankedVideoShops = rawVideoShops;
-        if (rankedVideoShops.length > 0) {
-          try {
-            rankedVideoShops = rankMarketplaceShops({
-              shops: rankedVideoShops,
-              productsBySeller: videosBySeller,
-              userId: hasRealUser ? reqUserId : null,
-              sessionSeed,
-              userProfile: userProfileRes || null,
-              followedSellerIds: followedIds,
-              userInteractions: userInteractionsRes?.results || [],
-              userCartProductIds: (userCartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
-              userOrders: userOrdersRes?.results || [],
-              communitySignals: communityRes.communitySignals,
-              communitySearches: communityRes.communitySearches,
-              videoSellerIds: new Set(rankedVideoShops.map((s) => String(s.id))),
-              featuredAdRankBySeller
-            });
-          } catch {
-          }
-        }
-        let candidateVideos = sellerIdFilter ? combinedVideos.filter((v) => String(v.seller_id) === sellerIdFilter) : [...combinedVideos];
-        if (search) {
-          const ql = search.toLowerCase();
-          candidateVideos = candidateVideos.filter(
-            (v) => `${v.title || ""} ${v.video_title || ""} ${v.shop_name || ""} ${v.category || ""}`.toLowerCase().includes(ql)
-          );
-        }
-        let rankedVideos = candidateVideos;
-        if (rankedVideos.length > 0) {
-          try {
-            const baseUserAdCtx = {
-              country: userProfileRes?.country || "",
-              filiere: userProfileRes?.filiere || "",
-              school: userProfileRes?.school || "",
-              followedSellerIds: followedIds,
-              preferredCategories: [],
-              preferredSellerIds: []
-            };
-            rankedVideos = rankMarketplaceProducts({
-              products: rankedVideos,
-              userId: hasRealUser ? reqUserId : null,
-              sessionSeed,
-              userProfile: userProfileRes || null,
-              followedSellerIds: followedIds,
-              interactions: userInteractionsRes?.results || [],
-              cartProductIds: (userCartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
-              orders: userOrdersRes?.results || [],
-              communitySignals: communityRes.communitySignals,
-              communitySearches: communityRes.communitySearches
-            });
-            const videoByIdMap = /* @__PURE__ */ new Map();
-            for (const v of rankedVideos) videoByIdMap.set(String(v.id), v);
-            const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
-              env.DB,
-              videoByIdMap,
-              hasRealUser ? reqUserId : null
-            ).catch(() => []);
-            if (sponsoredCandidates.length > 0) {
-              rankedVideos = interleaveSponsoredProducts(rankedVideos, sponsoredCandidates, {
-                sessionSeed,
-                userContext: baseUserAdCtx
-              });
-            }
-            if (!sellerIdFilter && sponsoredCandidates.length === 0) {
-              const boosted = rankedVideos.filter((v) => Number(v.is_boosted || 0) === 1);
-              const organic = rankedVideos.filter((v) => Number(v.is_boosted || 0) !== 1);
-              if (boosted.length > 0 && organic.length > 0) {
-                const mixed = [];
-                let bIdx = 0;
-                let oIdx = 0;
-                while (bIdx < boosted.length || oIdx < organic.length) {
-                  if (bIdx < boosted.length && (mixed.length === 0 || mixed.length % 3 === 0)) {
-                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
-                  } else if (oIdx < organic.length) {
-                    mixed.push(organic[oIdx++]);
-                  } else if (bIdx < boosted.length) {
-                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
-                  }
-                }
-                rankedVideos = mixed;
-              }
-            }
-          } catch (vidRankErr) {
-            console.warn("[Video Feed Ranking Warning]", vidRankErr);
-          }
-        }
-        const total = rankedVideos.length;
-        const offset = (page - 1) * limit;
-        const pageVideos = rankedVideos.slice(offset, offset + limit);
-        return jsonResponse(
-          {
-            success: true,
-            videoShops: rankedVideoShops,
-            videos: pageVideos,
             pagination: { page, limit, total, hasMore: offset + limit < total }
           },
           200,
@@ -49595,7 +44868,6 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
-              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -49661,13 +44933,6 @@ a:hover{transform:translateY(-2px)}
           const userId = url.searchParams.get("userId");
           const sellerId = url.searchParams.get("sellerId");
           const onlyOffers = url.searchParams.get("onlyOffers") === "1" || url.searchParams.get("onlyOffers") === "true";
-          const rawOfferMode = (url.searchParams.get("offerMode") || "").trim().toLowerCase();
-          const offerMode = rawOfferMode === "all" || rawOfferMode === "wholesale" || rawOfferMode === "boosted" || rawOfferMode === "budget" || rawOfferMode === "recent" ? rawOfferMode : null;
-          const rawSaleMode = (url.searchParams.get("saleMode") || "all").trim().toLowerCase();
-          const saleMode = rawSaleMode === "wholesale" || rawSaleMode === "retail" ? rawSaleMode : "all";
-          const rawSortMode = (url.searchParams.get("sort") || "recommended").trim().toLowerCase();
-          const sortMode = rawSortMode === "price_asc" || rawSortMode === "price_desc" || rawSortMode === "popular" || rawSortMode === "rating_desc" || rawSortMode === "recent" ? rawSortMode : "recommended";
-          const surface = (url.searchParams.get("surface") || "").trim().toLowerCase();
           const excludeId = (url.searchParams.get("excludeId") || "").trim();
           const idsParam = (url.searchParams.get("ids") || "").trim();
           const sessionSeed = (url.searchParams.get("seed") || "").trim().slice(0, 80);
@@ -49701,7 +44966,6 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
-              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -49736,8 +45000,31 @@ a:hover{transform:translateY(-2px)}
               AND COALESCE(shop_profiles.is_blocked, 0) = 0
               AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params = [];
-          const hasCategoryFilter = Boolean(category && category.trim() && category.trim() !== "Tous" && category.trim().toLowerCase() !== "all");
-          const isCategorySurface = hasCategoryFilter || surface === "categories";
+          if (category && category !== "Tous") {
+            const cleanCat = category.trim();
+            let matchedUniverseSubs = [];
+            try {
+              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
+              const matchedUniv = allOfficial.find(
+                (c) => String(c.name || "").toLowerCase() === cleanCat.toLowerCase() || String(c.slug || "").toLowerCase() === cleanCat.toLowerCase() || String(c.short_label || "").toLowerCase() === cleanCat.toLowerCase()
+              );
+              if (matchedUniv && Array.isArray(matchedUniv.subcategories)) {
+                matchedUniverseSubs = matchedUniv.subcategories.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 60);
+              }
+            } catch {
+            }
+            const catConds = [
+              "LOWER(products.category) = LOWER(?)",
+              "LOWER(COALESCE(products.subcategory, '')) = LOWER(?)",
+              "LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)"
+            ];
+            params.push(cleanCat, cleanCat, `%"${cleanCat}"%`);
+            for (const sub of matchedUniverseSubs) {
+              catConds.push("LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)");
+              params.push(`%"${sub}"%`);
+            }
+            query += ` AND (${catConds.join(" OR ")})`;
+          }
           if (sellerId) {
             query += " AND products.seller_id = ?";
             params.push(sellerId);
@@ -49746,7 +45033,7 @@ a:hover{transform:translateY(-2px)}
             query += " AND products.id != ?";
             params.push(excludeId);
           }
-          if (onlyOffers && !offerMode) {
+          if (onlyOffers) {
             query += " AND (COALESCE(products.compare_at_price, 0) > 0 OR COALESCE(products.promo_price, 0) > 0)";
           }
           if (idsParam) {
@@ -49758,7 +45045,7 @@ a:hover{transform:translateY(-2px)}
               return jsonResponse({ success: true, data: [], pagination: { page: page || 1, limit, total: 0, hasMore: false } }, 200, origin);
             }
           }
-          if (search && !(isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId)) {
+          if (search) {
             query += ` AND (
               products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ?
               OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.categories_json, '') LIKE ?
@@ -49831,32 +45118,17 @@ a:hover{transform:translateY(-2px)}
               }));
             }
           }
-          const fullCatalogWithRatings = productsList;
-          if (hasCategoryFilter && category) {
-            try {
-              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
-              productsList = productsList.filter((p) => matchesOfficialCategory(p, category, allOfficial));
-            } catch {
-              const cleanLow = category.trim().toLowerCase();
-              productsList = productsList.filter(
-                (p) => String(p.category || "").toLowerCase() === cleanLow || String(p.subcategory || "").toLowerCase() === cleanLow || String(p.categories_json || "").toLowerCase().includes(`"${cleanLow}"`)
-              );
-            }
-          }
           if (search && search.trim().length >= 2 && (!page || page === 1)) {
             const logPromise = recordMarketplaceSearchDemand(env.DB, search, productsList.length);
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(logPromise);
             else logPromise.catch(() => {
             });
           }
-          const shouldApplyOfferRanking = productsList.length > 0 && Boolean(offerMode) && !sellerId && !idsParam && !contextProductId;
-          const shouldApplyCategoryRanking = isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId;
-          const shouldApplyOrganicRanking = productsList.length > 0 && !offerMode && !shouldApplyCategoryRanking && !sellerId && !idsParam && !search;
+          const shouldApplyOrganicRanking = productsList.length > 0 && !sellerId && !idsParam && !search;
           const shouldApplyContextRanking = productsList.length > 0 && Boolean(contextProductId) && !idsParam && !search;
           const hasRealUser = Boolean(userId && userId !== "default-user");
-          let relatedSuggestions = [];
           let sharedCommunityData = { communitySignals: [], communitySearches: [] };
-          if (shouldApplyOrganicRanking || shouldApplyOfferRanking || shouldApplyCategoryRanking) {
+          if (shouldApplyOrganicRanking) {
             try {
               const [
                 sellerVideosRes,
@@ -49903,115 +45175,56 @@ a:hover{transform:translateY(-2px)}
                 const words = combined.replace(/[^a-z0-9à-ÿ]/gi, " ").split(/\s+/).filter((w) => w.length >= 3);
                 userFileKeywords.push(...words);
               });
-              const followedSellerIds = (followsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean);
-              const cartProductIds = (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean);
-              const prodByIdMap = /* @__PURE__ */ new Map();
-              for (const p of productsList) {
-                prodByIdMap.set(String(p.id), p);
-              }
-              const interactedCats = [];
-              for (const inter of prodInteractionsRes?.results || []) {
-                const matched = prodByIdMap.get(String(inter?.product_id || "")) || fullCatalogWithRatings.find((fp) => String(fp.id) === String(inter?.product_id || ""));
-                if (matched?.category) interactedCats.push(String(matched.category));
-              }
-              const userAdContext = {
-                preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
-                preferredKeywords: userFileKeywords.slice(0, 15),
-                userCountry: String(userRes?.country || ""),
-                userFiliere: String(userRes?.filiere || ""),
-                userSchool: String(userRes?.school || ""),
-                activeCategory: hasCategoryFilter && category ? category : ""
-              };
-              const baseRankingShared = {
+              productsList = rankMarketplaceProducts({
+                products: productsList,
                 userId: hasRealUser ? userId : null,
                 sessionSeed,
                 seenIds,
                 userProfile: userRes || null,
                 userMatiereNames,
                 userFileKeywords,
-                followedSellerIds,
+                followedSellerIds: (followsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean),
                 interactions: prodInteractionsRes?.results || [],
-                cartProductIds,
+                cartProductIds: (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
                 orders: ordersRes?.results || [],
                 sellerVideos: sellerVideosRes?.results || [],
                 communitySignals: sharedCommunityData.communitySignals,
                 communitySearches: sharedCommunityData.communitySearches
-              };
-              if (shouldApplyOfferRanking && offerMode) {
+              });
+              try {
+                const prodByIdMap = /* @__PURE__ */ new Map();
+                for (const p of productsList) {
+                  prodByIdMap.set(String(p.id), p);
+                }
                 const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
                   env.DB,
                   prodByIdMap,
                   hasRealUser ? userId : null
-                ).catch(() => []);
-                productsList = rankOffersProducts({
-                  ...baseRankingShared,
-                  products: productsList,
-                  offerMode,
-                  saleMode,
-                  sort: sortMode,
-                  sponsoredCandidates,
-                  userAdContext
-                });
-              } else if (shouldApplyCategoryRanking) {
-                if (productsList.length > 0) {
-                  const sponsoredCandidates = !search && sortMode === "recommended" ? await getEligibleSponsoredProductCandidates(
-                    env.DB,
-                    prodByIdMap,
-                    hasRealUser ? userId : null
-                  ).catch(() => []) : [];
-                  productsList = rankCategoryProducts({
-                    ...baseRankingShared,
-                    products: productsList,
-                    category: hasCategoryFilter ? category : null,
-                    search: search || "",
-                    saleMode,
-                    sort: sortMode,
-                    sponsoredCandidates,
-                    userAdContext
-                  });
-                }
-                if (hasCategoryFilter && (!page || page === 1) && productsList.length < 4 && fullCatalogWithRatings.length > 0) {
-                  relatedSuggestions = buildCategoryFallbackSuggestions(
-                    fullCatalogWithRatings,
-                    new Set(productsList.map((p) => String(p.id))),
-                    baseRankingShared,
-                    8
-                  );
-                }
-              } else {
-                if (sortMode !== "recommended") {
-                  productsList = sortProductsServerSide(productsList, sortMode);
-                } else {
-                  productsList = rankMarketplaceProducts({
-                    ...baseRankingShared,
-                    products: productsList
-                  });
-                  try {
-                    const rankedByIdMap = /* @__PURE__ */ new Map();
-                    for (const p of productsList) {
-                      rankedByIdMap.set(String(p.id), p);
-                    }
-                    const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
-                      env.DB,
-                      rankedByIdMap,
-                      hasRealUser ? userId : null
-                    );
-                    if (sponsoredCandidates.length > 0) {
-                      productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
-                        sessionSeed,
-                        userContext: userAdContext
-                      });
-                    }
-                  } catch (adInjectErr) {
-                    console.warn("[Products Native Ad Injection Warning]", adInjectErr);
+                );
+                if (sponsoredCandidates.length > 0) {
+                  const interactedCats = [];
+                  for (const inter of prodInteractionsRes?.results || []) {
+                    const matched = prodByIdMap.get(String(inter?.product_id || ""));
+                    if (matched?.category) interactedCats.push(String(matched.category));
                   }
+                  productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
+                    sessionSeed,
+                    userContext: {
+                      preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
+                      preferredKeywords: userFileKeywords.slice(0, 15),
+                      userCountry: String(userRes?.country || ""),
+                      userFiliere: String(userRes?.filiere || ""),
+                      userSchool: String(userRes?.school || ""),
+                      activeCategory: category && category !== "Tous" ? category : ""
+                    }
+                  });
                 }
+              } catch (adInjectErr) {
+                console.warn("[Products Native Ad Injection Warning]", adInjectErr);
               }
             } catch (algoErr) {
               console.warn("[Products Recommendation Algorithm Error]", algoErr);
             }
-          } else if (sortMode !== "recommended" && productsList.length > 0) {
-            productsList = sortProductsServerSide(productsList, sortMode);
           }
           if (shouldApplyContextRanking) {
             try {
@@ -50052,7 +45265,6 @@ a:hover{transform:translateY(-2px)}
             return jsonResponse({
               success: true,
               data: paginatedData,
-              relatedSuggestions: page === 1 && relatedSuggestions.length > 0 ? relatedSuggestions : void 0,
               pagination: {
                 page,
                 limit,
@@ -50061,11 +45273,7 @@ a:hover{transform:translateY(-2px)}
               }
             }, 200, origin);
           }
-          return jsonResponse({
-            success: true,
-            data: productsList,
-            relatedSuggestions: relatedSuggestions.length > 0 ? relatedSuggestions : void 0
-          }, 200, origin);
+          return jsonResponse({ success: true, data: productsList }, 200, origin);
         }
         if (method === "POST") {
           await ensureShopAndProductTables(env.DB);
@@ -51577,9 +46785,7 @@ Lien vers le produit : ${productShareUrl}`;
             await env.DB.prepare("INSERT OR IGNORE INTO seller_follows (id, user_id, seller_id, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(crypto.randomUUID(), userId, sellerId).run();
             isFollowing = true;
           }
-          const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?").bind(sellerId).first().catch(() => null);
-          const subscriberCount = Number(cntRow?.cnt || 0);
-          return jsonResponse({ success: true, isFollowing, subscriberCount }, 200, origin);
+          return jsonResponse({ success: true, isFollowing }, 200, origin);
         }
       }
       if (path === "/api/products/impressions/batch" && method === "POST") {
