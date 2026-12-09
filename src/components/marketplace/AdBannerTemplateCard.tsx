@@ -550,16 +550,16 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
   const hasDiscount = Number(discountPct || 0) > 0;
   const hasPricePair = Number(promoPrice || 0) > 0;
 
-  // Hauteur responsive cohérente avec StudyMarket
+  // Hauteur responsive généreuse pour laisser le produit respirer en grand
   const containerHeightCls = isThumb
-    ? 'h-[104px]'
+    ? 'h-[112px]'
     : isMini
-    ? 'h-[76px] sm:h-[88px] md:h-[94px]'
+    ? 'h-[82px] sm:h-[94px] md:h-[100px]'
     : isPreview
     ? compactMobile
-      ? 'min-h-[136px]'
-      : 'min-h-[154px]'
-    : 'h-[120px] sm:h-[140px] lg:h-[154px]';
+      ? 'min-h-[152px]'
+      : 'min-h-[172px]'
+    : 'h-[130px] sm:h-[152px] lg:h-[168px]';
 
   // Rendu des 4 tuiles de compte à rebours (façon image 1 & vente flash haute conversion)
   const renderCountdownTiles = (style: 'white' | 'gold' | 'dark' | 'rose') => {
@@ -634,30 +634,70 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
     );
   };
 
-  // Image produit encadrée à droite
-  const renderProductThumb = (frameCls = 'bg-white border-white/30') => {
+  // Visuel produit GRAND FORMAT fondu sans bordure dans la moitié droite de la carte
+  const renderBlendedProductBackdrop = (
+    fadeColorHex: string,
+    options?: {
+      multiplyOnLight?: boolean;
+      widthCls?: string;
+      tintOpacity?: number;
+    }
+  ) => {
     if (!image) return null;
+    const multiplyOnLight = Boolean(options?.multiplyOnLight);
+    const widthCls =
+      options?.widthCls ||
+      (isThumb
+        ? 'w-[50%]'
+        : isMini
+        ? 'w-[46%] sm:w-[48%]'
+        : compactMobile
+        ? 'w-[52%]'
+        : 'w-[52%] sm:w-[54%]');
+
+    const featherMask =
+      'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.28) 14%, rgba(0,0,0,0.85) 34%, black 56%)';
+
     return (
       <div
-        className={`relative z-10 rounded-xl p-1 shadow-md shrink-0 flex items-center justify-center overflow-hidden border ${frameCls} ${
-          isThumb
-            ? 'w-11 h-11 rounded-lg'
-            : isMini
-            ? 'w-11 h-11 sm:w-14 sm:h-14 rounded-lg'
-            : compactMobile
-            ? 'w-14 h-14'
-            : 'w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24'
-        }`}
+        aria-hidden="true"
+        className={`absolute inset-y-0 right-0 ${widthCls} pointer-events-none select-none overflow-hidden z-[5]`}
+        style={{
+          maskImage: featherMask,
+          WebkitMaskImage: featherMask,
+        }}
       >
         <img
           src={image}
           alt={displayTitle}
           referrerPolicy="no-referrer"
-          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+          className={`w-full h-full object-cover object-center scale-[1.06] group-hover:scale-110 transition-transform duration-500 ${
+            multiplyOnLight ? 'mix-blend-multiply contrast-[1.06]' : ''
+          }`}
+        />
+        {/* Fondu doux de couleur du thème pour fusionner parfaitement le produit dans la carte */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background: multiplyOnLight
+              ? `linear-gradient(90deg, ${fadeColorHex} 0%, ${fadeColorHex}88 18%, transparent 48%)`
+              : `linear-gradient(90deg, ${fadeColorHex} 0%, ${fadeColorHex}CC 16%, ${fadeColorHex}2E 44%, transparent 72%), linear-gradient(180deg, ${fadeColorHex}22 0%, transparent 26%, transparent 76%, ${fadeColorHex}38 100%)`,
+          }}
         />
       </div>
     );
   };
+
+  // Largeur de la zone texte pour protéger la lisibilité devant le grand produit fondu
+  const textZoneWidthCls = image
+    ? isThumb
+      ? 'max-w-[66%]'
+      : isMini
+      ? 'max-w-[66%] sm:max-w-[64%]'
+      : compactMobile
+      ? 'max-w-[66%]'
+      : 'max-w-[62%] sm:max-w-[60%]'
+    : 'w-full';
 
   /* ==========================================================================
    * 1. NOËL — COMPTE À REBOURS ROUGE (xmas_countdown) — Fidèle image 1
@@ -668,17 +708,20 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-red-400/40 bg-gradient-to-r from-[#B9121B] via-[#C8161D] to-[#990F16] text-white shadow-[0_8px_22px_-10px_rgba(153,15,22,0.45)] transition-all ${className}`}
       >
-        <XmasCrimsonArtwork isCompact={isThumb || isMini} />
+        {renderBlendedProductBackdrop('#B9121B')}
+        <div className="absolute inset-0 z-[8] pointer-events-none">
+          <XmasCrimsonArtwork isCompact={isThumb || isMini} />
+        </div>
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full bg-white/15 border border-white/25 text-[#FEF3C7] font-extrabold uppercase tracking-wider ${
+                  className={`inline-flex items-center gap-1 rounded-full bg-white/15 border border-white/25 text-[#FEF3C7] font-extrabold uppercase tracking-wider backdrop-blur-[2px] ${
                     isThumb ? 'px-1.5 py-[1px] text-[7px]' : 'px-2 py-0.5 text-[8.5px] sm:text-[9px]'
                   }`}
                 >
@@ -689,7 +732,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                 </span>
               </div>
               <h3
-                className={`font-serif font-bold tracking-tight leading-tight text-white line-clamp-1 ${
+                className={`font-serif font-bold tracking-tight leading-tight text-white line-clamp-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] ${
                   isThumb
                     ? 'text-[11px]'
                     : isMini
@@ -701,7 +744,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               </h3>
               {displaySubtitle && !isThumb && (
                 <p
-                  className={`text-red-100/90 line-clamp-1 ${
+                  className={`text-red-100/95 line-clamp-1 drop-shadow-[0_1px_1px_rgba(0,0,0,0.25)] ${
                     isMini ? 'text-[9px] hidden sm:block' : 'text-[10.5px] sm:text-[11.5px]'
                   }`}
                 >
@@ -713,7 +756,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
             <div className="flex items-center gap-2 flex-wrap pt-1">
               {renderCountdownTiles('white')}
               {!isThumb && !isMini && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#991B1B] text-[10px] sm:text-[11px] font-black whitespace-nowrap shadow-xs">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#991B1B] text-[10px] sm:text-[11px] font-black whitespace-nowrap shadow-sm">
                   <span>{displayCta}</span>
                   <ArrowRight className="w-3 h-3" />
                 </span>
@@ -721,8 +764,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               {renderPriceStrip(true)}
             </div>
           </div>
-
-          {image && !isThumb && renderProductThumb('bg-white/95 border-red-200/40')}
         </div>
       </div>
     );
@@ -737,13 +778,16 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-[#D4AF37]/35 bg-gradient-to-r from-[#07261E] via-[#0B392D] to-[#114A3B] text-white shadow-[0_8px_24px_-10px_rgba(7,38,30,0.55)] transition-all ${className}`}
       >
-        <XmasEmeraldArtwork isCompact={isThumb || isMini} />
+        {renderBlendedProductBackdrop('#0B392D')}
+        <div className="absolute inset-0 z-[8] pointer-events-none">
+          <XmasEmeraldArtwork isCompact={isThumb || isMini} />
+        </div>
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <div
                 className={`font-bold uppercase tracking-[0.14em] text-[#E6C783] truncate ${
@@ -753,7 +797,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                 {hasDiscount ? `${displayBadge} · -${discountPct}%` : displayBadge}
               </div>
               <h3
-                className={`font-serif font-bold leading-[1.15] text-[#FBF3E0] line-clamp-2 ${
+                className={`font-serif font-bold leading-[1.15] text-[#FBF3E0] line-clamp-2 drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] ${
                   isThumb
                     ? 'text-[11px]'
                     : isMini
@@ -765,7 +809,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               </h3>
               {displaySubtitle && !isThumb && (
                 <p
-                  className={`text-emerald-100/80 line-clamp-1 ${
+                  className={`text-emerald-100/85 line-clamp-1 ${
                     isMini ? 'hidden sm:block text-[9px]' : 'text-[10.5px] sm:text-[11px]'
                   }`}
                 >
@@ -791,18 +835,16 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
             </div>
           </div>
 
-          <div className="relative z-10 shrink-0 flex items-center gap-1.5">
-            {image ? (
-              renderProductThumb('bg-[#FFFDF8] border-[#D4AF37]/60')
-            ) : (
+          {!image && (
+            <div className="relative z-10 shrink-0 flex items-center">
               <XmasGiftBoxIllustration
                 variant="emerald"
                 className={
-                  isThumb ? 'w-11 h-11' : isMini ? 'w-12 h-12 sm:w-14 sm:h-14' : 'w-16 h-16 sm:w-20 sm:h-20'
+                  isThumb ? 'w-14 h-14' : isMini ? 'w-14 h-14 sm:w-16 sm:h-16' : 'w-20 h-20 sm:w-24 sm:h-24'
                 }
               />
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -817,22 +859,19 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-white/15 bg-gradient-to-r from-[#090B10] via-[#131720] to-[#0B0E14] text-white shadow-[0_8px_24px_-10px_rgba(0,0,0,0.65)] transition-all ${className}`}
       >
-        <XmasMidnightSnow />
+        {renderBlendedProductBackdrop('#0D1018')}
+        <div className="absolute inset-0 z-[8] pointer-events-none">
+          <XmasMidnightSnow />
+        </div>
         {/* Subtil accent carmin latéral gauche */}
-        <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-[#DC2626] via-[#FACC15] to-[#15803D] pointer-events-none" />
+        <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-[#DC2626] via-[#FACC15] to-[#15803D] pointer-events-none z-20" />
 
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
             isThumb ? 'pl-3 pr-2.5 py-2' : isMini ? 'pl-3.5 pr-3 py-2' : 'pl-4 sm:pl-5 pr-3.5 sm:pr-5 py-3'
           }`}
         >
-          {!isMini && !isThumb && (
-            <div className="hidden sm:flex shrink-0 items-center justify-center">
-              <XmasGiftBoxIllustration variant="midnight" className="w-16 h-16 lg:w-20 lg:h-20" />
-            </div>
-          )}
-
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <div
                 className={`font-serif italic text-[#FCD34D] truncate ${
@@ -842,7 +881,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                 {hasDiscount ? `${displayBadge} · -${discountPct}%` : displayBadge}
               </div>
               <h3
-                className={`font-black leading-tight text-white line-clamp-2 ${
+                className={`font-black leading-tight text-white line-clamp-2 drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${
                   isThumb
                     ? 'text-[11px]'
                     : isMini
@@ -880,11 +919,12 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
             </div>
           </div>
 
-          {image ? (
-            renderProductThumb('bg-white/95 border-amber-300/35')
-          ) : (
-            <div className="sm:hidden shrink-0">
-              <XmasGiftBoxIllustration variant="midnight" className={isThumb ? 'w-10 h-10' : 'w-12 h-12'} />
+          {!image && (
+            <div className="relative z-10 shrink-0">
+              <XmasGiftBoxIllustration
+                variant="midnight"
+                className={isThumb ? 'w-14 h-14' : isMini ? 'w-14 h-14 sm:w-16 sm:h-16' : 'w-20 h-20 sm:w-24 sm:h-24'}
+              />
             </div>
           )}
         </div>
@@ -901,17 +941,17 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-amber-400/45 bg-gradient-to-r from-[#09090B] via-[#18181B] to-[#0F0F12] text-white shadow-[0_10px_26px_-10px_rgba(0,0,0,0.65)] transition-all ${className}`}
       >
-        {/* Rayure géométrique dorée subtile */}
+        {renderBlendedProductBackdrop('#111114')}
         <div
           aria-hidden="true"
-          className="absolute -right-8 -top-10 w-36 h-36 rounded-full border border-amber-400/15 pointer-events-none"
+          className="absolute -right-8 -top-10 w-36 h-36 rounded-full border border-amber-400/20 pointer-events-none z-[8]"
         />
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
@@ -924,14 +964,14 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                 </span>
               </div>
               <h3
-                className={`font-black leading-tight text-white line-clamp-1 ${
+                className={`font-black leading-tight text-white line-clamp-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] ${
                   isThumb ? 'text-[11px]' : isMini ? 'text-xs sm:text-[13px]' : 'text-sm sm:text-base'
                 }`}
               >
                 {displayTitle}
               </h3>
               {displaySubtitle && !isThumb && !isMini && (
-                <p className="text-[10.5px] text-zinc-400 line-clamp-1">{displaySubtitle}</p>
+                <p className="text-[10.5px] text-zinc-300 line-clamp-1">{displaySubtitle}</p>
               )}
             </div>
 
@@ -946,8 +986,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               )}
             </div>
           </div>
-
-          {renderProductThumb('bg-white border-amber-400/50')}
         </div>
       </div>
     );
@@ -960,21 +998,42 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
     return (
       <div
         onClick={onClick}
-        className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-red-200 dark:border-red-500/35 bg-white text-stone-950 shadow-[0_8px_22px_-10px_rgba(185,28,28,0.28)] transition-all ${className}`}
+        className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-red-200 dark:border-red-500/35 bg-[#FFFFFF] text-stone-950 shadow-[0_8px_22px_-10px_rgba(185,28,28,0.28)] transition-all ${className}`}
       >
-        {/* Panneau gauche diagonal rouge/orange */}
+        {/* Grand visuel produit plein cadre fondu sur toute la moitié droite blanche */}
+        {image ? (
+          <div className="absolute inset-y-0 right-0 w-[46%] sm:w-[48%] bg-white overflow-hidden pointer-events-none select-none z-[5]">
+            <img
+              src={image}
+              alt={displayTitle}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center scale-[1.04] mix-blend-multiply contrast-[1.05] group-hover:scale-110 transition-transform duration-500"
+            />
+          </div>
+        ) : (
+          <div className="absolute inset-y-0 right-0 w-[38%] flex flex-col items-center justify-center text-center px-2 z-[5] pointer-events-none">
+            <div className={`font-black text-[#DC2626] leading-none ${isThumb ? 'text-base' : 'text-xl sm:text-2xl'}`}>
+              {hasDiscount ? `-${discountPct}%` : 'FLASH'}
+            </div>
+            {!isThumb && (
+              <div className="text-[9px] font-extrabold text-stone-600 uppercase mt-0.5">{displayCta}</div>
+            )}
+          </div>
+        )}
+
+        {/* Panneau gauche diagonal rouge/orange par-dessus le bord gauche de la photo */}
         <div
           aria-hidden="true"
-          className="absolute inset-y-0 left-0 w-[68%] sm:w-[66%] bg-gradient-to-br from-[#B91C1C] via-[#DC2626] to-[#EA580C] pointer-events-none"
-          style={{ clipPath: 'polygon(0 0, 100% 0, 88% 100%, 0 100%)' }}
+          className="absolute inset-y-0 left-0 w-[66%] sm:w-[64%] bg-gradient-to-br from-[#B91C1C] via-[#DC2626] to-[#EA580C] pointer-events-none z-10 shadow-lg"
+          style={{ clipPath: 'polygon(0 0, 100% 0, 86% 100%, 0 100%)' }}
         />
 
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 w-[64%] sm:w-[62%] flex flex-col justify-between h-full text-white">
+          <div className="min-w-0 w-[60%] sm:w-[58%] flex flex-col justify-between h-full text-white">
             <div className="space-y-0.5">
               <span
                 className={`inline-flex items-center gap-1 rounded bg-[#FDE047] text-stone-950 font-black uppercase tracking-wider ${
@@ -998,28 +1057,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               {renderCountdownTiles('white')}
             </div>
           </div>
-
-          <div className="w-[34%] sm:w-[35%] h-full flex flex-col items-center justify-center gap-1 pl-1">
-            {image ? (
-              <img
-                src={image}
-                alt={displayTitle}
-                referrerPolicy="no-referrer"
-                className={`object-contain group-hover:scale-105 transition-transform duration-300 ${
-                  isThumb ? 'max-h-12' : isMini ? 'max-h-12 sm:max-h-14' : 'max-h-20 sm:max-h-24'
-                }`}
-              />
-            ) : (
-              <div className="text-center">
-                <div className={`font-black text-[#DC2626] leading-none ${isThumb ? 'text-base' : 'text-xl sm:text-2xl'}`}>
-                  {hasDiscount ? `-${discountPct}%` : 'FLASH'}
-                </div>
-                {!isThumb && (
-                  <div className="text-[9px] font-extrabold text-stone-600 uppercase mt-0.5">{displayCta}</div>
-                )}
-              </div>
-            )}
-          </div>
         </div>
       </div>
     );
@@ -1034,12 +1071,13 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-rose-500/45 bg-gradient-to-r from-[#1A0810] via-[#4C0519] to-[#881337] text-white shadow-[0_8px_24px_-10px_rgba(136,19,55,0.55)] transition-all ${className}`}
       >
+        {renderBlendedProductBackdrop('#4C0519')}
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
@@ -1051,20 +1089,20 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                   <span className="truncate">{hasDiscount ? `${displayBadge} -${discountPct}%` : displayBadge}</span>
                 </span>
                 {!isThumb && !isMini && (
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-rose-200/90">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-rose-200/95">
                     Offre à durée limitée
                   </span>
                 )}
               </div>
               <h3
-                className={`font-black leading-tight text-white line-clamp-1 ${
+                className={`font-black leading-tight text-white line-clamp-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)] ${
                   isThumb ? 'text-[11px]' : isMini ? 'text-xs sm:text-[13px]' : 'text-sm sm:text-base'
                 }`}
               >
                 {displayTitle}
               </h3>
               {displaySubtitle && !isThumb && !isMini && (
-                <p className="text-[10.5px] text-rose-100/80 line-clamp-1">{displaySubtitle}</p>
+                <p className="text-[10.5px] text-rose-100/85 line-clamp-1">{displaySubtitle}</p>
               )}
             </div>
 
@@ -1079,8 +1117,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               )}
             </div>
           </div>
-
-          {renderProductThumb('bg-white border-rose-300/40')}
         </div>
       </div>
     );
@@ -1095,15 +1131,16 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
         onClick={onClick}
         className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border border-stone-200/95 bg-[#FAF8F5] text-stone-950 shadow-[0_6px_18px_-10px_rgba(28,25,23,0.16)] hover:border-stone-300 transition-all ${className}`}
       >
+        {renderBlendedProductBackdrop('#FAF8F5', { multiplyOnLight: true })}
         <div
-          className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+          className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
             <div className="space-y-0.5">
               <span
-                className={`inline-flex items-center gap-1 rounded bg-orange-600/10 text-orange-700 font-extrabold uppercase tracking-wider ${
+                className={`inline-flex items-center gap-1 rounded bg-orange-600/12 text-orange-700 font-extrabold uppercase tracking-wider ${
                   isThumb ? 'px-1.5 py-[1px] text-[7px]' : 'px-2 py-0.5 text-[8.5px] sm:text-[9px]'
                 }`}
               >
@@ -1143,8 +1180,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               {renderPriceStrip(false)}
             </div>
           </div>
-
-          {renderProductThumb('bg-white border-stone-200')}
         </div>
       </div>
     );
@@ -1161,8 +1196,8 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
       >
         {/* Souche gauche façon coupon détachable */}
         <div
-          className={`relative shrink-0 bg-gradient-to-b from-[#EA580C] to-[#C2410C] text-white flex flex-col items-center justify-center text-center border-r-2 border-dashed border-white/60 ${
-            isThumb ? 'w-[34%] px-1.5' : isMini ? 'w-[28%] sm:w-[24%] px-2' : 'w-[28%] sm:w-[25%] px-2.5'
+          className={`relative z-20 shrink-0 bg-gradient-to-b from-[#EA580C] to-[#C2410C] text-white flex flex-col items-center justify-center text-center border-r-2 border-dashed border-white/60 ${
+            isThumb ? 'w-[30%] px-1.5' : isMini ? 'w-[26%] sm:w-[22%] px-2' : 'w-[26%] sm:w-[23%] px-2.5'
           }`}
         >
           {/* Encoches circulaires haut & bas du ticket */}
@@ -1177,13 +1212,21 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
           </div>
         </div>
 
-        {/* Corps droit du ticket */}
+        {/* Corps droit du ticket avec grand produit fondu sur la droite */}
         <div
-          className={`flex-1 min-w-0 flex items-center justify-between gap-2 ${
+          className={`relative flex-1 min-w-0 flex items-center justify-between gap-2 overflow-hidden ${
             isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-4 py-3'
           }`}
         >
-          <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+          {renderBlendedProductBackdrop('#FFFBF5', {
+            multiplyOnLight: true,
+            widthCls: isThumb ? 'w-[44%]' : 'w-[46%] sm:w-[48%]',
+          })}
+          <div
+            className={`relative z-20 min-w-0 flex-1 flex flex-col justify-between h-full ${
+              image ? 'max-w-[65%] sm:max-w-[62%]' : 'w-full'
+            }`}
+          >
             <div className="space-y-0.5">
               <h3
                 className={`font-black leading-tight text-stone-950 line-clamp-2 ${
@@ -1210,8 +1253,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               {renderPriceStrip(false)}
             </div>
           </div>
-
-          {!isThumb && renderProductThumb('bg-white border-orange-200/80')}
         </div>
       </div>
     );
@@ -1222,6 +1263,17 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
    * ========================================================================== */
   const isAmber = effectiveTheme === 'amber';
   const isFlashStandard = effectiveTheme === 'flash';
+  const fadeHex =
+    effectiveTheme === 'flash'
+      ? '#991B1B'
+      : effectiveTheme === 'orange'
+      ? '#7C2D12'
+      : effectiveTheme === 'amber'
+      ? '#FBBF24'
+      : effectiveTheme === 'slate'
+      ? '#27272A'
+      : '#1E293B';
+
   const bgCls =
     effectiveTheme === 'flash'
       ? 'bg-gradient-to-r from-[#250A0A] via-[#991B1B] to-[#EA580C] border-orange-400/50 text-white'
@@ -1238,12 +1290,13 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
       onClick={onClick}
       className={`relative w-full ${containerHeightCls} rounded-2xl overflow-hidden cursor-pointer group border shadow-[0_8px_22px_-10px_rgba(15,23,42,0.28)] transition-all ${bgCls} ${className}`}
     >
+      {renderBlendedProductBackdrop(fadeHex, { multiplyOnLight: isAmber })}
       <div
-        className={`relative z-10 h-full flex items-center justify-between gap-2.5 ${
+        className={`relative z-20 h-full flex items-center justify-between gap-2.5 ${
           isThumb ? 'px-2.5 py-2' : isMini ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-3'
         }`}
       >
-        <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+        <div className={`min-w-0 flex-1 flex flex-col justify-between h-full ${textZoneWidthCls}`}>
           <div className="space-y-0.5">
             <span
               className={`inline-flex items-center gap-1 rounded-full font-black uppercase tracking-wider ${
@@ -1263,7 +1316,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                   : isMini
                   ? 'text-xs sm:text-[13px]'
                   : 'text-sm sm:text-[15px]'
-              } ${isAmber ? 'text-stone-950' : 'text-white'}`}
+              } ${isAmber ? 'text-stone-950' : 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]'}`}
             >
               {displayTitle}
             </h3>
@@ -1272,7 +1325,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
               <p
                 className={`line-clamp-1 ${
                   isMini ? 'hidden sm:block text-[9.5px]' : 'text-[10.5px] sm:text-[11px]'
-                } ${isAmber ? 'text-stone-800/90' : 'text-white/80'}`}
+                } ${isAmber ? 'text-stone-800/90' : 'text-white/85'}`}
               >
                 {displaySubtitle}
               </p>
@@ -1298,8 +1351,6 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
             )}
           </div>
         </div>
-
-        {renderProductThumb('bg-white border-white/40')}
       </div>
     </div>
   );
