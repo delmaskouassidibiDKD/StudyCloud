@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 
 export type AdTemplateCategory = 'christmas' | 'flash' | 'classic' | 'promo';
-export type AdFormatKey = 'sponsored_product' | 'carousel_banner' | 'featured_shop' | 'flash_deal';
+export type AdFormatKey =
+  | 'sponsored_product'
+  | 'carousel_banner'
+  | 'featured_shop'
+  | 'flash_deal'
+  | 'global_campaign';
 
 export interface AdTemplateSpec {
   id: string;
@@ -11,6 +16,7 @@ export interface AdTemplateSpec {
   category: AdTemplateCategory;
   categoryLabel: string;
   description: string;
+  /** Formats autorisés : chaque format n'affiche STRICTEMENT que ses propres modèles */
   recommendedFormats: AdFormatKey[];
   defaultBadge: string;
   defaultCta: string;
@@ -19,7 +25,31 @@ export interface AdTemplateSpec {
 }
 
 export const AD_TEMPLATE_CATALOG: AdTemplateSpec[] = [
-  // === NOËL & FÊTES ===
+  // === CARTES COMPTE À REBOURS & VENTE FLASH (exclusivement Chrono / Offres Flash) ===
+  {
+    id: 'flash',
+    label: 'Flash — Rouge & Orange',
+    shortLabel: 'Flash Rouge',
+    category: 'flash',
+    categoryLabel: 'Vente Flash',
+    description: 'Rouge intense, chrono en direct, prix barré et mise en avant produit.',
+    recommendedFormats: ['flash_deal'],
+    defaultBadge: 'VENTE FLASH',
+    defaultCta: 'Profiter du prix flash',
+    hasCountdown: true,
+  },
+  {
+    id: 'flash_vip_black',
+    label: 'Flash — Black Friday Or & Noir',
+    shortLabel: 'Black Or',
+    category: 'flash',
+    categoryLabel: 'Vente Flash',
+    description: 'Noir profond et or vif haute conversion pour offres exclusives.',
+    recommendedFormats: ['flash_deal', 'sponsored_product'],
+    defaultBadge: 'OFFRE VIP FLASH',
+    defaultCta: 'Saisir l’offre',
+    hasCountdown: true,
+  },
   {
     id: 'xmas_countdown',
     label: 'Noël — Compte à Rebours Rouge',
@@ -27,12 +57,38 @@ export const AD_TEMPLATE_CATALOG: AdTemplateSpec[] = [
     category: 'christmas',
     categoryLabel: 'Noël & Fêtes',
     description: 'Rouge carmin, flocons, boules suspendues et 4 cases compte à rebours.',
-    recommendedFormats: ['carousel_banner', 'flash_deal', 'featured_shop', 'sponsored_product'],
+    recommendedFormats: ['flash_deal', 'sponsored_product'],
     defaultBadge: 'SPÉCIAL NOËL',
     defaultCta: 'Découvrir les offres',
     hasCountdown: true,
     isFestive: true,
   },
+  {
+    id: 'flash_diagonal',
+    label: 'Flash — Split Prix Choc',
+    shortLabel: 'Prix Choc',
+    category: 'flash',
+    categoryLabel: 'Vente Flash',
+    description: 'Zone rouge dynamique à gauche et grande vitrine produit soulignée or à droite.',
+    recommendedFormats: ['flash_deal'],
+    defaultBadge: 'PRIX CHOC',
+    defaultCta: 'J’en profite',
+    hasCountdown: true,
+  },
+  {
+    id: 'flash_neon_pulse',
+    label: 'Flash — Chrono Stock Limité',
+    shortLabel: 'Stock Limité',
+    category: 'flash',
+    categoryLabel: 'Vente Flash',
+    description: 'Bordeaux sombre intense, mention durée limitée et chrono à rebours.',
+    recommendedFormats: ['flash_deal'],
+    defaultBadge: 'STOCK LIMITÉ',
+    defaultCta: 'Commander vite',
+    hasCountdown: true,
+  },
+
+  // === NOËL & FÊTES (Cartes Carrousel & Boutiques) ===
   {
     id: 'xmas_emerald',
     label: 'Noël — Sapin & Or Éditorial',
@@ -52,71 +108,21 @@ export const AD_TEMPLATE_CATALOG: AdTemplateSpec[] = [
     category: 'christmas',
     categoryLabel: 'Noël & Fêtes',
     description: 'Fond nuit étoilée, neige douce et bouton blanc contrasté.',
-    recommendedFormats: ['carousel_banner', 'featured_shop', 'flash_deal', 'sponsored_product'],
+    recommendedFormats: ['carousel_banner', 'featured_shop'],
     defaultBadge: 'COLLECTION DE FÊTES',
     defaultCta: 'Voir la sélection',
     isFestive: true,
   },
 
-  // === VENTE FLASH ===
-  {
-    id: 'flash',
-    label: 'Flash — Rouge & Orange',
-    shortLabel: 'Flash Rouge',
-    category: 'flash',
-    categoryLabel: 'Vente Flash',
-    description: 'Rouge intense, chrono en direct, prix barré et mise en avant produit.',
-    recommendedFormats: ['flash_deal', 'carousel_banner', 'sponsored_product'],
-    defaultBadge: 'VENTE FLASH',
-    defaultCta: 'Profiter du prix flash',
-    hasCountdown: true,
-  },
-  {
-    id: 'flash_vip_black',
-    label: 'Flash — Black Friday Or & Noir',
-    shortLabel: 'Black Or',
-    category: 'flash',
-    categoryLabel: 'Vente Flash',
-    description: 'Noir profond et or vif haute conversion pour offres exclusives.',
-    recommendedFormats: ['flash_deal', 'carousel_banner', 'featured_shop', 'sponsored_product'],
-    defaultBadge: 'OFFRE VIP FLASH',
-    defaultCta: 'Saisir l’offre',
-    hasCountdown: true,
-  },
-  {
-    id: 'flash_diagonal',
-    label: 'Flash — Split Diagonal Prix Choc',
-    shortLabel: 'Split Choc',
-    category: 'flash',
-    categoryLabel: 'Vente Flash',
-    description: 'Coupe diagonale rouge dynamique à gauche et grande vitrine produit à droite.',
-    recommendedFormats: ['flash_deal', 'carousel_banner'],
-    defaultBadge: 'PRIX CHOC',
-    defaultCta: 'J’en profite',
-    hasCountdown: true,
-  },
-  {
-    id: 'flash_neon_pulse',
-    label: 'Flash — Chrono Stock Limité',
-    shortLabel: 'Stock Limité',
-    category: 'flash',
-    categoryLabel: 'Vente Flash',
-    description: 'Bordeaux sombre intense, mention durée limitée et chrono à rebours.',
-    recommendedFormats: ['flash_deal', 'carousel_banner'],
-    defaultBadge: 'STOCK LIMITÉ',
-    defaultCta: 'Commander vite',
-    hasCountdown: true,
-  },
-
-  // === PROMO & STUDIO ===
+  // === PROMO & STUDIO (Cartes Carrousel & Boutiques) ===
   {
     id: 'minimal_white',
     label: 'Minimaliste Blanc — Studio',
     shortLabel: 'Minimaliste',
     category: 'promo',
-    categoryLabel: 'Promo & Luxe',
+    categoryLabel: 'Promo & Studio',
     description: 'Ivoire épuré, typographie noire nette et vitrine produit grand format.',
-    recommendedFormats: ['carousel_banner', 'featured_shop', 'sponsored_product'],
+    recommendedFormats: ['carousel_banner', 'featured_shop'],
     defaultBadge: 'SÉLECTION PREMIUM',
     defaultCta: 'Découvrir',
   },
@@ -125,14 +131,14 @@ export const AD_TEMPLATE_CATALOG: AdTemplateSpec[] = [
     label: 'Ticket Coupon — Remise',
     shortLabel: 'Ticket Promo',
     category: 'promo',
-    categoryLabel: 'Promo & Luxe',
+    categoryLabel: 'Promo & Studio',
     description: 'Style bon de réduction détachable avec vignette pourcentage.',
-    recommendedFormats: ['carousel_banner', 'flash_deal', 'featured_shop'],
+    recommendedFormats: ['carousel_banner'],
     defaultBadge: 'BON PROMO',
     defaultCta: 'Utiliser l’offre',
   },
 
-  // === CLASSIQUES STUDYMARKET ===
+  // === CLASSIQUES STUDYMARKET (Carrousel, Boutique & Produit Sponsorisé) ===
   {
     id: 'orange',
     label: 'Orange StudyMarket',
@@ -173,7 +179,7 @@ export const AD_TEMPLATE_CATALOG: AdTemplateSpec[] = [
     category: 'classic',
     categoryLabel: 'Classiques',
     description: 'Graphite moderne et épuré pour marques tech et mode.',
-    recommendedFormats: ['carousel_banner', 'featured_shop', 'sponsored_product'],
+    recommendedFormats: ['carousel_banner', 'featured_shop'],
     defaultBadge: 'OFFICIEL',
     defaultCta: 'Explorer',
   },
@@ -184,6 +190,31 @@ export const VALID_AD_TEMPLATE_IDS = AD_TEMPLATE_CATALOG.map((t) => t.id);
 export function getAdTemplateSpec(themeId?: string | null): AdTemplateSpec {
   const found = AD_TEMPLATE_CATALOG.find((t) => t.id === themeId);
   return found || AD_TEMPLATE_CATALOG.find((t) => t.id === 'dark')!;
+}
+
+/**
+ * Retourne STRICTEMENT les modèles dédiés à un format publicitaire donné.
+ * Pour `global_campaign`, `slot` détermine si on sélectionne la carte Carrousel ou la carte Chrono Flash.
+ */
+export function getTemplatesForAdFormat(
+  format: AdFormatKey,
+  slot: 'carousel' | 'flash' = 'carousel'
+): AdTemplateSpec[] {
+  const effectiveFormat: AdFormatKey =
+    format === 'global_campaign' ? (slot === 'flash' ? 'flash_deal' : 'carousel_banner') : format;
+  return AD_TEMPLATE_CATALOG.filter((t) => t.recommendedFormats.includes(effectiveFormat));
+}
+
+export function getDefaultTemplateForAdFormat(
+  format: AdFormatKey,
+  slot: 'carousel' | 'flash' = 'carousel'
+): string {
+  const list = getTemplatesForAdFormat(format, slot);
+  if (format === 'flash_deal' || (format === 'global_campaign' && slot === 'flash')) {
+    return list[0]?.id || 'flash';
+  }
+  if (format === 'sponsored_product') return 'orange';
+  return list.find((t) => t.id === 'orange')?.id || list[0]?.id || 'dark';
 }
 
 export function getSponsoredProductThemeStyle(themeId?: string | null): {
@@ -300,7 +331,7 @@ export interface AdBannerTemplateCardProps {
   promoPrice?: number;
   endAt?: string;
   fallbackCountdown?: { days: number; hours: number; minutes: number; seconds: number };
-  size?: 'thumbnail' | 'mini' | 'carousel' | 'preview';
+  size?: 'thumbnail' | 'mini' | 'carousel' | 'preview' | 'hero';
   compactMobile?: boolean;
   onClick?: () => void;
   className?: string;
@@ -481,6 +512,7 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
   const isThumb = size === 'thumbnail';
   const isMini = size === 'mini';
   const isPreview = size === 'preview';
+  const isHero = size === 'hero';
   const isFlashFormat = adFormat === 'flash_deal';
   const wantsCountdown = Boolean(spec.hasCountdown || isFlashFormat);
 
@@ -539,6 +571,8 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
     ? 'h-[110px]'
     : isMini
     ? 'h-[82px] sm:h-[94px] md:h-[100px]'
+    : isHero
+    ? 'h-[156px] sm:h-[186px] md:h-[208px]'
     : isPreview
     ? compactMobile
       ? 'h-[146px]'
@@ -574,6 +608,8 @@ export const AdBannerTemplateCard: React.FC<AdBannerTemplateCardProps> = ({
                   ? 'w-[18px] h-[18px] text-[8px]'
                   : isMini
                   ? 'w-5 h-5 sm:w-6 sm:h-6 text-[9px] sm:text-[10px]'
+                  : isHero
+                  ? 'w-8 h-9 sm:w-10 sm:h-11 text-[12px] sm:text-[15px]'
                   : compactMobile
                   ? 'w-6 h-6 text-[10px]'
                   : 'w-7 h-7 sm:w-8 sm:h-8 text-[11px] sm:text-[12.5px]'

@@ -4560,7 +4560,7 @@ export async function handleSellerCenterRoutes(
     }
 
     const cfg = await readAdGlobalConfig(db);
-    const adFormat = ['sponsored_product', 'carousel_banner', 'featured_shop', 'flash_deal'].includes(
+    const adFormat = ['sponsored_product', 'carousel_banner', 'featured_shop', 'flash_deal', 'global_campaign'].includes(
       String(body.ad_format || '')
     )
       ? String(body.ad_format)
@@ -4658,6 +4658,7 @@ export async function handleSellerCenterRoutes(
         flash_deal: 1500,
         featured_shop: 1200,
         carousel_banner: 1500,
+        global_campaign: 2200,
       };
       const perDay = baseRateByFormat[adFormat] || 800;
       totalBudget = Math.max(500, Math.round(perDay * durationDays));
@@ -4679,7 +4680,17 @@ export async function handleSellerCenterRoutes(
 
     const name =
       cleanAdText(body.name, 100) ||
-      `${adFormat === 'carousel_banner' ? 'Bannière' : adFormat === 'featured_shop' ? 'Boutique à la Une' : adFormat === 'flash_deal' ? 'Vente Flash' : 'Boost Produit'} — ${String(shopRow.shop_name || 'Campagne')}`;
+      `${
+        adFormat === 'carousel_banner'
+          ? 'Bannière'
+          : adFormat === 'featured_shop'
+          ? 'Boutique à la Une'
+          : adFormat === 'flash_deal'
+          ? 'Vente Flash'
+          : adFormat === 'global_campaign'
+          ? 'Campagne Globale'
+          : 'Boost Produit'
+      } — ${String(shopRow.shop_name || 'Campagne')}`;
     const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.start_date || ''))
       ? String(body.start_date)
       : new Date().toISOString().slice(0, 10);
@@ -4729,6 +4740,12 @@ export async function handleSellerCenterRoutes(
       : adFormat === 'flash_deal'
       ? 'flash'
       : 'dark';
+    const creativeFlashTheme =
+      adFormat === 'global_campaign'
+        ? ALLOWED_AD_THEMES.includes(String(body.creative_flash_theme || ''))
+          ? String(body.creative_flash_theme)
+          : 'flash'
+        : '';
     const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
     const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
     const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
@@ -4740,7 +4757,7 @@ export async function handleSellerCenterRoutes(
         flashEndAt = parsedEnd.toISOString();
       }
     }
-    if (!flashEndAt && adFormat === 'flash_deal') {
+    if (!flashEndAt && (adFormat === 'flash_deal' || adFormat === 'global_campaign')) {
       flashEndAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
     }
 
@@ -4815,9 +4832,9 @@ export async function handleSellerCenterRoutes(
         ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
-        creative_cta, creative_image_url, creative_theme, flash_discount_pct, flash_original_price,
-        flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        creative_cta, creative_image_url, creative_theme, creative_flash_theme, flash_discount_pct,
+        flash_original_price, flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
       [
         campaignId,
         sellerId,
@@ -4851,6 +4868,7 @@ export async function handleSellerCenterRoutes(
         creativeCta,
         creativeImageUrl,
         creativeTheme,
+        creativeFlashTheme,
         flashDiscountPct,
         flashOriginalPrice,
         flashPromoPrice,

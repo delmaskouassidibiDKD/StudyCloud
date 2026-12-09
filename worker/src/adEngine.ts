@@ -54,7 +54,13 @@ export interface StudyMarketAdPlanPreset {
   duration_days: number;
   billing_mode: 'manual' | 'auto' | 'infinite';
   sort_order: number;
-  ad_format: 'sponsored_product' | 'carousel_banner' | 'featured_shop' | 'flash_deal' | 'wallet_credit';
+  ad_format:
+    | 'sponsored_product'
+    | 'carousel_banner'
+    | 'featured_shop'
+    | 'flash_deal'
+    | 'global_campaign'
+    | 'wallet_credit';
   ad_billing_model: 'pack_duration' | 'pack_views' | 'cpc' | 'cpm';
   target_impressions: number;
   features: { text: string; enabled: boolean }[];
@@ -173,6 +179,25 @@ export const DEFAULT_STUDYMARKET_AD_PLANS: StudyMarketAdPlanPreset[] = [
       { text: 'Visuel personnalisé, titre, accroche et bouton d’action', enabled: true },
       { text: 'Redirection directe vers vos produits, catégorie ou boutique', enabled: true },
       { text: 'Validation qualité et statistiques détaillées par jour', enabled: true },
+    ],
+  },
+  {
+    id: 'sm_ad_global_7d',
+    name: 'Campagne Globale Tout-en-un 7 Jours',
+    badge: 'Complet',
+    description: 'Combine Produit Sponsorisé, Bannière Carrousel Accueil et Carte Chrono dans le menu Offres.',
+    price: 12000,
+    duration_days: 7,
+    billing_mode: 'manual',
+    sort_order: 7,
+    ad_format: 'global_campaign',
+    ad_billing_model: 'pack_duration',
+    target_impressions: 25000,
+    features: [
+      { text: 'Produit remonté en tête (Accueil, Recherche & Catégories)', enabled: true },
+      { text: 'Carte Carrousel personnalisée dans le défilement Accueil', enabled: true },
+      { text: 'Carte Vente Flash avec compte à rebours dans le menu Offres', enabled: true },
+      { text: 'Un seul budget centralisé et statistiques unifiées en direct', enabled: true },
     ],
   },
   {
@@ -430,6 +455,7 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
     ['creative_cta', "TEXT DEFAULT ''"],
     ['creative_image_url', "TEXT DEFAULT ''"],
     ['creative_theme', "TEXT DEFAULT 'dark'"],
+    ['creative_flash_theme', "TEXT DEFAULT ''"],
     ['flash_discount_pct', 'REAL DEFAULT 0'],
     ['flash_original_price', 'REAL DEFAULT 0'],
     ['flash_promo_price', 'REAL DEFAULT 0'],
@@ -488,40 +514,44 @@ export async function ensureStudyMarketAppSeeded(db: any): Promise<void> {
     )`
   );
 
-  // Ne semer les offres par défaut que si aucun plan `studymarket` n'existe encore
+  // Ne semer les offres par défaut que si aucun plan `studymarket` n'existe encore,
+  // + garantir la présence du pack Campagne Globale (`sm_ad_global_7d`) sans écraser les modifs Admin
   const existingCount = await safeFirst(
     db,
     `SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'`
   );
-  if (Number(existingCount?.cnt || 0) === 0) {
-    for (const p of DEFAULT_STUDYMARKET_AD_PLANS) {
-      const conversions = {
-        XOF: p.price,
-        EUR: Math.round((p.price / 655.957) * 100) / 100,
-        USD: Math.round((p.price / 610) * 100) / 100,
-      };
-      await safeExec(
-        db,
-        `INSERT OR IGNORE INTO app_subscription_plans (
-          id, app_key, name, badge, description, price, primary_currency,
-          currencies_enabled, currency_conversions, billing_mode, duration_days,
-          is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
-        ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
-        [
-          p.id,
-          p.name,
-          p.badge,
-          p.description,
-          p.price,
-          JSON.stringify(['XOF', 'EUR', 'USD']),
-          JSON.stringify(conversions),
-          p.billing_mode,
-          p.duration_days,
-          JSON.stringify(p.features),
-          p.sort_order,
-        ]
-      );
-    }
+  const plansToSeed =
+    Number(existingCount?.cnt || 0) === 0
+      ? DEFAULT_STUDYMARKET_AD_PLANS
+      : DEFAULT_STUDYMARKET_AD_PLANS.filter((p) => p.id === 'sm_ad_global_7d');
+
+  for (const p of plansToSeed) {
+    const conversions = {
+      XOF: p.price,
+      EUR: Math.round((p.price / 655.957) * 100) / 100,
+      USD: Math.round((p.price / 610) * 100) / 100,
+    };
+    await safeExec(
+      db,
+      `INSERT OR IGNORE INTO app_subscription_plans (
+        id, app_key, name, badge, description, price, primary_currency,
+        currencies_enabled, currency_conversions, billing_mode, duration_days,
+        is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
+      ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
+      [
+        p.id,
+        p.name,
+        p.badge,
+        p.description,
+        p.price,
+        JSON.stringify(['XOF', 'EUR', 'USD']),
+        JSON.stringify(conversions),
+        p.billing_mode,
+        p.duration_days,
+        JSON.stringify(p.features),
+        p.sort_order,
+      ]
+    );
   }
 }
 
@@ -1357,7 +1387,7 @@ export async function getEligibleSponsoredProductCandidates(
        WHERE c.status = 'active'
          AND COALESCE(c.approval_status, 'pending_review') = 'approved'
          AND COALESCE(c.payment_status, 'paid') = 'paid'
-         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal')
+         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal', 'global_campaign')
          AND COALESCE(sp.is_blocked, 0) = 0
          AND COALESCE(umr.shop_blocked, 0) = 0
        ORDER BY COALESCE(c.is_free_privileged_ad, 0) ASC, c.daily_budget DESC, c.created_at DESC
@@ -1374,7 +1404,8 @@ export async function getEligibleSponsoredProductCandidates(
     const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
     const priorityRank = isFreePriv ? 1 : 0;
     const badge =
-      cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé');
+      cleanAdText(camp.creative_badge, 32) ||
+      (adFormat === 'flash_deal' ? 'OFFRE FLASH' : adFormat === 'global_campaign' ? 'À LA UNE' : 'Sponsorisé');
     const keywords = parseJsonSafe<string[]>(camp.keywords_json, []);
     const targetCategory = String(camp.target_category || '');
     const productIds = await resolveCampaignProductIds(db, camp);
@@ -1477,14 +1508,19 @@ export async function getActiveStudyMarketAds(
     campaignId: string;
     sellerId: string;
     shopName: string;
+    adFormat: 'flash_deal' | 'global_campaign';
     targetScope: string;
     targetCategory: string;
     productId: string;
+    productIds: string[];
+    productCount: number;
     badge: string;
     title: string;
     subtitle: string;
     cta: string;
     image: string;
+    images: string[];
+    theme: string;
     endAt: string;
     discountPct: number;
     originalPrice: number;
@@ -1616,14 +1652,19 @@ export async function getActiveStudyMarketAds(
       ? [fallbackImage]
       : [];
 
-    if (adFormat === 'sponsored_product' || adFormat === 'flash_deal') {
+    const isGlobal = adFormat === 'global_campaign';
+    const isFlashCapable = adFormat === 'flash_deal' || isGlobal;
+
+    if (adFormat === 'sponsored_product' || isFlashCapable) {
       for (const pid of productIds) {
         if (!sponsoredProducts[pid]) {
           sponsoredProducts[pid] = {
             campaignId: cid,
             sellerId: sid,
             adFormat,
-            badge: cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé'),
+            badge:
+              cleanAdText(camp.creative_badge, 32) ||
+              (adFormat === 'flash_deal' ? 'OFFRE FLASH' : isGlobal ? 'SPONSORISÉ' : 'Sponsorisé'),
             theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
             keywords,
             targetCategory,
@@ -1631,7 +1672,7 @@ export async function getActiveStudyMarketAds(
             isFreePrivileged: isFreePriv,
           };
         }
-        if (adFormat === 'flash_deal' && !flashDealProductIds[pid]) {
+        if (isFlashCapable && !flashDealProductIds[pid]) {
           flashDealProductIds[pid] = {
             campaignId: cid,
             discountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
@@ -1645,12 +1686,12 @@ export async function getActiveStudyMarketAds(
       }
     }
 
-    if (adFormat === 'carousel_banner' || adFormat === 'flash_deal') {
+    if (adFormat === 'carousel_banner' || isFlashCapable) {
       const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
       const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
       const bannerSub =
         cleanAdText(camp.creative_subtitle, 140) ||
-        (adFormat === 'flash_deal' && Number(camp.flash_promo_price || 0) > 0
+        (isFlashCapable && Number(camp.flash_promo_price || 0) > 0
           ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
           : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`);
       const bannerCta =
@@ -1659,6 +1700,10 @@ export async function getActiveStudyMarketAds(
       const bannerBadge =
         cleanAdText(camp.creative_badge, 32) ||
         (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
+      const carouselTheme = String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark'));
+      const flashTheme = isGlobal
+        ? String(camp.creative_flash_theme || 'flash')
+        : String(camp.creative_theme || 'flash');
 
       carouselBanners.push({
         campaignId: cid,
@@ -1676,7 +1721,7 @@ export async function getActiveStudyMarketAds(
         cta: bannerCta,
         image: fallbackImage,
         images: resolvedBannerImages,
-        theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
+        theme: carouselTheme,
         endDate: String(camp.end_date || ''),
         endAt: endAtIso,
         flashDiscountPct: pct,
@@ -1685,19 +1730,24 @@ export async function getActiveStudyMarketAds(
         isFreePrivileged: isFreePriv,
       });
 
-      if (adFormat === 'flash_deal') {
+      if (isFlashCapable) {
         flashDealsHero.push({
           campaignId: cid,
           sellerId: sid,
           shopName: String(camp.shop_name || 'Boutique'),
+          adFormat: isGlobal ? 'global_campaign' : 'flash_deal',
           targetScope: scope,
           targetCategory,
           productId: productIds[0] || '',
-          badge: bannerBadge,
+          productIds,
+          productCount: productIds.length,
+          badge: cleanAdText(camp.creative_badge, 32) || (pct > 0 ? `FLASH -${pct}%` : 'VENTE FLASH'),
           title: bannerTitle,
           subtitle: bannerSub,
           cta: bannerCta,
           image: fallbackImage,
+          images: resolvedBannerImages,
+          theme: flashTheme,
           endAt: endAtIso,
           discountPct: pct,
           originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
@@ -2173,6 +2223,7 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       creative_cta: String(c.creative_cta || ''),
       creative_image_url: String(c.creative_image_url || ''),
       creative_theme: String(c.creative_theme || 'dark'),
+      creative_flash_theme: String(c.creative_flash_theme || ''),
       flash_discount_pct: Number(c.flash_discount_pct || 0),
       flash_original_price: Number(c.flash_original_price || 0),
       flash_promo_price: Number(c.flash_promo_price || 0),

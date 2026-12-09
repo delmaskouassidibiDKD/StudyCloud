@@ -109,7 +109,8 @@ const FORMAT_LABELS: Record<string, string> = {
   sponsored_product: 'Produit Sponsorisé',
   carousel_banner: 'Bannière Carrousel',
   featured_shop: 'Boutique à la Une',
-  flash_deal: 'Vente Flash',
+  flash_deal: 'Vente Flash & Chrono',
+  global_campaign: 'Campagne Globale',
 };
 
 const BILLING_LABELS: Record<string, string> = {

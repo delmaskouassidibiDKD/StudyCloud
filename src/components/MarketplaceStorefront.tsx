@@ -20,6 +20,7 @@ import {
   MoreHorizontal,
   ArrowLeft,
   Sparkles,
+  ChevronLeft,
   ChevronRight,
   MapPin,
   SlidersHorizontal,
@@ -2476,14 +2477,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       campaignId: string;
       sellerId: string;
       shopName: string;
+      adFormat?: 'flash_deal' | 'global_campaign';
       targetScope: string;
       targetCategory: string;
       productId: string;
+      productIds?: string[];
+      productCount?: number;
       badge: string;
       title: string;
       subtitle: string;
       cta: string;
       image: string;
+      images?: string[];
+      theme?: string;
       endAt: string;
       discountPct: number;
       originalPrice: number;
@@ -2514,7 +2520,29 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
   });
 
   const [activeFlashHeroIdx, setActiveFlashHeroIdx] = useState(0);
+  const [isFlashHeroPaused, setIsFlashHeroPaused] = useState(false);
+  const [accueilFlashSlotIdx, setAccueilFlashSlotIdx] = useState(0);
   const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
+
+  // Défilement automatique 1-par-1 des cartes Vente Flash & Chrono dans le menu Offres
+  useEffect(() => {
+    if (activeSection !== 'offres' || isFlashHeroPaused) return;
+    if (liveAds.flashDealsHero.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveFlashHeroIdx((i) => (i + 1) % liveAds.flashDealsHero.length);
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeSection, isFlashHeroPaused, liveAds.flashDealsHero.length]);
+
+  // Rotation ponctuelle lente de l'unique carte Flash glissée dans l'Accueil
+  useEffect(() => {
+    const flashCount = liveAds.carouselBanners.filter((b) => b.adFormat === 'flash_deal').length;
+    if (flashCount <= 1) return;
+    const timer = window.setInterval(() => {
+      setAccueilFlashSlotIdx((i) => (i + 1) % flashCount);
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [liveAds.carouselBanners]);
 
   // Horloge temps réel (1s) uniquement lorsqu'il existe au moins une vraie Offre Flash active
   useEffect(() => {
@@ -3415,13 +3443,37 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         };
       });
 
-    // Strict : toutes les campagnes payantes (priorityRank=0) AVANT les campagnes privilège gratuites (priorityRank=1)
-    return [...realDbBanners, ...boostedAds].sort((a, b) => a.priorityRank - b.priorityRank);
+    // Séparation propre Accueil vs Offres :
+    // - Les Bannières Carrousel (et le volet Carrousel des Campagnes Globales) défilent normalement sur l'Accueil
+    // - Les cartes Vente Flash & Chrono n'apparaissent sur l'Accueil que ponctuellement (1 seule carte en alternance),
+    //   tandis que le menu Offres affiche toutes les cartes Flash 1-par-1 !
+    const standardBanners = realDbBanners
+      .filter((b) => b.adFormat !== 'flash_deal')
+      .sort((a, b) => a.priorityRank - b.priorityRank);
+    const flashOnlyBanners = realDbBanners
+      .filter((b) => b.adFormat === 'flash_deal')
+      .sort((a, b) => a.priorityRank - b.priorityRank);
+
+    const combinedCarousel = [...standardBanners, ...boostedAds].sort((a, b) => a.priorityRank - b.priorityRank);
+    if (flashOnlyBanners.length > 0) {
+      const occasionalFlash = flashOnlyBanners[accueilFlashSlotIdx % flashOnlyBanners.length];
+      if (combinedCarousel.length === 0) {
+        return [occasionalFlash];
+      }
+      const insertAt = Math.min(1, combinedCarousel.length);
+      return [
+        ...combinedCarousel.slice(0, insertAt),
+        occasionalFlash,
+        ...combinedCarousel.slice(insertAt),
+      ];
+    }
+    return combinedCarousel;
   }, [
     productsList,
     liveAds.carouselBanners,
     liveAds.sponsoredProducts,
     activeSection,
+    accueilFlashSlotIdx,
     trackAdEvent,
     computeRealRemaining,
     getSponsoredProductRank,
@@ -5428,117 +5480,105 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
           return (
           <div className="space-y-4 sm:space-y-5 animate-fadeIn">
-            {/* Hero Offre Flash 100 % RÉEL depuis D1 — masqué proprement si aucune campagne Vente Flash active */}
+            {/* Vitrine Offres Flash & Chrono 100 % RÉELLE — défile 1-par-1 avec le vrai modèle choisi par le vendeur */}
             {currentEntry && currentEntry.rem && (
               <SponsoredImpressionObserver
                 campaignId={currentEntry.hero.campaignId}
                 productId={currentEntry.hero.productId || ''}
                 onImpression={handleTrackCardImpression}
               >
-              <div
-                onClick={() => handleOpenFlashHero(currentEntry.hero)}
-                className="relative rounded-2xl sm:rounded-[22px] overflow-hidden bg-gradient-to-r from-[#1C100B] via-[#9A3412] to-[#EA580C] border border-orange-400/35 p-3.5 sm:p-5 md:p-6 shadow-[0_12px_30px_-14px_rgba(234,88,12,0.45)] text-white cursor-pointer group transition-all hover:shadow-[0_16px_36px_-12px_rgba(234,88,12,0.58)]"
-              >
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-5">
-                  <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                    {currentEntry.hero.image && (
-                      <div className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-xl bg-white p-1.5 shadow-lg shrink-0 flex items-center justify-center overflow-hidden">
-                        <img
-                          src={currentEntry.hero.image}
-                          alt={currentEntry.hero.title}
-                          className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-                        />
-                      </div>
+                <div
+                  className="space-y-2"
+                  onMouseEnter={() => setIsFlashHeroPaused(true)}
+                  onMouseLeave={() => setIsFlashHeroPaused(false)}
+                >
+                  <div className="relative">
+                    <AdBannerTemplateCard
+                      templateId={currentEntry.hero.theme || 'flash'}
+                      adFormat="flash_deal"
+                      badge={currentEntry.hero.badge || 'VENTE FLASH'}
+                      title={currentEntry.hero.title}
+                      subtitle={currentEntry.hero.subtitle}
+                      cta={currentEntry.hero.cta || 'Profiter de l’offre'}
+                      image={currentEntry.hero.image || undefined}
+                      images={
+                        Array.isArray(currentEntry.hero.images) && currentEntry.hero.images.length > 0
+                          ? currentEntry.hero.images
+                          : currentEntry.hero.image
+                          ? [currentEntry.hero.image]
+                          : undefined
+                      }
+                      productCount={
+                        currentEntry.hero.productCount ||
+                        (Array.isArray(currentEntry.hero.productIds) ? currentEntry.hero.productIds.length : 1)
+                      }
+                      discountPct={currentEntry.hero.discountPct || 0}
+                      originalPrice={currentEntry.hero.originalPrice || 0}
+                      promoPrice={currentEntry.hero.promoPrice || 0}
+                      endAt={currentEntry.hero.endAt}
+                      size="hero"
+                      onClick={() => handleOpenFlashHero(currentEntry.hero)}
+                    />
+
+                    {/* Flèches discrètes Précédent / Suivant si plusieurs offres Flash actives */}
+                    {activeFlashHeroes.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveFlashHeroIdx(
+                              (idx) => (idx - 1 + activeFlashHeroes.length) % activeFlashHeroes.length
+                            );
+                          }}
+                          aria-label="Offre Flash précédente"
+                          className="absolute left-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition cursor-pointer"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveFlashHeroIdx((idx) => (idx + 1) % activeFlashHeroes.length);
+                          }}
+                          aria-label="Offre Flash suivante"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </>
                     )}
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FDE047] text-stone-950 text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider">
-                          <Zap className="w-3 h-3 fill-current" />
-                          <span>{currentEntry.hero.badge || 'VENTE FLASH'}</span>
-                        </span>
-                        {currentEntry.hero.discountPct > 0 && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white text-[#C2410C] text-[10px] font-black">
-                            -{Math.round(currentEntry.hero.discountPct)}%
-                          </span>
-                        )}
-                        <span className="text-[10.5px] font-semibold text-orange-100/90 truncate">
-                          {currentEntry.hero.shopName}
-                        </span>
-                      </div>
-
-                      <h1 className="text-[15px] sm:text-xl md:text-2xl font-black tracking-tight leading-snug line-clamp-2">
-                        {currentEntry.hero.title}
-                      </h1>
-
-                      <p className="hidden sm:block text-xs text-orange-100/90 font-medium line-clamp-1">
-                        {currentEntry.hero.subtitle}
-                      </p>
-
-                      {currentEntry.hero.promoPrice > 0 && (
-                        <div className="flex items-baseline gap-2 pt-0.5">
-                          <span className="text-sm sm:text-lg font-black text-[#FDE047]">
-                            {Math.round(currentEntry.hero.promoPrice).toLocaleString('fr-FR')} FCFA
-                          </span>
-                          {currentEntry.hero.originalPrice > currentEntry.hero.promoPrice && (
-                            <span className="text-[11px] sm:text-xs font-semibold text-orange-200/80 line-through">
-                              {Math.round(currentEntry.hero.originalPrice).toLocaleString('fr-FR')} FCFA
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row md:flex-col items-start sm:items-center md:items-end justify-between gap-2.5 shrink-0">
-                    <div className="grid grid-cols-4 gap-1.5 sm:gap-2 w-full max-w-[236px] sm:max-w-none sm:w-auto">
-                      {[
-                        { value: pad2(currentEntry.rem.days), label: 'JOURS' },
-                        { value: pad2(currentEntry.rem.hours), label: 'HRS' },
-                        { value: pad2(currentEntry.rem.mins), label: 'MINS' },
-                        { value: pad2(currentEntry.rem.secs), label: 'SECS' },
-                      ].map((unit) => (
-                        <div
-                          key={unit.label}
-                          className="h-10 sm:w-14 sm:h-[58px] md:w-16 md:h-[62px] rounded-lg sm:rounded-xl border border-white/25 flex flex-col items-center justify-center"
-                          style={{ backgroundColor: 'rgba(0, 0, 0, 0.28)' }}
-                        >
-                          <span className="text-sm sm:text-xl font-black leading-none">{unit.value}</span>
-                          <span className="text-[7px] sm:text-[8.5px] font-bold tracking-widest text-amber-200 mt-0.5">
-                            {unit.label}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#C2410C] text-[11px] font-extrabold shadow-xs">
-                        <span>{currentEntry.hero.cta || 'Profiter de l’offre'}</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                  {/* Barre de navigation 1-par-1 propre sous la carte lorsque plusieurs Offres Flash défilent */}
+                  {activeFlashHeroes.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <span className="text-[11px] font-semibold text-stone-500 dark:text-slate-400 tabular-nums">
+                        Offre Flash {(activeFlashHeroIdx % activeFlashHeroes.length) + 1} / {activeFlashHeroes.length} ·{' '}
+                        {currentEntry.hero.shopName}
                       </span>
-                      {activeFlashHeroes.length > 1 && (
-                        <div
-                          className="flex items-center gap-1"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {activeFlashHeroes.map((entry, idx) => (
+                      <div className="flex items-center gap-1.5">
+                        {activeFlashHeroes.map((entry, idx) => {
+                          const isCurrent = idx === activeFlashHeroIdx % activeFlashHeroes.length;
+                          return (
                             <button
                               key={entry.hero.campaignId}
                               type="button"
                               onClick={() => setActiveFlashHeroIdx(idx)}
                               aria-label={`Offre Flash ${idx + 1}`}
                               className={`h-2 rounded-full transition-all cursor-pointer ${
-                                idx === activeFlashHeroIdx % activeFlashHeroes.length
-                                  ? 'w-5 bg-[#FDE047]'
-                                  : 'w-2 bg-white/40 hover:bg-white/70'
+                                isCurrent
+                                  ? 'w-6 bg-orange-600'
+                                  : 'w-2 bg-stone-300 dark:bg-slate-700 hover:bg-orange-400'
                               }`}
                             />
-                          ))}
-                        </div>
-                      )}
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
-              </div>
               </SponsoredImpressionObserver>
             )}
 
