@@ -14,62 +14,9 @@
 
 import {
   rankAdPlacements,
-  type AdCardSeenRecord,
   type AdRankingUserContext,
   type SponsoredCampaignCandidate,
 } from './marketplaceRecommendation';
-
-/**
- * Grille tarifaire progressive par produit supplémentaire (1 produit inclus dans le tarif de base).
- * Garantit qu'un vendeur publiant 10, 30 ou 100 articles paie un tarif proportionnel au volume diffusé.
- */
-export const AD_EXTRA_PRODUCT_DAILY_RATES: Record<string, { tier1: number; tier2: number; tier3: number }> = {
-  sponsored_product: { tier1: 150, tier2: 100, tier3: 60 },
-  carousel_banner: { tier1: 250, tier2: 160, tier3: 90 },
-  flash_deal: { tier1: 250, tier2: 160, tier3: 90 },
-  global_campaign: { tier1: 350, tier2: 220, tier3: 120 },
-  featured_shop: { tier1: 0, tier2: 0, tier3: 0 },
-};
-
-export function computeAdExtraProductSurcharge(
-  adFormat: string,
-  productCount: number,
-  durationDays: number
-): {
-  billedProductCount: number;
-  extraProducts: number;
-  perDaySurchargeFcfa: number;
-  totalSurchargeFcfa: number;
-  perProductTier1Daily: number;
-} {
-  const safeCount = Math.max(1, Math.min(500, Math.round(Number(productCount || 1) || 1)));
-  const safeDays = Math.max(1, Math.min(90, Math.round(Number(durationDays || 1) || 1)));
-  const rates = AD_EXTRA_PRODUCT_DAILY_RATES[adFormat] || AD_EXTRA_PRODUCT_DAILY_RATES.sponsored_product;
-  const extra = Math.max(0, safeCount - 1);
-  if (extra === 0 || rates.tier1 <= 0) {
-    return {
-      billedProductCount: safeCount,
-      extraProducts: 0,
-      perDaySurchargeFcfa: 0,
-      totalSurchargeFcfa: 0,
-      perProductTier1Daily: rates.tier1,
-    };
-  }
-  const tier1Qty = Math.min(extra, 9); // produits 2 à 10
-  const tier2Qty = Math.min(Math.max(0, extra - 9), 20); // produits 11 à 30
-  const tier3Qty = Math.max(0, extra - 29); // produits 31+
-  const perDaySurchargeFcfa = Math.round(
-    tier1Qty * rates.tier1 + tier2Qty * rates.tier2 + tier3Qty * rates.tier3
-  );
-  const totalSurchargeFcfa = Math.round(perDaySurchargeFcfa * safeDays);
-  return {
-    billedProductCount: safeCount,
-    extraProducts: extra,
-    perDaySurchargeFcfa,
-    totalSurchargeFcfa,
-    perProductTier1Daily: rates.tier1,
-  };
-}
 
 export const AD_CURRENCY_RATES_FROM_XOF: Record<
   string,
@@ -107,13 +54,7 @@ export interface StudyMarketAdPlanPreset {
   duration_days: number;
   billing_mode: 'manual' | 'auto' | 'infinite';
   sort_order: number;
-  ad_format:
-    | 'sponsored_product'
-    | 'carousel_banner'
-    | 'featured_shop'
-    | 'flash_deal'
-    | 'global_campaign'
-    | 'wallet_credit';
+  ad_format: 'sponsored_product' | 'carousel_banner' | 'featured_shop' | 'flash_deal' | 'wallet_credit';
   ad_billing_model: 'pack_duration' | 'pack_views' | 'cpc' | 'cpm';
   target_impressions: number;
   features: { text: string; enabled: boolean }[];
@@ -235,25 +176,6 @@ export const DEFAULT_STUDYMARKET_AD_PLANS: StudyMarketAdPlanPreset[] = [
     ],
   },
   {
-    id: 'sm_ad_global_7d',
-    name: 'Campagne Globale Tout-en-un 7 Jours',
-    badge: 'Complet',
-    description: 'Combine Produit Sponsorisé, Bannière Carrousel Accueil et Carte Chrono dans le menu Offres.',
-    price: 12000,
-    duration_days: 7,
-    billing_mode: 'manual',
-    sort_order: 7,
-    ad_format: 'global_campaign',
-    ad_billing_model: 'pack_duration',
-    target_impressions: 25000,
-    features: [
-      { text: 'Produit remonté en tête (Accueil, Recherche & Catégories)', enabled: true },
-      { text: 'Carte Carrousel personnalisée dans le défilement Accueil', enabled: true },
-      { text: 'Carte Vente Flash avec compte à rebours dans le menu Offres', enabled: true },
-      { text: 'Un seul budget centralisé et statistiques unifiées en direct', enabled: true },
-    ],
-  },
-  {
     id: 'sm_ad_credit_10k',
     name: 'Recharge Carte Pub — 10 000 FCFA',
     badge: '',
@@ -331,6 +253,44 @@ export function cleanAdText(val: any, maxLen = 200): string {
     .slice(0, maxLen);
 }
 
+export const VALID_AD_TEMPLATE_IDS = [
+  'flash',
+  'flash_vip_black',
+  'xmas_countdown',
+  'flash_diagonal',
+  'flash_neon_pulse',
+  'xmas_emerald',
+  'xmas_midnight',
+  'minimal_white',
+  'promo_ticket',
+  'orange',
+  'dark',
+  'amber',
+  'slate',
+] as const;
+
+export type AdCardCustomizationMode = 'collective' | 'individual';
+
+export interface ProductAdCardConfig {
+  theme: string;
+  headline: string;
+  subtitle: string;
+  badge: string;
+  cta: string;
+  image_url: string;
+  flash_discount_pct: number;
+  flash_original_price: number;
+  flash_promo_price: number;
+}
+
+export function sanitizeAdTemplateId(raw: any, fallback = 'dark'): string {
+  const clean = String(raw || '').trim();
+  if ((VALID_AD_TEMPLATE_IDS as readonly string[]).includes(clean)) {
+    return clean;
+  }
+  return (VALID_AD_TEMPLATE_IDS as readonly string[]).includes(fallback) ? fallback : 'dark';
+}
+
 export function sanitizeAdImageUrl(raw: any): string {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -339,6 +299,131 @@ export function sanitizeAdImageUrl(raw: any): string {
     return s.slice(0, 600);
   }
   return '';
+}
+
+export function sanitizeProductAdCardsMap(
+  raw: any,
+  options?: {
+    allowedProductIds?: Set<string> | null;
+    defaultTheme?: string;
+    maxEntries?: number;
+  }
+): Record<string, ProductAdCardConfig> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const defaultTheme = sanitizeAdTemplateId(options?.defaultTheme, 'dark');
+  const allowed = options?.allowedProductIds || null;
+  const maxEntries = Math.max(1, Math.min(120, Number(options?.maxEntries || 80)));
+  const out: Record<string, ProductAdCardConfig> = {};
+
+  for (const [rawPid, rawCard] of Object.entries(raw)) {
+    if (Object.keys(out).length >= maxEntries) break;
+    const pid = cleanAdText(rawPid, 80);
+    if (!pid) continue;
+    if (allowed && !allowed.has(pid)) continue;
+    if (!rawCard || typeof rawCard !== 'object' || Array.isArray(rawCard)) continue;
+    const c = rawCard as Record<string, any>;
+    out[pid] = {
+      theme: sanitizeAdTemplateId(c.theme, defaultTheme),
+      headline: cleanAdText(c.headline, 90),
+      subtitle: cleanAdText(c.subtitle, 150),
+      badge: cleanAdText(c.badge, 32),
+      cta: cleanAdText(c.cta, 32),
+      image_url: sanitizeAdImageUrl(c.image_url),
+      flash_discount_pct: Math.max(0, Math.min(95, Math.round(Number(c.flash_discount_pct || 0) || 0))),
+      flash_original_price: Math.max(0, Math.min(100_000_000, Math.round(Number(c.flash_original_price || 0) || 0))),
+      flash_promo_price: Math.max(0, Math.min(100_000_000, Math.round(Number(c.flash_promo_price || 0) || 0))),
+    };
+  }
+  return out;
+}
+
+export function resolveProductCardCreative(
+  camp: any,
+  productId: string,
+  productRow?: { title?: string; price?: string; promo_price?: number; image_urls_json?: any } | null,
+  shopFallbackImage = ''
+): {
+  cardMode: AdCardCustomizationMode;
+  theme: string;
+  headline: string;
+  subtitle: string;
+  badge: string;
+  cta: string;
+  imageUrl: string;
+  flashDiscountPct: number;
+  flashOriginalPrice: number;
+  flashPromoPrice: number;
+} {
+  const adFormat = String(camp?.ad_format || 'sponsored_product');
+  const cardMode: AdCardCustomizationMode =
+    String(camp?.card_customization_mode || '') === 'individual' && String(camp?.target_scope || '') !== 'shop'
+      ? 'individual'
+      : 'collective';
+  const defaultTheme = sanitizeAdTemplateId(camp?.creative_theme, adFormat === 'flash_deal' ? 'flash' : 'dark');
+  const productCards = parseJsonSafe<Record<string, Partial<ProductAdCardConfig>>>(camp?.product_cards_json, {});
+  const entry = cardMode === 'individual' && productId ? productCards?.[productId] || null : null;
+
+  const prodImgs = parseJsonSafe<string[]>(productRow?.image_urls_json, []);
+  const productImg = sanitizeAdImageUrl(prodImgs[0] || '');
+  const collectiveImg = sanitizeAdImageUrl(camp?.creative_image_url);
+
+  const theme = entry?.theme ? sanitizeAdTemplateId(entry.theme, defaultTheme) : defaultTheme;
+  const prodTitle = cleanAdText(productRow?.title, 90);
+  const campHeadline = cleanAdText(camp?.creative_headline, 90);
+  const campName = cleanAdText(camp?.name, 90);
+  const headline =
+    cleanAdText(entry?.headline, 90) ||
+    (cardMode === 'individual' ? prodTitle || campHeadline || campName : campHeadline || prodTitle || campName);
+
+  const subtitle = cleanAdText(entry?.subtitle, 150) || cleanAdText(camp?.creative_subtitle, 150);
+  const badge = cleanAdText(entry?.badge, 32) || cleanAdText(camp?.creative_badge, 32);
+  const cta = cleanAdText(entry?.cta, 32) || cleanAdText(camp?.creative_cta, 32);
+  const entryImg = sanitizeAdImageUrl(entry?.image_url);
+  const imageUrl =
+    cardMode === 'individual'
+      ? entryImg || productImg || collectiveImg || shopFallbackImage
+      : collectiveImg || productImg || shopFallbackImage;
+
+  const flashDiscountPct = Math.max(
+    0,
+    Math.min(
+      95,
+      Math.round(
+        entry && Number(entry.flash_discount_pct || 0) > 0
+          ? Number(entry.flash_discount_pct)
+          : Number(camp?.flash_discount_pct || 0)
+      )
+    )
+  );
+  const flashOriginalPrice = Math.max(
+    0,
+    Math.round(
+      entry && Number(entry.flash_original_price || 0) > 0
+        ? Number(entry.flash_original_price)
+        : Number(camp?.flash_original_price || 0)
+    )
+  );
+  const flashPromoPrice = Math.max(
+    0,
+    Math.round(
+      entry && Number(entry.flash_promo_price || 0) > 0
+        ? Number(entry.flash_promo_price)
+        : Number(camp?.flash_promo_price || 0)
+    )
+  );
+
+  return {
+    cardMode,
+    theme,
+    headline,
+    subtitle,
+    badge,
+    cta,
+    imageUrl,
+    flashDiscountPct,
+    flashOriginalPrice,
+    flashPromoPrice,
+  };
 }
 
 function parseJsonSafe<T>(raw: any, fallback: T): T {
@@ -508,9 +593,8 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
     ['creative_cta', "TEXT DEFAULT ''"],
     ['creative_image_url', "TEXT DEFAULT ''"],
     ['creative_theme', "TEXT DEFAULT 'dark'"],
-    ['creative_flash_theme', "TEXT DEFAULT ''"],
-    ['excluded_ids_json', "TEXT DEFAULT '[]'"],
-    ['per_product_overrides_json', "TEXT DEFAULT '{}'"],
+    ['card_customization_mode', "TEXT DEFAULT 'collective'"],
+    ['product_cards_json', "TEXT DEFAULT '{}'"],
     ['flash_discount_pct', 'REAL DEFAULT 0'],
     ['flash_original_price', 'REAL DEFAULT 0'],
     ['flash_promo_price', 'REAL DEFAULT 0'],
@@ -569,44 +653,40 @@ export async function ensureStudyMarketAppSeeded(db: any): Promise<void> {
     )`
   );
 
-  // Ne semer les offres par défaut que si aucun plan `studymarket` n'existe encore,
-  // + garantir la présence du pack Campagne Globale (`sm_ad_global_7d`) sans écraser les modifs Admin
+  // Ne semer les offres par défaut que si aucun plan `studymarket` n'existe encore
   const existingCount = await safeFirst(
     db,
     `SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'`
   );
-  const plansToSeed =
-    Number(existingCount?.cnt || 0) === 0
-      ? DEFAULT_STUDYMARKET_AD_PLANS
-      : DEFAULT_STUDYMARKET_AD_PLANS.filter((p) => p.id === 'sm_ad_global_7d');
-
-  for (const p of plansToSeed) {
-    const conversions = {
-      XOF: p.price,
-      EUR: Math.round((p.price / 655.957) * 100) / 100,
-      USD: Math.round((p.price / 610) * 100) / 100,
-    };
-    await safeExec(
-      db,
-      `INSERT OR IGNORE INTO app_subscription_plans (
-        id, app_key, name, badge, description, price, primary_currency,
-        currencies_enabled, currency_conversions, billing_mode, duration_days,
-        is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
-      ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
-      [
-        p.id,
-        p.name,
-        p.badge,
-        p.description,
-        p.price,
-        JSON.stringify(['XOF', 'EUR', 'USD']),
-        JSON.stringify(conversions),
-        p.billing_mode,
-        p.duration_days,
-        JSON.stringify(p.features),
-        p.sort_order,
-      ]
-    );
+  if (Number(existingCount?.cnt || 0) === 0) {
+    for (const p of DEFAULT_STUDYMARKET_AD_PLANS) {
+      const conversions = {
+        XOF: p.price,
+        EUR: Math.round((p.price / 655.957) * 100) / 100,
+        USD: Math.round((p.price / 610) * 100) / 100,
+      };
+      await safeExec(
+        db,
+        `INSERT OR IGNORE INTO app_subscription_plans (
+          id, app_key, name, badge, description, price, primary_currency,
+          currencies_enabled, currency_conversions, billing_mode, duration_days,
+          is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
+        ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
+        [
+          p.id,
+          p.name,
+          p.badge,
+          p.description,
+          p.price,
+          JSON.stringify(['XOF', 'EUR', 'USD']),
+          JSON.stringify(conversions),
+          p.billing_mode,
+          p.duration_days,
+          JSON.stringify(p.features),
+          p.sort_order,
+        ]
+      );
+    }
   }
 }
 
@@ -1016,16 +1096,10 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
   const sellerId = String(camp.seller_id || '');
   if (!sellerId) return [];
 
-  const excludedSet = new Set(
-    parseJsonSafe<string[]>(camp.excluded_ids_json, [])
-      .map((x) => String(x || '').trim())
-      .filter(Boolean)
-  );
-
-  let rawIds: string[] = [];
   if (scope === 'selected_products') {
-    rawIds = parseJsonSafe<string[]>(camp.target_ids_json, []).map((x) => String(x || '').trim()).filter(Boolean);
-  } else if (scope === 'all_shop_products') {
+    return parseJsonSafe<string[]>(camp.target_ids_json, []).filter(Boolean);
+  }
+  if (scope === 'all_shop_products') {
     const rows = await safeAll(
       db,
       `SELECT id FROM products
@@ -1034,11 +1108,12 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
          AND COALESCE(visibility, 'public') = 'public'
          AND COALESCE(moderation_status, 'active') = 'active'
          AND COALESCE(stock_qty, 1) > 0
-       ORDER BY created_at DESC LIMIT 200`,
+       ORDER BY created_at DESC LIMIT 120`,
       [sellerId]
     );
-    rawIds = rows.map((r: any) => String(r.id));
-  } else if (scope === 'category') {
+    return rows.map((r: any) => String(r.id));
+  }
+  if (scope === 'category') {
     const cat = String(camp.target_category || '').trim().toLowerCase();
     if (!cat) return [];
     const rows = await safeAll(
@@ -1054,16 +1129,13 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
            OR LOWER(COALESCE(subcategory, '')) LIKE ?
            OR LOWER(COALESCE(categories_json, '')) LIKE ?
          )
-       ORDER BY created_at DESC LIMIT 200`,
+       ORDER BY created_at DESC LIMIT 120`,
       [sellerId, `%${cat}%`, `%${cat}%`, `%${cat}%`]
     );
-    rawIds = rows.map((r: any) => String(r.id));
-  } else {
-    return [];
+    return rows.map((r: any) => String(r.id));
   }
-
-  if (excludedSet.size === 0) return rawIds;
-  return rawIds.filter((id) => !excludedSet.has(id));
+  // scope === 'shop'
+  return [];
 }
 
 /**
@@ -1381,16 +1453,14 @@ async function loadAdPacingAndFrequencyMaps(
   spentTodayByCampaign: Map<string, number>;
   userImpsByCampaign: Map<string, number>;
   userClickedCampaigns: Set<string>;
-  cardImpressions72h: Map<string, AdCardSeenRecord>;
 }> {
   const todayKey = new Date().toISOString().slice(0, 10);
   const spentTodayByCampaign = new Map<string, number>();
   const userImpsByCampaign = new Map<string, number>();
   const userClickedCampaigns = new Set<string>();
-  const cardImpressions72h = new Map<string, AdCardSeenRecord>();
 
   const hasRealUser = Boolean(userId && userId !== 'default-user' && userId !== 'anonymous');
-  const [dailyRows, userEventRows, userCardRows] = await Promise.all([
+  const [dailyRows, userEventRows] = await Promise.all([
     safeAll(
       db,
       `SELECT campaign_id, COALESCE(spent_fcfa, 0) AS spent_fcfa
@@ -1406,18 +1476,6 @@ async function loadAdPacingAndFrequencyMaps(
            WHERE (viewer_key = ? OR viewer_key = ?)
              AND datetime(created_at) >= datetime('now', '-24 hours')
            GROUP BY campaign_id, event_type`,
-          [String(userId), `u:${String(userId)}`]
-        )
-      : Promise.resolve([]),
-    hasRealUser
-      ? safeAll(
-          db,
-          `SELECT campaign_id, COALESCE(product_id, '') AS product_id, event_type,
-                  COUNT(*) AS cnt, MAX(created_at) AS last_seen
-           FROM ad_tracking_events
-           WHERE (viewer_key = ? OR viewer_key = ?)
-             AND datetime(created_at) >= datetime('now', '-72 hours')
-           GROUP BY campaign_id, COALESCE(product_id, ''), event_type`,
           [String(userId), `u:${String(userId)}`]
         )
       : Promise.resolve([]),
@@ -1438,25 +1496,8 @@ async function loadAdPacingAndFrequencyMaps(
       userClickedCampaigns.add(cid);
     }
   }
-  for (const cr of userCardRows) {
-    const cid = String(cr?.campaign_id || '');
-    const pid = String(cr?.product_id || '');
-    if (!cid) continue;
-    const key = `${cid}:${pid || cid}`;
-    const evType = String(cr?.event_type || '');
-    const cnt = Math.max(0, Number(cr?.cnt || 0));
-    const parsedMs = cr?.last_seen ? Date.parse(String(cr.last_seen).includes('T') ? String(cr.last_seen) : `${String(cr.last_seen)}Z`) : 0;
-    const prev = cardImpressions72h.get(key) || { count: 0, lastSeenMs: 0, clicked: false };
-    if (evType === 'impression') {
-      prev.count += cnt;
-      if (Number.isFinite(parsedMs) && parsedMs > prev.lastSeenMs) prev.lastSeenMs = parsedMs;
-    } else if (evType === 'click' || evType === 'add_to_cart') {
-      prev.clicked = true;
-    }
-    cardImpressions72h.set(key, prev);
-  }
 
-  return { spentTodayByCampaign, userImpsByCampaign, userClickedCampaigns, cardImpressions72h };
+  return { spentTodayByCampaign, userImpsByCampaign, userClickedCampaigns };
 }
 
 /**
@@ -1481,7 +1522,7 @@ export async function getEligibleSponsoredProductCandidates(
        WHERE c.status = 'active'
          AND COALESCE(c.approval_status, 'pending_review') = 'approved'
          AND COALESCE(c.payment_status, 'paid') = 'paid'
-         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal', 'global_campaign')
+         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal')
          AND COALESCE(sp.is_blocked, 0) = 0
          AND COALESCE(umr.shop_blocked, 0) = 0
        ORDER BY COALESCE(c.is_free_privileged_ad, 0) ASC, c.daily_budget DESC, c.created_at DESC
@@ -1498,8 +1539,7 @@ export async function getEligibleSponsoredProductCandidates(
     const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
     const priorityRank = isFreePriv ? 1 : 0;
     const badge =
-      cleanAdText(camp.creative_badge, 32) ||
-      (adFormat === 'flash_deal' ? 'OFFRE FLASH' : adFormat === 'global_campaign' ? 'À LA UNE' : 'Sponsorisé');
+      cleanAdText(camp.creative_badge, 32) || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé');
     const keywords = parseJsonSafe<string[]>(camp.keywords_json, []);
     const targetCategory = String(camp.target_category || '');
     const productIds = await resolveCampaignProductIds(db, camp);
@@ -1510,6 +1550,9 @@ export async function getEligibleSponsoredProductCandidates(
     for (const pid of productIds) {
       const prod = productById.get(String(pid));
       if (!prod) continue;
+      const resolvedCard = resolveProductCardCreative(camp, String(pid), prod);
+      const badge =
+        resolvedCard.badge || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé');
       candidates.push({
         product: prod,
         campaignId: cid,
@@ -1529,7 +1572,7 @@ export async function getEligibleSponsoredProductCandidates(
         recentUserImpressions,
         recentUserClicked,
         flashEndAt: String(camp.flash_end_at || camp.end_date || ''),
-        flashDiscountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
+        flashDiscountPct: resolvedCard.flashDiscountPct,
       });
     }
   }
@@ -1551,9 +1594,12 @@ export async function getActiveStudyMarketAds(
       sellerId: string;
       adFormat: string;
       badge: string;
-      headline?: string;
-      subtitle?: string;
-      cta?: string;
+      theme: string;
+      headline: string;
+      subtitle: string;
+      cta: string;
+      imageUrl: string;
+      cardMode: AdCardCustomizationMode;
       keywords: string[];
       targetCategory: string;
       priorityRank: number;
@@ -1569,6 +1615,9 @@ export async function getActiveStudyMarketAds(
     targetCategory: string;
     productId: string;
     productIds: string[];
+    productImages: string[];
+    productCount: number;
+    cardMode: AdCardCustomizationMode;
     badge: string;
     title: string;
     subtitle: string;
@@ -1605,19 +1654,18 @@ export async function getActiveStudyMarketAds(
     campaignId: string;
     sellerId: string;
     shopName: string;
-    adFormat: 'flash_deal' | 'global_campaign';
     targetScope: string;
     targetCategory: string;
     productId: string;
-    productIds: string[];
+    productImages: string[];
     productCount: number;
+    cardMode: AdCardCustomizationMode;
+    theme: string;
     badge: string;
     title: string;
     subtitle: string;
     cta: string;
     image: string;
-    images: string[];
-    theme: string;
     endAt: string;
     discountPct: number;
     originalPrice: number;
@@ -1635,16 +1683,13 @@ export async function getActiveStudyMarketAds(
       endDate: string;
       endAt: string;
       badge: string;
-      headline?: string;
-      subtitle?: string;
-      cta?: string;
     }
   >;
   featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank: number; isFreePrivileged: boolean }>;
 }> {
   await reconcileAndSyncAdCampaigns(db);
   const hasRealUser = Boolean(context.userId && context.userId !== 'default-user' && context.userId !== 'anonymous');
-  const [pacing, userProfileRow, recentUserInterRows, userMatieresRows] = await Promise.all([
+  const [pacing, userProfileRow, recentUserCatsRows] = await Promise.all([
     loadAdPacingAndFrequencyMaps(db, context.userId),
     hasRealUser
       ? safeFirst(db, 'SELECT school, filiere, country FROM users WHERE id = ? LIMIT 1', [String(context.userId)])
@@ -1652,52 +1697,16 @@ export async function getActiveStudyMarketAds(
     hasRealUser
       ? safeAll(
           db,
-          `SELECT upi.product_id, upi.interaction_type, p.category, p.title, p.brand
+          `SELECT DISTINCT p.category
            FROM user_product_interactions upi
            JOIN products p ON p.id = upi.product_id
-           WHERE upi.user_id = ?
+           WHERE upi.user_id = ? AND COALESCE(p.category, '') != ''
            ORDER BY datetime(upi.created_at) DESC
-           LIMIT 45`,
-          [String(context.userId)]
-        )
-      : Promise.resolve([]),
-    hasRealUser
-      ? safeAll(
-          db,
-          `SELECT name FROM matieres WHERE user_id = ? LIMIT 20`,
+           LIMIT 8`,
           [String(context.userId)]
         )
       : Promise.resolve([]),
   ]);
-
-  const preferredCategoriesSet = new Set<string>();
-  const preferredKeywordsSet = new Set<string>();
-  const likedProductIdsSet = new Set<string>();
-  for (const row of recentUserInterRows) {
-    const cat = String(row?.category || '').trim();
-    if (cat) preferredCategoriesSet.add(cat);
-    const interType = String(row?.interaction_type || '').toLowerCase();
-    if (interType === 'favorite' || interType === 'cart_add' || interType === 'click' || interType === 'purchase') {
-      if (row?.product_id) likedProductIdsSet.add(String(row.product_id));
-      const brand = String(row?.brand || '').trim();
-      if (brand.length >= 3) preferredKeywordsSet.add(brand);
-      for (const tok of String(row?.title || '').split(/[\s,.;:/\-_()+]+/)) {
-        const cleanTok = tok.trim();
-        if (cleanTok.length >= 4) preferredKeywordsSet.add(cleanTok);
-      }
-    }
-  }
-  const userDomainKeywordsSet = new Set<string>();
-  for (const rawDomain of [
-    String(userProfileRow?.filiere || ''),
-    String(userProfileRow?.school || ''),
-    ...userMatieresRows.map((m: any) => String(m?.name || '')),
-  ]) {
-    for (const tok of rawDomain.split(/[\s,.;:/\-_()+]+/)) {
-      const cleanTok = tok.trim();
-      if (cleanTok.length >= 3) userDomainKeywordsSet.add(cleanTok);
-    }
-  }
 
   // PRIORITÉ STRICTE : Les campagnes PAYANTES (is_free_privileged_ad = 0) passent TOUJOURS avant les comptes pubs gratuites (1)
   const activeRows = await safeAll(
@@ -1748,243 +1757,233 @@ export async function getActiveStudyMarketAds(
         : rawEndAt
       : '';
 
-    // Charger les produits réels de la campagne (1 produit = 1 carte individuelle dédiée, jamais un bloc collé !)
-    const customCreativeImg = sanitizeAdImageUrl(camp.creative_image_url);
-    const shopFallbackImg =
+    const shopFallbackImage =
       sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
-    const campaignProductRows: any[] = [];
-    const productRowById = new Map<string, any>();
+
+    // Charger en une requête les métadonnées des produits ciblés (pour mode collectif multi-images & mode individuel par produit)
+    const productRowMap = new Map<string, any>();
     if (productIds.length > 0) {
-      const fetchIds = productIds.slice(0, 60);
-      const placeholders = fetchIds.map(() => '?').join(',');
-      const rows = await safeAll(
+      const sampleIds = productIds.slice(0, 60);
+      const placeholders = sampleIds.map(() => '?').join(',');
+      const prodRows = await safeAll(
         db,
-        `SELECT id, title, description, category, subcategory, brand, price, promo_price, image_urls_json
-         FROM products
-         WHERE id IN (${placeholders})`,
-        fetchIds
+        `SELECT id, title, price, promo_price, image_urls_json FROM products WHERE id IN (${placeholders})`,
+        sampleIds
       );
-      for (const r of rows) {
-        productRowById.set(String(r.id), r);
-      }
-      for (const pid of fetchIds) {
-        const pr = productRowById.get(String(pid));
-        if (pr) campaignProductRows.push(pr);
+      for (const pr of prodRows) {
+        if (pr?.id) productRowMap.set(String(pr.id), pr);
       }
     }
 
-    const extractFirstProductImage = (pr: any): string => {
-      if (!pr?.image_urls_json) return '';
-      const imgs = parseJsonSafe<string[]>(pr.image_urls_json, []);
-      for (const raw of imgs) {
-        const clean = sanitizeAdImageUrl(raw);
-        if (clean) return clean;
+    const primaryPid = productIds[0] || '';
+    const primaryProduct = primaryPid ? productRowMap.get(primaryPid) || null : null;
+    const productCardsRaw = parseJsonSafe<Record<string, Partial<ProductAdCardConfig>>>(
+      camp.product_cards_json,
+      {}
+    );
+    const cardMode: AdCardCustomizationMode =
+      String(camp.card_customization_mode || '') === 'individual' && scope !== 'shop'
+        ? 'individual'
+        : 'collective';
+
+    const collectiveGallery: string[] = [];
+    const customImgCollective = sanitizeAdImageUrl(camp.creative_image_url);
+    if (customImgCollective) collectiveGallery.push(customImgCollective);
+    for (const pid of productIds) {
+      const row = productRowMap.get(pid);
+      const imgs = parseJsonSafe<string[]>(row?.image_urls_json, []);
+      const imgUrl = sanitizeAdImageUrl(imgs[0] || '');
+      if (imgUrl && !collectiveGallery.includes(imgUrl)) {
+        collectiveGallery.push(imgUrl);
       }
-      return '';
-    };
-    const parsePriceNumber = (raw: any): number => {
-      if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
-      const digits = String(raw || '').replace(/[^\d]/g, '');
-      return digits ? Math.max(0, parseInt(digits, 10) || 0) : 0;
-    };
+      if (collectiveGallery.length >= 4) break;
+    }
+    if (collectiveGallery.length === 0 && shopFallbackImage) {
+      collectiveGallery.push(shopFallbackImage);
+    }
 
-    const isGlobal = adFormat === 'global_campaign';
-    const isFlashCapable = adFormat === 'flash_deal' || isGlobal;
-    const perProductOverrides = parseJsonSafe<Record<string, any>>(camp.per_product_overrides_json, {});
-    const endAtMs = endAtIso ? Date.parse(endAtIso) : NaN;
-    const isFlashExpired = Boolean(Number.isFinite(endAtMs) && Date.now() >= endAtMs);
-
-    if (adFormat === 'sponsored_product' || isFlashCapable) {
+    if (adFormat === 'sponsored_product' || adFormat === 'flash_deal') {
       for (const pid of productIds) {
-        const ov = perProductOverrides && typeof perProductOverrides === 'object' ? perProductOverrides[pid] || {} : {};
-        const ovBadge = cleanAdText(ov.badge, 32);
-        const ovHeadline = cleanAdText(ov.headline, 90);
-        const ovSubtitle = cleanAdText(ov.subtitle, 140);
-        const ovCta = cleanAdText(ov.cta, 32);
-
+        const pRow = productRowMap.get(pid) || null;
+        const resolved = resolveProductCardCreative(camp, pid, pRow, shopFallbackImage);
         if (!sponsoredProducts[pid]) {
           sponsoredProducts[pid] = {
             campaignId: cid,
             sellerId: sid,
             adFormat,
-            badge:
-              ovBadge ||
-              cleanAdText(camp.creative_badge, 32) ||
-              (adFormat === 'flash_deal' ? 'OFFRE FLASH' : isGlobal ? 'SPONSORISÉ' : 'Sponsorisé'),
-            headline: ovHeadline,
-            subtitle: ovSubtitle,
-            cta: ovCta,
-            theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
+            badge: resolved.badge || (adFormat === 'flash_deal' ? 'OFFRE FLASH' : 'Sponsorisé'),
+            theme: resolved.theme,
+            headline: resolved.headline,
+            subtitle: resolved.subtitle,
+            cta: resolved.cta,
+            imageUrl: resolved.imageUrl,
+            cardMode: resolved.cardMode,
             keywords,
             targetCategory,
             priorityRank,
             isFreePrivileged: isFreePriv,
           };
         }
-        if (isFlashCapable && !isFlashExpired && !flashDealProductIds[pid]) {
-          const ovOrig = Math.max(0, Math.round(Number(ov.flashOriginalPrice ?? camp.flash_original_price ?? 0) || 0));
-          const ovPromo = Math.max(0, Math.round(Number(ov.flashPromoPrice ?? camp.flash_promo_price ?? 0) || 0));
-          const computedPct =
-            ovOrig > 0 && ovPromo > 0 && ovPromo < ovOrig
-              ? Math.max(1, Math.min(95, Math.round(((ovOrig - ovPromo) / ovOrig) * 100)))
-              : Math.max(0, Math.min(95, Math.round(Number(ov.flashDiscountPct ?? camp.flash_discount_pct ?? 0) || 0)));
+        if (adFormat === 'flash_deal' && !flashDealProductIds[pid]) {
           flashDealProductIds[pid] = {
             campaignId: cid,
-            discountPct: computedPct,
-            originalPrice: ovOrig,
-            promoPrice: ovPromo,
+            discountPct: resolved.flashDiscountPct,
+            originalPrice: resolved.flashOriginalPrice,
+            promoPrice: resolved.flashPromoPrice,
             endDate: String(camp.end_date || ''),
             endAt: endAtIso,
-            badge: ovBadge || cleanAdText(camp.creative_badge, 32) || (computedPct > 0 ? `FLASH -${computedPct}%` : 'OFFRE FLASH'),
-            headline: ovHeadline,
-            subtitle: ovSubtitle,
+            badge: resolved.badge || 'OFFRE FLASH',
           };
         }
       }
     }
 
-    if (adFormat === 'carousel_banner' || isFlashCapable) {
-      const carouselTheme = String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark'));
-      const flashTheme = isGlobal
-        ? String(camp.creative_flash_theme || 'flash')
-        : String(camp.creative_theme || 'flash');
+    if (adFormat === 'carousel_banner' || adFormat === 'flash_deal') {
+      if (cardMode === 'individual' && productIds.length > 0) {
+        // Prioriser les produits ayant reçu une carte personnalisée explicite, jusqu'à 12 cartes par campagne
+        const orderedPids = [
+          ...productIds.filter((pid) => Boolean(productCardsRaw?.[pid])),
+          ...productIds.filter((pid) => !productCardsRaw?.[pid]),
+        ].slice(0, 12);
 
-      // 1 PRODUIT = 1 CARTE SÉPARÉE (si portée boutique uniquement -> 1 carte boutique)
-      const isProductCards = scope !== 'shop' && campaignProductRows.length > 0;
-      const cardUnits: Array<{ prod: any | null; pid: string }> = isProductCards
-        ? campaignProductRows.map((pr) => ({ prod: pr, pid: String(pr.id) }))
-        : [{ prod: null, pid: '' }];
+        for (const pid of orderedPids) {
+          const pRow = productRowMap.get(pid) || null;
+          const resolved = resolveProductCardCreative(camp, pid, pRow, shopFallbackImage);
+          const pct = resolved.flashDiscountPct;
+          const bannerSub =
+            resolved.subtitle ||
+            (adFormat === 'flash_deal' && resolved.flashPromoPrice > 0
+              ? `Prix flash ${Math.round(resolved.flashPromoPrice).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
+              : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`);
+          const bannerCta = resolved.cta || 'Découvrir';
+          const bannerBadge =
+            resolved.badge ||
+            (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
+          const singleImg = resolved.imageUrl;
 
-      for (const unit of cardUnits) {
-        const pid = unit.pid;
-        const pr = unit.prod;
-        const prodOv =
-          pid && perProductOverrides && typeof perProductOverrides === 'object'
-            ? perProductOverrides[pid] || {}
-            : {};
-        const prodImg = pr ? extractFirstProductImage(pr) : '';
-        const cardImage = prodImg || customCreativeImg || shopFallbackImg;
-        const prodNumericPrice = pr ? parsePriceNumber(pr.price) : 0;
-
-        const resolvedOrig = Math.max(
-          0,
-          Math.round(Number(prodOv.flashOriginalPrice ?? camp.flash_original_price ?? prodNumericPrice ?? 0) || 0)
-        );
-        const resolvedPromo = Math.max(
-          0,
-          Math.round(Number(prodOv.flashPromoPrice ?? camp.flash_promo_price ?? 0) || 0)
-        );
-        const pct =
-          resolvedOrig > 0 && resolvedPromo > 0 && resolvedPromo < resolvedOrig
-            ? Math.max(1, Math.min(95, Math.round(((resolvedOrig - resolvedPromo) / resolvedOrig) * 100)))
-            : Math.max(0, Math.min(95, Math.round(Number(prodOv.flashDiscountPct ?? camp.flash_discount_pct ?? 0) || 0)));
-
-        const cardTitle =
-          cleanAdText(prodOv.headline, 90) ||
-          (pr ? cleanAdText(pr.title, 90) : '') ||
-          cleanAdText(camp.creative_headline, 90) ||
-          cleanAdText(camp.name, 90);
-        const formattedPriceText =
-          isFlashCapable && resolvedPromo > 0
-            ? `${resolvedPromo.toLocaleString('fr-FR')} FCFA`
-            : prodNumericPrice > 0
-            ? `${prodNumericPrice.toLocaleString('fr-FR')} FCFA`
-            : '';
-        const cardSub =
-          cleanAdText(prodOv.subtitle, 140) ||
-          (isFlashCapable && resolvedPromo > 0
-            ? `Prix flash ${resolvedPromo.toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
-            : cleanAdText(camp.creative_subtitle, 140) ||
-              [formattedPriceText, String(camp.shop_name || 'Boutique'), String(pr?.category || targetCategory || '')]
-                .filter(Boolean)
-                .join(' • '));
-        const cardCta =
-          cleanAdText(prodOv.cta, 32) ||
-          cleanAdText(camp.creative_cta, 32) ||
-          (pr ? 'Voir le produit' : scope === 'shop' ? 'Voir la boutique' : 'Découvrir');
-        const cardBadge =
-          cleanAdText(prodOv.badge, 32) ||
-          cleanAdText(camp.creative_badge, 32) ||
-          (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
-        const cardCategory = String(pr?.category || targetCategory || '');
-        const cardKeywords = Array.from(
-          new Set([
-            ...keywords,
-            ...(pr?.category ? [String(pr.category)] : []),
-            ...(pr?.subcategory ? [String(pr.subcategory)] : []),
-            ...(pr?.brand ? [String(pr.brand)] : []),
-            ...String(pr?.title || '')
-              .split(/[\s,.;:/\-_()+]+/)
-              .map((w) => w.trim())
-              .filter((w) => w.length >= 3)
-              .slice(0, 8),
-          ])
-        );
-
-        if (!(adFormat === 'flash_deal' && isFlashExpired)) {
           carouselBanners.push({
             campaignId: cid,
             sellerId: sid,
             shopName: String(camp.shop_name || 'Boutique'),
             adFormat: adFormat === 'flash_deal' ? 'flash_deal' : 'carousel_banner',
-            targetScope: pr ? 'selected_products' : scope,
-            targetCategory: cardCategory,
+            targetScope: 'selected_products',
+            targetCategory,
             productId: pid,
-            productIds: pid ? [pid] : [],
-            productCount: pid ? 1 : 0,
-            badge: cardBadge,
-            title: cardTitle,
-            subtitle: cardSub,
-            cta: cardCta,
-            image: cardImage,
-            images: cardImage ? [cardImage] : [],
-            theme: carouselTheme,
+            productIds: [pid],
+            productImages: singleImg ? [singleImg] : [],
+            productCount: 1,
+            cardMode: 'individual',
+            badge: bannerBadge,
+            title: resolved.headline,
+            subtitle: bannerSub,
+            cta: bannerCta,
+            image: singleImg,
+            theme: resolved.theme,
             endDate: String(camp.end_date || ''),
             endAt: endAtIso,
             flashDiscountPct: pct,
-            flashOriginalPrice: resolvedOrig,
-            flashPromoPrice: resolvedPromo,
-            keywords: cardKeywords,
+            flashOriginalPrice: resolved.flashOriginalPrice,
+            flashPromoPrice: resolved.flashPromoPrice,
             isFreePrivileged: isFreePriv,
           });
-        }
 
-        if (isFlashCapable && !isFlashExpired) {
+          if (adFormat === 'flash_deal') {
+            flashDealsHero.push({
+              campaignId: cid,
+              sellerId: sid,
+              shopName: String(camp.shop_name || 'Boutique'),
+              targetScope: 'selected_products',
+              targetCategory,
+              productId: pid,
+              productImages: singleImg ? [singleImg] : [],
+              productCount: 1,
+              cardMode: 'individual',
+              theme: resolved.theme,
+              badge: bannerBadge,
+              title: resolved.headline,
+              subtitle: bannerSub,
+              cta: bannerCta,
+              image: singleImg,
+              endAt: endAtIso,
+              discountPct: pct,
+              originalPrice: resolved.flashOriginalPrice,
+              promoPrice: resolved.flashPromoPrice,
+              isFreePrivileged: isFreePriv,
+            });
+          }
+        }
+      } else {
+        const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
+        const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
+        const bannerSub =
+          cleanAdText(camp.creative_subtitle, 140) ||
+          (adFormat === 'flash_deal' && Number(camp.flash_promo_price || 0) > 0
+            ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
+            : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`);
+        const bannerCta =
+          cleanAdText(camp.creative_cta, 32) ||
+          (scope === 'shop' ? 'Voir la boutique' : scope === 'category' ? 'Voir le rayon' : 'Découvrir');
+        const bannerBadge =
+          cleanAdText(camp.creative_badge, 32) ||
+          (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
+        const fallbackImage = collectiveGallery[0] || shopFallbackImage;
+        const theme = sanitizeAdTemplateId(camp.creative_theme, adFormat === 'flash_deal' ? 'flash' : 'dark');
+
+        carouselBanners.push({
+          campaignId: cid,
+          sellerId: sid,
+          shopName: String(camp.shop_name || 'Boutique'),
+          adFormat: adFormat === 'flash_deal' ? 'flash_deal' : 'carousel_banner',
+          targetScope: scope,
+          targetCategory,
+          productId: primaryPid,
+          productIds,
+          productImages: collectiveGallery,
+          productCount: productIds.length,
+          cardMode: 'collective',
+          badge: bannerBadge,
+          title: bannerTitle,
+          subtitle: bannerSub,
+          cta: bannerCta,
+          image: fallbackImage,
+          theme,
+          endDate: String(camp.end_date || ''),
+          endAt: endAtIso,
+          flashDiscountPct: pct,
+          flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+          flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+          isFreePrivileged: isFreePriv,
+        });
+
+        if (adFormat === 'flash_deal') {
           flashDealsHero.push({
             campaignId: cid,
             sellerId: sid,
             shopName: String(camp.shop_name || 'Boutique'),
-            adFormat: isGlobal ? 'global_campaign' : 'flash_deal',
-            targetScope: pr ? 'selected_products' : scope,
-            targetCategory: cardCategory,
-            productId: pid,
-            productIds: pid ? [pid] : [],
-            productCount: pid ? 1 : 0,
-            badge:
-              cleanAdText(prodOv.badge, 32) ||
-              cleanAdText(camp.creative_badge, 32) ||
-              (pct > 0 ? `FLASH -${pct}%` : 'VENTE FLASH'),
-            title: cardTitle,
-            subtitle: cardSub,
-            cta: cardCta,
-            image: cardImage,
-            images: cardImage ? [cardImage] : [],
-            theme: flashTheme,
+            targetScope: scope,
+            targetCategory,
+            productId: primaryPid,
+            productImages: collectiveGallery,
+            productCount: productIds.length,
+            cardMode: 'collective',
+            theme,
+            badge: bannerBadge,
+            title: bannerTitle,
+            subtitle: bannerSub,
+            cta: bannerCta,
+            image: fallbackImage,
             endAt: endAtIso,
             discountPct: pct,
-            originalPrice: resolvedOrig,
-            promoPrice: resolvedPromo,
-            keywords: cardKeywords,
+            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
+            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
             isFreePrivileged: isFreePriv,
           });
         }
       }
     }
 
-    // Fallback image pour Boutique à la Une
-    const fallbackImage = customCreativeImg || shopFallbackImg || (campaignProductRows[0] ? extractFirstProductImage(campaignProductRows[0]) : '');
-
     if (adFormat === 'featured_shop') {
+      const shopFallback = customImgCollective || shopFallbackImage;
       if (!featuredShopIds[sid]) {
         featuredShopIds[sid] = {
           campaignId: cid,
@@ -2009,8 +2008,8 @@ export async function getActiveStudyMarketAds(
           cleanAdText(camp.creative_subtitle, 140) ||
           `${[camp.shop_city, camp.shop_country].filter(Boolean).join(', ') || 'Boutique vérifiée'} • Catalogue officiel`,
         cta: cleanAdText(camp.creative_cta, 32) || 'Visiter la boutique',
-        image: fallbackImage,
-        theme: String(camp.creative_theme || 'dark'),
+        image: shopFallback,
+        theme: sanitizeAdTemplateId(camp.creative_theme, 'dark'),
         keywords,
         isFreePrivileged: isFreePriv,
       });
@@ -2083,43 +2082,25 @@ export async function getActiveStudyMarketAds(
     });
   }
 
-  // Fenêtre de rotation progressive (20 min) combinée à l'identifiant utilisateur :
-  // deux utilisateurs différents reçoivent des cartes différentes, et un même utilisateur découvre de nouvelles cartes au fil du temps
   const effectiveAdSeed =
     (context.seed && context.seed.trim()) ||
     `${context.userId || 'guest'}:${Math.floor(Date.now() / (1000 * 60 * 20))}`;
   const adUserContext: AdRankingUserContext = {
-    userId: context.userId ? String(context.userId) : undefined,
-    preferredCategories: Array.from(preferredCategoriesSet),
-    preferredKeywords: Array.from(preferredKeywordsSet).slice(0, 30),
-    userDomainKeywords: Array.from(userDomainKeywordsSet).slice(0, 25),
-    likedProductIds: Array.from(likedProductIdsSet).slice(0, 30),
+    preferredCategories: recentUserCatsRows.map((r: any) => String(r?.category || '')).filter(Boolean),
     userCountry: String(userProfileRow?.country || ''),
     userFiliere: String(userProfileRow?.filiere || ''),
     userSchool: String(userProfileRow?.school || ''),
     activeCategory: String(context.category || ''),
     searchQuery: String(context.query || ''),
-    cardImpressions72h: pacing.cardImpressions72h,
   };
 
-  // Diffusion sélective intelligente : max 2 cartes par campagne/boutique à la fois par utilisateur,
-  // les autres cartes tournent progressivement sur les sessions / minutes / jours suivants.
-  const rankedBanners = rankAdPlacements(carouselBanners, metaByCampaignId, effectiveAdSeed, adUserContext, {
-    maxPerCampaign: 2,
-    maxPerSeller: 2,
-    maxTotal: 8,
-  });
-  const rankedFlashHeroes = rankAdPlacements(flashDealsHero, metaByCampaignId, effectiveAdSeed, adUserContext, {
-    maxPerCampaign: 2,
-    maxPerSeller: 2,
-    maxTotal: 10,
-  });
+  const rankedBanners = rankAdPlacements(carouselBanners, metaByCampaignId, effectiveAdSeed, adUserContext);
+  const rankedFlashHeroes = rankAdPlacements(flashDealsHero, metaByCampaignId, effectiveAdSeed, adUserContext);
   const rankedFeaturedShops = rankAdPlacements(
     featuredShops.map((sh) => ({ ...sh, targetCategory: sh.shopCategory })),
     metaByCampaignId,
     effectiveAdSeed,
-    adUserContext,
-    { maxPerCampaign: 1, maxPerSeller: 1, maxTotal: 8 }
+    adUserContext
   );
 
   return {
@@ -2437,8 +2418,6 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       target_scope: String(c.target_scope || 'selected_products'),
       target_category: String(c.target_category || ''),
       target_ids: parseJsonSafe<string[]>(c.target_ids_json, []),
-      excluded_ids: parseJsonSafe<string[]>(c.excluded_ids_json, []),
-      per_product_overrides: parseJsonSafe<Record<string, any>>(c.per_product_overrides_json, {}),
       objective: String(c.objective || 'sales'),
       billing_model: String(c.billing_model || 'pack_duration'),
       plan_id: String(c.plan_id || ''),
@@ -2469,8 +2448,10 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       creative_badge: String(c.creative_badge || ''),
       creative_cta: String(c.creative_cta || ''),
       creative_image_url: String(c.creative_image_url || ''),
-      creative_theme: String(c.creative_theme || 'dark'),
-      creative_flash_theme: String(c.creative_flash_theme || ''),
+      creative_theme: sanitizeAdTemplateId(c.creative_theme, 'dark'),
+      card_customization_mode:
+        String(c.card_customization_mode || '') === 'individual' ? 'individual' : 'collective',
+      product_cards: parseJsonSafe<Record<string, ProductAdCardConfig>>(c.product_cards_json, {}),
       flash_discount_pct: Number(c.flash_discount_pct || 0),
       flash_original_price: Number(c.flash_original_price || 0),
       flash_promo_price: Number(c.flash_promo_price || 0),
