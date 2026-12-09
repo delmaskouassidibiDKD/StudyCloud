@@ -1884,6 +1884,7 @@ export const StudyCloudAPI = {
 
     const response = await fetch(url, {
       method: 'PUT',
+      credentials: 'include',
       headers,
       body: file,
     });
@@ -1925,6 +1926,7 @@ export const StudyCloudAPI = {
         if (abortSignal) abortSignal.addEventListener('abort', onAbort, { once: true });
 
         xhr.open('PUT', url, true);
+        xhr.withCredentials = true;
         xhr.timeout = 240000;
         xhr.setRequestHeader('Content-Type', finalContentType);
         const userId = resolveAuthenticatedUserId();
@@ -1987,6 +1989,7 @@ export const StudyCloudAPI = {
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
       const res = await fetch(`${baseUrl}/api/cloud/purge-upload`, {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({ fileId, r2Key: r2Key || '', category: category || '' }),
       });
@@ -3353,6 +3356,7 @@ export const StudyCloudAPI = {
     const base = getWorkerApiUrl().replace(/\/+$/, '');
     const resp = await fetch(`${base}/api/reports`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -3412,6 +3416,7 @@ export const StudyCloudAPI = {
     const base = getWorkerApiUrl().replace(/\/+$/, '');
     const resp = await fetch(`${base}/api/support/chat/send`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -3453,6 +3458,7 @@ export const StudyCloudAPI = {
     const base = getWorkerApiUrl().replace(/\/+$/, '');
     const resp = await fetch(`${base}/api/support/conversations`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -3470,6 +3476,7 @@ export const StudyCloudAPI = {
     const base = getWorkerApiUrl().replace(/\/+$/, '');
     const resp = await fetch(`${base}/api/support/conversations/${encodeURIComponent(conversationId)}/messages`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -3905,6 +3912,7 @@ export async function getUserStorageQuota(userId?: string): Promise<{
     const primaryUrl = `${getWorkerApiUrl().replace(/\/+$/, '')}/api/user/storage?userId=${encodeURIComponent(currentUserId)}`;
     const res = await fetch(primaryUrl, {
       method: 'GET',
+      credentials: 'include',
       headers: reqHeaders,
     });
 
@@ -4618,6 +4626,7 @@ export async function getUserAiCreditsLive(
       const authToken = getStoredAuthToken();
       const res = await fetch(`${url}/api/ai/user/credits?userId=${encodeURIComponent(userId)}`, {
         method: 'GET',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': userId,
@@ -4717,6 +4726,7 @@ export async function deductUserAiCredits(params: {
       const authToken = getStoredAuthToken();
       const res = await fetch(`${url}/api/ai/user/deduct-credits`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': currentUserId,
@@ -4795,6 +4805,7 @@ export async function getUserAiPurchases(
       const authToken = getStoredAuthToken();
       const res = await fetch(`${url}/api/ai/user/purchases?userId=${encodeURIComponent(currentUserId)}`, {
         method: 'GET',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': currentUserId,
@@ -5038,7 +5049,7 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
   const resolvedUserId = resolveAuthenticatedUserId(userId);
   if (!resolvedUserId) return [];
 
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const token = getStoredAuthToken() || '';
   const cachedSites = getCachedUserDashboardSites(resolvedUserId);
   const candidateUrls = getDashboardSitesCandidateUrls();
 
@@ -5048,6 +5059,7 @@ export async function getUserDashboardSites(userId?: string): Promise<UserDashbo
       const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
       const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'GET',
+        credentials: 'include',
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
@@ -5083,7 +5095,7 @@ export async function addUserDashboardSite(site: DkdStoreSite, userId?: string):
     throw new Error('Veuillez vous connecter à votre compte pour ajouter cette application.');
   }
 
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const token = getStoredAuthToken() || '';
   const previousList = getCachedUserDashboardSites(resolvedUserId);
 
   const installedSite: UserDashboardSite = {
@@ -5125,6 +5137,7 @@ export async function addUserDashboardSite(site: DkdStoreSite, userId?: string):
       const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
       const res = await fetch(`${baseUrl}/api/dkd-store/user-sites?userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'POST',
+        credentials: 'include',
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
@@ -5175,7 +5188,7 @@ export async function removeUserDashboardSite(siteId: string, userId?: string): 
     throw new Error('Veuillez vous connecter à votre compte pour modifier vos applications.');
   }
 
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const token = getStoredAuthToken() || '';
   const previousList = getCachedUserDashboardSites(resolvedUserId);
 
   // 1. Retrait optimiste immédiat SANS GET concurrent
@@ -5200,11 +5213,13 @@ export async function removeUserDashboardSite(siteId: string, userId?: string): 
     const attempts: Array<() => Promise<Response>> = [
       () => fetch(`${baseUrl}/api/dkd-store/user-sites?site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'DELETE',
+        credentials: 'include',
         cache: 'no-store',
         headers
       }),
       () => fetch(`${baseUrl}/api/dkd-store/user-sites?action=delete&site_id=${encodeURIComponent(siteId)}&userId=${encodeURIComponent(resolvedUserId)}&_t=${Date.now()}`, {
         method: 'POST',
+        credentials: 'include',
         cache: 'no-store',
         headers,
         body: JSON.stringify({ site_id: siteId })
@@ -5339,7 +5354,7 @@ export interface ClipTokContact {
 }
 
 function getClipTokAuthHeaders(omitContentType = false): { headers: Record<string, string>; userId: string } {
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '').trim() : '';
+  const token = (getStoredAuthToken() || '').trim();
   const userId = resolveAuthenticatedUserId();
   const headers: Record<string, string> = {
     ...(omitContentType ? {} : { 'Content-Type': 'application/json' }),
@@ -5347,6 +5362,10 @@ function getClipTokAuthHeaders(omitContentType = false): { headers: Record<strin
     ...(userId ? { 'x-user-id': userId } : {}),
   };
   return { headers, userId };
+}
+
+function clipTokFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { credentials: 'include', ...init });
 }
 
 export async function fetchClipTokConversations(): Promise<{
@@ -5364,7 +5383,7 @@ export async function fetchClipTokConversations(): Promise<{
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return { totalUnread: 0, conversations: [] };
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/conversations?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/conversations?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`, {
     method: 'GET',
     cache: 'no-store',
     headers,
@@ -5385,7 +5404,7 @@ export async function fetchClipTokContacts(query = ''): Promise<ClipTokContact[]
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return [];
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(
+  const res = await clipTokFetch(
     `${baseUrl}/api/cliptok/contacts?userId=${encodeURIComponent(userId)}&q=${encodeURIComponent(query)}&_t=${Date.now()}`,
     { method: 'GET', cache: 'no-store', headers }
   );
@@ -5408,7 +5427,7 @@ export async function openClipTokConversation(payload: {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) throw new Error('Veuillez vous connecter pour discuter sur ClipChat.');
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/conversations/open`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/conversations/open`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ ...payload, userId }),
@@ -5427,7 +5446,7 @@ export async function fetchClipTokMessages(conversationId: string): Promise<{
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return { messages: [] };
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(
+  const res = await clipTokFetch(
     `${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/messages?userId=${encodeURIComponent(userId)}&_t=${Date.now()}`,
     { method: 'GET', cache: 'no-store', headers }
   );
@@ -5461,7 +5480,7 @@ export async function sendClipTokMessage(
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) throw new Error('Connexion requise.');
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/messages`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ ...payload, userId }),
@@ -5477,7 +5496,7 @@ export async function toggleClipTokFavorite(conversationId: string): Promise<boo
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return false;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(
+  const res = await clipTokFetch(
     `${baseUrl}/api/cliptok/conversations/${encodeURIComponent(conversationId)}/favorite?userId=${encodeURIComponent(userId)}`,
     { method: 'POST', headers }
   );
@@ -5489,7 +5508,7 @@ export async function pingClipTokPresence(): Promise<void> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return;
   const baseUrl = getWorkerApiUrl();
-  await fetch(`${baseUrl}/api/cliptok/presence?userId=${encodeURIComponent(userId)}`, {
+  await clipTokFetch(`${baseUrl}/api/cliptok/presence?userId=${encodeURIComponent(userId)}`, {
     method: 'POST',
     headers,
   }).catch(() => {});
@@ -5544,6 +5563,7 @@ export async function uploadClipTokAttachment(
     return await new Promise<ClipTokMessage>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', endpoint, true);
+      xhr.withCredentials = true;
       Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {
@@ -5568,7 +5588,7 @@ export async function uploadClipTokAttachment(
     });
   }
 
-  const res = await fetch(endpoint, { method: 'POST', headers, body: fd });
+  const res = await clipTokFetch(endpoint, { method: 'POST', headers, body: fd });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.message) {
     throw new Error(data?.error || "Impossible d'envoyer ce fichier sur ClipChat.");
@@ -5580,7 +5600,7 @@ export async function claimClipTokMessageDownload(messageId: string): Promise<{ 
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) throw new Error('Connexion requise.');
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(
+  const res = await clipTokFetch(
     `${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/download-claim?userId=${encodeURIComponent(userId)}`,
     { method: 'POST', headers }
   );
@@ -5595,7 +5615,7 @@ export async function reactClipTokMessage(messageId: string, emoji: string): Pro
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return {};
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/react`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/react`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ emoji, userId }),
@@ -5608,7 +5628,7 @@ export async function pinClipTokMessage(messageId: string): Promise<boolean> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return false;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/pin`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/messages/${encodeURIComponent(messageId)}/pin`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ userId }),
@@ -5624,7 +5644,7 @@ export async function deleteClipTokMessages(
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) throw new Error('Connexion requise.');
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/messages/delete`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/messages/delete`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ messageIds, scope, userId }),
@@ -5643,7 +5663,7 @@ export async function forwardClipTokMessages(
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) throw new Error('Connexion requise.');
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/messages/forward`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/messages/forward`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ items, targetUserIds, userId }),
@@ -5659,7 +5679,7 @@ export async function fetchClipTokEncryptedMediaBuffer(mediaUrl: string): Promis
   const { headers, userId } = getClipTokAuthHeaders(true);
   const sep = mediaUrl.includes('?') ? '&' : '?';
   const authUrl = userId ? `${mediaUrl}${sep}userId=${encodeURIComponent(userId)}` : mediaUrl;
-  const res = await fetch(authUrl, {
+  const res = await clipTokFetch(authUrl, {
     method: 'GET',
     headers,
     cache: 'no-store',
@@ -5701,7 +5721,7 @@ export async function fetchClipTokDelmasConversations(): Promise<ClipTokDelmasCo
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return [];
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations?_t=${Date.now()}`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/conversations?_t=${Date.now()}`, {
     method: 'GET',
     headers,
     cache: 'no-store',
@@ -5718,7 +5738,7 @@ export async function createClipTokDelmasConversation(params?: {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return null;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/conversations`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ title: params?.title || 'Nouvelle discussion', language: params?.language || 'fr' }),
@@ -5734,7 +5754,7 @@ export async function updateClipTokDelmasConversation(
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId || !conversationId) return false;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
     method: 'PATCH',
     headers,
     body: JSON.stringify(patch),
@@ -5746,7 +5766,7 @@ export async function deleteClipTokDelmasConversation(conversationId: string): P
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId || !conversationId) return false;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}`, {
     method: 'DELETE',
     headers,
   });
@@ -5763,7 +5783,7 @@ export async function fetchClipTokDelmasMessages(conversationId?: string): Promi
   const endpoint = conversationId
     ? `${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}/messages?_t=${Date.now()}`
     : `${baseUrl}/api/cliptok/delmas/messages?_t=${Date.now()}`;
-  const res = await fetch(endpoint, { method: 'GET', headers, cache: 'no-store' });
+  const res = await clipTokFetch(endpoint, { method: 'GET', headers, cache: 'no-store' });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success) return { messages: [], files: [] };
   const files: ClipTokDelmasFileRow[] = (data.files || []).map((f: any) => ({
@@ -5792,7 +5812,7 @@ export async function saveClipTokDelmasMessages(
   const endpoint = conversationId
     ? `${baseUrl}/api/cliptok/delmas/conversations/${encodeURIComponent(conversationId)}/messages`
     : `${baseUrl}/api/cliptok/delmas/messages`;
-  const res = await fetch(endpoint, {
+  const res = await clipTokFetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({ conversationId, conversationTitle, messages }),
@@ -5813,7 +5833,7 @@ export async function clearClipTokDelmasMessages(): Promise<void> {
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId) return;
   const baseUrl = getWorkerApiUrl();
-  await fetch(`${baseUrl}/api/cliptok/delmas/messages`, {
+  await clipTokFetch(`${baseUrl}/api/cliptok/delmas/messages`, {
     method: 'DELETE',
     headers,
   }).catch(() => {});
@@ -5823,7 +5843,7 @@ export async function deleteClipTokDelmasFile(fileId: string): Promise<boolean> 
   const { headers, userId } = getClipTokAuthHeaders();
   if (!userId || !fileId) return false;
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/files/${encodeURIComponent(fileId)}`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
     headers,
   });
@@ -5848,7 +5868,7 @@ export async function uploadClipTokDelmasFile(params: {
   fd.append('mimeType', params.mimeType);
   if (params.conversationId) fd.append('conversationId', params.conversationId);
   if (params.extractedText) fd.append('extractedText', params.extractedText);
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/upload`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/upload`, {
     method: 'POST',
     headers,
     body: fd,
@@ -5865,7 +5885,7 @@ export async function fetchClipTokDelmasAuthBlobUrl(fileUrl: string): Promise<st
   if (fileUrl.startsWith('data:') || fileUrl.startsWith('blob:')) return fileUrl;
   const { headers } = getClipTokAuthHeaders(true);
   try {
-    const res = await fetch(fileUrl, { method: 'GET', headers, cache: 'force-cache' });
+    const res = await clipTokFetch(fileUrl, { method: 'GET', headers, cache: 'force-cache' });
     if (!res.ok) return null;
     const blob = await res.blob();
     return URL.createObjectURL(blob);
@@ -5904,7 +5924,7 @@ export async function callClipTokDelmasTools(
 }> {
   const { headers } = getClipTokAuthHeaders();
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/tool`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/tool`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ calls: calls.slice(0, 3) }),
@@ -5935,7 +5955,7 @@ export async function generateClipTokDelmasImage(params: {
 }> {
   const { headers } = getClipTokAuthHeaders();
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/generate-image`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/generate-image`, {
     method: 'POST',
     headers,
     body: JSON.stringify(params),
@@ -5966,7 +5986,7 @@ export async function matchClipTokDelmasCatalog(query: string, limit = 8): Promi
 }> {
   const { headers } = getClipTokAuthHeaders();
   const baseUrl = getWorkerApiUrl();
-  const res = await fetch(`${baseUrl}/api/cliptok/delmas/catalog-match`, {
+  const res = await clipTokFetch(`${baseUrl}/api/cliptok/delmas/catalog-match`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ query, limit }),

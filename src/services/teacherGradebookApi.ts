@@ -168,7 +168,11 @@ export interface ServerTransferRequest {
 
 export function getTeacherAuthToken(): string | null {
   try {
-    return localStorage.getItem('sc_auth_token');
+    return (
+      localStorage.getItem('sc_auth_token') ||
+      localStorage.getItem('unifolder_auth_token') ||
+      localStorage.getItem('auth_token')
+    );
   } catch {
     return null;
   }
@@ -274,6 +278,7 @@ async function teacherFetchJson<T>(
 
   const res = await fetch(`${getBaseUrl()}${path}`, {
     method,
+    credentials: 'include',
     headers,
     body: bodyPayload,
     keepalive: options.keepalive,
@@ -928,6 +933,7 @@ export const TeacherGradebookAPI = {
 
     const res = await fetch(`${getBaseUrl()}/api/teacher/photos/student`, {
       method: 'POST',
+      credentials: 'include',
       headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
@@ -1219,6 +1225,7 @@ export const TeacherGradebookAPI = {
 
       const res = await fetch(`${getBaseUrl()}${path}`, {
         method: 'POST',
+        credentials: 'include',
         headers: { Authorization: `Bearer ${token}` },
         body: form,
       });

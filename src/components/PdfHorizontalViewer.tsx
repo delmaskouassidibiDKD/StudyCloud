@@ -390,9 +390,19 @@ export function PdfHorizontalViewer({
         }
 
         // 3. Fallback URL
+        const authToken =
+          typeof localStorage !== 'undefined'
+            ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || ''
+            : '';
+        const authFetchInit: RequestInit = {
+          credentials: 'include',
+          ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+        };
+
         if (!arrayBuffer && url) {
           try {
-            const resp = await fetch(url);
+            const isSameOrWorker = url.includes('/api/') || url.startsWith('/');
+            const resp = await fetch(url, isSameOrWorker ? authFetchInit : undefined);
             if (resp.ok) arrayBuffer = await resp.arrayBuffer();
           } catch (e) {
             console.warn('[PdfDocumentViewer] Fetch url:', e);
@@ -404,7 +414,7 @@ export function PdfHorizontalViewer({
         if (!arrayBuffer && targetId) {
           try {
             const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-            const resp = await fetch(`${baseUrl}/api/cloud/stream/${encodeURIComponent(targetId)}`);
+            const resp = await fetch(`${baseUrl}/api/cloud/stream/${encodeURIComponent(targetId)}`, authFetchInit);
             if (resp.ok) arrayBuffer = await resp.arrayBuffer();
           } catch (e) {
             console.warn('[PdfDocumentViewer] Stream fallback error:', e);
@@ -416,7 +426,7 @@ export function PdfHorizontalViewer({
         if (!arrayBuffer && r2Key) {
           try {
             const baseUrl = getWorkerApiUrl().replace(/\/+$/, '');
-            const resp = await fetch(`${baseUrl}/api/storage/file/${encodeURIComponent(r2Key)}`);
+            const resp = await fetch(`${baseUrl}/api/storage/file/${encodeURIComponent(r2Key)}`, authFetchInit);
             if (resp.ok) arrayBuffer = await resp.arrayBuffer();
           } catch (e) {
             console.warn('[PdfDocumentViewer] R2 fallback error:', e);

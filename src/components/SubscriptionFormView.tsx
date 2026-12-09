@@ -21,6 +21,7 @@ import {
 import { requestStorageUpgrade, getCompanyProfile, CompanyProfile } from '../services/api';
 
 export interface SelectedPlan {
+  id?: string;
   name: string;
   type: 'storage' | 'ai';
   storageDisplay: string; // ex: "50 Go supplémentaires (+ 51 200 Mo)"
@@ -175,7 +176,7 @@ export const SubscriptionFormView: React.FC<SubscriptionFormViewProps> = ({
 
     try {
       const res = await requestStorageUpgrade({
-        packId: plan.name.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+        packId: plan.id || plan.name.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
         packName: plan.name,
         additionalMb: plan.mb || 51200,
         additionalWords: plan.words || 0,

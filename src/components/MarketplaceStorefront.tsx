@@ -2588,13 +2588,17 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       const dedupeKey = `${campaignId}:${eventType}:${productId}`;
       if (eventType === 'impression' && trackedAdEventsRef.current.has(dedupeKey)) return;
       if (eventType === 'impression') trackedAdEventsRef.current.add(dedupeKey);
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sc_auth_token') || '' : '';
+      const token =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || ''
+          : '';
       const uid =
         typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || '').trim() : '';
       const cleanUid = uid && uid !== 'default-user' && uid !== 'anonymous' ? uid : '';
       const base = getWorkerApiUrl().replace(/\/+$/, '');
       fetch(`${base}/api/marketplace/ads/track`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),

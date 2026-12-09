@@ -60,7 +60,10 @@ function resolveStoredUserId(): string {
 }
 
 function getAuthHeaders(): Record<string, string> {
-  const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('sc_auth_token') || '') : '';
+  const token =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token') || ''
+      : '';
   const userId = resolveStoredUserId();
   const ctx = getActiveSellerShopContext();
   return {
@@ -80,6 +83,7 @@ async function sellerFetch<T = any>(path: string, method: 'GET' | 'POST' | 'DELE
   try {
     res = await fetch(`${baseUrl}${path}`, {
       method,
+      credentials: 'include',
       headers: getAuthHeaders(),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: controller.signal,

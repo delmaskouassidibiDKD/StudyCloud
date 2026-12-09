@@ -79,6 +79,7 @@ export async function requestStudyCloudSsoTicket(targetApp: string): Promise<str
     const baseUrl = getWorkerApiUrl();
     const res = await fetch(`${baseUrl}/api/auth/sso-ticket`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,

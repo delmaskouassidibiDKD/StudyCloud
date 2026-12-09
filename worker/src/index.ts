@@ -179,6 +179,7 @@ const DNA_LOGO_SVG = `<svg width="48" height="48" viewBox="0 0 24 24" fill="none
 // ============================================================================
 const ALLOWED_CORS_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
@@ -204,7 +205,7 @@ function securityHeaders(): Record<string, string> {
 function corsHeaders(origin = '*'): Record<string, string> {
   const base: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma',
     'Vary': 'Origin',
     ...securityHeaders(),
   };
@@ -23710,32 +23711,148 @@ a:hover{transform:translateY(-2px)}
         if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const body: any = await request.json().catch(() => ({}));
         const packId = String(body.packId || '').trim();
-        if (!packId) return errorResponse('packId requis.', 400, origin);
+        const rawPackName = String(body.packName || '').trim();
+        if (!packId && !rawPackName) return errorResponse('packId requis.', 400, origin);
 
         const requestId = 'REQ_' + Math.random().toString(36).substring(2, 10).toUpperCase();
         if (env.DB) {
-          // Vérifier le forfait et son tarif côté serveur dans storage_subscription_plans
-          const dbPlan: any = await env.DB.prepare(
-            'SELECT id, name, storage_mb, price, primary_currency, currency_conversions, is_active FROM storage_subscription_plans WHERE id = ? LIMIT 1'
-          ).bind(packId).first().catch(() => null);
-          if (!dbPlan || Number(dbPlan.is_active) === 0) {
-            return errorResponse('Forfait de stockage introuvable ou inactif.', 404, origin);
-          }
-          const verifiedMb = Math.max(1, Number(dbPlan.storage_mb || 0));
-          const requestedCurrency = String(body.currency || dbPlan.primary_currency || 'FCFA').trim().toUpperCase();
-          let verifiedPrice = Number(dbPlan.price || 0);
-          let verifiedCurrency = String(dbPlan.primary_currency || 'FCFA').trim().toUpperCase();
-          if (requestedCurrency !== verifiedCurrency && dbPlan.currency_conversions) {
-            try {
-              const conv = typeof dbPlan.currency_conversions === 'string'
-                ? JSON.parse(dbPlan.currency_conversions)
-                : dbPlan.currency_conversions;
-              const mapped = Number(conv?.[requestedCurrency] ?? conv?.[requestedCurrency === 'FCFA' ? 'XOF' : requestedCurrency]);
-              if (Number.isFinite(mapped) && mapped > 0) {
-                verifiedPrice = mapped;
-                verifiedCurrency = requestedCurrency;
+          const slugify = (v: string) =>
+            String(v || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_+|_+$/g, '');
+          const cleanCandidateName = rawPackName
+            .replace(/^renouvellement\s+des\s+abonnements\s*[-—:]\s*/i, '')
+            .replace(/^formule\s+/i, '')
+            .replace(/\s+(stockage|ia)$/i, '')
+            .trim();
+          const candidateSlugs = new Set<string>(
+            [packId, rawPackName, cleanCandidateName]
+              .map((v) => slugify(v))
+              .filter(Boolean)
+          );
+          const candidateAfterDash = cleanCandidateName.includes('—')
+            ? cleanCandidateName.split('—').pop()?.trim() || ''
+            : '';
+          if (candidateAfterDash) candidateSlugs.add(slugify(candidateAfterDash));
+
+          const matchPlanRow = (rows: any[], suffix?: string) => {
+            if (!Array.isArray(rows) || rows.length === 0) return null;
+            const exact = rows.find((r) => String(r.id || '').trim() === packId && Number(r.is_active ?? 1) !== 0);
+            if (exact) return exact;
+            return (
+              rows.find((r) => {
+                if (Number(r.is_active ?? 1) === 0) return false;
+                const nameSlug = slugify(String(r.name || ''));
+                const withSuffixSlug = suffix ? slugify(`${r.name || ''} ${suffix}`) : '';
+                return (
+                  (nameSlug && candidateSlugs.has(nameSlug)) ||
+                  (withSuffixSlug && candidateSlugs.has(withSuffixSlug))
+                );
+              }) || null
+            );
+          };
+
+          const resolveVerifiedCurrencyPrice = (planRow: any) => {
+            const requestedCurrency = String(body.currency || planRow.primary_currency || 'FCFA').trim().toUpperCase();
+            let price = Number(planRow.price || 0);
+            let currency = String(planRow.primary_currency || 'FCFA').trim().toUpperCase();
+            if (requestedCurrency !== currency && planRow.currency_conversions) {
+              try {
+                const conv = typeof planRow.currency_conversions === 'string'
+                  ? JSON.parse(planRow.currency_conversions)
+                  : planRow.currency_conversions;
+                const altKey = requestedCurrency === 'FCFA' ? 'XOF' : requestedCurrency === 'XOF' ? 'FCFA' : requestedCurrency;
+                const mapped = Number(conv?.[requestedCurrency] ?? conv?.[altKey]);
+                if (Number.isFinite(mapped) && mapped > 0) {
+                  price = mapped;
+                  currency = requestedCurrency;
+                }
+              } catch {}
+            }
+            return { price, currency };
+          };
+
+          let verifiedPackId = '';
+          let verifiedPackName = '';
+          let verifiedMb = 0;
+          let verifiedWords = 0;
+          let verifiedPrice = 0;
+          let verifiedCurrency = 'FCFA';
+
+          // 1) Carte Maîtresse de Stockage Évolutif (calcul strict côté serveur depuis storage_master_card_config)
+          if (packId === 'storage_master_upgrade' || packId === 'storage_master_renew') {
+            const masterCfg: any = await env.DB.prepare(
+              "SELECT enabled, title, step_value, step_unit, price_per_step, primary_currency, max_storage_mb FROM storage_master_card_config WHERE id = 'default' LIMIT 1"
+            ).first().catch(() => null);
+            if (!masterCfg || Number(masterCfg.enabled ?? 1) === 0) {
+              return errorResponse('La carte de stockage évolutif est actuellement désactivée.', 404, origin);
+            }
+            const stepVal = Math.max(1, Number(masterCfg.step_value || 100));
+            const stepMb = String(masterCfg.step_unit || 'MB').toUpperCase() === 'GB' ? stepVal * 1024 : stepVal;
+            const pricePerStep = Math.max(1, Number(masterCfg.price_per_step || 100));
+            const reqMb = Math.max(stepMb, Number(body.additionalMb || stepMb));
+            const maxMb = Number(masterCfg.max_storage_mb || 0);
+            const boundedMb = maxMb > 0 ? Math.min(reqMb, maxMb) : reqMb;
+            const steps = Math.max(1, Math.ceil(boundedMb / stepMb));
+            verifiedPackId = packId;
+            verifiedPackName = String(rawPackName || masterCfg.title || 'Mon Stockage Évolutif').slice(0, 120);
+            verifiedMb = packId === 'storage_master_renew' ? 0 : Math.round(steps * stepMb);
+            verifiedWords = 0;
+            verifiedPrice = steps * pricePerStep;
+            verifiedCurrency = String(masterCfg.primary_currency || 'FCFA').trim().toUpperCase();
+          } else {
+            // 2) Forfaits Stockage
+            const storageRows = await env.DB.prepare(
+              'SELECT id, name, storage_mb, price, primary_currency, currency_conversions, is_active FROM storage_subscription_plans'
+            ).all().then((r: any) => r.results || []).catch(() => []);
+            const matchedStorage = matchPlanRow(storageRows, 'Stockage');
+
+            if (matchedStorage) {
+              const p = resolveVerifiedCurrencyPrice(matchedStorage);
+              verifiedPackId = String(matchedStorage.id);
+              verifiedPackName = String(rawPackName || matchedStorage.name || 'Pack Stockage').slice(0, 120);
+              verifiedMb = Math.max(0, Number(matchedStorage.storage_mb || 0));
+              verifiedWords = 0;
+              verifiedPrice = p.price;
+              verifiedCurrency = p.currency;
+            } else {
+              // 3) Forfaits IA
+              const aiRows = await env.DB.prepare(
+                'SELECT id, name, credits_count, price, primary_currency, currency_conversions, is_active FROM ai_subscription_plans'
+              ).all().then((r: any) => r.results || []).catch(() => []);
+              const matchedAi = matchPlanRow(aiRows, 'IA');
+              if (matchedAi) {
+                const p = resolveVerifiedCurrencyPrice(matchedAi);
+                verifiedPackId = String(matchedAi.id);
+                verifiedPackName = String(rawPackName || matchedAi.name || 'Pack IA').slice(0, 120);
+                verifiedMb = 0;
+                verifiedWords = Math.max(0, Number(matchedAi.credits_count || 0));
+                verifiedPrice = p.price;
+                verifiedCurrency = p.currency;
+              } else {
+                // 4) Forfaits d'applications monétisées
+                const appRows = await env.DB.prepare(
+                  'SELECT id, name, price, primary_currency, currency_conversions, is_active FROM app_subscription_plans'
+                ).all().then((r: any) => r.results || []).catch(() => []);
+                const matchedApp = matchPlanRow(appRows);
+                if (matchedApp) {
+                  const p = resolveVerifiedCurrencyPrice(matchedApp);
+                  verifiedPackId = String(matchedApp.id);
+                  verifiedPackName = String(rawPackName || matchedApp.name || 'Abonnement Application').slice(0, 120);
+                  verifiedMb = 0;
+                  verifiedWords = 0;
+                  verifiedPrice = p.price;
+                  verifiedCurrency = p.currency;
+                }
               }
-            } catch {}
+            }
+          }
+
+          if (!verifiedPackId) {
+            return errorResponse('Forfait introuvable ou inactif.', 404, origin);
           }
           if (!Number.isFinite(verifiedPrice) || verifiedPrice <= 0) {
             return errorResponse('Tarif du forfait invalide côté serveur.', 400, origin);
@@ -23756,10 +23873,10 @@ a:hover{transform:translateY(-2px)}
               String(userRow?.name || body.userName || '').slice(0, 120),
               String(body.contactPhone || userRow?.phone || '').slice(0, 40),
               String(userRow?.email || '').slice(0, 160),
-              String(dbPlan.id),
-              String(dbPlan.name || 'Pack Stockage').slice(0, 120),
+              verifiedPackId,
+              verifiedPackName,
               verifiedMb,
-              0,
+              verifiedWords,
               verifiedPrice,
               verifiedCurrency,
               String(body.contactPhone || userRow?.phone || '').slice(0, 40),

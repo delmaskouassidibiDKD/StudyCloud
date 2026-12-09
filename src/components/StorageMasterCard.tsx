@@ -156,6 +156,7 @@ export const StorageMasterCard: React.FC<StorageMasterCardProps> = ({
     }
 
     const manualPlan: SelectedPlan = {
+      id: isRenew ? 'storage_master_renew' : 'storage_master_upgrade',
       name: productName,
       type: 'storage',
       storageDisplay: formatStorageMb(finalMb),

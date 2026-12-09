@@ -554,7 +554,10 @@ function getAuthHeaders(): Record<string, string> {
     'Content-Type': 'application/json',
   };
   try {
-    const token = localStorage.getItem('sc_auth_token');
+    const token =
+      localStorage.getItem('sc_auth_token') ||
+      localStorage.getItem('unifolder_auth_token') ||
+      localStorage.getItem('auth_token');
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
@@ -562,6 +565,10 @@ function getAuthHeaders(): Record<string, string> {
     // Ignore
   }
   return headers;
+}
+
+function billingFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { credentials: 'include', ...init });
 }
 
 function getBaseApi(): string {
@@ -586,7 +593,7 @@ export async function getPaymentGatewayConfig(forceRefresh = false): Promise<Pay
     return cachedConfig.data;
   }
   try {
-    const resp = await fetch(`${getBaseApi()}/api/payments/config?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/payments/config?_t=${Date.now()}`, {
       method: 'GET',
       cache: 'no-store',
       headers: getAuthHeaders(),
@@ -614,7 +621,7 @@ export async function verifyLiveProductPrice(
   payload: VerifyLivePricePayload
 ): Promise<VerifyLivePriceResponse> {
   try {
-    const resp = await fetch(`${getBaseApi()}/api/payments/verify-price?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/payments/verify-price?_t=${Date.now()}`, {
       method: 'POST',
       cache: 'no-store',
       headers: getAuthHeaders(),
@@ -650,7 +657,7 @@ export async function verifyLiveProductPrice(
 }
 
 export async function getMonetizedApps(): Promise<Array<MonetizedAppRecord & { plans: AppSubscriptionPlanRecord[] }>> {
-  const resp = await fetch(`${getBaseApi()}/api/monetized-apps?active_only=1&_t=${Date.now()}`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/monetized-apps?active_only=1&_t=${Date.now()}`, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -662,7 +669,7 @@ export async function getMonetizedApps(): Promise<Array<MonetizedAppRecord & { p
 }
 
 export async function checkAppAccess(appKey: string): Promise<AppAccessResponse> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/apps/access/${encodeURIComponent(appKey)}?_t=${Date.now()}`,
     {
       method: 'GET',
@@ -677,7 +684,7 @@ export async function checkAppAccess(appKey: string): Promise<AppAccessResponse>
 }
 
 export async function startAppFreeTrial(appKey: string): Promise<AppAccessResponse> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/apps/access/${encodeURIComponent(appKey)}/start-trial`,
     {
       method: 'POST',
@@ -701,7 +708,7 @@ export async function initializePaystackPayment(
       payload.returnOrigin ||
       (typeof window !== 'undefined' ? window.location.origin : 'https://studycloud.dkd-technologies.com'),
   };
-  const resp = await fetch(`${getBaseApi()}/api/payments/paystack/initialize`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/payments/paystack/initialize`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -717,7 +724,7 @@ export async function initializePaystackPayment(
 }
 
 export async function verifyPaystackPayment(reference: string): Promise<VerifyPaystackResponse> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/payments/paystack/verify?reference=${encodeURIComponent(reference)}&_t=${Date.now()}`,
     {
       method: 'GET',
@@ -736,7 +743,7 @@ export async function verifyPaystackPayment(reference: string): Promise<VerifyPa
 }
 
 export async function getMyPaymentTransactions(): Promise<any[]> {
-  const resp = await fetch(`${getBaseApi()}/api/payments/my-transactions?_t=${Date.now()}`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/payments/my-transactions?_t=${Date.now()}`, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -747,7 +754,7 @@ export async function getMyPaymentTransactions(): Promise<any[]> {
 
 export async function getStorageMasterCardStatus(): Promise<StorageMasterStatusResponse | null> {
   try {
-    const resp = await fetch(`${getBaseApi()}/api/billing/storage-master-card/status?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/billing/storage-master-card/status?_t=${Date.now()}`, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -777,7 +784,7 @@ export async function chargeMobileMoneyWithPaystack(
     !payload.countryIso || payload.countryIso.toUpperCase() === 'CI'
       ? normalizeClientCiPhone(payload.phone)
       : String(payload.phone || '').replace(/[^\d+]/g, '');
-  const resp = await fetch(`${getBaseApi()}/api/payments/paystack/charge-mobile`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/payments/paystack/charge-mobile`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({
@@ -799,7 +806,7 @@ export async function submitPaystackMobileOtp(
   reference: string,
   otp: string
 ): Promise<ChargeMobileResponse> {
-  const resp = await fetch(`${getBaseApi()}/api/payments/paystack/submit-otp`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/payments/paystack/submit-otp`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ reference, otp: String(otp || '').trim() }),
@@ -943,7 +950,7 @@ export async function updateSubscriptionRenewalMode(
   renewalMode: 'auto' | 'manual',
   paymentMethodId?: string
 ): Promise<UpdateSubscriptionRenewalModeResponse> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/subscriptions/${encodeURIComponent(subscriptionId)}/renewal-mode`,
     {
       method: 'PATCH',
@@ -1117,7 +1124,7 @@ export interface BillingStatusBannerResponse {
 }
 
 export async function getMyActiveSubscriptions(): Promise<MySubscriptionsResponse> {
-  const resp = await fetch(`${getBaseApi()}/api/billing/my-subscriptions?_t=${Date.now()}`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/billing/my-subscriptions?_t=${Date.now()}`, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -1141,7 +1148,7 @@ export async function getMyActiveSubscriptions(): Promise<MySubscriptionsRespons
 
 export async function getMyBillingStatusBanner(): Promise<BillingStatusBannerResponse | null> {
   try {
-    const resp = await fetch(`${getBaseApi()}/api/billing/status-banner?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/billing/status-banner?_t=${Date.now()}`, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -1160,7 +1167,7 @@ export async function getMyStorageDowngrades(): Promise<{
   error?: string;
 }> {
   try {
-    const resp = await fetch(`${getBaseApi()}/api/billing/storage-downgrades?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/billing/storage-downgrades?_t=${Date.now()}`, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -1181,7 +1188,7 @@ export async function getMyStorageDowngrades(): Promise<{
 export async function applyFreeStorageDowngrade(
   downgradeRequestId: string
 ): Promise<{ success: boolean; deliverySummary?: string; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/storage-downgrades/${encodeURIComponent(downgradeRequestId)}/apply-free`,
     {
       method: 'POST',
@@ -1199,7 +1206,7 @@ export async function applyFreeStorageDowngrade(
 export async function abandonStorageDowngrade(
   downgradeRequestId: string
 ): Promise<{ success: boolean; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/storage-downgrades/${encodeURIComponent(downgradeRequestId)}/abandon`,
     {
       method: 'POST',
@@ -1220,7 +1227,7 @@ export async function getMyCancellationRefunds(): Promise<{
   error?: string;
 }> {
   try {
-    const resp = await fetch(`${getBaseApi()}/api/billing/cancellation-refunds?_t=${Date.now()}`, {
+    const resp = await billingFetch(`${getBaseApi()}/api/billing/cancellation-refunds?_t=${Date.now()}`, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -1237,7 +1244,7 @@ export async function getMyCancellationRefunds(): Promise<{
 export async function confirmCancellationRefund(
   cancelRefundId: string
 ): Promise<{ success: boolean; message?: string; request?: CancellationRefundRecord; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/cancellation-refunds/${encodeURIComponent(cancelRefundId)}/confirm`,
     {
       method: 'POST',
@@ -1255,7 +1262,7 @@ export async function confirmCancellationRefund(
 export async function abandonCancellationRefund(
   cancelRefundId: string
 ): Promise<{ success: boolean; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/cancellation-refunds/${encodeURIComponent(cancelRefundId)}/abandon`,
     {
       method: 'POST',
@@ -1273,7 +1280,7 @@ export async function abandonCancellationRefund(
 export async function cancelMySubscriptionAutoRenew(
   subscriptionId: string
 ): Promise<{ success: boolean; subscription?: ActiveSubscriptionRecord | null; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`,
     {
       method: 'POST',
@@ -1291,7 +1298,7 @@ export async function cancelMySubscriptionAutoRenew(
 export async function deleteMyPaymentMethod(
   paymentMethodId: string
 ): Promise<{ success: boolean; switchedToManualCount?: number; error?: string }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/payment-methods/${encodeURIComponent(paymentMethodId)}`,
     {
       method: 'DELETE',
@@ -1315,7 +1322,7 @@ export async function updatePaymentMethodPermissions(
   switchedToManualCount?: number;
   error?: string;
 }> {
-  const resp = await fetch(
+  const resp = await billingFetch(
     `${getBaseApi()}/api/billing/payment-methods/${encodeURIComponent(paymentMethodId)}/permissions`,
     {
       method: 'PATCH',
@@ -1343,7 +1350,7 @@ export async function initLinkBankCard(
   autoRefundEnabled?: boolean;
   error?: string;
 }> {
-  const resp = await fetch(`${getBaseApi()}/api/billing/payment-methods/link-init`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/billing/payment-methods/link-init`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({
@@ -1374,7 +1381,7 @@ export async function verifyLinkBankCard(
   refundMessage?: string;
   error?: string;
 }> {
-  const resp = await fetch(`${getBaseApi()}/api/billing/payment-methods/link-verify`, {
+  const resp = await billingFetch(`${getBaseApi()}/api/billing/payment-methods/link-verify`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({

@@ -340,6 +340,7 @@ function formatGeminiErrorMessage(err: unknown, fallback: string): string {
 
 const TRUSTED_PROXY_ORIGIN_PATTERNS: RegExp[] = [
   /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
   /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,

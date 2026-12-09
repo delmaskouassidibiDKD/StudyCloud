@@ -628,6 +628,7 @@ export function CenterMenu({
             const userId = getCurrentUserId() || (typeof localStorage !== 'undefined' ? (localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id')) : '') || '';
             const folderParam = file.folderId ? `&folderId=${encodeURIComponent(file.folderId)}` : '';
             const resp = await fetch(`${baseUrl}/api/cloud/classeur/files?userId=${encodeURIComponent(userId)}${folderParam}`, {
+              credentials: 'include',
               headers: getAuthHeaders(),
             });
             if (resp.ok) {

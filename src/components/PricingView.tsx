@@ -813,6 +813,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
                 : pricing.activePrice
             }`;
             const manualPlanObj: SelectedPlan = {
+              id: plan.id,
               name: `${plan.name} ${type === 'ai' ? 'IA' : 'Stockage'}`,
               type: type,
               storageDisplay: lockedPerkText,
@@ -1037,6 +1038,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
     }`;
 
     const manualPlanObj: SelectedPlan = {
+      id: plan.id,
       name: `${app.name} — ${plan.name}`,
       type: 'storage',
       storageDisplay: durationSummary,
