@@ -1179,23 +1179,6 @@ async function extractSafeUser(request: Request, url: URL, ctx: ModerationContex
       uid = String((await ctx.extractUserId()) || '').trim();
     } catch {}
   }
-  if (!uid) {
-    const claimed = String(bodyUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '').trim();
-    if (claimed && claimed !== 'default-user') {
-      // Si ce compte possède des sessions JWT enregistrées dans auth_sessions, exiger un Bearer valide (anti-usurpation)
-      if (ctx.db) {
-        const activeSess = await ctx.db
-          .prepare('SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1')
-          .bind(claimed)
-          .first()
-          .catch(() => null);
-        if (activeSess) {
-          return null;
-        }
-      }
-      uid = claimed;
-    }
-  }
   if (!uid || uid === 'default-user') return null;
 
   let userName = String(user?.name || '').trim();

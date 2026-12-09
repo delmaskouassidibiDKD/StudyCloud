@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { GitFork, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import { sanitizeSvg } from '../../../utils/sanitizeHtml';
 
 interface DiagramRendererProps {
   data: {
@@ -70,7 +71,7 @@ export function DiagramRenderer({ data, title }: DiagramRendererProps) {
       <div className="flex-1 w-full bg-[#14161d] rounded-2xl border border-zinc-800 overflow-auto custom-scrollbar relative flex items-center justify-center p-4">
         {data.rawSvg ? (
           <div
-            dangerouslySetInnerHTML={{ __html: data.rawSvg }}
+            dangerouslySetInnerHTML={{ __html: sanitizeSvg(data.rawSvg) }}
             style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
             className="transition-transform duration-150"
           />

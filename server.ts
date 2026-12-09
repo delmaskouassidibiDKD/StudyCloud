@@ -330,31 +330,103 @@ function hasGeminiPayload(body: GeminiProxyBody): boolean {
 }
 
 function formatGeminiErrorMessage(err: unknown, fallback: string): string {
-  const raw = err instanceof Error ? err.message : '';
-  if (!raw) return fallback;
+  const status = getUpstreamErrorStatus(err);
+  console.error('[StudyCloud Gemini Proxy Error]', err instanceof Error ? err.message : err);
+  if (status === 429) return 'Limite de requêtes atteinte. Veuillez patienter quelques instants.';
+  if (status === 503) return 'Service IA temporairement indisponible. Veuillez réessayer.';
+  if (status === 403 || status === 401) return 'Accès au service IA refusé.';
+  return fallback;
+}
+
+const TRUSTED_PROXY_ORIGIN_PATTERNS: RegExp[] = [
+  /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
+  /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$/i,
+  /^https?:\/\/localhost(:\d+)?$/i,
+  /^https?:\/\/127\.0\.0\.1(:\d+)?$/i,
+];
+
+function isTrustedProxyOrigin(req: Request): boolean {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (!origin) return true; // Same-origin non-CORS or server-to-server request
   try {
-    const parsed = JSON.parse(raw) as { error?: { message?: string } };
-    if (parsed?.error?.message) return parsed.error.message;
+    const parsed = new URL(origin);
+    if (host && parsed.host.toLowerCase() === host.toLowerCase()) return true;
+    return TRUSTED_PROXY_ORIGIN_PATTERNS.some((re) => re.test(origin));
   } catch {
-    // Not JSON; return plain message
+    return false;
   }
-  return raw;
+}
+
+const geminiRateLimitMap = new Map<string, { count: number; resetAt: number }>();
+const GEMINI_RATE_LIMIT_MAX = 30;
+const GEMINI_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+
+function checkGeminiRateLimit(req: Request): boolean {
+  const ip =
+    String(req.headers['cf-connecting-ip'] || '') ||
+    String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+    req.ip ||
+    'unknown';
+  const now = Date.now();
+  const entry = geminiRateLimitMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    geminiRateLimitMap.set(ip, { count: 1, resetAt: now + GEMINI_RATE_LIMIT_WINDOW_MS });
+    if (geminiRateLimitMap.size > 5000) {
+      for (const [k, v] of geminiRateLimitMap.entries()) {
+        if (v.resetAt <= now) geminiRateLimitMap.delete(k);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= GEMINI_RATE_LIMIT_MAX) return false;
+  entry.count += 1;
+  return true;
 }
 
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Security headers + HTTPS enforcement in production
+  app.use((req: Request, res: Response, next) => {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const host = String(req.headers.host || '').toLowerCase();
+    const isLocalHost = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+    if (process.env.NODE_ENV === 'production' && !isLocalHost && forwardedProto === 'http') {
+      res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+      return;
+    }
+
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), payment=(), usb=()');
+    next();
+  });
+
   app.use(express.json({ limit: '35mb' }));
 
   app.get('/api/gemini/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
       configured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
-      defaultModel: DEFAULT_GEMINI_MODEL,
     });
   });
 
   app.post('/api/gemini/generate', async (req: Request, res: Response) => {
+    if (!isTrustedProxyOrigin(req)) {
+      res.status(403).json({ error: 'Origine non autorisée.' });
+      return;
+    }
+    if (!checkGeminiRateLimit(req)) {
+      res.status(429).json({ error: 'Trop de requêtes IA. Veuillez patienter une minute.' });
+      return;
+    }
     try {
       if (!req.body || typeof req.body !== 'object' || !hasGeminiPayload(req.body as GeminiProxyBody)) {
         res.status(400).json({ error: 'Requête vide : fournissez un message ou un média.' });
@@ -369,12 +441,20 @@ async function startServer() {
       });
     } catch (err: unknown) {
       const status = getUpstreamErrorStatus(err);
-      const message = formatGeminiErrorMessage(err, 'Erreur lors de la génération Gemini.');
+      const message = formatGeminiErrorMessage(err, 'Erreur lors de la génération IA.');
       res.status(status).json({ error: message });
     }
   });
 
   app.post('/api/gemini/stream', async (req: Request, res: Response) => {
+    if (!isTrustedProxyOrigin(req)) {
+      res.status(403).json({ error: 'Origine non autorisée.' });
+      return;
+    }
+    if (!checkGeminiRateLimit(req)) {
+      res.status(429).json({ error: 'Trop de requêtes IA. Veuillez patienter une minute.' });
+      return;
+    }
     if (!req.body || typeof req.body !== 'object' || !hasGeminiPayload(req.body as GeminiProxyBody)) {
       res.status(400).json({ error: 'Requête vide : fournissez un message ou un média.' });
       return;
@@ -384,7 +464,7 @@ async function startServer() {
     try {
       ai = getGeminiClient();
     } catch (err: unknown) {
-      const message = formatGeminiErrorMessage(err, 'Service Gemini non configuré.');
+      const message = formatGeminiErrorMessage(err, 'Service IA non configuré.');
       res.status(503).json({ error: message });
       return;
     }
@@ -416,7 +496,7 @@ async function startServer() {
       }
     } catch (err: unknown) {
       if (!closed) {
-        const message = formatGeminiErrorMessage(err, 'Erreur streaming Gemini.');
+        const message = formatGeminiErrorMessage(err, 'Erreur lors de la réponse IA.');
         res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
         res.end();
       }
@@ -431,7 +511,7 @@ async function startServer() {
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
-        res.status(404).send('Build not found. Run npm run build first.');
+        res.status(404).send('Application temporairement indisponible.');
       }
     });
   } else {

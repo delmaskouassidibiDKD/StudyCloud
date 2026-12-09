@@ -2645,7 +2645,7 @@ function SvgDiagramCard({ svgContent }: { svgContent: string; key?: any }) {
       </div>
       <div
         className="p-4 sm:p-6 overflow-x-auto custom-scrollbar flex items-center justify-center [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto"
-        dangerouslySetInnerHTML={{ __html: svgContent }}
+        dangerouslySetInnerHTML={{ __html: sanitizeSvg(svgContent) }}
       />
     </div>
   );

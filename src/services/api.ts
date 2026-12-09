@@ -532,15 +532,19 @@ export async function sendChatMessageToAi(params: {
       fetchSignal?.addEventListener('abort', onAbort, { once: true });
     });
 
+  const chatAuthToken = getStoredAuthToken();
+  const chatBaseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-user-id': currentUserId,
+    ...(chatAuthToken ? { Authorization: `Bearer ${chatAuthToken}` } : {}),
+  };
+
   const maxTransientAttempts = 3;
   for (let attempt = 0; attempt < maxTransientAttempts; attempt++) {
     try {
       response = await fetch(`${dedicatedAiUrl}/api/ai/chat`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': currentUserId,
-        },
+        headers: chatBaseHeaders,
         body: payloadJson,
         signal: fetchSignal,
       });
@@ -551,10 +555,7 @@ export async function sendChatMessageToAi(params: {
       try {
         response = await fetch(dedicatedAiUrl, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': currentUserId,
-          },
+          headers: chatBaseHeaders,
           body: payloadJson,
           signal: fetchSignal,
         });
@@ -1057,6 +1058,13 @@ export async function generateDirectAiCreation(params: {
     };
   };
 
+  const creationAuthToken = getStoredAuthToken();
+  const creationHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-user-id': currentUserId,
+    ...(creationAuthToken ? { Authorization: `Bearer ${creationAuthToken}` } : {}),
+  };
+
   // 1. TENTATIVE : Routes directes de création (/api/create, /api/ai/creation)
   const creationEndpoints = [
     `${dedicatedAiUrl}/api/create`,
@@ -1070,7 +1078,7 @@ export async function generateDirectAiCreation(params: {
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-user-id': currentUserId },
+        headers: creationHeaders,
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(35000),
       });
@@ -1089,7 +1097,7 @@ export async function generateDirectAiCreation(params: {
   try {
     const chatRes = await fetch(`${dedicatedAiUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-user-id': currentUserId },
+      headers: creationHeaders,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(45000),
     });
@@ -1112,7 +1120,7 @@ export async function generateDirectAiCreation(params: {
   try {
     const rootRes = await fetch(dedicatedAiUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-user-id': currentUserId },
+      headers: creationHeaders,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(35000),
     });
@@ -1561,6 +1569,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   }
 
   const response = await fetch(url, {
+    credentials: 'include',
     ...options,
     headers: {
       ...defaultHeaders,
@@ -1659,7 +1668,7 @@ async function requestAuth<T = any>(endpoint: string, options: RequestInit = {},
   const url = `${baseUrl}${endpoint}`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(url, { ...options, headers: { ...headers, ...(options.headers as any || {}) } });
+  const response = await fetch(url, { credentials: 'include', ...options, headers: { ...headers, ...(options.headers as any || {}) } });
   const data = await response.json().catch(() => ({ error: response.statusText }));
   if (
     typeof window !== 'undefined' &&
@@ -3916,11 +3925,14 @@ export async function getUserStorageQuota(userId?: string): Promise<{
 
     for (const fbUrl of fallbackUrls) {
       try {
+        const fbToken = getStoredAuthToken();
         const fbRes = await fetch(fbUrl, {
           method: 'GET',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             'x-user-id': currentUserId,
+            ...(fbToken ? { Authorization: `Bearer ${fbToken}` } : {}),
           },
         });
         if (fbRes.ok) {

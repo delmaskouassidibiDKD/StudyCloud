@@ -177,25 +177,77 @@ const DNA_LOGO_SVG = `<svg width="48" height="48" viewBox="0 0 24 24" fill="none
 // ============================================================================
 // Utilitaires HTTP & CORS
 // ============================================================================
-function corsHeaders(origin = '*') {
+const ALLOWED_CORS_ORIGIN_PATTERNS: RegExp[] = [
+  /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
+  /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$/i,
+  /^https?:\/\/localhost(:\d+)?$/i,
+  /^https?:\/\/127\.0\.0\.1(:\d+)?$/i,
+];
+
+function isTrustedOrigin(origin?: string | null): boolean {
+  if (!origin || origin === '*') return false;
+  return ALLOWED_CORS_ORIGIN_PATTERNS.some((re) => re.test(origin.trim()));
+}
+
+function securityHeaders(): Record<string, string> {
   return {
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, Cache-Control, Pragma, *',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'geolocation=(), payment=(), usb=()',
   };
 }
 
-function jsonResponse(data: any, status = 200, origin = '*') {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
-      'Pragma': 'no-cache',
-      'Expires': '0',
-      ...corsHeaders(origin),
-    },
-  });
+function corsHeaders(origin = '*'): Record<string, string> {
+  const base: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id, X-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, Cache-Control, Pragma',
+    'Vary': 'Origin',
+    ...securityHeaders(),
+  };
+  if (origin && isTrustedOrigin(origin)) {
+    base['Access-Control-Allow-Origin'] = origin;
+    base['Access-Control-Allow-Credentials'] = 'true';
+  }
+  return base;
+}
+
+function buildSessionCookie(token: string, maxAgeSec = 30 * 24 * 3600): string {
+  return `sc_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`;
+}
+
+function buildClearSessionCookie(): string {
+  return 'sc_session=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0';
+}
+
+function parseSessionCookie(req: Request): string | null {
+  const cookieHeader = req.headers.get('Cookie') || '';
+  if (!cookieHeader) return null;
+  const match = cookieHeader.match(/(?:^|;\s*)sc_session=([^;]+)/);
+  if (!match || !match[1]) return null;
+  try {
+    const val = decodeURIComponent(match[1]).trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+
+function jsonResponse(data: any, status = 200, origin = '*', setCookie?: string) {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+    'Pragma': 'no-cache',
+    'Expires': '0',
+    ...corsHeaders(origin),
+  };
+  if (setCookie) {
+    headers['Set-Cookie'] = setCookie;
+  }
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 function errorResponse(error: string, status = 400, origin = '*') {
@@ -2643,6 +2695,8 @@ async function createNotification(
 // ----------------------------------------------------------------------------
 let isCloudMediaTablesInitialized = false;
 
+const SERVER_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 Mo max absolu
+
 const SERVER_FORBIDDEN_UPLOAD_EXTS = new Set([
   'apk', 'xapk', 'aab', 'apks', 'exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm',
   'appimage', 'bat', 'cmd', 'sh', 'com', 'vbs', 'ps1', 'jar', 'ipa', 'bin', 'run',
@@ -2651,7 +2705,10 @@ const SERVER_FORBIDDEN_UPLOAD_EXTS = new Set([
   'hta', 'pif', 'lnk', 'ocx', 'drv', 'vxd', 'class', 'so', 'dylib', 'ko', 'swf', 'chm',
   'zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab',
   'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi',
-  'vhd', 'vhdx', 'qcow2'
+  'vhd', 'vhdx', 'qcow2',
+  // Scripts web / serveur dangereux (anti-XSS stocké et exécution de code)
+  'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'php', 'phtml',
+  'asp', 'aspx', 'jsp', 'py', 'rb', 'pl', 'cgi', 'svgz'
 ]);
 
 const SERVER_SAFE_ZIP_DOC_EXTS = new Set([
@@ -2667,22 +2724,43 @@ function detectForbiddenUploadServer(
   const normMime = String(contentType || '').toLowerCase().trim();
   const ext = lowerName.includes('.') ? (lowerName.split('.').pop() || '').trim() : '';
 
+  if (fileBuffer && fileBuffer.byteLength > SERVER_MAX_UPLOAD_BYTES) {
+    return {
+      blocked: true,
+      label: 'Fichier trop volumineux',
+      reason: 'La taille maximale autorisée par fichier est de 100 Mo.',
+    };
+  }
+
   if (SERVER_SAFE_ZIP_DOC_EXTS.has(ext)) {
     return { blocked: false, label: '', reason: '' };
   }
 
   if (SERVER_FORBIDDEN_UPLOAD_EXTS.has(ext)) {
     const isArchive = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'cab', 'z', 'lz', 'lzma', 'ar', 'cpio', 'torrent', 'ova', 'ovf', 'vmdk', 'vdi', 'vhd', 'vhdx', 'qcow2'].includes(ext);
+    const isWebScript = ['html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'php', 'phtml', 'asp', 'aspx', 'jsp', 'py', 'rb', 'pl', 'cgi', 'svgz'].includes(ext);
     return {
       blocked: true,
-      label: isArchive ? 'Archive / Dossier compressé bloqué' : 'Application (APK / Logiciel)',
+      label: isArchive
+        ? 'Archive / Dossier compressé bloqué'
+        : isWebScript
+          ? 'Fichier script ou page web bloqué'
+          : 'Application (APK / Logiciel)',
       reason: isArchive
         ? "Les archives, dossiers compressés et fichiers lourds (.zip, .rar, .7z, .tar...) ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont acceptés."
-        : "Les logiciels (.exe), applications (.apk) et fichiers exécutables ou dangereux ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents sont acceptés."
+        : isWebScript
+          ? "Les fichiers HTML, scripts et code exécutable (.html, .js, .php...) sont bloqués par sécurité."
+          : "Les logiciels (.exe), applications (.apk) et fichiers exécutables ou dangereux ne sont pas autorisés. Seuls les images, vidéos, musiques/audio et documents sont acceptés."
     };
   }
 
   if (
+    normMime.includes('text/html') ||
+    normMime.includes('application/xhtml') ||
+    normMime.includes('text/javascript') ||
+    normMime.includes('application/javascript') ||
+    normMime.includes('application/x-javascript') ||
+    normMime.includes('application/x-httpd-php') ||
     normMime.includes('android.package-archive') ||
     normMime.includes('application/x-msdownload') ||
     normMime.includes('application/x-msdos-program') ||
@@ -2704,9 +2782,29 @@ function detectForbiddenUploadServer(
   ) {
     return {
       blocked: true,
-      label: 'Format logiciel / archive non autorisé',
-      reason: "Ce format de fichier (logiciel, APK, archive ou fichier système) n'est pas autorisé sur StudyCloud."
+      label: 'Format logiciel / script / archive non autorisé',
+      reason: "Ce format de fichier (logiciel, script, APK, archive ou fichier système) n'est pas autorisé sur StudyCloud."
     };
+  }
+
+  // Inspection anti-XSS sur les fichiers SVG (scripts ou gestionnaires d'événements embarqués)
+  if (ext === 'svg' || normMime.includes('image/svg')) {
+    try {
+      const sample = new TextDecoder('utf-8', { fatal: false }).decode(fileBuffer.slice(0, 32768)).toLowerCase();
+      if (
+        /<script[\s>]/.test(sample) ||
+        /\bon[a-z]+\s*=/.test(sample) ||
+        /javascript\s*:/.test(sample) ||
+        /<foreignobject[\s>]/.test(sample) ||
+        /data:text\/html/.test(sample)
+      ) {
+        return {
+          blocked: true,
+          label: 'Fichier SVG contenant du code dangereux',
+          reason: 'Les fichiers SVG contenant des scripts ou événements actifs sont bloqués par sécurité.',
+        };
+      }
+    } catch {}
   }
 
   try {
@@ -5069,7 +5167,16 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-    const origin = request.headers.get('Origin') || '*';
+    const origin = request.headers.get('Origin') || '';
+
+    // Forcer HTTPS partout hors localhost / appels internes Worker
+    const isLocalOrInternal =
+      url.hostname === 'localhost' ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname === 'internal.studycloud.local';
+    if (!isLocalOrInternal && url.protocol === 'http:') {
+      return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    }
 
     // Normalisation des liaisons D1 & R2 (Le Worker Principal gère l'Auth, les Données et le Stockage R2)
     const dbInstance = rawEnv['MON_D1-STUDYCLOUD'] || rawEnv.MON_D1_STUDYCLOUD || rawEnv.DB;
@@ -5081,12 +5188,42 @@ export default {
       BUCKET: bucketInstance as R2Bucket,
     };
 
-    // Gestion du Preflight CORS
+    // Gestion du Preflight CORS (strictement limité aux origines de confiance)
     if (method === 'OPTIONS') {
+      if (origin && !isTrustedOrigin(origin)) {
+        return new Response(null, { status: 403, headers: securityHeaders() });
+      }
       return new Response(null, {
         status: 204,
         headers: corsHeaders(origin),
       });
+    }
+
+    // Protection CSRF (vérification Origin / Referer sur les requêtes d'écriture API)
+    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const isSignedWebhook =
+      path === '/api/paystack/webhook' ||
+      path === '/api/resend/webhook' ||
+      path === '/api/billing/webhook' ||
+      path.startsWith('/api/billing/paystack/webhook');
+    if (isMutating && path.startsWith('/api/') && !isSignedWebhook && !isLocalOrInternal) {
+      if (origin) {
+        if (!isTrustedOrigin(origin)) {
+          return errorResponse('Origine de requête non autorisée (protection CSRF).', 403, '');
+        }
+      } else {
+        const referer = request.headers.get('Referer') || '';
+        if (referer) {
+          try {
+            const refOrigin = new URL(referer).origin;
+            if (!isTrustedOrigin(refOrigin)) {
+              return errorResponse('Origine Referer non autorisée (protection CSRF).', 403, '');
+            }
+          } catch {
+            return errorResponse('En-tête Referer invalide.', 403, '');
+          }
+        }
+      }
     }
 
     try {
@@ -5258,7 +5395,7 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path.startsWith('/api/') && !path.startsWith('/api/storage/') && !env.DB) {
         return errorResponse(
-          "Base de données D1 non accessible. Veuillez lier votre base 'd1-studycloud' avec le nom de variable 'MON_D1_STUDYCLOUD' (ou 'MON_D1-STUDYCLOUD') dans Cloudflare Workers > Settings > Variables and Bindings > D1 Database Bindings.",
+          'Service de base de données temporairement indisponible. Veuillez réessayer.',
           503,
           origin
         );
@@ -5266,7 +5403,7 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/storage/') && !env.BUCKET) {
         return errorResponse(
-          "Stockage R2 non accessible. Veuillez lier votre bucket 'r2-studycloud' avec le nom de variable 'MON_R2_STUDYCLOUD' (ou 'MON_R2-STUDYCLOUD') dans Cloudflare Workers > Settings > Variables and Bindings > R2 Bucket Bindings.",
+          'Service de stockage temporairement indisponible. Veuillez réessayer.',
           503,
           origin
         );
@@ -5276,7 +5413,7 @@ a:hover{transform:translateY(-2px)}
       // AUTH HELPERS — JWT & Crypto (Web Crypto API, native Workers)
       // ----------------------------------------------------------------------
 
-      const JWT_SECRET = rawEnv.JWT_SECRET || 'studycloud-jwt-secret-key';
+      const JWT_SECRET = String(rawEnv.JWT_SECRET || '').trim();
       const GOOGLE_CLIENT_ID = rawEnv.GOOGLE_CLIENT_ID || '';
       const GOOGLE_CLIENT_SECRET = rawEnv.GOOGLE_CLIENT_SECRET || '';
       const RESEND_API_KEY = rawEnv.RESEND_API_KEY || '';
@@ -5313,6 +5450,9 @@ a:hover{transform:translateY(-2px)}
       }
 
       async function createJWT(payload: object, expiresInHours = 720): Promise<string> {
+        if (!JWT_SECRET || JWT_SECRET.length < 16) {
+          throw new Error('Configuration JWT manquante sur le serveur.');
+        }
         const encoder = new TextEncoder();
         const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
         const exp = Math.floor(Date.now() / 1000) + Math.round(expiresInHours * 3600);
@@ -5325,25 +5465,20 @@ a:hover{transform:translateY(-2px)}
 
       async function verifyJWT(token: string): Promise<any | null> {
         try {
+          if (!JWT_SECRET || JWT_SECRET.length < 16) return null;
           const encoder = new TextEncoder();
-          const [header, body, sig] = token.split('.');
+          const parts = token.split('.');
+          if (parts.length !== 3) return null;
+          const [header, body, sig] = parts;
           if (!header || !body || !sig) return null;
+          const parsedHeader = JSON.parse(atob(header));
+          if (!parsedHeader || parsedHeader.alg !== 'HS256') return null;
           const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-          const candidateSecrets = [JWT_SECRET];
-          if (rawEnv.JWT_SECRET && rawEnv.JWT_SECRET !== 'studycloud-jwt-secret-key') {
-            candidateSecrets.push('studycloud-jwt-secret-key');
-          }
-          let valid = false;
-          for (const sec of candidateSecrets) {
-            const key = await crypto.subtle.importKey('raw', encoder.encode(sec), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-            if (await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(`${header}.${body}`))) {
-              valid = true;
-              break;
-            }
-          }
+          const key = await crypto.subtle.importKey('raw', encoder.encode(JWT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+          const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(`${header}.${body}`));
           if (!valid) return null;
           const payload = JSON.parse(atob(body));
-          if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+          if (typeof payload?.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)) return null;
           return payload;
         } catch { return null; }
       }
@@ -5411,7 +5546,8 @@ a:hover{transform:translateY(-2px)}
 
       async function getAuthUser(req: Request): Promise<any | null> {
         const authHeader = req.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+        const token = bearerToken || parseSessionCookie(req);
         if (!token) return null;
         const payload = await verifyJWT(token);
         if (!payload?.userId) return null;
@@ -5452,6 +5588,68 @@ a:hover{transform:translateY(-2px)}
           } catch {}
         }
         return payload;
+      }
+
+      // Limitation persistante D1 anti-brute-force (connexion, questions de sécurité, quick-auth)
+      let authRateLimitTableReady = false;
+      async function ensureAuthRateLimitTable(db: D1Database) {
+        if (authRateLimitTableReady) return;
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS auth_rate_limits (
+            rate_key TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            reset_at INTEGER NOT NULL
+          )
+        `).run();
+        authRateLimitTableReady = true;
+      }
+
+      async function isRateLimitedD1(db: D1Database, rawKey: string, maxAttempts: number): Promise<boolean> {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          const nowMs = Date.now();
+          const row: any = await db.prepare(
+            'SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1'
+          ).bind(keyHash).first();
+          if (!row) return false;
+          if (Number(row.reset_at || 0) <= nowMs) {
+            await db.prepare('DELETE FROM auth_rate_limits WHERE rate_key = ?').bind(keyHash).run();
+            return false;
+          }
+          return Number(row.attempts || 0) >= maxAttempts;
+        } catch {
+          return false;
+        }
+      }
+
+      async function recordRateLimitHitD1(db: D1Database, rawKey: string, windowMs: number): Promise<void> {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          const nowMs = Date.now();
+          const resetAt = nowMs + windowMs;
+          const row: any = await db.prepare(
+            'SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1'
+          ).bind(keyHash).first();
+          if (!row || Number(row.reset_at || 0) <= nowMs) {
+            await db.prepare(
+              'INSERT OR REPLACE INTO auth_rate_limits (rate_key, attempts, reset_at) VALUES (?, 1, ?)'
+            ).bind(keyHash, resetAt).run();
+          } else {
+            await db.prepare(
+              'UPDATE auth_rate_limits SET attempts = attempts + 1 WHERE rate_key = ?'
+            ).bind(keyHash).run();
+          }
+        } catch {}
+      }
+
+      async function clearRateLimitD1(db: D1Database, rawKey: string): Promise<void> {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          await db.prepare('DELETE FROM auth_rate_limits WHERE rate_key = ?').bind(keyHash).run();
+        } catch {}
       }
 
       function generateId(): string {
@@ -7318,6 +7516,11 @@ a:hover{transform:translateY(-2px)}
           },
           720
         );
+        const tokenHash = await hashToken(token);
+        const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+        await env.DB.prepare(
+          'INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)'
+        ).bind(generateId(), String(userRow.id), tokenHash, sessionExpiresAt).run().catch(() => {});
 
         return jsonResponse(
           {
@@ -7333,7 +7536,8 @@ a:hover{transform:translateY(-2px)}
             },
           },
           200,
-          origin
+          origin,
+          buildSessionCookie(token)
         );
       }
 
@@ -7358,18 +7562,20 @@ a:hover{transform:translateY(-2px)}
             error: BLOCKED_ACCOUNT_MESSAGE,
           }, 403, origin);
         }
-        // Protection anti-force brute sur le login (H-5 : max 8 échecs par 5 minutes par email/IP)
+        // Protection anti-force brute persistante en D1 (max 8 échecs / 10 min par email+IP, 25 / 10 min par IP)
         const loginIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
         const loginLockKey = `login_fail_${cleanEmail}_${loginIp}`;
-        const gLogin = globalThis as any;
-        if (!gLogin.__scLoginLockMap) gLogin.__scLoginLockMap = new Map<string, { count: number; resetAt: number }>();
-        const loginAttempt = gLogin.__scLoginLockMap.get(loginLockKey);
-        if (loginAttempt && loginAttempt.resetAt > Date.now() && loginAttempt.count >= 8) {
-          return errorResponse('Trop de tentatives de connexion échouées. Veuillez patienter 5 minutes ou réinitialiser votre mot de passe.', 429, origin);
+        const loginIpKey = `login_ip_${loginIp}`;
+        if (
+          (await isRateLimitedD1(env.DB, loginLockKey, 8)) ||
+          (await isRateLimitedD1(env.DB, loginIpKey, 25))
+        ) {
+          return errorResponse('Trop de tentatives de connexion échouées. Veuillez patienter 10 minutes ou réinitialiser votre mot de passe.', 429, origin);
         }
 
         const existingUser: any = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
         if (!existingUser) {
+          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1000);
           return jsonResponse({
             success: false,
             userNotFound: true,
@@ -7393,11 +7599,11 @@ a:hover{transform:translateY(-2px)}
 
         const valid = await verifyPassword(password, existingUser.password_hash);
         if (!valid) {
-          const prevCount = (loginAttempt && loginAttempt.resetAt > Date.now()) ? loginAttempt.count : 0;
-          gLogin.__scLoginLockMap.set(loginLockKey, { count: prevCount + 1, resetAt: Date.now() + 5 * 60 * 1000 });
+          await recordRateLimitHitD1(env.DB, loginLockKey, 10 * 60 * 1000);
+          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1000);
           return errorResponse('Mot de passe incorrect. Veuillez vérifier votre saisie ou réinitialiser votre mot de passe.', 401, origin);
         }
-        gLogin.__scLoginLockMap.delete(loginLockKey);
+        await clearRateLimitD1(env.DB, loginLockKey);
 
         const user = existingUser;
 
@@ -7488,8 +7694,17 @@ a:hover{transform:translateY(-2px)}
         if (!email || !answer1) return errorResponse('Email et réponse(s) de sécurité requis', 400, origin);
 
         const cleanEmail = email.toLowerCase().trim();
+        const secIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const secRateKey = `sec_answers_${cleanEmail}_${secIp}`;
+        if (await isRateLimitedD1(env.DB, secRateKey, 6)) {
+          return errorResponse('Trop de tentatives sur les questions de sécurité. Veuillez patienter 15 minutes.', 429, origin);
+        }
+
         const user: any = await env.DB.prepare('SELECT id, name, email, security_answer_1_hash, security_answer_2_hash FROM users WHERE email = ?').bind(cleanEmail).first();
-        if (!user) return errorResponse('Utilisateur introuvable', 404, origin);
+        if (!user) {
+          await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1000);
+          return errorResponse('Utilisateur introuvable', 404, origin);
+        }
 
         if (user.security_answer_1_hash) {
           const hash1 = await hashToken(answer1.slice(0, 30).toLowerCase().trim());
@@ -7503,9 +7718,11 @@ a:hover{transform:translateY(-2px)}
             match2 = hash2 === user.security_answer_2_hash;
           }
           if (!match1 || !match2) {
+            await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1000);
             return errorResponse('Réponse(s) de sécurité incorrecte(s). Veuillez vérifier vos informations.', 400, origin);
           }
         }
+        await clearRateLimitD1(env.DB, secRateKey);
 
         const resetSessionToken = await createJWT({ purpose: 'pwd_reset', email: user.email, userId: user.id }, 0.25);
         return jsonResponse({
@@ -7567,7 +7784,12 @@ a:hover{transform:translateY(-2px)}
         const randArr = new Uint32Array(1);
         crypto.getRandomValues(randArr);
         const resetCode = (100000 + (randArr[0] % 900000)).toString();
-        const expiresAt = new Date(now + 3600 * 1000).toISOString();
+        // Expiration courte de sécurité : 15 minutes + invalidation immédiate des codes précédents non utilisés
+        const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
+
+        await env.DB.prepare(
+          'UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0'
+        ).bind(user.id).run();
 
         await env.DB.prepare(`
           INSERT INTO password_resets (id, user_id, target_email, reset_code, attempts_today, last_requested_at, expires_at, used)
@@ -7768,28 +7990,28 @@ a:hover{transform:translateY(-2px)}
           token,
           user: safeUser,
           requiresOnboarding: !isUserFullyRegisteredInDb(user),
-        }, 200, origin);
+        }, 200, origin, buildSessionCookie(token));
       }
 
-      // POST /api/auth/logout — Invalidation du token
+      // POST /api/auth/logout — Invalidation du token et du cookie HttpOnly
       if (path === '/api/auth/logout' && method === 'POST') {
         const authHeader = request.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+        const token = (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
         if (token) {
           const tokenHash = await hashToken(token);
           await env.DB.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').bind(tokenHash).run();
         }
-        return jsonResponse({ success: true, message: 'Déconnecté' }, 200, origin);
+        return jsonResponse({ success: true, message: 'Déconnecté' }, 200, origin, buildClearSessionCookie());
       }
 
-      // GET /api/auth/me — Profil de l'utilisateur connecté (Persistance 30 jours)
+      // GET /api/auth/me — Profil de l'utilisateur connecté (Persistance 30 jours + contrôle révocation)
       if (path === '/api/auth/me' && method === 'GET') {
         const authHeader = request.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+        const token = (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
         if (!token) return errorResponse('Token requis', 401, origin);
 
-        const payload = await verifyJWT(token);
-        if (!payload?.userId) return errorResponse('Token invalide ou expiré', 401, origin);
+        const payload = await getAuthUser(request);
+        if (!payload?.userId) return errorResponse('Session invalide, révoquée ou expirée', 401, origin);
 
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
 
@@ -7815,7 +8037,7 @@ a:hover{transform:translateY(-2px)}
               success: false,
               error: 'Session expirée après 1 mois d\'inactivité. Veuillez vous reconnecter.',
               code: 'SESSION_EXPIRED_INACTIVE',
-            }, 401, origin);
+            }, 401, origin, buildClearSessionCookie());
           }
         }
         await env.DB.prepare('UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?').bind(user.id).run();
@@ -7831,7 +8053,7 @@ a:hover{transform:translateY(-2px)}
           env.DB.prepare('UPDATE users SET avatar_url = NULL WHERE id = ?').bind(user.id).run().catch(() => {});
         }
         const safeUser = sanitizeUser(user);
-        return jsonResponse({ success: true, data: safeUser }, 200, origin);
+        return jsonResponse({ success: true, data: safeUser }, 200, origin, buildSessionCookie(token));
       }
 
       // POST ou GET /api/auth/heartbeat — Maintien de la présence en ligne en temps réel
@@ -8195,17 +8417,21 @@ a:hover{transform:translateY(-2px)}
         await ensureRegistrationColumns(env.DB);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const body: any = await request.json().catch(() => ({}));
-        const authHeader = request.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-        let targetUserId = body.userId;
-        let targetEmail = body.email ? String(body.email).toLowerCase().trim() : null;
+        const isInternalCron = url.hostname === 'internal.studycloud.local';
+        const authUser = isInternalCron ? null : await getAuthUser(request);
 
-        if (token) {
-          try {
-            const payload = await verifyJWT(token);
-            if (payload?.userId) targetUserId = payload.userId;
-            if (payload?.email && !targetEmail) targetEmail = String(payload.email).toLowerCase().trim();
-          } catch (e) {}
+        let targetUserId: string | null = null;
+        let targetEmail: string | null = null;
+
+        if (isInternalCron) {
+          targetUserId = body.userId || null;
+          targetEmail = body.email ? String(body.email).toLowerCase().trim() : null;
+        } else {
+          if (!authUser?.userId) {
+            return errorResponse('Authentification requise pour annuler une inscription.', 401, origin);
+          }
+          targetUserId = String(authUser.userId);
+          targetEmail = authUser.email ? String(authUser.email).toLowerCase().trim() : null;
         }
 
         if (targetEmail) {
@@ -8218,12 +8444,11 @@ a:hover{transform:translateY(-2px)}
         if (targetUserId) {
           user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(targetUserId).first();
         }
-        if (!user && targetEmail) {
+        if (!user && targetEmail && isInternalCron) {
           user = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(targetEmail).first();
         }
 
         if (user) {
-          // Conserver uniquement si le compte est 100% finalisé dans la base de données
           if (isUserFullyRegisteredInDb(user)) {
             return jsonResponse({
               success: true,
@@ -8232,8 +8457,6 @@ a:hover{transform:translateY(-2px)}
           }
 
           await deleteUserCompletely(env.DB, user.id, user.email, env.BUCKET);
-          console.log(`[StudyCloud Expiration] Compte non finalisé supprimé avec son email et ses données : ${user.email} (${user.id})`);
-
           return jsonResponse({
             success: true,
             accountDeleted: true,
@@ -8299,38 +8522,30 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/users/sync' && method === 'POST') {
-        const body: any = await request.json();
-        const { id, name, email, school, filiere, country, avatarUrl } = body;
-        if (!id || !email) return errorResponse('ID et email requis', 400, origin);
-
         const authUser = await getAuthUser(request);
-        const cleanEmail = email.toLowerCase().trim();
+        if (!authUser?.userId) {
+          return errorResponse('Authentification requise pour synchroniser le profil.', 401, origin);
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const { id, name, email, school, filiere, country, avatarUrl } = body;
+        const targetId = String(authUser.userId);
+        if (id && String(id) !== targetId) {
+          return errorResponse('Non autorisé : discordance d\'identité utilisateur', 403, origin);
+        }
+
+        const cleanEmail = String(email || authUser.email || '').toLowerCase().trim();
         const isPollutedAvatar = isPollutedWallpaperAvatar(avatarUrl);
         const hasAvatar = avatarUrl !== undefined && !isPollutedAvatar;
         const avatarVal = isPollutedAvatar ? null : (avatarUrl ? String(avatarUrl) : null);
 
-        // Sécurité C-5 : Si un JWT est fourni, l'ID synchronisé doit correspondre au propriétaire du jeton
-        const targetId = authUser?.userId ? String(authUser.userId) : String(id);
-        if (authUser?.userId && String(authUser.userId) !== String(id)) {
-          return errorResponse('Non autorisé : discordance d\'identité utilisateur', 403, origin);
-        }
-
-        // Rechercher si l'utilisateur existe déjà par son ID unique
         const existing: any = await env.DB.prepare(
-          'SELECT id, email, password_hash, email_verified FROM users WHERE id = ?'
+          'SELECT id, email FROM users WHERE id = ?'
         ).bind(targetId).first();
 
         if (existing) {
-          // Si le compte est déjà vérifié ou protégé par mot de passe et qu'aucun JWT valide n'est fourni,
-          // interdire toute modification d'email (protection anti-account-takeover C-5)
-          const safeEmail = (authUser?.userId === existing.id)
-            ? (existing.email || cleanEmail)
-            : (existing.email || cleanEmail);
-
           await env.DB.prepare(`
             UPDATE users SET
               name = COALESCE(?, name),
-              email = COALESCE(users.email, ?),
               school = COALESCE(?, school),
               filiere = COALESCE(?, filiere),
               country = COALESCE(?, country),
@@ -8339,7 +8554,6 @@ a:hover{transform:translateY(-2px)}
             WHERE id = ?
           `).bind(
             name || null,
-            safeEmail,
             school || null,
             filiere || null,
             country || null,
@@ -8347,15 +8561,13 @@ a:hover{transform:translateY(-2px)}
             avatarVal,
             existing.id
           ).run();
-        } else {
-          // Vérifier qu'aucun autre compte vérifié n'utilise déjà cet email avant d'insérer
+        } else if (cleanEmail) {
           const emailOwner: any = await env.DB.prepare(
             'SELECT id FROM users WHERE LOWER(TRIM(email)) = ?'
           ).bind(cleanEmail).first();
           if (emailOwner && emailOwner.id !== targetId) {
             return jsonResponse({ success: true, message: 'Synchronisation ignorée (email déjà rattaché)' }, 200, origin);
           }
-
           await env.DB.prepare(`
             INSERT INTO users (id, name, email, school, filiere, country, avatar_url, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -8370,7 +8582,6 @@ a:hover{transform:translateY(-2px)}
           ).run();
         }
 
-        // Initialiser les préférences utilisateur si inexistantes
         await env.DB.prepare(`
           INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)
         `).bind(existing ? existing.id : targetId).run();
@@ -8379,8 +8590,11 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/users/') && !path.includes('/preferences') && method === 'GET') {
-        const userId = path.split('/')[3];
-        const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        const userId = decodeURIComponent(path.split('/')[3] || '');
+        if (userId !== reqUserId) return errorResponse('Accès interdit au profil d\'un autre utilisateur', 403, origin);
+        const user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(reqUserId).first();
         if (!user) return errorResponse('Utilisateur introuvable', 404, origin);
         if (isPollutedWallpaperAvatar(user.avatar_url)) {
           env.DB.prepare('UPDATE users SET avatar_url = NULL WHERE id = ?').bind(user.id).run().catch(() => {});
@@ -8389,13 +8603,16 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/users/') && path.endsWith('/preferences')) {
-        const userId = path.split('/')[3];
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        const userId = decodeURIComponent(path.split('/')[3] || '');
+        if (userId !== reqUserId) return errorResponse('Accès interdit aux préférences d\'un autre utilisateur', 403, origin);
         if (method === 'GET') {
-          const prefs = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?').bind(userId).first();
+          const prefs = await env.DB.prepare('SELECT * FROM user_preferences WHERE user_id = ?').bind(reqUserId).first();
           return jsonResponse({ success: true, data: prefs || { view_mode: 'grid', is_dark_mode: 0, current_tab: 'folders' } }, 200, origin);
         }
         if (method === 'PUT') {
-          const body: any = await request.json();
+          const body: any = await request.json().catch(() => ({}));
           await env.DB.prepare(`
             INSERT INTO user_preferences (user_id, view_mode, is_dark_mode, current_tab, updated_at)
             VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -8404,7 +8621,7 @@ a:hover{transform:translateY(-2px)}
               is_dark_mode = COALESCE(excluded.is_dark_mode, user_preferences.is_dark_mode),
               current_tab = COALESCE(excluded.current_tab, user_preferences.current_tab),
               updated_at = CURRENT_TIMESTAMP
-          `).bind(userId, body.view_mode || 'grid', body.is_dark_mode ?? 0, body.current_tab || 'folders').run();
+          `).bind(reqUserId, body.view_mode || 'grid', body.is_dark_mode ?? 0, body.current_tab || 'folders').run();
           return jsonResponse({ success: true, message: 'Préférences enregistrées' }, 200, origin);
         }
       }
@@ -8414,13 +8631,13 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path === '/api/matieres') {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare(`
             SELECT m.*, 
-              (SELECT COUNT(*) FROM files f WHERE f.matiere_id = m.id OR f.matiere_id = m.name) AS files_count,
-              (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.matiere_id = m.id OR f.matiere_id = m.name) AS total_size
+              (SELECT COUNT(*) FROM files f WHERE f.user_id = m.user_id AND (f.matiere_id = m.id OR f.matiere_id = m.name)) AS files_count,
+              (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.user_id = m.user_id AND (f.matiere_id = m.id OR f.matiere_id = m.name)) AS total_size
             FROM matieres m
             WHERE m.user_id = ?
             ORDER BY m.display_order ASC, m.name ASC
@@ -8429,9 +8646,9 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, name, coefficient, color, category, displayOrder, oldName } = body;
-          if (!id || !userId || !name || userId === 'default-user') return errorResponse('id, userId et name requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, name, coefficient, color, category, displayOrder, oldName } = body;
+          if (!id || !name) return errorResponse('id et name requis', 400, origin);
 
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
@@ -8457,9 +8674,9 @@ a:hover{transform:translateY(-2px)}
               color = excluded.color,
               category = excluded.category,
               display_order = excluded.display_order
+            WHERE matieres.user_id = excluded.user_id
           `).bind(id, userId, name, coefficient ?? 1.0, color || '#EA580C', category || 'Général', displayOrder ?? 0).run();
 
-          // Rattacher tous les fichiers au petit id de la matière
           if (oldName && oldName !== name) {
             await env.DB.prepare(`
               UPDATE files 
@@ -8467,7 +8684,6 @@ a:hover{transform:translateY(-2px)}
               WHERE user_id = ? AND (matiere_id = ? OR matiere_id = ?)
             `).bind(id, userId, oldName, id).run().catch(() => {});
           } else {
-            // Migrer les fichiers qui portaient le nom textuel vers l'ID unique
             await env.DB.prepare(`
               UPDATE files 
               SET matiere_id = ? 
@@ -8481,11 +8697,12 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/matieres') && method === 'PUT') {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
         const parts = path.split('/');
         const pathId = parts.length > 3 ? decodeURIComponent(parts[3]) : '';
         const body: any = await request.json().catch(() => ({}));
         const targetId = pathId || body.id;
-        const reqUserId = (await extractRequestUserId()) || body.userId;
         if (!targetId) return errorResponse('id requis', 400, origin);
 
         const updates: string[] = [];
@@ -8497,16 +8714,11 @@ a:hover{transform:translateY(-2px)}
         if (body.displayOrder !== undefined) { updates.push('display_order = ?'); params.push(body.displayOrder); }
 
         if (updates.length > 0) {
-          if (reqUserId) {
-            params.push(targetId, reqUserId);
-            await env.DB.prepare(`UPDATE matieres SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).bind(...params).run();
-          } else {
-            params.push(targetId);
-            await env.DB.prepare(`UPDATE matieres SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
-          }
+          params.push(targetId, reqUserId);
+          await env.DB.prepare(`UPDATE matieres SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).bind(...params).run();
         }
 
-        if (body.oldName && reqUserId) {
+        if (body.oldName) {
           await env.DB.prepare(`
             UPDATE files SET matiere_id = ? WHERE user_id = ? AND (matiere_id = ? OR matiere_id = ?)
           `).bind(targetId, reqUserId, body.oldName, targetId).run().catch(() => {});
@@ -8536,14 +8748,14 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path === '/api/files') {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
+
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
           const matiereId = url.searchParams.get('matiereId');
           const isStudySession = url.searchParams.get('isStudySession');
           const isFavorite = url.searchParams.get('isFavorite');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
 
-          // Nettoyage préventif des entrées historiques liées aux autres menus (Isolation absolue)
           await env.DB.prepare(`
             DELETE FROM files WHERE user_id = ? AND matiere_id IN ('menu-documents', 'menu-images', 'menu-videos', 'menu-audio')
           `).bind(userId).run().catch(() => {});
@@ -8599,7 +8811,6 @@ a:hover{transform:translateY(-2px)}
               thumbUrl = '';
             }
             if (isImgRow) {
-              // Pour une image dans "Mes fichiers", son propre fichier R2 est toujours son aperçu
               thumbUrl = finalUrl;
             } else if (!thumbUrl && row.id) {
               thumbUrl = `${url.origin}/api/cloud/thumbnail/${encodeURIComponent(row.id)}?userId=${encodeURIComponent(userId)}&v=2`;
@@ -8617,9 +8828,9 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, matiereId, name, size, type, extension, r2Key, fileUrl, thumbnailUrl, isFavorite, isImported, isStudySession, lastImported } = body;
-          if (!id || !userId || !name || userId === 'default-user') return errorResponse('id, userId et name requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, matiereId, name, size, type, extension, r2Key, fileUrl, thumbnailUrl, isFavorite, isImported, isStudySession, lastImported } = body;
+          if (!id || !name) return errorResponse('id et name requis', 400, origin);
 
           await env.DB.prepare(`
             INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, thumbnail_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
@@ -8646,6 +8857,7 @@ a:hover{transform:translateY(-2px)}
               is_study_session = excluded.is_study_session,
               last_imported = excluded.last_imported,
               updated_at = CURRENT_TIMESTAMP
+            WHERE files.user_id = excluded.user_id
           `).bind(
             id,
             userId,
@@ -8672,15 +8884,11 @@ a:hover{transform:translateY(-2px)}
         if (env.DB) await ensureCloudMediaTables(env.DB);
         const id = path.split('/')[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
         const body: any = await request.json().catch(() => ({}));
         const isFavoriteVal = body.isFavorite === true || body.isFavorite === 1 ? 1 : 0;
 
-        if (reqUserId) {
-          await env.DB.prepare('UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(isFavoriteVal, id, reqUserId).run();
-        } else {
-          await env.DB.prepare('UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(isFavoriteVal, id).run();
-        }
-
+        await env.DB.prepare('UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(isFavoriteVal, id, reqUserId).run();
         return jsonResponse({ success: true, message: 'Favori mis à jour', isFavorite: isFavoriteVal }, 200, origin);
       }
 
@@ -8688,30 +8896,28 @@ a:hover{transform:translateY(-2px)}
         if (env.DB) await ensureCloudMediaTables(env.DB);
         const id = path.split('/')[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
-        // 1. Chercher les informations du fichier dans la table files (Mes fichiers & Matières)
         const fileRow = await env.DB.prepare('SELECT r2_key, file_url, user_id FROM files WHERE id = ?').bind(id).first<any>().catch(() => null);
-        if (fileRow && fileRow.user_id && reqUserId && fileRow.user_id !== reqUserId) {
+        if (fileRow && fileRow.user_id && fileRow.user_id !== reqUserId) {
           return errorResponse('Non autorisé : ce fichier appartient à un autre utilisateur', 403, origin);
         }
 
-        const targetUser = fileRow?.user_id || reqUserId;
+        const targetUser = reqUserId;
         const targetR2Key = fileRow?.r2_key;
         const targetUrl = fileRow?.file_url;
         const targetCategory = 'mes-fichiers';
 
-        // 2. Suppression définitive dans Cloudflare R2 (fichiers originaux et miniatures)
-        await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
-
-        // 3. Suppression définitive dans Cloudflare D1
-        await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(id).run();
-        await env.DB.prepare('DELETE FROM media_thumbnails WHERE file_id = ?').bind(id).run().catch(() => {});
-
-        if (targetUser && targetUser !== 'default-user') {
-          await cleanUserFavoriteOnDelete(env.DB, targetUser, id);
-          await recordSyncItem(env.DB, targetUser, id, 'files', { id }, 1);
-          recalculateAndSaveUserStorage(env.DB, targetUser).catch(() => {});
+        if (fileRow) {
+          await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
         }
+
+        await env.DB.prepare('DELETE FROM files WHERE id = ? AND user_id = ?').bind(id, reqUserId).run();
+        await env.DB.prepare('DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?').bind(id, reqUserId).run().catch(() => {});
+
+        await cleanUserFavoriteOnDelete(env.DB, targetUser, id);
+        await recordSyncItem(env.DB, targetUser, id, 'files', { id }, 1);
+        recalculateAndSaveUserStorage(env.DB, targetUser).catch(() => {});
         return jsonResponse({ success: true, message: 'Fichier supprimé définitivement de Cloudflare R2 et D1' }, 200, origin);
       }
 
@@ -8738,11 +8944,10 @@ a:hover{transform:translateY(-2px)}
           `).run().catch(() => {});
           await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user ON study_imported_files(user_id)`).run().catch(() => {});
         }
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
 
         if (method === 'GET') {
-          const reqUserId = url.searchParams.get('userId') || (await extractRequestUserId());
-          if (!reqUserId || reqUserId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
-
           const { results: rawStudyRows } = await env.DB.prepare(`
             SELECT * FROM study_imported_files 
             WHERE user_id = ?
@@ -8790,10 +8995,9 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'POST') {
           const body: any = await request.json().catch(() => ({}));
-          const { id, userId, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
-          const reqUserId = userId || (await extractRequestUserId());
-          if (!id || !reqUserId || !name || reqUserId === 'default-user') {
-            return errorResponse('id, userId et name requis', 400, origin);
+          const { id, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
+          if (!id || !name) {
+            return errorResponse('id et name requis', 400, origin);
           }
 
           if (env.DB && size && Number(size) > 0) {
@@ -8829,6 +9033,7 @@ a:hover{transform:translateY(-2px)}
               is_favorite = excluded.is_favorite,
               imported_at = excluded.imported_at,
               updated_at = CURRENT_TIMESTAMP
+            WHERE study_imported_files.user_id = excluded.user_id
           `).bind(
             id,
             reqUserId,
@@ -8849,15 +9054,16 @@ a:hover{transform:translateY(-2px)}
       if (path.startsWith('/api/study-files/') && method === 'DELETE') {
         const id = path.split('/')[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
         const row: any = await env.DB.prepare('SELECT r2_key, user_id FROM study_imported_files WHERE id = ?').bind(id).first().catch(() => null);
-        if (row && row.user_id && reqUserId && row.user_id !== reqUserId) {
+        if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse('Non autorisé', 403, origin);
         }
         if (row && row.r2_key && env.BUCKET) {
           try { await env.BUCKET.delete(row.r2_key); } catch (e) {}
         }
-        await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ?').bind(id).run().catch(() => {});
-        if (row && row.user_id) { recalculateAndSaveUserStorage(env.DB, row.user_id).catch(() => {}); }
+        await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ? AND user_id = ?').bind(id, reqUserId).run().catch(() => {});
+        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
         return jsonResponse({ success: true, message: 'Fichier d\'étude supprimé' }, 200, origin);
       }
 
@@ -8866,8 +9072,11 @@ a:hover{transform:translateY(-2px)}
       // ----------------------------------------------------------------------
       if (path === '/api/storage/upload' && method === 'PUT') {
         const key = url.searchParams.get('key');
-        if (!key || key.includes('..') || key.startsWith('/')) {
+        if (!key || key.includes('..') || key.includes('\\') || key.includes('\0') || key.startsWith('/')) {
           return errorResponse('Clé de stockage invalide ou manquante', 400, origin);
+        }
+        if (key.startsWith('payment-methods/')) {
+          return errorResponse('Emplacement de stockage réservé à l\'administration.', 403, origin);
         }
         const reqUserId = await extractRequestUserId();
         if (!reqUserId || reqUserId === 'default-user') {
@@ -8878,43 +9087,48 @@ a:hover{transform:translateY(-2px)}
         const fileBuffer = await request.arrayBuffer();
         const rawSize = fileBuffer.byteLength;
         const headerSize = Number(request.headers.get('x-original-size-bytes') || request.headers.get('content-length') || 0);
-        const effectiveSize = headerSize > 0 ? headerSize : rawSize;
+        const effectiveSize = headerSize > 0 ? Math.max(headerSize, rawSize) : rawSize;
 
-        // Protection stricte contre les logiciels, APK, archives et fichiers dangereux sur les partages / imports
-        const isInternalSystemAsset =
-          key.startsWith('avatars/') ||
-          key.startsWith('receipts/') ||
-          key.startsWith('support/') ||
-          key.startsWith('wallpapers/') ||
-          key.startsWith('marketplace/') ||
-          key.endsWith('_thumb.png');
-        if (!isInternalSystemAsset) {
-          const baseFileName = key.split('/').pop() || key;
-          const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
-          if (forbiddenCheck.blocked) {
-            return new Response(JSON.stringify({
-              success: false,
-              error: 'FORBIDDEN_FILE_TYPE',
-              detectedLabel: forbiddenCheck.label,
-              message: forbiddenCheck.reason,
-            }), {
-              status: 400,
-              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
-            });
+        // Contrôle universel anti-logiciels, scripts, HTML, SVG malveillants et limite de taille (aucun contournement)
+        const baseFileName = key.split('/').pop() || key;
+        const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
+        if (forbiddenCheck.blocked) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'FORBIDDEN_FILE_TYPE',
+            detectedLabel: forbiddenCheck.label,
+            message: forbiddenCheck.reason,
+          }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+          });
+        }
+
+        // Plafond spécifique 15 Mo sur les avatars et fonds d'écran + isolement propriétaire
+        if (key.startsWith('avatars/') || key.startsWith('wallpapers/')) {
+          if (rawSize > 15 * 1024 * 1024) {
+            return errorResponse('Image trop volumineuse (maximum 15 Mo).', 413, origin);
+          }
+          const parts = key.split('/');
+          if (parts.length >= 3 && parts[1] && parts[1] !== reqUserId) {
+            return errorResponse('Non autorisé : vous ne pouvez pas écraser le média d\'un autre utilisateur.', 403, origin);
           }
         }
 
-        // Si un collaborateur téléverse un média dans marketplace/seller/<ownerId>/..., facturer le propriétaire de la boutique
+        // Si un collaborateur téléverse un média dans marketplace/seller/<ownerId>/..., vérifier son appartenance réelle à l'équipe
         let storageOwnerId = reqUserId;
         if (key.startsWith('marketplace/seller/') && env.DB) {
           const seg = key.split('/')[2] || '';
           if (seg && seg !== reqUserId) {
-            const ownerRow: any = await env.DB.prepare(
-              'SELECT user_id FROM shop_profiles WHERE user_id = ? LIMIT 1'
-            ).bind(seg).first().catch(() => null);
-            if (ownerRow?.user_id) {
-              storageOwnerId = String(ownerRow.user_id);
+            const memberRow: any = await env.DB.prepare(
+              `SELECT id FROM seller_team_members
+               WHERE shop_owner_id = ? AND member_user_id = ? AND LOWER(COALESCE(status, '')) = 'active'
+               LIMIT 1`
+            ).bind(seg, reqUserId).first().catch(() => null);
+            if (!memberRow) {
+              return errorResponse('Non autorisé : vous n\'êtes pas membre actif de cette boutique.', 403, origin);
             }
+            storageOwnerId = seg;
           }
         }
 
@@ -8940,7 +9154,6 @@ a:hover{transform:translateY(-2px)}
           httpMetadata: { contentType },
         });
 
-        // Recalcul immédiat de user_storage_usage pour comptabiliser chaque fichier R2 StudyMarket / Cloud
         if (storageOwnerId && env.DB && !key.startsWith('published/files/')) {
           const recalcP = recalculateAndSaveUserStorage(env.DB, storageOwnerId, rawEnv).catch(() => {});
           if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(recalcP);
@@ -9144,14 +9357,6 @@ a:hover{transform:translateY(-2px)}
         const authUser = await getAuthUser(request);
         if (authUser?.userId && authUser.userId !== 'default-user') {
           return String(authUser.userId).trim();
-        }
-        const xUserId = request.headers.get('x-user-id');
-        if (xUserId && xUserId.trim() && xUserId !== 'null' && xUserId !== 'undefined' && xUserId !== 'default-user') {
-          return xUserId.trim();
-        }
-        const queryUserId = url.searchParams.get('userId');
-        if (queryUserId && queryUserId.trim() && queryUserId !== 'null' && queryUserId !== 'undefined' && queryUserId !== 'default-user') {
-          return queryUserId.trim();
         }
         return '';
       }
@@ -15133,19 +15338,10 @@ a:hover{transform:translateY(-2px)}
       // ROUTES STAGING : Fichiers importés en attente de création de lien
       // ------------------------------------------------------------------------
       if (path === '/api/shares/staging') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
-          if (!userId || !env.DB) return jsonResponse({ success: true, files: [] }, 200, origin);
-
-          // Migration automatique multi-appareils : si un utilisateur authentifié interroge son staging,
-          // on associe automatiquement les fichiers créés sous 'staging_default-user' à son compte
-          if (userId !== 'default-user' && userId !== 'user_anonymous') {
-            await env.DB.prepare(`
-              UPDATE shared_folder_files
-              SET shared_folder_id = ?
-              WHERE shared_folder_id = 'staging_default-user'
-            `).bind(`staging_${userId}`).run().catch(() => {});
-          }
+          if (!env.DB) return jsonResponse({ success: true, files: [] }, 200, origin);
 
           const { results: rawStagingFiles } = await env.DB.prepare(
             'SELECT * FROM shared_folder_files WHERE shared_folder_id = ? ORDER BY created_at ASC'
@@ -15177,12 +15373,11 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'POST') {
           const body: any = await request.json().catch(() => ({}));
-          const { userId, id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
-          if (!userId || !name || !env.DB) return errorResponse('userId et name requis', 400, origin);
+          const { id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
+          if (!name || !env.DB) return errorResponse('name requis', 400, origin);
           const finalKey = r2Key || r2_key || null;
           const finalUrl = fileUrl || file_url || (finalKey ? `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}` : '');
 
-          // Assurer que le dossier parent staging existe pour éviter tout blocage de clé étrangère
           await env.DB.prepare(`
             INSERT OR IGNORE INTO shared_folders (id, user_id, share_code, share_url, title, author_name)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -15195,7 +15390,6 @@ a:hover{transform:translateY(-2px)}
             'Staging'
           ).run().catch(() => {});
 
-          // Insertion avec file_id = NULL pour éviter toute violation de clé étrangère FOREIGN KEY (file_id) REFERENCES files(id)
           let stagingInsertSuccess = false;
           try {
             await env.DB.prepare(`
@@ -15207,6 +15401,7 @@ a:hover{transform:translateY(-2px)}
                 type = excluded.type,
                 r2_key = excluded.r2_key,
                 file_url = excluded.file_url
+              WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
             `).bind(
               id || crypto.randomUUID(),
               `staging_${userId}`,
@@ -15228,6 +15423,7 @@ a:hover{transform:translateY(-2px)}
                   type = excluded.type,
                   r2_key = excluded.r2_key,
                   file_url = excluded.file_url
+                WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
               `).bind(
                 id || crypto.randomUUID(),
                 `staging_${userId}`,
@@ -15246,8 +15442,7 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'DELETE') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || !env.DB) return jsonResponse({ success: true }, 200, origin);
+          if (!env.DB) return jsonResponse({ success: true }, 200, origin);
           const stagingId = `staging_${userId}`;
 
           let body: any = {};
@@ -15262,7 +15457,6 @@ a:hover{transform:translateY(-2px)}
           const targetR2Keys: string[] = Array.isArray(body.r2Keys) ? body.r2Keys : [];
 
           try {
-            // 1. Trouver les fichiers à supprimer dans la staging de cet utilisateur
             let selectQuery = 'SELECT id, file_id, r2_key FROM shared_folder_files WHERE shared_folder_id = ?';
             const selectParams: any[] = [stagingId];
             if (targetIds && targetIds.length > 0) {
@@ -15282,8 +15476,6 @@ a:hover{transform:translateY(-2px)}
             }
             targetR2Keys.forEach((k: string) => { if (k) allKeysToCheck.add(k); });
 
-            // 2. Vérification stricte anti-perte : ne JAMAIS supprimer une clé R2 encore liée
-            // à un lien de partage actif, une ressource publiée ou un fichier cloud utilisateur
             for (const r2Key of allKeysToCheck) {
               if (r2Key && env.BUCKET) {
                 const stillUsed = await isR2KeyStillReferencedAnywhere(env.DB, r2Key, {
@@ -15293,14 +15485,10 @@ a:hover{transform:translateY(-2px)}
 
                 if (!stillUsed && !r2Key.startsWith('published/')) {
                   await env.BUCKET.delete(r2Key).catch((err: any) => console.warn('Erreur suppression R2 staging:', err));
-                  console.log(`[Staging] Fichier orphelin purgé de R2 : ${r2Key}`);
-                } else {
-                  console.log(`[Staging] Fichier conservé sur R2 (${r2Key}) car encore référencé.`);
                 }
               }
             }
 
-            // 3. Supprimer de la table shared_folder_files STRICTEMENT pour la staging de cet utilisateur
             let deleteQuery = 'DELETE FROM shared_folder_files WHERE shared_folder_id = ?';
             const deleteParams: any[] = [stagingId];
             if (targetIds && targetIds.length > 0) {
@@ -15325,7 +15513,7 @@ a:hover{transform:translateY(-2px)}
       if (path === '/api/shares') {
         if (method === 'GET') {
           const reqUserId = await extractRequestUserId();
-          const userId = reqUserId || url.searchParams.get('userId') || request.headers.get('x-user-id');
+          const userId = reqUserId;
           const isPublicOnly = url.searchParams.get('publicOnly') === 'true' || url.searchParams.get('isPublic') === '1';
 
           let query = "SELECT * FROM shared_folders WHERE id NOT LIKE 'staging_%'";
@@ -15364,10 +15552,11 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
-          const body: any = await request.json();
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise pour créer un partage', 401, origin);
+          const body: any = await request.json().catch(() => ({}));
           const {
             id,
-            userId,
             title,
             description,
             category,
@@ -15384,7 +15573,7 @@ a:hover{transform:translateY(-2px)}
             totalSize,
             files
           } = body;
-          if (!id || !userId || !title) return errorResponse('id, userId et title requis', 400, origin);
+          if (!id || !title) return errorResponse('id et title requis', 400, origin);
 
           // RÈGLE : un lien de partage DOIT contenir au moins 1 fichier réellement présent dans R2
           const candidateShareFiles = Array.isArray(files)
@@ -15457,6 +15646,7 @@ a:hover{transform:translateY(-2px)}
               allow_download = excluded.allow_download,
               total_size = excluded.total_size,
               updated_at = CURRENT_TIMESTAMP
+            WHERE shared_folders.user_id = excluded.user_id
           `).bind(
             id,
             userId,
@@ -15727,12 +15917,11 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, data: { ...safeFolder, files } }, 200, origin);
       }
 
-      // Vérifier si un utilisateur a déjà un compte pour le téléchargement / enregistrement
+      // Vérifier si l'utilisateur authentifié possède un compte actif (anti-énumération d'utilisateurs)
       if (path === '/api/shares/check-user' && method === 'POST') {
-        const body: any = await request.json().catch(() => ({}));
-        const { userId } = body;
-        if (!userId || !env.DB) return jsonResponse({ success: true, exists: false }, 200, origin);
-        const user: any = await env.DB.prepare('SELECT id, name, email FROM users WHERE id = ?').bind(userId).first();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || !env.DB) return jsonResponse({ success: true, exists: false, user: null }, 200, origin);
+        const user: any = await env.DB.prepare('SELECT id, name, email FROM users WHERE id = ?').bind(reqUserId).first();
         return jsonResponse({
           success: true,
           exists: !!user,
@@ -15740,19 +15929,43 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // Connexion / Inscription rapide depuis la page autonome de partage (M-1 : émission de JWT valide)
+      // Connexion / Inscription rapide depuis la page autonome de partage (JWT + cookie HttpOnly + anti-brute-force D1)
       if (path === '/api/shares/quick-auth' && method === 'POST') {
         const body: any = await request.json().catch(() => ({}));
         const { mode, email, password, name, school, country } = body;
         if (!email || !password) return errorResponse('Email et mot de passe requis', 400, origin);
+        if (!isValidEmail(email)) return errorResponse('Format d\'adresse email invalide', 400, origin);
 
         const cleanEmail = email.toLowerCase().trim();
+        if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
+          return jsonResponse({
+            success: false,
+            accountBlocked: true,
+            code: 'ACCOUNT_BLOCKED',
+            error: BLOCKED_ACCOUNT_MESSAGE,
+          }, 403, origin);
+        }
+
+        const qaIp = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
+        const qaKey = `quick_auth_${cleanEmail}_${qaIp}`;
+        const qaIpKey = `quick_auth_ip_${qaIp}`;
+        if ((await isRateLimitedD1(env.DB, qaKey, 8)) || (await isRateLimitedD1(env.DB, qaIpKey, 25))) {
+          return errorResponse('Trop de tentatives. Veuillez patienter 10 minutes.', 429, origin);
+        }
 
         if (mode === 'login') {
           const user: any = await env.DB.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
-          if (!user) return errorResponse('Aucun compte associé à cet email', 404, origin);
+          if (!user) {
+            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1000);
+            return errorResponse('Aucun compte associé à cet email', 404, origin);
+          }
           const valid = user.password_hash ? await verifyPassword(password, user.password_hash) : false;
-          if (!valid) return errorResponse('Mot de passe incorrect', 401, origin);
+          if (!valid) {
+            await recordRateLimitHitD1(env.DB, qaKey, 10 * 60 * 1000);
+            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1000);
+            return errorResponse('Mot de passe incorrect', 401, origin);
+          }
+          await clearRateLimitD1(env.DB, qaKey);
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
@@ -15764,7 +15977,7 @@ a:hover{transform:translateY(-2px)}
             name: user.name,
             email: user.email,
             token: jwtToken,
-          }, 200, origin);
+          }, 200, origin, buildSessionCookie(jwtToken));
         } else {
           const existing: any = await env.DB.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').bind(cleanEmail).first();
           if (existing) return errorResponse('Un compte existe déjà avec cet email. Veuillez vous connecter.', 409, origin);
@@ -15797,15 +16010,14 @@ a:hover{transform:translateY(-2px)}
             name: cleanName,
             email: cleanEmail,
             token: jwtToken,
-          }, 201, origin);
+          }, 201, origin, buildSessionCookie(jwtToken));
         }
       }
 
       // Enregistrer directement les fichiers d'un partage dans l'espace StudyCloud de l'utilisateur
       if (path.startsWith('/api/shares/') && path.endsWith('/save-to-cloud') && method === 'POST') {
         const shareId = path.split('/')[3];
-        const body: any = await request.json().catch(() => ({}));
-        const userId = (await extractRequestUserId()) || body.userId;
+        const userId = await extractRequestUserId();
         if (!userId || userId === 'default-user') return errorResponse('Authentification requise', 401, origin);
 
         const folder: any = await env.DB.prepare('SELECT * FROM shared_folders WHERE id = ?').bind(shareId).first();
@@ -15888,16 +16100,14 @@ a:hover{transform:translateY(-2px)}
       // 6. EMPLOI DU TEMPS
       // ----------------------------------------------------------------------
       if (path === '/api/schedule/config') {
-        const userId = url.searchParams.get('userId');
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         if (method === 'GET') {
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: null }, 200, origin);
           const config = await env.DB.prepare('SELECT * FROM schedule_config WHERE user_id = ?').bind(userId).first();
           return jsonResponse({ success: true, data: config }, 200, origin);
         }
         if (method === 'PUT') {
-          const body: any = await request.json();
-          const uid = body.userId;
-          if (!uid || uid === 'default-user') return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
           const daysJson = typeof body.daysJson === 'string' ? body.daysJson : JSON.stringify(body.daysJson || body.days || []);
           const hoursJson = typeof body.hoursJson === 'string' ? body.hoursJson : JSON.stringify(body.hoursJson || body.hours || []);
           const zoomLevel = Number(body.zoomLevel) || 100;
@@ -15910,34 +16120,32 @@ a:hover{transform:translateY(-2px)}
               hours_json = excluded.hours_json,
               zoom_level = excluded.zoom_level,
               updated_at = CURRENT_TIMESTAMP
-          `).bind(uid, daysJson, hoursJson, zoomLevel).run();
+          `).bind(userId, daysJson, hoursJson, zoomLevel).run();
           return jsonResponse({ success: true, message: 'Configuration mise à jour' }, 200, origin);
         }
       }
 
       if (path === '/api/schedule/slots') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare('SELECT * FROM schedule_slots WHERE user_id = ? ORDER BY day, hour_slot').bind(userId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === 'POST') {
-          const body: any = await request.json();
+          const body: any = await request.json().catch(() => ({}));
           const slotsToProcess = Array.isArray(body) ? body : (Array.isArray(body?.slots) ? body.slots : [body]);
 
           for (const s of slotsToProcess) {
-            const { id, userId, day, hourSlot, subject, room, noteOrTeacher, color } = s;
-            if (!userId || userId === 'default-user' || !day || !hourSlot) continue;
+            const { id, day, hourSlot, subject, room, noteOrTeacher, color } = s || {};
+            if (!day || !hourSlot) continue;
             const slotId = id || `${userId}-${day}-${hourSlot}`;
 
-            // Supprimer d'éventuels doublons résiduels sur le même créneau
             await env.DB.prepare('DELETE FROM schedule_slots WHERE user_id = ? AND day = ? AND hour_slot = ? AND id != ?')
               .bind(userId, day, hourSlot, slotId)
               .run()
               .catch(() => {});
 
-            // Insérer ou mettre à jour avec synchronisation complète
             await env.DB.prepare(`
               INSERT INTO schedule_slots (id, user_id, day, hour_slot, subject, room, note_or_teacher, color)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -15948,6 +16156,7 @@ a:hover{transform:translateY(-2px)}
                 room = excluded.room,
                 note_or_teacher = excluded.note_or_teacher,
                 color = excluded.color
+              WHERE schedule_slots.user_id = excluded.user_id
             `).bind(slotId, userId, day, hourSlot, subject || '', room || '', noteOrTeacher || '', color || '#EA580C').run();
           }
 
@@ -15955,19 +16164,18 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === 'DELETE') {
           const id = url.searchParams.get('id');
-          const userId = url.searchParams.get('userId');
           const day = url.searchParams.get('day');
           const hourSlot = url.searchParams.get('hourSlot');
 
-          if (id && userId && day && hourSlot) {
-            await env.DB.prepare('DELETE FROM schedule_slots WHERE id = ? OR (user_id = ? AND day = ? AND hour_slot = ?)').bind(id, userId, day, hourSlot).run();
-          } else if (userId && day && hourSlot) {
+          if (id && day && hourSlot) {
+            await env.DB.prepare('DELETE FROM schedule_slots WHERE user_id = ? AND (id = ? OR (day = ? AND hour_slot = ?))').bind(userId, id, day, hourSlot).run();
+          } else if (day && hourSlot) {
             await env.DB.prepare('DELETE FROM schedule_slots WHERE user_id = ? AND day = ? AND hour_slot = ?').bind(userId, day, hourSlot).run();
           } else if (id) {
-            await env.DB.prepare('DELETE FROM schedule_slots WHERE id = ?').bind(id).run();
-          } else if (userId && hourSlot) {
+            await env.DB.prepare('DELETE FROM schedule_slots WHERE id = ? AND user_id = ?').bind(id, userId).run();
+          } else if (hourSlot) {
             await env.DB.prepare('DELETE FROM schedule_slots WHERE user_id = ? AND hour_slot = ?').bind(userId, hourSlot).run();
-          } else if (userId && day) {
+          } else if (day) {
             await env.DB.prepare('DELETE FROM schedule_slots WHERE user_id = ? AND day = ?').bind(userId, day).run();
           }
           return jsonResponse({ success: true, message: 'Créneau supprimé' }, 200, origin);
@@ -15978,6 +16186,8 @@ a:hover{transform:translateY(-2px)}
       // 7. CARNET DE NOTES & BULLETINS
       // ----------------------------------------------------------------------
       if (path === '/api/grades') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS grades (
@@ -15995,8 +16205,6 @@ a:hover{transform:translateY(-2px)}
         } catch (e) {}
 
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare('SELECT * FROM grades WHERE user_id = ?').bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -16005,9 +16213,8 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, trimester, subjectName, coefficient, subGradesJson, average } = body;
-          if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, trimester, subjectName, coefficient, subGradesJson, average } = body;
 
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
@@ -16033,6 +16240,7 @@ a:hover{transform:translateY(-2px)}
               sub_grades_json = excluded.sub_grades_json,
               average = excluded.average,
               updated_at = CURRENT_TIMESTAMP
+            WHERE grades.user_id = excluded.user_id
           `).bind(
             gradeId,
             userId,
@@ -16046,14 +16254,16 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === 'DELETE') {
           const id = url.searchParams.get('id');
-          if (id) await env.DB.prepare('DELETE FROM grades WHERE id = ?').bind(id).run();
+          if (id) await env.DB.prepare('DELETE FROM grades WHERE id = ? AND user_id = ?').bind(id, userId).run();
           return jsonResponse({ success: true, message: 'Note supprimée' }, 200, origin);
         }
       }
 
       if (path.startsWith('/api/grades/') && method === 'DELETE') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         const id = path.split('/')[3];
-        if (id) await env.DB.prepare('DELETE FROM grades WHERE id = ?').bind(id).run();
+        if (id) await env.DB.prepare('DELETE FROM grades WHERE id = ? AND user_id = ?').bind(id, userId).run();
         return jsonResponse({ success: true, message: 'Note supprimée' }, 200, origin);
       }
 
@@ -16061,16 +16271,15 @@ a:hover{transform:translateY(-2px)}
       // 8. BLOC-NOTES (Keep Notes)
       // ----------------------------------------------------------------------
       if (path === '/api/notes') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare('SELECT * FROM notes WHERE user_id = ? ORDER BY is_pinned DESC, updated_at DESC').bind(userId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, title, content, color, isPinned, imageUrl } = body;
-          if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, title, content, color, isPinned, imageUrl } = body;
 
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
@@ -16097,15 +16306,18 @@ a:hover{transform:translateY(-2px)}
               is_pinned = excluded.is_pinned,
               image_url = excluded.image_url,
               updated_at = CURRENT_TIMESTAMP
+            WHERE notes.user_id = excluded.user_id
           `).bind(noteId, userId, title || '', content || '', color || '#25272C', isPinned ? 1 : 0, imageUrl || null).run();
           return jsonResponse({ success: true, id: noteId }, 200, origin);
         }
       }
 
       if (path.startsWith('/api/notes/') && method === 'DELETE') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         const id = path.split('/')[3];
         if (id) {
-          await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').bind(id, userId).run();
         }
         return jsonResponse({ success: true, message: 'Note supprimée' }, 200, origin);
       }
@@ -16114,6 +16326,8 @@ a:hover{transform:translateY(-2px)}
       // 9. CALENDRIER DES ÉVÉNEMENTS
       // ----------------------------------------------------------------------
       if (path === '/api/calendar') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS calendar_events (
@@ -16131,8 +16345,6 @@ a:hover{transform:translateY(-2px)}
           `).run();
         } catch (e) {}
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId');
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare('SELECT * FROM calendar_events WHERE user_id = ? ORDER BY start_date ASC').bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -16141,9 +16353,9 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, title, startDate, endDate, allDay, color, description, location } = body;
-          if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, title, startDate, endDate, allDay, color, description, location } = body;
+          if (!title || !startDate) return errorResponse('title et startDate requis', 400, origin);
 
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
@@ -16171,6 +16383,7 @@ a:hover{transform:translateY(-2px)}
               color = excluded.color,
               description = excluded.description,
               location = excluded.location
+            WHERE calendar_events.user_id = excluded.user_id
           `).bind(eventId, userId, title, startDate, endDate || null, allDay ? 1 : 0, color || '#EA580C', description || '', location || '').run();
           return jsonResponse({ success: true, id: eventId }, 201, origin);
         }
@@ -16178,7 +16391,7 @@ a:hover{transform:translateY(-2px)}
           const id = url.searchParams.get('id');
           if (id) {
             try {
-              await env.DB.prepare('DELETE FROM calendar_events WHERE id = ?').bind(id).run();
+              await env.DB.prepare('DELETE FROM calendar_events WHERE id = ? AND user_id = ?').bind(id, userId).run();
             } catch (e) {}
           }
           return jsonResponse({ success: true, message: 'Événement supprimé' }, 200, origin);
@@ -16186,9 +16399,11 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/calendar/') && method === 'DELETE') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         const id = path.split('/')[3];
         try {
-          await env.DB.prepare('DELETE FROM calendar_events WHERE id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM calendar_events WHERE id = ? AND user_id = ?').bind(id, userId).run();
         } catch (e) {}
         return jsonResponse({ success: true, message: 'Événement supprimé' }, 200, origin);
       }
@@ -16197,6 +16412,8 @@ a:hover{transform:translateY(-2px)}
       // 10. ALARMES & SESSIONS D'ÉTUDE
       // ----------------------------------------------------------------------
       if (path === '/api/alarms') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS alarms (
@@ -16210,9 +16427,7 @@ a:hover{transform:translateY(-2px)}
             )
           `).run();
         } catch (e) {}
-        const userId = url.searchParams.get('userId');
         if (method === 'GET') {
-          if (!userId || userId === 'default-user') return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare('SELECT * FROM alarms WHERE user_id = ? ORDER BY time ASC').bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -16221,9 +16436,8 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, time, label, isActive, daysJson } = body;
-          if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, time, label, isActive, daysJson } = body;
           const alarmId = id || 'alarm-' + crypto.randomUUID();
           await env.DB.prepare(`
             INSERT INTO alarms (id, user_id, time, label, is_active, days_json)
@@ -16233,6 +16447,7 @@ a:hover{transform:translateY(-2px)}
               label = excluded.label,
               is_active = excluded.is_active,
               days_json = excluded.days_json
+            WHERE alarms.user_id = excluded.user_id
           `).bind(
             alarmId,
             userId,
@@ -16247,7 +16462,7 @@ a:hover{transform:translateY(-2px)}
           const id = url.searchParams.get('id');
           if (id) {
             try {
-              await env.DB.prepare('DELETE FROM alarms WHERE id = ?').bind(id).run();
+              await env.DB.prepare('DELETE FROM alarms WHERE id = ? AND user_id = ?').bind(id, userId).run();
             } catch (e) {}
           }
           return jsonResponse({ success: true, message: 'Alarme supprimée' }, 200, origin);
@@ -16255,14 +16470,18 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path.startsWith('/api/alarms/') && method === 'DELETE') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         const id = path.split('/')[3];
         try {
-          await env.DB.prepare('DELETE FROM alarms WHERE id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM alarms WHERE id = ? AND user_id = ?').bind(id, userId).run();
         } catch (e) {}
         return jsonResponse({ success: true, message: 'Alarme supprimée' }, 200, origin);
       }
 
       if (path === '/api/study-sessions') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise', 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS study_sessions (
@@ -16274,9 +16493,7 @@ a:hover{transform:translateY(-2px)}
             )
           `).run();
         } catch (e) {}
-        const userId = url.searchParams.get('userId');
         if (method === 'GET') {
-          if (!userId) return errorResponse('userId requis', 400, origin);
           try {
             const { results } = await env.DB.prepare('SELECT * FROM study_sessions WHERE user_id = ? ORDER BY completed_at DESC').bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -16285,14 +16502,13 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, durationSeconds, matiereName } = body;
-          if (!userId) return errorResponse('userId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, durationSeconds, matiereName } = body;
           const sessionId = id || 'session-' + crypto.randomUUID();
           await env.DB.prepare(`
             INSERT INTO study_sessions (id, user_id, duration_seconds, matiere_name)
             VALUES (?, ?, ?, ?)
-          `).bind(sessionId, userId, Number(durationSeconds) || 0, matiereName || '').run();
+          `).bind(sessionId, userId, Math.max(0, Math.min(86400, Number(durationSeconds) || 0)), String(matiereName || '').slice(0, 120)).run();
           return jsonResponse({ success: true, id: sessionId }, 201, origin);
         }
       }
@@ -16420,66 +16636,37 @@ a:hover{transform:translateY(-2px)}
         }
       }
 
-      // ── POST /api/shop/delete (Suppression définitive de la boutique) ─────
+      // ── POST /api/shop/delete (Suppression définitive de la boutique — JWT propriétaire strict) ─────
       if ((path === '/api/shop/delete' || (path === '/api/shop/profile' && method === 'DELETE')) && (method === 'POST' || method === 'DELETE')) {
         await ensureShopAndProductTables(env.DB);
-        const body: any = await request.json().catch(() => ({}));
-        const authHeader = request.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-        let userId = null;
-        if (token) {
-          try {
-            const payload: any = await verifyJWT(token);
-            userId = payload?.userId;
-          } catch (e) {}
-        }
+        const userId = await extractRequestUserId();
         if (!userId) {
-          userId = body.userId || url.searchParams.get('userId');
-        }
-        const shopName = (body.shopName || '').trim();
-
-        let shop: any = null;
-        if (userId) {
-          shop = await env.DB.prepare('SELECT * FROM shop_profiles WHERE user_id = ?').bind(userId).first();
-        }
-        if (!shop && shopName) {
-          shop = await env.DB.prepare('SELECT * FROM shop_profiles WHERE LOWER(shop_name) = LOWER(?)').bind(shopName).first();
-          if (shop && !userId) userId = shop.user_id;
+          return errorResponse('Authentification requise pour supprimer votre boutique.', 401, origin);
         }
 
-        if (userId) {
-          const shopBlock = await isUserShopBlocked(env.DB, String(userId));
-          if (shopBlock.blocked) {
-            return jsonResponse({
-              success: false,
-              shopBlocked: true,
-              blockReason: shopBlock.reason,
-              error: 'Impossible de supprimer ou recréer une boutique actuellement bloquée par la modération. Contactez le service client.',
-            }, 403, origin);
-          }
-          // 1. Supprimer les interactions liées aux produits du vendeur
-          await env.DB.prepare(`
-            DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
-          `).bind(userId).run().catch(() => {});
-
-          // 2. Supprimer les articles du panier liés aux produits du vendeur
-          await env.DB.prepare(`
-            DELETE FROM cart_items WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
-          `).bind(userId).run().catch(() => {});
-
-          // 3. Supprimer tous les produits du vendeur
-          await env.DB.prepare('DELETE FROM products WHERE seller_id = ?').bind(userId).run().catch(() => {});
-
-          // 4. Supprimer les abonnements / followers du vendeur
-          await env.DB.prepare('DELETE FROM seller_follows WHERE seller_id = ? OR user_id = ?').bind(userId, userId).run().catch(() => {});
-
-          // 5. Supprimer le profil boutique
-          await env.DB.prepare('DELETE FROM shop_profiles WHERE user_id = ?').bind(userId).run().catch(() => {});
-          const delShopRecalc = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
-          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delShopRecalc);
-        } else if (shopName) {
-          await env.DB.prepare('DELETE FROM shop_profiles WHERE LOWER(shop_name) = LOWER(?)').bind(shopName).run().catch(() => {});
+        const shopBlock = await isUserShopBlocked(env.DB, String(userId));
+        if (shopBlock.blocked) {
+          return jsonResponse({
+            success: false,
+            shopBlocked: true,
+            blockReason: shopBlock.reason,
+            error: 'Impossible de supprimer ou recréer une boutique actuellement bloquée par la modération. Contactez le service client.',
+          }, 403, origin);
         }
+
+        await env.DB.prepare(`
+          DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
+        `).bind(userId).run().catch(() => {});
+
+        await env.DB.prepare(`
+          DELETE FROM cart_items WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
+        `).bind(userId).run().catch(() => {});
+
+        await env.DB.prepare('DELETE FROM products WHERE seller_id = ?').bind(userId).run().catch(() => {});
+        await env.DB.prepare('DELETE FROM seller_follows WHERE seller_id = ? OR user_id = ?').bind(userId, userId).run().catch(() => {});
+        await env.DB.prepare('DELETE FROM shop_profiles WHERE user_id = ?').bind(userId).run().catch(() => {});
+        const delShopRecalc = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(delShopRecalc);
 
         return jsonResponse({
           success: true,
@@ -16487,11 +16674,24 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
 
-      // ── GET /api/shop/analytics?userId=... ─────────────────────────────
+      // ── GET /api/shop/analytics (Statistiques privées du vendeur) ──────────
       if (path === '/api/shop/analytics' && method === 'GET') {
         await ensureShopAndProductTables(env.DB);
-        const userId = url.searchParams.get('userId');
-        if (!userId) return errorResponse('userId requis', 400, origin);
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse('Authentification requise', 401, origin);
+        const requestedShopId = url.searchParams.get('userId') || reqUserId;
+        let userId = reqUserId;
+        if (requestedShopId !== reqUserId) {
+          const memberRow: any = await env.DB.prepare(
+            `SELECT id FROM seller_team_members
+             WHERE shop_owner_id = ? AND member_user_id = ? AND LOWER(COALESCE(status, '')) = 'active'
+             LIMIT 1`
+          ).bind(requestedShopId, reqUserId).first().catch(() => null);
+          if (!memberRow) {
+            return errorResponse('Accès refusé aux statistiques d\'une autre boutique.', 403, origin);
+          }
+          userId = requestedShopId;
+        }
 
         // 1. Total clics sur commandé (sales) et vues totales
         const totalsRes: any = await env.DB.prepare(
@@ -19186,10 +19386,14 @@ a:hover{transform:translateY(-2px)}
 
         if (method === 'POST') {
           await ensureShopAndProductTables(env.DB);
-          const body: any = await request.json();
+          const reqUserId = await extractRequestUserId();
+          if (!reqUserId) {
+            return errorResponse('Authentification requise pour publier ou modifier un produit.', 401, origin);
+          }
+          const body: any = await request.json().catch(() => ({}));
           const {
             id,
-            sellerId,
+            sellerId: requestedSellerId,
             sellerName,
             sellerSchool,
             sellerFiliere,
@@ -19203,14 +19407,26 @@ a:hover{transform:translateY(-2px)}
             currency,
             category,
             imageUrlsJson,
-            isBoosted,
-            boostFormula,
-            boostViewsTarget,
-            boostEndDate
           } = body;
 
-          if (!sellerId || !title || !price) {
-            return errorResponse('sellerId, title et price sont obligatoires', 400, origin);
+          let sellerId = reqUserId;
+          const reqSellerStr = String(requestedSellerId || '').trim();
+          if (reqSellerStr && reqSellerStr !== reqUserId) {
+            await ensureSellerCenterTables(env.DB);
+            const teamRow: any = await env.DB.prepare(
+              `SELECT id FROM seller_team_members
+               WHERE seller_id = ? AND member_user_id = ? AND status = 'active' LIMIT 1`
+            ).bind(reqSellerStr, reqUserId).first().catch(() => null);
+            if (!teamRow?.id) {
+              return errorResponse('Accès refusé : vous ne pouvez pas publier dans cette boutique.', 403, origin);
+            }
+            sellerId = reqSellerStr;
+          }
+
+          const cleanTitle = String(title || '').trim();
+          const parsedPrice = Number(String(price ?? '').replace(/[^\d.,-]/g, '').replace(',', '.'));
+          if (!cleanTitle || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+            return errorResponse('Un titre et un prix positif valide sont obligatoires.', 400, origin);
           }
 
           const shopBlock = await isUserShopBlocked(env.DB, String(sellerId));
@@ -19226,7 +19442,7 @@ a:hover{transform:translateY(-2px)}
           // Contrôle strict du quota de stockage StudyCloud (D1 + R2) avant publication produit
           const prodIncomingBytes =
             new TextEncoder().encode(
-              String(title || '') + String(description || '') + String(imageUrlsJson || '[]') + String(category || '')
+              String(cleanTitle || '') + String(description || '') + String(imageUrlsJson || '[]') + String(category || '')
             ).byteLength + 256;
           const prodQuota = await checkUserStorageQuota(env.DB, String(sellerId), prodIncomingBytes, rawEnv);
           if (!prodQuota.allowed) {
@@ -19270,7 +19486,14 @@ a:hover{transform:translateY(-2px)}
           }
 
           const productId = id || crypto.randomUUID();
+          if (id) {
+            const existingProd: any = await env.DB.prepare('SELECT seller_id FROM products WHERE id = ?').bind(String(id)).first().catch(() => null);
+            if (existingProd && String(existingProd.seller_id) !== String(sellerId)) {
+              return errorResponse('Accès refusé : vous ne pouvez pas modifier le produit d\'une autre boutique.', 403, origin);
+            }
+          }
 
+          // Les attributs de boost payant ne peuvent JAMAIS être auto-attribués par le client via POST /api/products
           await env.DB.prepare(`
             INSERT INTO products (
               id, seller_id, seller_name, seller_school, seller_filiere, seller_country,
@@ -19278,7 +19501,7 @@ a:hover{transform:translateY(-2px)}
               price, currency, category, image_urls_json, is_boosted, boost_formula,
               boost_views_target, boost_end_date, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               seller_name = excluded.seller_name,
               seller_school = excluded.seller_school,
@@ -19293,11 +19516,8 @@ a:hover{transform:translateY(-2px)}
               currency = excluded.currency,
               category = excluded.category,
               image_urls_json = excluded.image_urls_json,
-              is_boosted = excluded.is_boosted,
-              boost_formula = excluded.boost_formula,
-              boost_views_target = excluded.boost_views_target,
-              boost_end_date = excluded.boost_end_date,
               updated_at = CURRENT_TIMESTAMP
+            WHERE products.seller_id = excluded.seller_id
           `).bind(
             productId,
             sellerId,
@@ -19308,16 +19528,12 @@ a:hover{transform:translateY(-2px)}
             finalSellerPhone || '',
             finalSellerWhatsapp || '',
             finalSellerAvatar || null,
-            title,
+            cleanTitle,
             description || '',
-            price,
+            String(parsedPrice),
             currency || 'FCFA',
             category || 'Vente digital (PDF)',
-            imageUrlsJson || '[]',
-            isBoosted ? 1 : 0,
-            boostFormula || null,
-            boostViewsTarget || 0,
-            boostEndDate || null
+            imageUrlsJson || '[]'
           ).run();
 
           const prodRecalc = recalculateAndSaveUserStorage(env.DB, String(sellerId), rawEnv).catch(() => {});
@@ -19905,11 +20121,11 @@ a:hover{transform:translateY(-2px)}
             sellerSubtotals[sid] = (sellerSubtotals[sid] || 0) + lineTotal;
             grandSubtotal += lineTotal;
           }
-        } else if (body.sellerId && Number(body.subtotal || 0) > 0) {
-          const sid = String(body.sellerId).trim();
-          const sub = Math.round(Number(body.subtotal));
-          sellerSubtotals[sid] = sub;
-          grandSubtotal = sub;
+        } else {
+          return errorResponse('Liste d\'articles valides requise pour calculer la réduction sur le serveur.', 400, origin);
+        }
+        if (grandSubtotal <= 0) {
+          return errorResponse('Aucun article valide trouvé pour appliquer ce code promo.', 400, origin);
         }
 
         const evaluated = await evaluateSellerPromoCode(env.DB, rawCode, sellerSubtotals);
@@ -21147,9 +21363,9 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/cart') {
-        const userId = url.searchParams.get('userId');
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         if (method === 'GET') {
-          if (!userId) return errorResponse('userId requis', 400, origin);
           await ensureShopAndProductTables(env.DB);
           await ensureSellerCenterTables(env.DB);
           const { results } = await env.DB.prepare(`
@@ -21173,42 +21389,38 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === 'POST') {
           await ensureShopAndProductTables(env.DB);
-          const body: any = await request.json();
-          const { userId, productId, quantity } = body;
-          if (!userId || !productId) return errorResponse('userId et productId requis', 400, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { productId, quantity } = body;
+          if (!productId) return errorResponse('productId requis', 400, origin);
           const safeQty = Math.max(1, Math.min(99, parseInt(String(quantity || 1), 10) || 1));
           const existingCart: any = await env.DB.prepare(
             'SELECT id FROM cart_items WHERE user_id = ? AND product_id = ? LIMIT 1'
           ).bind(userId, productId).first().catch(() => null);
           if (existingCart?.id) {
             await env.DB.prepare(
-              'UPDATE cart_items SET quantity = ?, added_at = CURRENT_TIMESTAMP WHERE id = ?'
-            ).bind(safeQty, existingCart.id).run();
+              'UPDATE cart_items SET quantity = ?, added_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?'
+            ).bind(safeQty, existingCart.id, userId).run();
           } else {
             await env.DB.prepare(`
               INSERT INTO cart_items (id, user_id, product_id, quantity)
               VALUES (?, ?, ?, ?)
             `).bind(crypto.randomUUID(), userId, productId, safeQty).run();
           }
-          if (userId && userId !== 'default-user') {
-            const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
-            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
-          }
+          const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === 'DELETE') {
           await ensureShopAndProductTables(env.DB);
           const productId = url.searchParams.get('productId');
           const cartItemId = url.searchParams.get('id');
-          if (userId && productId) {
+          if (productId) {
             await env.DB.prepare('DELETE FROM cart_items WHERE user_id = ? AND product_id = ?').bind(userId, productId).run();
           } else if (cartItemId) {
-            await env.DB.prepare('DELETE FROM cart_items WHERE id = ?').bind(cartItemId).run();
+            await env.DB.prepare('DELETE FROM cart_items WHERE id = ? AND user_id = ?').bind(cartItemId, userId).run();
           }
-          if (userId && userId !== 'default-user') {
-            const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
-            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
-          }
+          const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
           return jsonResponse({ success: true, message: 'Article retiré du panier' }, 200, origin);
         }
       }
@@ -21239,8 +21451,8 @@ a:hover{transform:translateY(-2px)}
         };
 
         if (method === 'GET') {
-          const userId = String(url.searchParams.get('userId') || '').trim();
-          if (!userId || userId === 'default-user' || userId === 'anonymous') {
+          const userId = await extractRequestUserId();
+          if (!userId) {
             return jsonResponse({ success: true, productIds: [], shopIds: [] }, 200, origin);
           }
           const lists = await fetchFavLists(userId);
@@ -21248,13 +21460,14 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise.', 401, origin);
           const body: any = await request.json().catch(() => ({}));
-          const userId = String(body?.userId || '').trim();
           const itemType = body?.itemType === 'shop' ? 'shop' : body?.itemType === 'product' ? 'product' : '';
           const itemId = String(body?.itemId || '').trim();
           const action = String(body?.action || 'toggle').trim();
-          if (!userId || userId === 'default-user' || userId === 'anonymous' || !itemType || !itemId) {
-            return errorResponse('userId, itemType (product|shop) et itemId requis', 400, origin);
+          if (!itemType || !itemId) {
+            return errorResponse('itemType (product|shop) et itemId requis', 400, origin);
           }
           const existing = await env.DB.prepare(
             'SELECT id FROM user_marketplace_favorites WHERE user_id = ? AND item_type = ? AND item_id = ? LIMIT 1'
@@ -21276,11 +21489,9 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'PUT') {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise.', 401, origin);
           const body: any = await request.json().catch(() => ({}));
-          const userId = String(body?.userId || '').trim();
-          if (!userId || userId === 'default-user' || userId === 'anonymous') {
-            return jsonResponse({ success: true, productIds: [], shopIds: [] }, 200, origin);
-          }
           const incomingProducts = Array.isArray(body?.productIds) ? body.productIds.slice(0, 100) : [];
           const incomingShops = Array.isArray(body?.shopIds) ? body.shopIds.slice(0, 100) : [];
           for (const pid of incomingProducts) {
@@ -21304,10 +21515,12 @@ a:hover{transform:translateY(-2px)}
 
       // ── Vérification des doublons de documents publiés ─────────────
       if (path === '/api/published-documents/check-duplicates' && method === 'POST') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const body: any = await request.json().catch(() => ({}));
-        const { userId, files } = body;
-        if (!userId || !Array.isArray(files)) {
-          return errorResponse('userId et liste files requis', 400, origin);
+        const { files } = body;
+        if (!Array.isArray(files)) {
+          return errorResponse('Liste files requise', 400, origin);
         }
         try {
           await env.DB.prepare(`
@@ -21724,10 +21937,13 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
-          const body: any = await request.json();
+          const userId = await extractRequestUserId();
+          if (!userId) {
+            return errorResponse('Authentification requise pour publier un document.', 401, origin);
+          }
+          const body: any = await request.json().catch(() => ({}));
           const {
             id,
-            userId,
             title,
             description,
             school,
@@ -21747,8 +21963,8 @@ a:hover{transform:translateY(-2px)}
             tagsJson
           } = body;
 
-          if (!userId || !title || !fileName) {
-            return errorResponse('userId, title et fileName sont obligatoires', 400, origin);
+          if (!title || !fileName) {
+            return errorResponse('title et fileName sont obligatoires', 400, origin);
           }
 
           const modRestrictions = await getUserModerationRestrictions(env.DB, String(userId));
@@ -21760,10 +21976,17 @@ a:hover{transform:translateY(-2px)}
             }, 403, origin);
           }
 
-          // Détection et interdiction des vidéos, audios/sons, et dossiers/archives
-          // Seuls les documents (PDF, Word, Excel, PPT, texte) et les images sont autorisés
+          // Détection et interdiction des vidéos, audios/sons, scripts/SVG/HTML, et dossiers/archives
+          // Seuls les documents (PDF, Word, Excel, PPT, texte brut) et les images bitmap sûres sont autorisés
           const fNameLower = (fileName || '').toLowerCase();
           const fTypeLower = (fileType || '').toLowerCase();
+
+          const isForbiddenScriptOrWeb =
+            /\.(html?|xhtml|shtml|svgz?|js|mjs|cjs|php|phtml|asp|aspx|jsp|exe|bat|cmd|sh|ps1|msi|apk)$/i.test(fNameLower) ||
+            fTypeLower.includes('html') ||
+            fTypeLower.includes('javascript') ||
+            fTypeLower.includes('svg') ||
+            fTypeLower.includes('php');
 
           const isVideo = fTypeLower.startsWith('video/') ||
             /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|3gp|3g2|ts|mts|m2ts|vob|ogv)$/i.test(fNameLower);
@@ -21778,22 +22001,30 @@ a:hover{transform:translateY(-2px)}
             fTypeLower.includes('compressed') ||
             /\.(zip|rar|7z|tar|gz|bz2|xz|tgz|iso)$/i.test(fNameLower);
 
-          const isImage = fTypeLower.startsWith('image/') ||
-            /\.(jpg|jpeg|png|webp|gif|svg|bmp|tiff|heic)$/i.test(fNameLower);
+          const isImage = !isForbiddenScriptOrWeb && (
+            (fTypeLower.startsWith('image/') && !fTypeLower.includes('svg')) ||
+            /\.(jpg|jpeg|png|webp|gif|bmp|tiff|heic)$/i.test(fNameLower)
+          );
 
-          const isDoc = fTypeLower === 'application/pdf' ||
+          const isDoc = !isForbiddenScriptOrWeb && (
+            fTypeLower === 'application/pdf' ||
             fTypeLower.includes('word') ||
             fTypeLower.includes('officedocument') ||
             fTypeLower.includes('excel') ||
             fTypeLower.includes('spreadsheet') ||
             fTypeLower.includes('presentation') ||
             fTypeLower.includes('powerpoint') ||
-            fTypeLower.startsWith('text/') ||
-            /\.(pdf|docx?|xlsx?|pptx?|txt|csv|md|rtf|odt|ods|odp)$/i.test(fNameLower);
+            fTypeLower === 'text/plain' ||
+            fTypeLower === 'text/csv' ||
+            fTypeLower === 'text/markdown' ||
+            /\.(pdf|docx?|xlsx?|pptx?|txt|csv|md|rtf|odt|ods|odp)$/i.test(fNameLower)
+          );
 
-          if (isVideo || isAudio || isArchiveOrFolder || (!isImage && !isDoc)) {
+          if (isForbiddenScriptOrWeb || isVideo || isAudio || isArchiveOrFolder || (!isImage && !isDoc)) {
             let detail = "Ce genre de fichier n'est pas autorisé.";
-            if (isVideo) {
+            if (isForbiddenScriptOrWeb) {
+              detail = "Les fichiers web, scripts ou exécutables ne sont pas autorisés pour des raisons de sécurité.";
+            } else if (isVideo) {
               detail = "Les vidéos ne sont pas autorisées.";
             } else if (isAudio) {
               detail = "Les fichiers audio et sons ne sont pas autorisés.";
@@ -21873,6 +22104,7 @@ a:hover{transform:translateY(-2px)}
               is_public = excluded.is_public,
               tags_json = excluded.tags_json,
               updated_at = CURRENT_TIMESTAMP
+            WHERE published_documents.user_id = excluded.user_id
           `).bind(
             docId,
             userId,
@@ -21972,18 +22204,17 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, message: 'Interaction enregistrée (historique nettoyé après 30 jours)' }, 200, origin);
       }
 
-      // Endpoint de réinitialisation manuelle de l'historique d'interactions (remise à zéro)
+      // Endpoint de réinitialisation manuelle de l'historique d'interactions (remise à zéro utilisateur connecté)
       if (path === '/api/published-documents/interactions/reset' && method === 'DELETE') {
-        const targetUserId = url.searchParams.get('userId');
+        const targetUserId = await extractRequestUserId();
+        if (!targetUserId) {
+          return errorResponse('Authentification requise.', 401, origin);
+        }
         try {
-          if (targetUserId) {
-            await env.DB.prepare('DELETE FROM user_document_interactions WHERE user_id = ?').bind(targetUserId).run();
-          } else {
-            await env.DB.prepare('DELETE FROM user_document_interactions').run();
-          }
+          await env.DB.prepare('DELETE FROM user_document_interactions WHERE user_id = ?').bind(targetUserId).run();
           return jsonResponse({ success: true, message: 'Historique des interactions réinitialisé à zéro avec succès' }, 200, origin);
-        } catch (err: any) {
-          return errorResponse('Erreur lors de la réinitialisation: ' + err.message, 500, origin);
+        } catch {
+          return errorResponse('Erreur lors de la réinitialisation.', 500, origin);
         }
       }
 
@@ -21995,8 +22226,7 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/published-documents/') && path.endsWith('/download') && method === 'POST') {
         const id = path.split('/')[3];
-        const body: any = await request.json().catch(() => ({}));
-        const dlUserId = body?.userId || url.searchParams.get('userId') || 'anonymous';
+        const dlUserId = (await extractRequestUserId()) || 'anonymous';
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS published_document_downloads (
@@ -22019,11 +22249,26 @@ a:hover{transform:translateY(-2px)}
 
       if (path.startsWith('/api/published-documents/') && method === 'DELETE') {
         const id = path.split('/')[3];
-        const doc = await env.DB.prepare('SELECT r2_key FROM published_documents WHERE id = ?').bind(id).first<any>();
-        if (doc && doc.r2_key && env.BUCKET) {
+        const reqUserId = await extractRequestUserId();
+        const isAdmin = verifyAdminApiAuth(request, rawEnv).ok;
+        if (!reqUserId && !isAdmin) {
+          return errorResponse('Authentification requise pour supprimer un document.', 401, origin);
+        }
+        const doc = await env.DB.prepare('SELECT user_id, r2_key FROM published_documents WHERE id = ?').bind(id).first<any>();
+        if (!doc) {
+          return errorResponse('Document introuvable', 404, origin);
+        }
+        if (!isAdmin && String(doc.user_id || '') !== String(reqUserId)) {
+          return errorResponse('Accès refusé : vous ne pouvez supprimer que vos propres documents.', 403, origin);
+        }
+        if (doc.r2_key && env.BUCKET) {
           try { await env.BUCKET.delete(doc.r2_key); } catch (e) {}
         }
-        await env.DB.prepare('DELETE FROM published_documents WHERE id = ?').bind(id).run();
+        if (isAdmin) {
+          await env.DB.prepare('DELETE FROM published_documents WHERE id = ?').bind(id).run();
+        } else {
+          await env.DB.prepare('DELETE FROM published_documents WHERE id = ? AND user_id = ?').bind(id, reqUserId).run();
+        }
         return jsonResponse({ success: true, message: 'Document supprimé' }, 200, origin);
       }
 
@@ -22329,10 +22574,9 @@ a:hover{transform:translateY(-2px)}
       // 13. NOTIFICATIONS (Connecté D1 avec catégories, miroir emails & purge 30 jours)
       // ----------------------------------------------------------------------
       if (path === '/api/notifications') {
-        const userId = url.searchParams.get('userId');
-
         if (method === 'GET') {
-          if (!userId) return errorResponse('userId requis', 400, origin);
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise.', 401, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
             await ensureModerationAndSupportTables(env.DB);
@@ -22384,8 +22628,12 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId: targetUserId, title, description, itemRef, type, category, meta } = body;
+          const isAdmin = verifyAdminApiAuth(request, rawEnv).ok;
+          const reqUserId = await extractRequestUserId();
+          if (!isAdmin && !reqUserId) return errorResponse('Authentification requise.', 401, origin);
+          const body: any = await request.json().catch(() => ({}));
+          const { id, userId: requestedTargetUserId, title, description, itemRef, type, category, meta } = body;
+          const targetUserId = isAdmin ? String(requestedTargetUserId || reqUserId || '').trim() : String(reqUserId);
           if (!targetUserId || !title) return errorResponse('userId et title requis', 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
@@ -22399,10 +22647,11 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'DELETE') {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise.', 401, origin);
           const notifId = url.searchParams.get('id');
           const all = url.searchParams.get('all') === 'true';
           const category = url.searchParams.get('category');
-          if (!userId) return errorResponse('userId requis', 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
             await ensureModerationAndSupportTables(env.DB);
@@ -22420,9 +22669,10 @@ a:hover{transform:translateY(-2px)}
 
       // Marquer comme lu (unitaire ou tout marquer comme lu)
       if (path === '/api/notifications/read' && (method === 'POST' || method === 'PATCH')) {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const body: any = await request.json().catch(() => ({}));
-        const { userId, notificationId, all } = body;
-        if (!userId) return errorResponse('userId requis', 400, origin);
+        const { notificationId, all } = body;
         if (env.DB) {
           await ensureNotificationsTable(env.DB);
           if (all) {
@@ -22463,10 +22713,15 @@ a:hover{transform:translateY(-2px)}
         }
 
         if (method === 'POST' || method === 'PUT') {
+          const adminAuth = verifyAdminApiAuth(request, rawEnv);
+          if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
           const body: any = await request.json().catch(() => ({}));
           const { id, url: linkUrl, name, description } = body;
           if (!id) return errorResponse('id requis', 400, origin);
-          const safeUrl = (linkUrl || '').trim();
+          const safeUrl = String(linkUrl || '').trim();
+          if (safeUrl && !/^https?:\/\//i.test(safeUrl)) {
+            return errorResponse('URL invalide (http:// ou https:// requis).', 400, origin);
+          }
           if (env.DB) {
             await env.DB.prepare(`
               INSERT INTO app_external_links (id, name, url, description, updated_at)
@@ -22491,7 +22746,7 @@ a:hover{transform:translateY(-2px)}
           const link = await env.DB.prepare('SELECT url FROM app_external_links WHERE id = ?').bind(linkId).first<any>();
           if (link?.url && link.url.trim()) targetUrl = link.url.trim();
         }
-        if (targetUrl) {
+        if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
           return Response.redirect(targetUrl, 302);
         }
         return errorResponse('Lien non disponible', 404, origin);
@@ -22501,20 +22756,24 @@ a:hover{transform:translateY(-2px)}
       // 14. ASSISTANT DELMAS (Chat Messages)
       // ----------------------------------------------------------------------
       if (path === '/api/chat') {
-        const userId = url.searchParams.get('userId');
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const sessionId = url.searchParams.get('sessionId');
         if (method === 'GET') {
-          if (!userId || !sessionId) return errorResponse('userId et sessionId requis', 400, origin);
+          if (!sessionId) return errorResponse('sessionId requis', 400, origin);
           const { results } = await env.DB.prepare('SELECT * FROM chat_messages WHERE user_id = ? AND session_id = ? ORDER BY created_at ASC').bind(userId, sessionId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === 'POST') {
-          const body: any = await request.json();
-          const { id, userId, sessionId, sender, messageText, attachedResourceId } = body;
+          const body: any = await request.json().catch(() => ({}));
+          const { id, sessionId: bodySessionId, sender, messageText, attachedResourceId } = body;
+          if (!bodySessionId || !sender || !messageText) {
+            return errorResponse('sessionId, sender et messageText requis', 400, origin);
+          }
           await env.DB.prepare(`
             INSERT INTO chat_messages (id, user_id, session_id, sender, message_text, attached_resource_id)
             VALUES (?, ?, ?, ?, ?, ?)
-          `).bind(id || crypto.randomUUID(), userId, sessionId, sender, messageText, attachedResourceId || null).run();
+          `).bind(id || crypto.randomUUID(), userId, bodySessionId, sender, messageText, attachedResourceId || null).run();
           return jsonResponse({ success: true }, 201, origin);
         }
       }
@@ -22523,9 +22782,9 @@ a:hover{transform:translateY(-2px)}
       // 15. ABONNEMENTS & FORMULES
       // ----------------------------------------------------------------------
       if (path === '/api/subscriptions') {
-        const userId = url.searchParams.get('userId');
         if (method === 'GET') {
-          if (!userId) return errorResponse('userId requis', 400, origin);
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse('Authentification requise.', 401, origin);
           const sub = await env.DB.prepare('SELECT * FROM user_subscriptions WHERE user_id = ? AND status = "active"').bind(userId).first();
           return jsonResponse({ success: true, data: sub || { plan_name: 'free', status: 'active' } }, 200, origin);
         }
@@ -22541,6 +22800,8 @@ a:hover{transform:translateY(-2px)}
       if (path === '/api/ai-contents' || path.startsWith('/api/ai-contents/')) {
         const targetDb = env.DB || (env as any).MON_D1_STUDYCLOUD || (env as any).DATABASE;
         if (!targetDb) return errorResponse('Base de données D1 indisponible', 500, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
 
         try {
           await targetDb.prepare(`
@@ -22564,10 +22825,6 @@ a:hover{transform:translateY(-2px)}
 
         // GET: Récupérer la liste des créations de l'utilisateur
         if (method === 'GET') {
-          const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
-          if (!userId || userId === 'default-user') {
-            return jsonResponse({ success: true, data: [] }, 200, origin);
-          }
           const toolType = url.searchParams.get('toolType');
           const fileId = url.searchParams.get('fileId');
 
@@ -22620,9 +22877,6 @@ a:hover{transform:translateY(-2px)}
           const body: any = await request.json().catch(() => null);
           if (!body) return errorResponse('Corps de requête JSON manquant', 400, origin);
 
-          const userId = body.userId || request.headers.get('x-user-id');
-          if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
-
           const id = body.id || ('ai-' + Date.now());
           const fileId = body.fileId || null;
           const toolType = body.toolType || body.type || 'creation';
@@ -22642,6 +22896,7 @@ a:hover{transform:translateY(-2px)}
               source_file_name = excluded.source_file_name,
               is_pinned = excluded.is_pinned,
               updated_at = CURRENT_TIMESTAMP
+            WHERE ai_generated_contents.user_id = excluded.user_id
           `).bind(id, userId, fileId, toolType, title, contentJson, sourceFileName, isPinned).run();
 
           return jsonResponse({ success: true, data: { id } }, 200, origin);
@@ -22652,15 +22907,10 @@ a:hover{transform:translateY(-2px)}
           const urlParts = path.split('/');
           const idFromPath = urlParts.length > 3 ? urlParts[3] : null;
           const id = idFromPath || url.searchParams.get('id');
-          const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
 
           if (!id) return errorResponse('ID de création requis', 400, origin);
 
-          if (userId && userId !== 'default-user') {
-            await targetDb.prepare('DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?').bind(id, userId).run();
-          } else {
-            await targetDb.prepare('DELETE FROM ai_generated_contents WHERE id = ?').bind(id).run();
-          }
+          await targetDb.prepare('DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?').bind(id, userId).run();
 
           return jsonResponse({ success: true, message: 'Création supprimée' }, 200, origin);
         }
@@ -22671,7 +22921,7 @@ a:hover{transform:translateY(-2px)}
           const id = urlParts[urlParts.length - 2];
           const body: any = await request.json().catch(() => ({}));
           const isPinned = body.isPinned ? 1 : 0;
-          await targetDb.prepare('UPDATE ai_generated_contents SET is_pinned = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(isPinned, id).run();
+          await targetDb.prepare('UPDATE ai_generated_contents SET is_pinned = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(isPinned, id, userId).run();
           return jsonResponse({ success: true }, 200, origin);
         }
       }
@@ -22800,52 +23050,31 @@ a:hover{transform:translateY(-2px)}
       // 17. SYNCHRONISATION GLOBALE & SAUVEGARDE CLOUD (Backup / Restore)
       // ----------------------------------------------------------------------
       if (path === '/api/sync/backup' && method === 'POST') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         if (env.DB) await ensureCloudMediaTables(env.DB);
-        const body: any = await request.json();
-        const { userId, userProfile, matieres, notes, scheduleSlots, scheduleConfig, alarms, shopProfile } = body;
-        if (!userId || userId === 'default-user') return errorResponse('userId requis', 400, origin);
+        const body: any = await request.json().catch(() => ({}));
+        const { userProfile, matieres, notes, scheduleSlots, scheduleConfig, alarms } = body;
 
-        // 1. Profil
+        // 1. Profil (jamais de modification d'email ou d'usurpation d'un autre compte)
         if (userProfile) {
-          const cleanEmail = (userProfile.email || `${userId}@studycloud.app`).toLowerCase().trim();
-          const existing: any = await env.DB.prepare(
-            'SELECT id FROM users WHERE id = ? OR LOWER(TRIM(email)) = ?'
-          ).bind(userId, cleanEmail).first();
-
-          if (existing) {
-            await env.DB.prepare(`
-              UPDATE users SET
-                name = COALESCE(?, name),
-                email = ?,
-                school = COALESCE(?, school),
-                filiere = COALESCE(?, filiere),
-                country = COALESCE(?, country),
-                avatar_url = COALESCE(?, avatar_url),
-                updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-            `).bind(
-              userProfile.name || null,
-              cleanEmail,
-              userProfile.school || null,
-              userProfile.filiere || null,
-              userProfile.country || null,
-              userProfile.avatarUrl || null,
-              existing.id
-            ).run();
-          } else {
-            await env.DB.prepare(`
-              INSERT INTO users (id, name, email, school, filiere, country, avatar_url, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            `).bind(
-              userId,
-              userProfile.name || 'Étudiant',
-              cleanEmail,
-              userProfile.school || 'CME',
-              userProfile.filiere || 'Général',
-              userProfile.country || "Côte d'Ivoire",
-              userProfile.avatarUrl || null
-            ).run();
-          }
+          await env.DB.prepare(`
+            UPDATE users SET
+              name = COALESCE(?, name),
+              school = COALESCE(?, school),
+              filiere = COALESCE(?, filiere),
+              country = COALESCE(?, country),
+              avatar_url = COALESCE(?, avatar_url),
+              updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).bind(
+            userProfile.name || null,
+            userProfile.school || null,
+            userProfile.filiere || null,
+            userProfile.country || null,
+            userProfile.avatarUrl || null,
+            userId
+          ).run();
         }
 
         // 2. Matières
@@ -22860,6 +23089,7 @@ a:hover{transform:translateY(-2px)}
                 color = excluded.color,
                 category = excluded.category,
                 display_order = excluded.display_order
+              WHERE matieres.user_id = excluded.user_id
             `).bind(m.id || crypto.randomUUID(), userId, m.name || m.title, m.coefficient || 1.0, m.color || '#EA580C', m.category || 'Général', m.order || 0).run();
           }
         }
@@ -22877,6 +23107,7 @@ a:hover{transform:translateY(-2px)}
                 is_pinned = excluded.is_pinned,
                 image_url = excluded.image_url,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE notes.user_id = excluded.user_id
             `).bind(n.id || crypto.randomUUID(), userId, n.title || 'Note', n.content || '', n.color || '#FFFFFF', n.isPinned ? 1 : 0, n.imageUrl || null).run();
           }
         }
@@ -22926,6 +23157,7 @@ a:hover{transform:translateY(-2px)}
               room = excluded.room,
               note_or_teacher = excluded.note_or_teacher,
               color = excluded.color
+            WHERE schedule_slots.user_id = excluded.user_id
           `).bind(sId, userId, s.day, s.hourSlot || s.hour_slot, s.subject, s.room || '', s.noteOrTeacher || s.note_or_teacher || '', s.color || '#EA580C').run();
         }
 
@@ -22942,6 +23174,7 @@ a:hover{transform:translateY(-2px)}
                 label = excluded.label,
                 is_active = excluded.is_active,
                 days_json = excluded.days_json
+              WHERE alarms.user_id = excluded.user_id
             `).bind(a.id || crypto.randomUUID(), userId, a.time, a.label || 'Réveil étude', activeVal ? 1 : 0, daysStr).run();
           }
         }
@@ -22961,6 +23194,7 @@ a:hover{transform:translateY(-2px)}
                 color = excluded.color,
                 description = excluded.description,
                 location = excluded.location
+              WHERE calendar_events.user_id = excluded.user_id
             `).bind(evId, userId, ev.title, ev.start || ev.startDate || ev.start_date, ev.end || ev.endDate || ev.end_date || null, (ev.allDay || ev.all_day) ? 1 : 0, ev.color || ev.backgroundColor || '#2563EB', ev.description || '', ev.location || '').run();
           }
         }
@@ -22978,6 +23212,7 @@ a:hover{transform:translateY(-2px)}
                 sub_grades_json = excluded.sub_grades_json,
                 average = excluded.average,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE grades.user_id = excluded.user_id
             `).bind(
               gId,
               userId,
@@ -22998,23 +23233,9 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/sync/restore' && method === 'GET') {
-        const userId = url.searchParams.get('userId');
-        if (!userId || userId === 'default-user') {
-          return jsonResponse({
-            success: true,
-            data: {
-              user: null,
-              matieres: [],
-              files: [],
-              notes: [],
-              scheduleConfig: null,
-              scheduleSlots: [],
-              grades: [],
-              alarms: [],
-              aiContents: [],
-              calendarEvents: []
-            }
-          }, 200, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) {
+          return errorResponse('Authentification requise.', 401, origin);
         }
         if (env.DB) {
           await ensureCloudMediaTables(env.DB);
@@ -23099,18 +23320,8 @@ a:hover{transform:translateY(-2px)}
         if (!env.DB) return errorResponse('Base de données D1 indisponible', 500, origin);
         await ensureReferralsTables(env.DB);
 
-        let userId: string | null = null;
-        const authHeader = request.headers.get('Authorization') || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-        if (token) {
-          const payload = await verifyJWT(token);
-          if (payload?.userId) userId = payload.userId;
-        }
-        if (!userId) {
-          userId = url.searchParams.get('userId');
-        }
-
-        if (!userId) return errorResponse('Identifiant utilisateur requis', 401, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
 
         let user: any = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
         if (!user) return errorResponse('Compte utilisateur introuvable', 404, origin);
@@ -23193,6 +23404,8 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/referrals/config' && (method === 'PUT' || method === 'POST')) {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         if (!env.DB) return errorResponse('Base de données D1 indisponible', 500, origin);
         await ensureReferralsTables(env.DB);
         const body: any = await request.json().catch(() => ({}));
@@ -23228,69 +23441,9 @@ a:hover{transform:translateY(-2px)}
       // 28. QUOTA DE STOCKAGE & SUIVI UTILISATEUR (/api/user/storage)
       // ----------------------------------------------------------------------
       if (path === '/api/user/storage' && method === 'GET') {
-        const authUser = await getAuthUser(request);
-        const jwtUserId = authUser?.userId ? String(authUser.userId).trim() : '';
-        const userId = jwtUserId || url.searchParams.get('userId') || request.headers.get('x-user-id') || '';
-        if (!userId || userId === 'default-user') {
-          return jsonResponse({
-            success: true,
-            storage: {
-              files: { count: 0, bytes: 0, formatted: '0 o' },
-              data: { count: 0, bytes: 0, formatted: '0 o' },
-              totalUsedBytes: 0,
-              totalUsedMb: 0,
-              maxAllowedMb: 100,
-              usagePercent: 0,
-              purchasedMb: 0,
-              purchasedWords: 0
-            },
-            data: {
-              userId: userId || 'default-user',
-              planName: 'Plan Étudiant Gratuit',
-              welcomeStorage: { totalMb: 100, filesMb: 33, dataMb: 67, formatted: '100 Mo' },
-              paidStorage: { totalMb: 0, filesMb: 0, dataMb: 0, formatted: '0 Mo' },
-              bonusStorage: { totalMb: 0, formatted: '0 Mo' },
-              totalAllowedMb: 100,
-              totalAllowedFormatted: '100 Mo',
-              totalUsedBytes: 0,
-              totalUsedMb: 0,
-              totalUsedFormatted: '0 o',
-              totalPercentage: 0,
-              filesStorage: {
-                name: 'Stockage Documents & Fichiers',
-                subtitle: 'Vos cours personnels, devoirs, polycopiés et documents PDF téléversés',
-                count: 0,
-                usedBytes: 0,
-                usedMb: 0,
-                usedFormatted: '0 o',
-                allowedMb: 100,
-                allowedFormatted: '100 Mo',
-                percentage: 0,
-                freeNote: 'Partage libre / Sur quota global'
-              },
-              dataStorage: {
-                name: "Espace Données & Fiches d'Étude",
-                subtitle: 'Vos fiches mémoires, notes de cours, emploi du temps, relevés et contenus',
-                count: 0,
-                usedBytes: 0,
-                usedMb: 0,
-                usedFormatted: '0 o',
-                allowedMb: 100,
-                allowedFormatted: '100 Mo',
-                percentage: 0,
-                freeNote: 'Partage libre / Sur quota global'
-              },
-              wordsUsage: {
-                name: 'Crédits Mots IA',
-                subtitle: "Mots pour vos discussions et analyses avec l'IA",
-                usedWords: 0,
-                maxWords: 50000,
-                remainingWords: 50000,
-                percentage: 0,
-                formatted: '50 000 mots restants'
-              }
-            }
-          }, 200, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) {
+          return errorResponse('Authentification requise.', 401, origin);
         }
 
         let globalWelcomeMb = 100.0;
@@ -23553,12 +23706,43 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/user/storage/upgrade-request' && method === 'POST') {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         const body: any = await request.json().catch(() => ({}));
-        const userId = body.userId || request.headers.get('x-user-id');
-        if (!userId) return errorResponse('userId requis', 400, origin);
+        const packId = String(body.packId || '').trim();
+        if (!packId) return errorResponse('packId requis.', 400, origin);
 
         const requestId = 'REQ_' + Math.random().toString(36).substring(2, 10).toUpperCase();
         if (env.DB) {
+          // Vérifier le forfait et son tarif côté serveur dans storage_subscription_plans
+          const dbPlan: any = await env.DB.prepare(
+            'SELECT id, name, storage_mb, price, primary_currency, currency_conversions, is_active FROM storage_subscription_plans WHERE id = ? LIMIT 1'
+          ).bind(packId).first().catch(() => null);
+          if (!dbPlan || Number(dbPlan.is_active) === 0) {
+            return errorResponse('Forfait de stockage introuvable ou inactif.', 404, origin);
+          }
+          const verifiedMb = Math.max(1, Number(dbPlan.storage_mb || 0));
+          const requestedCurrency = String(body.currency || dbPlan.primary_currency || 'FCFA').trim().toUpperCase();
+          let verifiedPrice = Number(dbPlan.price || 0);
+          let verifiedCurrency = String(dbPlan.primary_currency || 'FCFA').trim().toUpperCase();
+          if (requestedCurrency !== verifiedCurrency && dbPlan.currency_conversions) {
+            try {
+              const conv = typeof dbPlan.currency_conversions === 'string'
+                ? JSON.parse(dbPlan.currency_conversions)
+                : dbPlan.currency_conversions;
+              const mapped = Number(conv?.[requestedCurrency] ?? conv?.[requestedCurrency === 'FCFA' ? 'XOF' : requestedCurrency]);
+              if (Number.isFinite(mapped) && mapped > 0) {
+                verifiedPrice = mapped;
+                verifiedCurrency = requestedCurrency;
+              }
+            } catch {}
+          }
+          if (!Number.isFinite(verifiedPrice) || verifiedPrice <= 0) {
+            return errorResponse('Tarif du forfait invalide côté serveur.', 400, origin);
+          }
+
+          const userRow: any = await env.DB.prepare('SELECT name, email, phone FROM users WHERE id = ?').bind(userId).first().catch(() => null);
+
           try {
             await env.DB.prepare(`
               INSERT INTO storage_upgrade_requests (
@@ -23569,20 +23753,21 @@ a:hover{transform:translateY(-2px)}
             `).bind(
               requestId,
               userId,
-              body.userName || '',
-              body.contactPhone || '',
-              body.userEmail || '',
-              body.packId || 'pack_custom',
-              body.packName || 'Pack Stockage',
-              Number(body.additionalMb || 1024),
-              Number(body.additionalWords || 100000),
-              Number(body.pricePaid || 0),
-              body.currency || 'FCFA',
-              body.contactPhone || '',
-              body.notes || ''
+              String(userRow?.name || body.userName || '').slice(0, 120),
+              String(body.contactPhone || userRow?.phone || '').slice(0, 40),
+              String(userRow?.email || '').slice(0, 160),
+              String(dbPlan.id),
+              String(dbPlan.name || 'Pack Stockage').slice(0, 120),
+              verifiedMb,
+              0,
+              verifiedPrice,
+              verifiedCurrency,
+              String(body.contactPhone || userRow?.phone || '').slice(0, 40),
+              String(body.notes || '').slice(0, 500)
             ).run();
           } catch (dbErr) {
             console.warn('[Upgrade Request] Erreur DB:', dbErr);
+            return errorResponse('Impossible d\'enregistrer la demande de stockage.', 500, origin);
           }
         }
 
@@ -23594,8 +23779,8 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/user/storage/upgrade-requests' && method === 'GET') {
-        const userId = url.searchParams.get('userId') || request.headers.get('x-user-id');
-        if (!userId) return errorResponse('userId requis', 400, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse('Authentification requise.', 401, origin);
         let list: any[] = [];
         if (env.DB) {
           try {
@@ -23609,9 +23794,11 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ----------------------------------------------------------------------
-      // Synchronisation directe des Quotas dans D1 depuis le Tableau de bord
+      // Synchronisation directe des Quotas dans D1 depuis le Tableau de bord (Admin uniquement)
       // ----------------------------------------------------------------------
       if (path === '/api/storage/update-user-quota' && method === 'POST') {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const body: any = await request.json().catch(() => ({}));
         const userId = body.userId;
         if (!userId) return errorResponse('userId requis', 400, origin);
@@ -23669,6 +23856,8 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/storage/update-welcome-and-apply-all' && method === 'POST') {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const body: any = await request.json().catch(() => ({}));
         const defTotal = Number(body.welcomeTotalMb ?? 100.0);
         if (isNaN(defTotal) || defTotal < 0) {
@@ -23720,6 +23909,8 @@ a:hover{transform:translateY(-2px)}
       }
 
       if (path === '/api/storage-requests/approve' && method === 'POST') {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const body: any = await request.json().catch(() => ({}));
         const requestId = body.requestId;
         if (!requestId) return errorResponse('requestId requis', 400, origin);
@@ -23836,8 +24027,8 @@ a:hover{transform:translateY(-2px)}
           `).run();
 
           return jsonResponse({ success: true, message: 'Tables storage_subscription_plans et ai_subscription_plans réinitialisées à neuf dans D1 !' }, 200, origin);
-        } catch (e: any) {
-          return errorResponse(e.message || 'Erreur reset tables', 500, origin);
+        } catch {
+          return errorResponse('Erreur lors de la réinitialisation des tables.', 500, origin);
         }
       }
 
@@ -24201,9 +24392,11 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ==============================================================================
-      // ROUTE POST : /api/company-profile/update (Mise à jour des coordonnées marchandes)
+      // ROUTE POST : /api/company-profile/update (Mise à jour des coordonnées marchandes - Admin uniquement)
       // ==============================================================================
       if (path === '/api/company-profile/update' && method === 'POST') {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const targetDb = env.DB || (env as any).MON_D1_STUDYCLOUD || (env as any).DATABASE;
         if (!targetDb) return errorResponse('Base de données D1 indisponible', 500, origin);
         const body: any = await request.json().catch(() => ({}));
@@ -24250,9 +24443,11 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ==============================================================================
-      // ROUTE POST : /api/company-profile/upload-payment-image (Stockage Carte / QR R2)
+      // ROUTE POST : /api/company-profile/upload-payment-image (Stockage Carte / QR R2 - Admin uniquement)
       // ==============================================================================
       if (path === '/api/company-profile/upload-payment-image' && method === 'POST') {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || 'Accès administrateur refusé.', adminAuth.status || 401, origin);
         const targetDb = env.DB || (env as any).MON_D1_STUDYCLOUD || (env as any).DATABASE;
         if (!targetDb) return errorResponse('Base de données D1 indisponible', 500, origin);
         const body: any = await request.json().catch(() => ({}));
@@ -24260,36 +24455,62 @@ a:hover{transform:translateY(-2px)}
         if (!['wave', 'orange', 'mtn', 'moov'].includes(network)) {
           return errorResponse('Réseau de paiement invalide', 400, origin);
         }
-        const rawData = body.image || '';
+        const rawData = String(body.image || '').trim();
         if (!rawData) {
           return errorResponse('Image manquante', 400, origin);
         }
 
-        let imageUrl = rawData;
-        const ext = (body.ext || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
-        const r2Key = `payment-methods/${network}_merchant_${Date.now()}.${ext}`;
+        const ALLOWED_PAYMENT_MIMES: Record<string, string> = {
+          'image/png': 'png',
+          'image/jpeg': 'jpg',
+          'image/jpg': 'jpg',
+          'image/webp': 'webp',
+        };
+        let imageUrl = '';
+        let r2Key = '';
 
         const bucket = env.BUCKET || (env as any).STUDYCLOUD_FILES || (env as any).MON_R2_STUDYCLOUD || (env as any).STORAGE;
-        if (bucket && rawData.startsWith('data:')) {
+        if (rawData.startsWith('data:')) {
+          const parts = rawData.split(',');
+          if (parts.length !== 2) return errorResponse('Format image base64 invalide.', 400, origin);
+          const mimeMatch = parts[0].match(/^data:(image\/[a-z0-9.+-]+);base64$/i);
+          const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : '';
+          const safeExt = ALLOWED_PAYMENT_MIMES[mimeType];
+          if (!safeExt) {
+            return errorResponse('Format d\'image non autorisé. Utilisez PNG, JPEG ou WebP.', 400, origin);
+          }
+          let bytes: Uint8Array;
           try {
-            const parts = rawData.split(',');
-            const mimeMatch = parts[0].match(/:(.*?);/);
-            const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
-            const base64Data = parts[1];
-            const binaryString = atob(base64Data);
+            const binaryString = atob(parts[1]);
             const len = binaryString.length;
-            const bytes = new Uint8Array(len);
+            if (len === 0 || len > 3 * 1024 * 1024) {
+              return errorResponse('Image trop volumineuse (maximum 3 Mo).', 413, origin);
+            }
+            bytes = new Uint8Array(len);
             for (let i = 0; i < len; i++) {
               bytes[i] = binaryString.charCodeAt(i);
             }
-            await bucket.put(r2Key, bytes, {
-              httpMetadata: { contentType: mimeType }
-            });
-            imageUrl = `${url.origin}/api/payment-methods/image/${encodeURIComponent(r2Key)}`;
-          } catch (r2Err) {
-            console.warn('[R2 Upload Fallback]:', r2Err);
-            imageUrl = rawData;
+          } catch {
+            return errorResponse('Données image corrompues.', 400, origin);
           }
+          const isPng = bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47;
+          const isJpeg = bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
+          const isWebp = bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+          if (!isPng && !isJpeg && !isWebp) {
+            return errorResponse('Signature de fichier image invalide (PNG, JPEG ou WebP requis).', 400, origin);
+          }
+          r2Key = `payment-methods/${network}_merchant_${Date.now()}.${safeExt}`;
+          if (!bucket) {
+            return errorResponse('Stockage objet indisponible.', 503, origin);
+          }
+          await bucket.put(r2Key, bytes, {
+            httpMetadata: { contentType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType }
+          });
+          imageUrl = `${url.origin}/api/payment-methods/image/${encodeURIComponent(r2Key)}`;
+        } else if (/^https:\/\//i.test(rawData)) {
+          imageUrl = rawData;
+        } else {
+          return errorResponse('Seule une image PNG/JPEG/WebP ou une URL HTTPS valide est autorisée.', 400, origin);
         }
 
         await ensureCompanyProfileTable(targetDb);
@@ -24305,20 +24526,38 @@ a:hover{transform:translateY(-2px)}
       }
 
       // ==============================================================================
-      // ROUTE GET : /api/payment-methods/image/:key (Stream d'image depuis R2)
+      // ROUTE GET : /api/payment-methods/image/:key (Stream d'image marchand strictement confiné à payment-methods/)
       // ==============================================================================
       if (path.startsWith('/api/payment-methods/image/') && method === 'GET') {
-        const key = decodeURIComponent(path.replace('/api/payment-methods/image/', ''));
+        let key = '';
+        try {
+          key = decodeURIComponent(path.replace('/api/payment-methods/image/', '')).trim();
+        } catch {
+          return errorResponse('Clé invalide', 400, origin);
+        }
+        if (
+          !key ||
+          !key.startsWith('payment-methods/') ||
+          key.includes('..') ||
+          key.includes('\\') ||
+          key.includes('\0') ||
+          !/^payment-methods\/[a-zA-Z0-9._-]+$/.test(key)
+        ) {
+          return errorResponse('Accès refusé', 403, origin);
+        }
         const bucket = env.BUCKET || (env as any).STUDYCLOUD_FILES || (env as any).MON_R2_STUDYCLOUD || (env as any).STORAGE;
-        if (bucket && key) {
+        if (bucket) {
           try {
             const object = await bucket.get(key);
             if (object) {
-              const headers = new Headers();
-              object.writeHttpMetadata(headers);
+              const rawCt = String(object.httpMetadata?.contentType || '').toLowerCase();
+              const allowedCt = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(rawCt) ? rawCt : 'image/png';
+              const headers = new Headers(corsHeaders(origin));
+              headers.set('Content-Type', allowedCt);
               headers.set('etag', object.httpEtag);
               headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-              headers.set('Access-Control-Allow-Origin', origin);
+              headers.set('X-Content-Type-Options', 'nosniff');
+              headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
               return new Response(object.body, { headers });
             }
           } catch (e) {}
@@ -24489,9 +24728,10 @@ a:hover{transform:translateY(-2px)}
         }
 
         const body: any = await request.json().catch(() => ({}));
-        const tokens = Math.max(1, parseInt(body.tokens || 0, 10));
-        const model = body.model || 'Delmas IA';
-        const actionType = body.actionType || body.action_type || 'chat_deduction';
+        const parsedTokens = parseInt(String(body.tokens ?? 0), 10);
+        const tokens = Math.max(1, Math.min(2000000, Number.isFinite(parsedTokens) ? parsedTokens : 1));
+        const model = String(body.model || 'Delmas IA').slice(0, 80);
+        const actionType = String(body.actionType || body.action_type || 'chat_deduction').slice(0, 80);
 
         let cfg: any = null;
         try {
@@ -24503,8 +24743,9 @@ a:hover{transform:translateY(-2px)}
         const isDailyActive = Number(cfg?.is_daily_renewal_active) === 1 && dailyFreeCredits > 0;
         const todayStr = new Date().toISOString().slice(0, 10);
 
-        const rawCredits = body.explicitCredits || body.explicit_credits || (tokens / tokensPerCredit);
-        const creditsDeducted = Math.max(0.01, +(rawCredits).toFixed(2));
+        const explicitNum = Number(body.explicitCredits ?? body.explicit_credits);
+        const rawCredits = Number.isFinite(explicitNum) && explicitNum > 0 ? explicitNum : (tokens / tokensPerCredit);
+        const creditsDeducted = Math.max(0.01, Math.min(1000, +(Number.isFinite(rawCredits) ? rawCredits : 0.01).toFixed(2)));
 
         // 1. Création idempotente anti-course (safe sous requêtes parallèles / multi-utilisateurs)
         try {

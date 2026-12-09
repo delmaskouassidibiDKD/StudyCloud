@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
 import { MathText } from '../MathText';
+import { sanitizeSvg } from '../../utils/sanitizeHtml';
 
 interface InfographicStep {
   number: number;
@@ -377,7 +378,7 @@ export default function Infographie({ data, title }: { data?: any; title?: strin
                   </div>
                   <div
                     className="w-full max-h-[400px] flex items-center justify-center overflow-auto"
-                    dangerouslySetInnerHTML={{ __html: dynamicInfo.svgDrawing }}
+                    dangerouslySetInnerHTML={{ __html: sanitizeSvg(dynamicInfo.svgDrawing) }}
                   />
                 </div>
               )}

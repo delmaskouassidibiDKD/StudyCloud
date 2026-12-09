@@ -21,6 +21,7 @@ import {
 import { StudySearch3DIcon } from './StudySearch3DIcon';
 import { ViewerSuperExpandButton } from './ViewerSuperExpandButton';
 import { useViewerExpandLevel, setViewerExpandLevel, resetViewerExpand } from '../utils/viewerExpandManager';
+import { stripHtmlToText } from '../utils/sanitizeHtml';
 
 interface StudySearchViewProps {
   onBack: () => void;
@@ -458,10 +459,9 @@ export const StudySearchView: React.FC<StudySearchViewProps> = ({ onBack }) => {
                       <h3 className="text-base sm:text-lg font-bold text-cyan-300 group-hover:text-cyan-200 transition-colors">
                         {item.title}
                       </h3>
-                      <div
-                        className="text-xs sm:text-sm text-stone-300 leading-relaxed font-normal line-clamp-3"
-                        dangerouslySetInnerHTML={{ __html: item.snippet }}
-                      />
+                      <div className="text-xs sm:text-sm text-stone-300 leading-relaxed font-normal line-clamp-3">
+                        {stripHtmlToText(item.snippet)}
+                      </div>
                     </div>
                   </div>
 

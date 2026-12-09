@@ -27,6 +27,7 @@ import { getCurrentUserId } from '../services/userSync';
 import { getAuthHeaders } from '../services/cloudStorageService';
 import { CloudDataStore } from '../services/cloudDataStore';
 import { documentSpeechService, useDocumentSpeech, SpeechSegment as GlobalSpeechSegment } from '../services/documentSpeechService';
+import { sanitizeHtml, escapeHtmlText } from '../utils/sanitizeHtml';
 
 // Worker configuration for pdfjsLib
 if (typeof window !== 'undefined') {
@@ -81,8 +82,9 @@ export function prepareWordDocumentForSpeech(rawHtml: string): {
   }
 
   try {
+    const safeInputHtml = sanitizeHtml(rawHtml);
     const parser = new DOMParser();
-    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const doc = parser.parseFromString(safeInputHtml, 'text/html');
     const speechSegments: SpeechSegment[] = [];
     let segmentIndex = 0;
 
@@ -115,7 +117,7 @@ export function prepareWordDocumentForSpeech(rawHtml: string): {
             const segId = `word-speech-seg-${segmentIndex}`;
             segmentIndex++;
             speechSegments.push({ text: sentence });
-            return `<span id="${segId}" class="word-speech-seg inline cursor-pointer hover:bg-amber-100/60 dark:hover:bg-amber-950/40 rounded transition-colors">${sentence}</span>`;
+            return `<span id="${segId}" class="word-speech-seg inline cursor-pointer hover:bg-amber-100/60 dark:hover:bg-amber-950/40 rounded transition-colors">${escapeHtmlText(sentence)}</span>`;
           }).join(' ');
         }
       } else {
@@ -129,12 +131,12 @@ export function prepareWordDocumentForSpeech(rawHtml: string): {
     }
 
     return {
-      preparedHtml: doc.body.innerHTML,
+      preparedHtml: sanitizeHtml(doc.body.innerHTML),
       speechSegments,
     };
   } catch (err) {
     console.warn('[prepareWordDocumentForSpeech] Erreur parsing DOM:', err);
-    return { preparedHtml: rawHtml, speechSegments: [] };
+    return { preparedHtml: sanitizeHtml(rawHtml), speechSegments: [] };
   }
 }
 

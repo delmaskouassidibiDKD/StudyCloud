@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, Component } from 'react';
 import { UniversalItem } from './types';
 import { Loader2, X, Sparkles, RefreshCw, AlertCircle } from 'lucide-react';
+import { sanitizeHtml } from '../../utils/sanitizeHtml';
 
 function safeLazy<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T } | any>
@@ -202,7 +203,7 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
         if (item.htmlPreview || data.html) {
           return (
             <div className="w-full h-full p-4 overflow-auto">
-              <div dangerouslySetInnerHTML={{ __html: item.htmlPreview || data.html }} />
+              <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(item.htmlPreview || data.html) }} />
             </div>
           );
         }
