@@ -1124,15 +1124,25 @@ export interface SponsoredCampaignCandidate {
   flashDiscountPct?: number;
 }
 
+export interface AdCardSeenRecord {
+  count: number;
+  lastSeenMs: number;
+  clicked: boolean;
+}
+
 export interface AdRankingUserContext {
+  userId?: string;
   preferredCategories?: string[];
   preferredKeywords?: string[];
+  userDomainKeywords?: string[];
+  likedProductIds?: string[];
   userCountry?: string;
   userCity?: string;
   userFiliere?: string;
   userSchool?: string;
   activeCategory?: string;
   searchQuery?: string;
+  cardImpressions72h?: Map<string, AdCardSeenRecord>;
 }
 
 export interface InterleaveAdsOptions {
@@ -1221,12 +1231,31 @@ export function scoreSponsoredCandidate(
   const prefKws = (userContext.preferredKeywords || []).map(normalizeText).filter(Boolean);
   let kwMatches = 0;
   for (const kw of prefKws) {
-    if (textBlob.includes(kw)) {
+    if (kw.length >= 3 && textBlob.includes(kw)) {
       kwMatches++;
-      if (kwMatches >= 3) break;
+      if (kwMatches >= 4) break;
     }
   }
-  relevanceScore += kwMatches * 5;
+  relevanceScore += kwMatches * 6;
+
+  // Domaine d'inscription de l'utilisateur (filière, établissement, matières suivies)
+  const domainKws = (userContext.userDomainKeywords || []).map(normalizeText).filter((k) => k.length >= 3);
+  let domainMatches = 0;
+  for (const dk of domainKws) {
+    if (textBlob.includes(dk)) {
+      domainMatches++;
+      if (domainMatches >= 3) break;
+    }
+  }
+  if (domainMatches > 0) {
+    relevanceScore += Math.min(26, domainMatches * 11);
+  }
+
+  // Affinité forte si le produit appartient aux articles aimés / mis en favoris / panier par cet utilisateur
+  const candProdId = String(cand.product?.id || '');
+  if (candProdId && Array.isArray(userContext.likedProductIds) && userContext.likedProductIds.includes(candProdId)) {
+    relevanceScore += 18;
+  }
 
   // Ciblage géographique / académique configuré sur la campagne
   const targetCountries = Array.isArray(targeting?.countries)
@@ -1240,8 +1269,16 @@ export function scoreSponsoredCandidate(
   }
   const targetFiliere = normalizeText(targeting?.filiere || '');
   const uFiliere = normalizeText(userContext.userFiliere);
-  if (uFiliere && targetFiliere && (targetFiliere.includes(uFiliere) || uFiliere.includes(targetFiliere))) {
-    relevanceScore += 10;
+  if (uFiliere) {
+    if (targetFiliere && (targetFiliere.includes(uFiliere) || uFiliere.includes(targetFiliere))) {
+      relevanceScore += 14;
+    } else if (textBlob.includes(uFiliere)) {
+      relevanceScore += 12;
+    }
+  }
+  const uSchool = normalizeText(userContext.userSchool);
+  if (uSchool && textBlob.includes(uSchool)) {
+    relevanceScore += 8;
   }
 
   // 6. Qualité produit & boutique (héritée de la Phase 1)
@@ -1249,19 +1286,39 @@ export function scoreSponsoredCandidate(
     Number(cand.product?._quality_score || 0) * 0.25 +
     Number(cand.product?._shop_quality_score || 0) * 0.2;
 
-  // 7. Plafond de fréquence par utilisateur (Frequency Capping 24h)
+  // 7. Plafond de fréquence intelligent PAR CARTE (attendre minutes / heures / jours avant de remonter la même carte)
   const recentImps = Math.max(0, Number(cand.recentUserImpressions || 0));
+  const cardKey = `${cand.campaignId}:${candProdId}`;
+  const cardSeen = userContext.cardImpressions72h?.get(cardKey);
+  const nowMs = Date.now();
   let freqPenalty = 0;
-  if (recentImps >= 5 && !cand.recentUserClicked) {
-    freqPenalty -= 55;
-  } else if (recentImps >= 3) {
-    freqPenalty -= 28;
-  } else if (recentImps >= 1) {
-    freqPenalty -= 9;
+
+  if (cardSeen) {
+    const minutesSinceLastSeen = cardSeen.lastSeenMs > 0 ? (nowMs - cardSeen.lastSeenMs) / 60000 : 9999;
+    if (minutesSinceLastSeen < 35 && !cardSeen.clicked) {
+      // Carte vue très récemment sans clic : mise en pause temporaire pour laisser d'autres cartes défiler
+      freqPenalty -= 95;
+    } else if (minutesSinceLastSeen < 240 && cardSeen.count >= 2 && !cardSeen.clicked) {
+      // Vue plusieurs fois dans les dernières heures : attente plus longue (heures / jours)
+      freqPenalty -= 75;
+    } else if (cardSeen.count >= 3 && !cardSeen.clicked) {
+      freqPenalty -= 60;
+    } else if (cardSeen.count >= 1) {
+      freqPenalty -= 22;
+    }
+  } else {
+    // Bonus d'exploration : carte encore jamais étudiée auprès de cet utilisateur
+    freqPenalty += 14;
   }
 
-  // 8. Rotation équitable par sessionSeed
-  const jitter = (hashToUnit(`ad:${seed}:${cand.campaignId}:${cand.product?.id || ''}`) - 0.5) * 18;
+  if (recentImps >= 6 && !cand.recentUserClicked) {
+    freqPenalty -= 35;
+  } else if (recentImps >= 3) {
+    freqPenalty -= 14;
+  }
+
+  // 8. Rotation équitable par vague utilisateur + fenêtre temporelle (utilisateurs différents = cartes différentes)
+  const jitter = (hashToUnit(`ad:${seed}:${cand.campaignId}:${candProdId}`) - 0.5) * 24;
 
   return {
     eligible: true,
@@ -1369,11 +1426,31 @@ export function interleaveSponsoredProducts(
   return output;
 }
 
+export interface RankAdPlacementsOptions {
+  maxPerCampaign?: number;
+  maxPerSeller?: number;
+  maxTotal?: number;
+}
+
 /**
- * Trie les bannières carrousel, offres flash et boutiques à la une
- * selon AdRank (Payant > Privilège gratuit + pertinence + pacing + frequency cap + rotation sessionSeed).
+ * Trie et sélectionne les cartes individuelles (carrousel, offres flash, boutiques à la une)
+ * via l'algorithme intelligent StudyMarket :
+ * - Étudie le domaine d'inscription et les affinités produits de chaque utilisateur
+ * - Ne diffuse PAS toutes les cartes d'une campagne d'un coup : choisit 1 à 2 cartes pertinentes par campagne
+ *   puis fait tourner les autres cartes au fil des minutes / jours et selon les utilisateurs.
  */
-export function rankAdPlacements<T extends { campaignId: string; isFreePrivileged?: boolean; targetCategory?: string; keywords?: string[] }>(
+export function rankAdPlacements<
+  T extends {
+    campaignId: string;
+    sellerId?: string;
+    productId?: string;
+    title?: string;
+    subtitle?: string;
+    isFreePrivileged?: boolean;
+    targetCategory?: string;
+    keywords?: string[];
+  }
+>(
   items: T[],
   metaByCampaignId: Map<
     string,
@@ -1389,9 +1466,10 @@ export function rankAdPlacements<T extends { campaignId: string; isFreePrivilege
     }
   >,
   seed: string,
-  userContext: AdRankingUserContext = {}
+  userContext: AdRankingUserContext = {},
+  options: RankAdPlacementsOptions = {}
 ): T[] {
-  if (!Array.isArray(items) || items.length <= 1) return items;
+  if (!Array.isArray(items) || items.length === 0) return [];
   const scored: Array<{ item: T; score: number }> = [];
   for (const item of items) {
     const meta = metaByCampaignId.get(String(item.campaignId)) || {
@@ -1402,11 +1480,17 @@ export function rankAdPlacements<T extends { campaignId: string; isFreePrivilege
       clicks: 0,
       recentUserImpressions: 0,
     };
+    const pid = String(item.productId || item.campaignId);
     const res = scoreSponsoredCandidate(
       {
-        product: { id: item.campaignId, category: item.targetCategory || '' },
+        product: {
+          id: pid,
+          title: item.title || '',
+          description: item.subtitle || '',
+          category: item.targetCategory || '',
+        },
         campaignId: item.campaignId,
-        sellerId: '',
+        sellerId: String(item.sellerId || ''),
         adFormat: 'placement',
         badge: '',
         priorityRank: item.isFreePrivileged ? 1 : 0,
@@ -1430,7 +1514,45 @@ export function rankAdPlacements<T extends { campaignId: string; isFreePrivilege
     }
   }
   scored.sort((a, b) => b.score - a.score);
-  return scored.map((s) => s.item);
+
+  const maxPerCampaign = Math.max(1, Number(options.maxPerCampaign || 2));
+  const maxPerSeller = Math.max(1, Number(options.maxPerSeller || 2));
+  const maxTotal = Math.max(1, Number(options.maxTotal || 12));
+
+  // Sélection progressive & équilibrée :
+  // - Limite le nombre de cartes d'une même campagne/boutique affichées au même moment à un utilisateur
+  // - Alterne entre vendeurs pour une découverte naturelle, sans jamais inonder le carrousel
+  const picked: T[] = [];
+  const countByCampaign = new Map<string, number>();
+  const countBySeller = new Map<string, number>();
+  const usedCardKeys = new Set<string>();
+  let lastSellerId = '';
+
+  const pickPass = (avoidSameSellerRun: boolean) => {
+    for (const entry of scored) {
+      if (picked.length >= maxTotal) break;
+      const cid = String(entry.item.campaignId || '');
+      const sid = String(entry.item.sellerId || cid);
+      const cardKey = `${cid}:${String(entry.item.productId || '')}`;
+      if (usedCardKeys.has(cardKey)) continue;
+      if ((countByCampaign.get(cid) || 0) >= maxPerCampaign) continue;
+      if ((countBySeller.get(sid) || 0) >= maxPerSeller) continue;
+      if (avoidSameSellerRun && lastSellerId && sid === lastSellerId) continue;
+
+      picked.push(entry.item);
+      usedCardKeys.add(cardKey);
+      countByCampaign.set(cid, (countByCampaign.get(cid) || 0) + 1);
+      countBySeller.set(sid, (countBySeller.get(sid) || 0) + 1);
+      lastSellerId = sid;
+    }
+  };
+
+  pickPass(true);
+  if (picked.length < maxTotal) {
+    pickPass(false);
+  }
+
+  return picked;
 }
 
 // ============================================================================

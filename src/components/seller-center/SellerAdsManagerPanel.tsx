@@ -88,47 +88,127 @@ type AdFormat = 'sponsored_product' | 'carousel_banner' | 'featured_shop' | 'fla
 type TargetScope = 'selected_products' | 'all_shop_products' | 'category' | 'shop';
 type BillingModel = 'pack_duration' | 'pack_views' | 'cpc' | 'cpm';
 
+const AD_EXTRA_PRODUCT_DAILY_RATES: Record<
+  AdFormat,
+  { tier1: number; tier2: number; tier3: number; label: string }
+> = {
+  sponsored_product: { tier1: 150, tier2: 100, tier3: 60, label: '+150 F / art. / j' },
+  carousel_banner: { tier1: 250, tier2: 160, tier3: 90, label: '+250 F / art. / j' },
+  flash_deal: { tier1: 250, tier2: 160, tier3: 90, label: '+250 F / art. / j' },
+  global_campaign: { tier1: 350, tier2: 220, tier3: 120, label: '+350 F / art. / j' },
+  featured_shop: { tier1: 0, tier2: 0, tier3: 0, label: 'Vitrine globale' },
+};
+
+function computeClientAdExtraProductSurcharge(
+  adFormat: AdFormat,
+  productCount: number,
+  durationDays: number
+): {
+  billedProductCount: number;
+  extraProducts: number;
+  perDaySurchargeFcfa: number;
+  totalSurchargeFcfa: number;
+} {
+  const rates = AD_EXTRA_PRODUCT_DAILY_RATES[adFormat] || AD_EXTRA_PRODUCT_DAILY_RATES.sponsored_product;
+  const safeCount = Math.max(0, Math.round(Number(productCount || 0)));
+  const safeDays = Math.max(1, Math.min(90, Math.round(Number(durationDays || 1))));
+  const extraProducts = Math.max(0, safeCount - 1);
+  if (extraProducts <= 0 || rates.tier1 <= 0) {
+    return {
+      billedProductCount: safeCount,
+      extraProducts: 0,
+      perDaySurchargeFcfa: 0,
+      totalSurchargeFcfa: 0,
+    };
+  }
+  const tier1Count = Math.min(extraProducts, 9);
+  const tier2Count = Math.min(Math.max(0, extraProducts - 9), 20);
+  const tier3Count = Math.max(0, extraProducts - 29);
+  const perDaySurchargeFcfa =
+    tier1Count * rates.tier1 + tier2Count * rates.tier2 + tier3Count * rates.tier3;
+  return {
+    billedProductCount: safeCount,
+    extraProducts,
+    perDaySurchargeFcfa,
+    totalSurchargeFcfa: perDaySurchargeFcfa * safeDays,
+  };
+}
+
+const StudyMarketAdsLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <svg viewBox="0 0 40 40" fill="none" className={className} aria-hidden="true">
+    <rect width="40" height="40" rx="11" fill="url(#smAdsLogoGrad)" />
+    <path
+      d="M11 23.5V16.5C11 15.67 11.67 15 12.5 15H17.2L25.4 11.1C26.2 10.72 27.1 11.3 27.1 12.18V27.82C27.1 28.7 26.2 29.28 25.4 28.9L17.2 25H12.5C11.67 25 11 24.33 11 23.5Z"
+      fill="white"
+      fillOpacity="0.96"
+    />
+    <path
+      d="M15.2 25L16.5 29.3C16.68 29.9 17.23 30.3 17.85 30.3H19.4C20.23 30.3 20.82 29.5 20.57 28.7L19.4 25"
+      fill="white"
+      fillOpacity="0.72"
+    />
+    <path
+      d="M29.8 16.5C31.2 17.55 32 19.15 32 20.9C32 22.65 31.2 24.25 29.8 25.3"
+      stroke="white"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+    />
+    <defs>
+      <linearGradient id="smAdsLogoGrad" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#F97316" />
+        <stop offset="1" stopColor="#EA580C" />
+      </linearGradient>
+    </defs>
+  </svg>
+);
+
 const AD_FORMAT_CARDS: Array<{
   id: AdFormat;
   title: string;
   subtitle: string;
   placements: string;
+  accentCls: string;
   fullWidth?: boolean;
   Icon: React.ComponentType<{ className?: string }>;
 }> = [
   {
     id: 'sponsored_product',
     title: 'Produit Sponsorisé',
-    subtitle: 'Remonte vos fiches articles en tête de l’Accueil, des recherches et des rayons.',
-    placements: 'Accueil · Recherche · Catégories · Produits similaires',
+    subtitle: 'Remonte chaque article en tête de l’Accueil, des recherches et des catégories.',
+    placements: 'Accueil · Recherche · Catégories',
+    accentCls: 'bg-orange-500/12 text-orange-500 border-orange-500/20',
     Icon: Target,
   },
   {
     id: 'carousel_banner',
     title: 'Bannière Carrousel',
-    subtitle: 'Grandes cartes visuelles qui défilent sur l’Accueil et en haut des Catégories.',
-    placements: 'Carrousel défilant Accueil · Mini-bannière Catégories',
+    subtitle: '1 carte dédiée par produit dans le carrousel, diffusée par algorithme selon le profil acheteur.',
+    placements: 'Carrousel Accueil · Haut de Catégories',
+    accentCls: 'bg-sky-500/12 text-sky-500 border-sky-500/20',
     Icon: LayoutTemplate,
   },
   {
     id: 'flash_deal',
     title: 'Vente Flash & Chrono',
-    subtitle: 'Carte avec compte à rebours en direct, diffusée 1 par 1 dans Offres et ponctuellement sur l’Accueil.',
-    placements: 'Menu Offres (défilement 1 par 1) · Passage ponctuel Accueil',
+    subtitle: 'Carte individuelle avec compte à rebours et prix barré dans Offres, puis retour au prix normal.',
+    placements: 'Menu Offres · Passage ciblé Accueil',
+    accentCls: 'bg-rose-500/12 text-rose-500 border-rose-500/20',
     Icon: Zap,
   },
   {
     id: 'featured_shop',
     title: 'Boutique à la Une',
-    subtitle: 'Met votre marque et votre vitrine en tête du menu Boutiques et de vos spécialités.',
-    placements: 'Carrousel Boutiques · Spécialités · Recherche',
+    subtitle: 'Propulse votre enseigne et votre vitrine en tête du menu Boutiques et de vos spécialités.',
+    placements: 'Carrousel Boutiques · Recherche',
+    accentCls: 'bg-emerald-500/12 text-emerald-500 border-emerald-500/20',
     Icon: Store,
   },
   {
     id: 'global_campaign',
-    title: 'Campagne Globale (Tout-en-un)',
-    subtitle: 'Combine en une seule campagne : Produit Sponsorisé + Carte Carrousel Accueil + Carte Chrono dans le menu Offres.',
-    placements: 'Accueil (Produit + Carrousel) · Menu Offres (Chrono 1 par 1) · Catégories',
+    title: 'Campagne Globale Multi-Canaux',
+    subtitle: 'Combine Produit Sponsorisé + Cartes Carrousel Accueil + Cartes Chrono Offres avec rotation intelligente.',
+    placements: 'Accueil (Produit + Carrousel) · Menu Offres · Catégories',
+    accentCls: 'bg-indigo-500/12 text-indigo-500 border-indigo-500/20',
     fullWidth: true,
     Icon: Layers,
   },
@@ -300,6 +380,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
   const [globalPreviewTab, setGlobalPreviewTab] = useState<'carousel' | 'flash' | 'product'>('carousel');
   const [confirmDeleteCampId, setConfirmDeleteCampId] = useState<string>('');
   const [sponsoredPreviewIdx, setSponsoredPreviewIdx] = useState<number>(0);
+  const [showAdvancedTargeting, setShowAdvancedTargeting] = useState<boolean>(false);
 
   const loadAdsDashboard = useCallback(
     async (silent = false) => {
@@ -470,30 +551,6 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     return campaigns;
   }, [campaigns, statusFilter]);
 
-  // Calcul temps réel du coût estimé du formulaire (aligné avec le serveur)
-  const selectedPlanObj = useMemo(() => plans.find((p) => p.id === form.plan_id) || null, [plans, form.plan_id]);
-  const estimatedCostFcfa = useMemo(() => {
-    if ((form.billing_model === 'pack_duration' || form.billing_model === 'pack_views') && selectedPlanObj) {
-      return Math.max(500, Math.round(Number(selectedPlanObj.price || 0)));
-    }
-    if (form.billing_model === 'pack_views') {
-      return Math.max(500, Math.round((Math.max(1000, form.target_impressions) / 1000) * adConfig.default_cpm_fcfa));
-    }
-    if (form.billing_model === 'pack_duration') {
-      const rateByFormat: Record<AdFormat, number> = {
-        sponsored_product: 800,
-        flash_deal: 1500,
-        featured_shop: 1200,
-        carousel_banner: 1500,
-        global_campaign: 2200,
-      };
-      return Math.max(500, Math.round((rateByFormat[form.ad_format] || 800) * Math.max(1, form.duration_days)));
-    }
-    return Math.max(500, Math.round(Math.max(adConfig.min_daily_budget_fcfa, form.daily_budget) * Math.max(1, form.duration_days)));
-  }, [form, selectedPlanObj, adConfig]);
-
-  const missingWalletFcfa = Math.max(0, estimatedCostFcfa - wallet.available_balance_fcfa);
-
   // Tous les produits dans la portée choisie AVANT exclusions (pour la recherche d'exclusion)
   const scopeBaseProducts = useMemo(() => {
     if (form.target_scope === 'selected_products') {
@@ -513,7 +570,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     return [];
   }, [form.target_scope, form.target_ids, form.target_category, publishedProducts]);
 
-  // Liste complète des produits effectivement promus (après exclusions) pour l'aperçu & personnalisation
+  // Liste complète des produits effectivement promus (après exclusions) pour la tarification & l'aperçu
   const targetedProductsActive = useMemo(() => {
     if (form.target_scope === 'shop') return [];
     const excludedSet = new Set(form.excluded_ids);
@@ -531,6 +588,76 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     targetedProductsForPreview.length > 0
       ? targetedProductsForPreview[sponsoredPreviewIdx % targetedProductsForPreview.length]
       : primarySelectedProduct;
+
+  // Calcul temps réel du coût exact (tarif de base + supplément dynamique par nombre de produits, 100 % aligné serveur)
+  const selectedPlanObj = useMemo(() => plans.find((p) => p.id === form.plan_id) || null, [plans, form.plan_id]);
+  const pricingBreakdown = useMemo(() => {
+    const effectiveDurationDays =
+      (form.billing_model === 'pack_duration' || form.billing_model === 'pack_views') && selectedPlanObj
+        ? Math.max(1, Number(selectedPlanObj.duration_days || 7))
+        : Math.max(1, Math.min(90, Number(form.duration_days || 7)));
+
+    const rawProductCount =
+      form.target_scope === 'shop' || form.ad_format === 'featured_shop'
+        ? 0
+        : Math.max(1, targetedProductsActive.length);
+
+    const volumeInfo = computeClientAdExtraProductSurcharge(
+      form.ad_format,
+      rawProductCount,
+      effectiveDurationDays
+    );
+
+    let baseBudgetFcfa = 0;
+    let productSurchargeFcfa = volumeInfo.totalSurchargeFcfa;
+    let effectiveMinDaily = adConfig.min_daily_budget_fcfa;
+    let totalBudgetFcfa = 500;
+
+    if ((form.billing_model === 'pack_duration' || form.billing_model === 'pack_views') && selectedPlanObj) {
+      baseBudgetFcfa = Math.max(500, Math.round(Number(selectedPlanObj.price || 0)));
+      totalBudgetFcfa = baseBudgetFcfa + productSurchargeFcfa;
+    } else if (form.billing_model === 'pack_views') {
+      baseBudgetFcfa = Math.max(
+        500,
+        Math.round((Math.max(1000, form.target_impressions) / 1000) * adConfig.default_cpm_fcfa)
+      );
+      productSurchargeFcfa = volumeInfo.perDaySurchargeFcfa * 2;
+      totalBudgetFcfa = baseBudgetFcfa + productSurchargeFcfa;
+    } else if (form.billing_model === 'pack_duration') {
+      const rateByFormat: Record<AdFormat, number> = {
+        sponsored_product: 800,
+        flash_deal: 1500,
+        featured_shop: 1200,
+        carousel_banner: 1500,
+        global_campaign: 2200,
+      };
+      baseBudgetFcfa = Math.max(500, Math.round((rateByFormat[form.ad_format] || 800) * effectiveDurationDays));
+      totalBudgetFcfa = baseBudgetFcfa + productSurchargeFcfa;
+    } else {
+      effectiveMinDaily = Math.max(
+        adConfig.min_daily_budget_fcfa,
+        adConfig.min_daily_budget_fcfa + volumeInfo.perDaySurchargeFcfa
+      );
+      const effectiveDaily = Math.max(effectiveMinDaily, Number(form.daily_budget || 0));
+      baseBudgetFcfa = Math.max(adConfig.min_daily_budget_fcfa, Number(form.daily_budget || 0)) * effectiveDurationDays;
+      totalBudgetFcfa = Math.max(500, Math.round(effectiveDaily * effectiveDurationDays));
+      productSurchargeFcfa = Math.max(0, totalBudgetFcfa - baseBudgetFcfa);
+    }
+
+    return {
+      billedProductCount: volumeInfo.billedProductCount,
+      extraProducts: volumeInfo.extraProducts,
+      effectiveDurationDays,
+      perDaySurchargeFcfa: volumeInfo.perDaySurchargeFcfa,
+      baseBudgetFcfa,
+      productSurchargeFcfa,
+      effectiveMinDaily,
+      totalBudgetFcfa,
+    };
+  }, [form, selectedPlanObj, adConfig, targetedProductsActive.length]);
+
+  const estimatedCostFcfa = pricingBreakdown.totalBudgetFcfa;
+  const missingWalletFcfa = Math.max(0, estimatedCostFcfa - wallet.available_balance_fcfa);
 
   const filteredProductsForExclusion = useMemo(() => {
     const q = excludeSearch.trim().toLowerCase();
@@ -598,23 +725,27 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     []
   );
 
-  const previewImages = useMemo(() => {
-    if (form.creative_image_url) return [form.creative_image_url];
-    const imgs: string[] = [];
-    for (const p of targetedProductsForPreview) {
-      const u = String(p?.images?.[0] || p?.imageUrl || '').trim();
-      if (u && !imgs.includes(u)) imgs.push(u);
-      if (imgs.length >= 4) break;
+  // 1 produit = 1 carte dédiée : jamais de collage multi-produits sur une même carte
+  const activePreviewProductImage = useMemo(() => {
+    if (form.creative_image_url) return form.creative_image_url;
+    if (form.target_scope !== 'shop' && activeSponsoredPreviewProduct) {
+      const prodImg = String(
+        activeSponsoredPreviewProduct?.images?.[0] || activeSponsoredPreviewProduct?.imageUrl || ''
+      ).trim();
+      if (prodImg) return prodImg;
     }
-    if (imgs.length > 0) return imgs;
-    const fallbackShopImg = String(
+    return String(
       data.shopProfile?.shop_banner_url || data.shopProfile?.shop_avatar_url || ''
     ).trim();
-    return fallbackShopImg ? [fallbackShopImg] : [];
-  }, [form.creative_image_url, targetedProductsForPreview, data.shopProfile]);
+  }, [form.creative_image_url, form.target_scope, activeSponsoredPreviewProduct, data.shopProfile]);
 
-  const previewImage = previewImages[0] || '';
-  const previewProductCount = form.target_scope === 'shop' ? 0 : targetedProductsForPreview.length;
+  const previewImages = useMemo(
+    () => (activePreviewProductImage ? [activePreviewProductImage] : []),
+    [activePreviewProductImage]
+  );
+
+  const previewImage = activePreviewProductImage;
+  const previewProductCount = form.target_scope === 'shop' ? 0 : 1;
 
   const handleUploadCreativeImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -793,7 +924,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
         billing_model: form.billing_model,
         plan_id: form.plan_id || '',
         duration_days: selectedPlanObj ? selectedPlanObj.duration_days : form.duration_days,
-        daily_budget: form.daily_budget,
+        daily_budget: Math.max(form.daily_budget, pricingBreakdown.effectiveMinDaily),
         target_impressions: form.target_impressions,
         start_date: form.start_date,
         keywords: form.keywords,
@@ -1245,43 +1376,48 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
 
   return (
     <div className="space-y-4 animate-fadeIn">
-      {/* En-tête exécutif */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2">
-            <Megaphone className="w-5 h-5 text-orange-500" />
-            <span>Publicités &amp; Marketing StudyMarket</span>
-          </h2>
-          <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Pilotez vos campagnes sponsorisées, votre Carte Pub Visa et vos performances réelles en direct.
-          </p>
+      {/* En-tête exécutif épuré avec identité StudyMarket Ads */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+        <div className="flex items-center gap-3 min-w-0">
+          <StudyMarketAdsLogo className="w-10 h-10 shrink-0 shadow-sm" />
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-black tracking-tight truncate">
+              StudyMarket Ads Studio
+            </h2>
+            <p className={`text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              1 produit = 1 carte dédiée · Diffusion intelligente par profil · Carte Pub Visa
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => loadAdsDashboard(true)}
             disabled={refreshing}
-            className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            title="Actualiser les données"
+            aria-label="Actualiser les données"
+            className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center cursor-pointer transition ${
               isDark
-                ? 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Actualiser</span>
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setWizardStep(1);
-              setSubTab('create');
-            }}
-            className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nouvelle campagne</span>
-          </button>
+          {subTab !== 'create' && (
+            <button
+              type="button"
+              onClick={() => {
+                setWizardStep(1);
+                setSubTab('create');
+              }}
+              className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nouvelle campagne</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1300,20 +1436,24 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
               Compte Privilège Publicités Gratuites activé (Priorité Basse)
             </div>
             <p className="opacity-85 leading-relaxed">
-              Toutes les fonctionnalités publicitaires (4 formats, 4 cibles, Ventes Flash) sont accessibles gratuitement (0 FCFA) avec diffusion immédiate. Vos annonces passent automatiquement après toutes les campagnes payantes des vendeurs et s’affichent en tête lorsqu’aucune publicité payante n’est active.
+              Tous les formats publicitaires sont accessibles gratuitement (0 FCFA) avec diffusion immédiate, automatiquement classés après les campagnes payantes des vendeurs.
             </p>
           </div>
         </div>
       )}
 
-      {/* Barre de navigation interne propre (zéro emoji) */}
-      <div className={`flex flex-wrap gap-1.5 p-1.5 rounded-2xl border ${isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
+      {/* Navigation segmentée structurée et calme */}
+      <div
+        className={`grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl border ${
+          isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-slate-100/90 border-slate-200'
+        }`}
+      >
         {(
           [
-            { id: 'overview', label: 'Vue d’ensemble & Campagnes', Icon: BarChart3, count: campaigns.length },
-            { id: 'create', label: 'Créer une publicité', Icon: Plus },
-            { id: 'offers', label: 'Offres StudyMarket', Icon: Layers, count: plans.length },
-            { id: 'ledger', label: 'Relevé & Sécurité', Icon: ShieldCheck, count: ledger.length },
+            { id: 'overview', label: `Campagnes (${campaigns.length})`, Icon: BarChart3 },
+            { id: 'create', label: 'Studio création', Icon: Plus },
+            { id: 'offers', label: 'Tarifs & Offres', Icon: Layers },
+            { id: 'ledger', label: 'Relevé & Sécurité', Icon: ShieldCheck },
           ] as const
         ).map((tab) => {
           const Icon = tab.Icon;
@@ -1323,25 +1463,18 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+              className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap truncate ${
                 active
-                  ? 'bg-orange-600 text-white shadow-sm'
+                  ? isDark
+                    ? 'bg-slate-800 text-white shadow-xs border border-slate-700'
+                    : 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
                   : isDark
-                  ? 'text-slate-300 hover:bg-white/5'
-                  : 'text-slate-600 hover:bg-white'
+                  ? 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-              {'count' in tab && typeof tab.count === 'number' && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                    active ? 'bg-white/20 text-white' : isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-200 text-slate-700'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              )}
+              <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-orange-500' : ''}`} />
+              <span className="truncate">{tab.label}</span>
             </button>
           );
         })}
@@ -1359,7 +1492,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
           {/* ============================================================== */}
           {subTab === 'overview' && (
             <div className="space-y-4">
-              {/* Grille supérieure : Carte Visa à gauche + KPI & Graphique à droite */}
+              {/* Grille supérieure : Carte Visa à gauche + 4 KPI consolidés & Graphique à droite */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
                 <div className="xl:col-span-5">
                   <StudyMarketAdVisaCard
@@ -1376,63 +1509,53 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                 </div>
 
                 <div className="xl:col-span-7 space-y-4">
-                  {/* 6 KPI réels */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {/* 4 indicateurs clés consolidés (lisibilité exécutive) */}
+                  <div className="grid grid-cols-2 gap-3">
                     {[
                       {
-                        label: 'Impressions vérifiées',
+                        label: 'Visibilité & Clics',
                         value: kpis.totalImpressions.toLocaleString('fr-FR'),
-                        sub: `${kpis.activeCount} campagne${kpis.activeCount > 1 ? 's' : ''} active${kpis.activeCount > 1 ? 's' : ''}`,
+                        sub: `${kpis.totalClicks.toLocaleString('fr-FR')} clics · CTR ${kpis.ctr.toFixed(1)}% · ${kpis.activeCount} active${kpis.activeCount > 1 ? 's' : ''}`,
                         Icon: Eye,
-                        accent: 'text-sky-500',
+                        iconBg: 'bg-sky-500/12 text-sky-500',
                       },
                       {
-                        label: 'Clics & Taux CTR',
-                        value: kpis.totalClicks.toLocaleString('fr-FR'),
-                        sub: `CTR moyen : ${kpis.ctr.toFixed(2)}%`,
-                        Icon: MousePointerClick,
-                        accent: 'text-orange-500',
-                      },
-                      {
-                        label: 'Panier & ClipChat',
-                        value: (kpis.totalCart + kpis.totalCliptok).toLocaleString('fr-FR'),
-                        sub: `${kpis.totalCart} paniers · ${kpis.totalCliptok} contacts`,
-                        Icon: ShoppingBag,
-                        accent: 'text-indigo-500',
-                      },
-                      {
-                        label: 'Commandes attribuées',
+                        label: 'Conversions & Contacts',
                         value: kpis.totalOrders.toLocaleString('fr-FR'),
-                        sub: kpis.pendingCount > 0 ? `${kpis.pendingCount} en validation Admin` : 'Suivi en temps réel',
-                        Icon: CheckCircle2,
-                        accent: 'text-emerald-500',
+                        sub: `${kpis.totalCart} paniers · ${kpis.totalCliptok} ClipChat`,
+                        Icon: ShoppingBag,
+                        iconBg: 'bg-indigo-500/12 text-indigo-500',
                       },
                       {
-                        label: 'CA généré & ROAS',
+                        label: 'Chiffre d’affaires pub',
                         value: fmt(kpis.totalRevenue),
                         sub: `Rentabilité ROAS : ${kpis.roas.toFixed(2)}x`,
                         Icon: TrendingUp,
-                        accent: 'text-emerald-500',
+                        iconBg: 'bg-emerald-500/12 text-emerald-500',
                       },
                       {
-                        label: 'Total dépensé pub',
+                        label: 'Budget consommé',
                         value: fmt(kpis.totalSpent),
-                        sub: `Engagé restant : ${fmt(wallet.reserved_balance_fcfa)}`,
+                        sub: `Engagé actif : ${fmt(wallet.reserved_balance_fcfa)}`,
                         Icon: CreditCard,
-                        accent: 'text-amber-500',
+                        iconBg: 'bg-orange-500/12 text-orange-500',
                       },
                     ].map((kpi) => {
                       const Icon = kpi.Icon;
                       return (
-                        <SellerCard key={kpi.label} isDark={isDark} className="p-3.5 space-y-1.5">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className={`text-[10.5px] font-bold uppercase tracking-wide truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        <SellerCard key={kpi.label} isDark={isDark} className="p-4 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-[11px] font-bold truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                               {kpi.label}
                             </span>
-                            <Icon className={`w-4 h-4 shrink-0 ${kpi.accent}`} />
+                            <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${kpi.iconBg}`}>
+                              <Icon className="w-3.5 h-3.5" />
+                            </span>
                           </div>
-                          <div className="text-base sm:text-lg font-black tabular-nums truncate">{kpi.value}</div>
-                          <div className={`text-[10.5px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          <div className="text-lg sm:text-xl font-black tabular-nums tracking-tight truncate">
+                            {kpi.value}
+                          </div>
+                          <div className={`text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                             {kpi.sub}
                           </div>
                         </SellerCard>
@@ -1790,123 +1913,185 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
           {/* ============================================================== */}
           {subTab === 'create' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-              {/* Formulaire guidé en 4 étapes */}
+              {/* Studio de création structuré en 4 étapes claires */}
               <SellerCard isDark={isDark} className="xl:col-span-7 p-4 sm:p-5 space-y-5">
-                {/* Indicateur d'étapes */}
-                <div className="grid grid-cols-4 gap-1.5">
+                {/* Barre d'étapes numérotées avec icônes */}
+                <div className={`grid grid-cols-4 gap-1 p-1 rounded-xl border ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-100/90 border-slate-200'}`}>
                   {[
-                    { n: 1 as const, label: '1. Format' },
-                    { n: 2 as const, label: '2. Cible' },
-                    { n: 3 as const, label: '3. Visuel & Ciblage' },
-                    { n: 4 as const, label: '4. Budget & Paiement' },
-                  ].map((st) => (
-                    <button
-                      key={st.n}
-                      type="button"
-                      onClick={() => {
-                        if (st.n >= 3 && targetValidationError) {
-                          notify(targetValidationError);
-                          setWizardStep(2);
-                          return;
-                        }
-                        setWizardStep(st.n);
-                      }}
-                      className={`py-2 px-2 rounded-xl text-[11px] font-bold text-center transition cursor-pointer border ${
-                        wizardStep === st.n
-                          ? 'bg-orange-600 text-white border-orange-500'
-                          : wizardStep > st.n
-                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                          : isDark
-                          ? 'bg-slate-900 text-slate-400 border-slate-800'
-                          : 'bg-slate-100 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
+                    { n: 1 as const, step: '01', label: 'Format', Icon: LayoutTemplate },
+                    { n: 2 as const, step: '02', label: 'Produits', Icon: ShoppingBag },
+                    { n: 3 as const, step: '03', label: 'Création', Icon: SlidersHorizontal },
+                    { n: 4 as const, step: '04', label: 'Budget', Icon: CreditCard },
+                  ].map((st) => {
+                    const StepIcon = st.Icon;
+                    const isCurrent = wizardStep === st.n;
+                    const isDone = wizardStep > st.n;
+                    return (
+                      <button
+                        key={st.n}
+                        type="button"
+                        onClick={() => {
+                          if (st.n >= 3 && targetValidationError) {
+                            notify(targetValidationError);
+                            setWizardStep(2);
+                            return;
+                          }
+                          setWizardStep(st.n);
+                        }}
+                        className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                          isCurrent
+                            ? 'bg-orange-600 text-white shadow-xs'
+                            : isDone
+                            ? isDark
+                              ? 'text-emerald-400 hover:bg-slate-800/70'
+                              : 'text-emerald-700 hover:bg-white'
+                            : isDark
+                            ? 'text-slate-400 hover:text-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {isDone ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <StepIcon className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+                        )}
+                        <span className="truncate">
+                          <span className="opacity-70 mr-1">{st.step}</span>
+                          {st.label}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* ÉTAPE 1 : FORMAT & OBJECTIF */}
+                {/* ÉTAPE 1 : FORMAT, MODÈLE & OBJECTIF */}
                 {wizardStep === 1 && (
                   <div className="space-y-4">
-                    <div>
-                      <h3 className="text-sm font-black">Choisissez votre format publicitaire</h3>
-                      <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        Tous les formats sont connectés directement aux emplacements réels de StudyMarket.
-                      </p>
+                    <div className="flex flex-wrap items-end justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black">1. Format &amp; emplacement</h3>
+                        <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          Chaque format dispose de ses emplacements propres et de son tarif par article supplémentaire.
+                        </p>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {AD_FORMAT_CARDS.map((card) => {
                         const Icon = card.Icon;
                         const active = form.ad_format === card.id;
+                        const rateSpec = AD_EXTRA_PRODUCT_DAILY_RATES[card.id];
                         return (
                           <button
                             key={card.id}
                             type="button"
                             onClick={() => handleSelectAdFormat(card.id)}
-                            className={`p-3.5 rounded-2xl border text-left space-y-2 transition cursor-pointer ${
+                            className={`p-3.5 rounded-xl border text-left space-y-2 transition cursor-pointer ${
                               card.fullWidth ? 'sm:col-span-2' : ''
                             } ${
                               active
-                                ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/40'
-                                : isDark
-                                ? 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
-                                : 'border-slate-200 bg-slate-50 hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${active ? 'bg-orange-600 text-white' : 'bg-orange-500/15 text-orange-500'}`}>
-                                <Icon className="w-4 h-4" />
-                              </div>
-                              {active && <CheckCircle2 className="w-4 h-4 text-orange-500" />}
-                            </div>
-                            <div className="text-xs font-black">{card.title}</div>
-                            <p className={`text-[11px] leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                              {card.subtitle}
-                            </p>
-                            <div className="text-[10px] font-bold text-orange-500 pt-0.5">{card.placements}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Panneau dédié qui s'ouvre selon le type choisi (jamais mélangé) */}
-                    <div>{renderTemplateGalleryPicker(false)}</div>
-
-                    <div className="space-y-2 pt-2 border-t border-slate-500/15">
-                      <label className="text-xs font-black block">Objectif principal de la campagne</label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {OBJECTIVE_OPTIONS.map((obj) => (
-                          <button
-                            key={obj.id}
-                            type="button"
-                            onClick={() => setForm((f) => ({ ...f, objective: obj.id }))}
-                            className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
-                              form.objective === obj.id
-                                ? 'border-orange-500 bg-orange-500/10'
+                                ? 'border-orange-500 bg-orange-500/8 ring-1 ring-orange-500/35'
                                 : isDark
                                 ? 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
                                 : 'border-slate-200 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <div className="text-xs font-bold">{obj.label}</div>
-                            <div className="text-[10.5px] opacity-65 mt-0.5">{obj.desc}</div>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                                    active ? 'bg-orange-600 text-white border-orange-500' : card.accentCls
+                                  }`}
+                                >
+                                  <Icon className="w-4 h-4" />
+                                </div>
+                                <div className="text-xs font-black truncate">{card.title}</div>
+                              </div>
+                              <span
+                                className={`text-[10px] font-bold tabular-nums shrink-0 ${
+                                  active ? 'text-orange-500' : isDark ? 'text-slate-400' : 'text-slate-500'
+                                }`}
+                              >
+                                {rateSpec.label}
+                              </span>
+                            </div>
+                            <p className={`text-[11px] leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                              {card.subtitle}
+                            </p>
+                            <div className={`text-[10px] font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              Emplacements : <span className="text-orange-500">{card.placements}</span>
+                            </div>
                           </button>
-                        ))}
+                        );
+                      })}
+                    </div>
+
+                    {/* Tiroir de modèles strictement classés pour ce format */}
+                    <div>{renderTemplateGalleryPicker(false)}</div>
+
+                    {/* Objectif compact (1 seule ligne propre) */}
+                    <div className="pt-3 border-t border-slate-500/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <label htmlFor="sm-ad-objective" className="text-xs font-black block">
+                          Objectif d’optimisation
+                        </label>
+                        <span className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          L’algorithme StudyMarket priorise les utilisateurs les plus susceptibles d’accomplir cette action.
+                        </span>
                       </div>
+                      <select
+                        id="sm-ad-objective"
+                        value={form.objective}
+                        onChange={(e) => setForm((f) => ({ ...f, objective: e.target.value as any }))}
+                        className={`${sellerInputClass(isDark)} sm:w-56 shrink-0`}
+                      >
+                        {OBJECTIVE_OPTIONS.map((obj) => (
+                          <option key={obj.id} value={obj.id}>
+                            {obj.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}
 
-                {/* ÉTAPE 2 : CIBLE DE LA PUBLICITÉ (4 OPTIONS EXACTES) */}
+                {/* ÉTAPE 2 : PRODUITS & PORTÉE (1 PRODUIT = 1 CARTE + TARIFICATION AU VOLUME) */}
                 {wizardStep === 2 && (
                   <div className="space-y-4">
-                    <div>
-                      <h3 className="text-sm font-black">Que souhaitez-vous promouvoir ?</h3>
-                      <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        Choisissez des produits précis, tout votre catalogue, une catégorie entière ou votre boutique elle-même.
-                      </p>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black">2. Produits à diffuser</h3>
+                        <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          Chaque article sélectionné génère sa propre carte publicitaire indépendante.
+                        </p>
+                      </div>
+                      {form.target_scope !== 'shop' && (
+                        <div className="text-right tabular-nums">
+                          <div className="text-xs font-black text-orange-500">
+                            {targetedProductsActive.length.toLocaleString('fr-FR')} carte{targetedProductsActive.length > 1 ? 's' : ''} produit
+                          </div>
+                          <div className={`text-[10.5px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {pricingBreakdown.productSurchargeFcfa > 0
+                              ? `Supplément volume : +${fmt(pricingBreakdown.productSurchargeFcfa)}`
+                              : '1er produit inclus dans le tarif de base'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Rappel clair : 1 carte/produit + algorithme intelligent + tarif progressif */}
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-[11px] ${
+                        isDark
+                          ? 'bg-slate-900/70 border-slate-800 text-slate-300'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <Info className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
+                      <div className="leading-relaxed">
+                        <strong className={isDark ? 'text-white' : 'text-slate-900'}>Diffusion intelligente carte par carte :</strong>{' '}
+                        les images ne sont jamais regroupées sur une seule bannière. L’algorithme sélectionne jusqu’à 2 cartes pertinentes selon la filière et les goûts de chaque acheteur, puis fait tourner les autres cartes dans le temps. Plus vous ajoutez de produits, plus le tarif s’ajuste automatiquement.
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1915,47 +2100,58 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           {
                             id: 'selected_products' as TargetScope,
                             title: 'Certains produits',
-                            desc: 'Sélectionnez 1 ou plusieurs articles précis de votre catalogue.',
+                            desc: 'Choisissez exactement les articles à promouvoir.',
+                            Icon: Target,
                           },
                           {
                             id: 'all_shop_products' as TargetScope,
-                            title: 'Tous les produits de ma boutique',
+                            title: `Tout le catalogue (${publishedProducts.length})`,
                             desc:
                               publishedProducts.length > 0
-                                ? `Pousse automatiquement vos ${publishedProducts.length} article${publishedProducts.length > 1 ? 's' : ''} publié${publishedProducts.length > 1 ? 's' : ''}.`
-                                : 'Aucun produit publié pour le moment (au moins 1 produit requis).',
+                                ? `1 carte dédiée pour chacun de vos ${publishedProducts.length} articles publiés.`
+                                : 'Aucun produit publié pour le moment.',
+                            Icon: Layers,
                           },
                           {
                             id: 'category' as TargetScope,
-                            title: 'Une catégorie entière',
-                            desc: 'Met en avant tous vos produits appartenant à un rayon précis.',
+                            title: 'Une catégorie précise',
+                            desc: 'Crée 1 carte par article dans le rayon sélectionné.',
+                            Icon: LayoutTemplate,
                           },
                           {
                             id: 'shop' as TargetScope,
-                            title: 'La boutique elle-même',
-                            desc: 'Promouvoir votre marque, votre vitrine et vos spécialités.',
+                            title: 'La boutique uniquement',
+                            desc: 'Met en avant votre vitrine globale sans supplément par article.',
+                            Icon: Store,
                           },
                         ]
-                      ).map((sc) => (
+                      ).map((sc) => {
+                        const ScopeIcon = sc.Icon;
+                        const active = form.target_scope === sc.id;
+                        return (
                         <button
                           key={sc.id}
                           type="button"
                           onClick={() => setForm((f) => ({ ...f, target_scope: sc.id }))}
                           className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                            form.target_scope === sc.id
-                              ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/35'
+                            active
+                              ? 'border-orange-500 bg-orange-500/8 ring-1 ring-orange-500/35'
                               : isDark
                               ? 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
                               : 'border-slate-200 bg-white hover:border-slate-300'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-black">{sc.title}</span>
-                            {form.target_scope === sc.id && <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />}
+                            <span className="inline-flex items-center gap-2 text-xs font-black">
+                              <ScopeIcon className={`w-3.5 h-3.5 ${active ? 'text-orange-500' : 'opacity-60'}`} />
+                              {sc.title}
+                            </span>
+                            {active && <CheckCircle2 className="w-4 h-4 text-orange-500 shrink-0" />}
                           </div>
                           <p className="text-[11px] opacity-70 mt-1">{sc.desc}</p>
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     {form.target_scope === 'selected_products' && (
@@ -2679,13 +2875,13 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                       </div>
                     )}
 
-                    {/* Thème visuel de la carte (strictement classé pour le format actif) */}
-                    <div>{renderTemplateGalleryPicker(true)}</div>
+                    {/* Thème visuel de la carte (replié par défaut pour garder l'écran propre) */}
+                    <div>{renderTemplateGalleryPicker(false)}</div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
                       <label className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${isDark ? 'bg-slate-900 border-slate-700 hover:bg-slate-800' : 'bg-white border-slate-300 hover:bg-slate-50'}`}>
                         {uploadingCreative ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-orange-500" />}
-                        <span>{uploadingCreative ? 'Téléversement...' : 'Téléverser une image personnalisée'}</span>
+                        <span>{uploadingCreative ? 'Téléversement...' : 'Remplacer l’image par un visuel custom'}</span>
                         <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleUploadCreativeImage} />
                       </label>
                       {form.creative_image_url && (
@@ -2694,60 +2890,90 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           onClick={() => setForm((f) => ({ ...f, creative_image_url: '' }))}
                           className="text-[11px] font-bold text-rose-400 cursor-pointer"
                         >
-                          Utiliser l’image automatique
+                          Revenir à la photo de chaque produit
                         </button>
                       )}
                     </div>
 
-                    {/* Ciblage géographique & mots-clés */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-500/15">
-                      <div className="sm:col-span-2">
-                        <label className="text-[11px] font-bold block mb-1">Mots-clés de recherche ciblés (séparés par virgules)</label>
-                        <input
-                          type="text"
-                          value={form.keywords}
-                          onChange={(e) => setForm((f) => ({ ...f, keywords: e.target.value }))}
-                          placeholder="Ex : calculatrice, ordinateur, écouteurs, baskets, parfum"
-                          className={sellerInputClass(isDark)}
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold block mb-1">Pays ciblé</label>
-                        <input
-                          type="text"
-                          value={form.country}
-                          onChange={(e) => setForm((f) => ({ ...f, country: e.target.value }))}
-                          className={sellerInputClass(isDark)}
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold block mb-1">Ville ciblée</label>
-                        <input
-                          type="text"
-                          value={form.city}
-                          onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
-                          className={sellerInputClass(isDark)}
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold block mb-1">Campus / Établissement (optionnel)</label>
-                        <input
-                          type="text"
-                          value={form.school}
-                          onChange={(e) => setForm((f) => ({ ...f, school: e.target.value }))}
-                          placeholder="Tous les campus"
-                          className={sellerInputClass(isDark)}
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold block mb-1">Date de démarrage</label>
-                        <input
-                          type="date"
-                          value={form.start_date}
-                          onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
-                          className={sellerInputClass(isDark)}
-                        />
-                      </div>
+                    {/* Accordéon Ciblage avancé (replié par défaut pour éviter la surcharge visuelle) */}
+                    <div
+                      className={`rounded-xl border overflow-hidden ${
+                        isDark ? 'border-slate-800 bg-slate-900/40' : 'border-slate-200 bg-slate-50/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedTargeting((v) => !v)}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-black flex items-center gap-1.5">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-orange-500" />
+                            <span>Ciblage avancé (mots-clés, zone géographique, date)</span>
+                          </div>
+                          <div className={`text-[11px] mt-0.5 truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                            {form.city || form.country} · Démarrage {form.start_date}
+                            {form.keywords.trim() ? ` · Mots-clés : ${form.keywords.trim()}` : ' · Ciblage intelligent automatique'}
+                          </div>
+                        </div>
+                        {showAdvancedTargeting ? (
+                          <ChevronUp className="w-4 h-4 opacity-60 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 opacity-60 shrink-0" />
+                        )}
+                      </button>
+
+                      {showAdvancedTargeting && (
+                        <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-500/15 grid grid-cols-1 sm:grid-cols-2 gap-3 animate-fadeIn">
+                          <div className="sm:col-span-2">
+                            <label className="text-[11px] font-bold block mb-1">Mots-clés ciblés (séparés par virgules)</label>
+                            <input
+                              type="text"
+                              value={form.keywords}
+                              onChange={(e) => setForm((f) => ({ ...f, keywords: e.target.value }))}
+                              placeholder="Ex : calculatrice, ordinateur, écouteurs, baskets, parfum"
+                              className={sellerInputClass(isDark)}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold block mb-1">Pays ciblé</label>
+                            <input
+                              type="text"
+                              value={form.country}
+                              onChange={(e) => setForm((f) => ({ ...f, country: e.target.value }))}
+                              className={sellerInputClass(isDark)}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold block mb-1">Ville ciblée</label>
+                            <input
+                              type="text"
+                              value={form.city}
+                              onChange={(e) => setForm((f) => ({ ...f, city: e.target.value }))}
+                              className={sellerInputClass(isDark)}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold block mb-1">Campus / Établissement (optionnel)</label>
+                            <input
+                              type="text"
+                              value={form.school}
+                              onChange={(e) => setForm((f) => ({ ...f, school: e.target.value }))}
+                              placeholder="Tous les campus"
+                              className={sellerInputClass(isDark)}
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold block mb-1">Date de démarrage</label>
+                            <input
+                              type="date"
+                              value={form.start_date}
+                              onChange={(e) => setForm((f) => ({ ...f, start_date: e.target.value }))}
+                              className={sellerInputClass(isDark)}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2887,17 +3113,27 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="text-[11px] font-bold block mb-1">
-                              Budget journalier (FCFA) · Min {adConfig.min_daily_budget_fcfa.toLocaleString('fr-FR')}
+                              Budget journalier (FCFA) · Min {pricingBreakdown.effectiveMinDaily.toLocaleString('fr-FR')}
                             </label>
                             <input
                               type="number"
-                              min={adConfig.min_daily_budget_fcfa}
+                              min={pricingBreakdown.effectiveMinDaily}
                               max={adConfig.max_daily_budget_fcfa}
                               step={100}
-                              value={form.daily_budget}
-                              onChange={(e) => setForm((f) => ({ ...f, daily_budget: Number(e.target.value) || adConfig.min_daily_budget_fcfa }))}
+                              value={Math.max(form.daily_budget, pricingBreakdown.effectiveMinDaily)}
+                              onChange={(e) =>
+                                setForm((f) => ({
+                                  ...f,
+                                  daily_budget: Number(e.target.value) || pricingBreakdown.effectiveMinDaily,
+                                }))
+                              }
                               className={sellerInputClass(isDark)}
                             />
+                            {pricingBreakdown.perDaySurchargeFcfa > 0 && (
+                              <div className={`text-[10.5px] mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Inclut le minimum ajusté pour {pricingBreakdown.billedProductCount} articles (+{pricingBreakdown.perDaySurchargeFcfa.toLocaleString('fr-FR')} FCFA/j).
+                              </div>
+                            )}
                           </div>
                           <div>
                             <label className="text-[11px] font-bold block mb-1">Durée (jours)</label>
@@ -2925,7 +3161,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                       </div>
                     )}
 
-                    {/* Récapitulatif financier — Prélèvement EXCLUSIF sur Carte Pub Visa préchargée */}
+                    {/* Facture détaillée avant prélèvement (transparence totale sur le volume de produits) */}
                     {isFreePrivilegedAccount ? (
                       <div className={`rounded-2xl border p-4 space-y-2 ${isDark ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'}`}>
                         <div className="flex items-center justify-between text-xs">
@@ -2933,25 +3169,49 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           <span className="text-base font-black text-emerald-500 tabular-nums">{fmt(0)}</span>
                         </div>
                         <p className={`text-[11px] leading-relaxed ${isDark ? 'text-emerald-200/90' : 'text-emerald-900'}`}>
-                          Diffusion immédiate sans paiement et sans débit sur votre Carte Pub Visa. Cette campagne est classée en <strong>priorité basse</strong> : toute campagne payante d’un vendeur s’affichera toujours avant elle.
+                          Diffusion immédiate sans débit sur votre Carte Pub Visa (classée automatiquement en priorité basse après les campagnes payantes).
                         </p>
                       </div>
                     ) : (
                       <div className={`rounded-2xl border p-4 space-y-3 ${isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="opacity-75">Coût total de la campagne</span>
-                          <span className="text-base font-black text-orange-500 tabular-nums">{fmt(estimatedCostFcfa)}</span>
+                        <div className="space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="opacity-75">
+                              Tarif de base ({FORMAT_LABELS[form.ad_format]} · {pricingBreakdown.effectiveDurationDays} j)
+                            </span>
+                            <span className="font-bold tabular-nums">{fmt(pricingBreakdown.baseBudgetFcfa)}</span>
+                          </div>
+                          {form.target_scope !== 'shop' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="opacity-75">
+                                Cartes produits ({pricingBreakdown.billedProductCount} article{pricingBreakdown.billedProductCount > 1 ? 's' : ''} ·{' '}
+                                {pricingBreakdown.extraProducts > 0
+                                  ? `1er inclus + ${pricingBreakdown.extraProducts} suppl.`
+                                  : '1er inclus'})
+                              </span>
+                              <span className="font-bold tabular-nums text-orange-500">
+                                {pricingBreakdown.productSurchargeFcfa > 0
+                                  ? `+ ${fmt(pricingBreakdown.productSurchargeFcfa)}`
+                                  : 'Inclus'}
+                              </span>
+                            </div>
+                          )}
+                          <div className="pt-2 mt-1 border-t border-slate-500/15 flex items-center justify-between">
+                            <span className="font-black">Total exact prélevé (vérifié serveur)</span>
+                            <span className="text-base font-black text-orange-500 tabular-nums">{fmt(estimatedCostFcfa)}</span>
+                          </div>
+                          <div className="flex items-center justify-between pt-0.5">
+                            <span className="opacity-75">Solde disponible Carte Pub Visa</span>
+                            <span
+                              className={`font-black tabular-nums ${
+                                missingWalletFcfa === 0 ? 'text-emerald-500' : 'text-rose-500'
+                              }`}
+                            >
+                              {fmt(wallet.available_balance_fcfa)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="opacity-75">Solde disponible sur votre Carte Pub Visa</span>
-                          <span
-                            className={`font-black tabular-nums ${
-                              missingWalletFcfa === 0 ? 'text-emerald-500' : 'text-rose-500'
-                            }`}
-                          >
-                            {fmt(wallet.available_balance_fcfa)}
-                          </span>
-                        </div>
+
                         {wallet.gift_balance_fcfa > 0 && (
                           <div className="text-[11px] text-emerald-400">
                             Votre crédit cadeau ({fmt(wallet.gift_balance_fcfa)}) est utilisé en priorité automatiquement.
@@ -2971,7 +3231,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                                   ? 'Votre Carte Pub Visa est vide.'
                                   : `Solde insuffisant sur votre Carte Pub Visa (il manque ${fmt(missingWalletFcfa)}).`}
                                 <p className="text-[11px] font-normal opacity-85 mt-0.5">
-                                  Vous devez recharger votre Carte Pub Visa en avance avant de lancer une publicité. Le budget est prélevé uniquement depuis votre carte lors du lancement.
+                                  Rechargez votre Carte Pub Visa avant de lancer la campagne. Le budget est prélevé uniquement depuis votre carte lors du lancement.
                                 </p>
                               </div>
                             </div>
@@ -2997,7 +3257,7 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                             <div>
                               <div className="font-black">Carte Pub Visa prête pour le prélèvement</div>
                               <p className="text-[11px] opacity-85 mt-0.5">
-                                {fmt(estimatedCostFcfa)} seront prélevés sur votre Carte Pub Visa. En cas de refus par l’administrateur, 100 % du montant est recrédité automatiquement sur votre carte.
+                                {fmt(estimatedCostFcfa)} seront prélevés sur votre Carte Pub Visa. En cas de refus par l’administrateur, 100 % du montant est recrédité automatiquement.
                               </p>
                             </div>
                           </div>
@@ -3067,11 +3327,11 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                 </div>
               </SellerCard>
 
-              {/* Panneau droit : Aperçu en direct PC & Mobile */}
-              <div className="xl:col-span-5 space-y-3">
+              {/* Panneau droit sticky : Aperçu 1 produit = 1 carte dédiée */}
+              <div className="xl:col-span-5 xl:sticky xl:top-4 space-y-3">
                 <SellerCard isDark={isDark} className="p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-wider">Aperçu temps réel StudyMarket</span>
+                    <span className="text-xs font-black">Aperçu carte individuelle</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -3131,8 +3391,8 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                     </div>
                   )}
 
-                  {/* Rendu fidèle de la bannière ou carte produit */}
-                  <div className={`mx-auto transition-all ${previewDevice === 'mobile' ? 'max-w-[290px]' : 'w-full'}`}>
+                  {/* Rendu fidèle de LA carte du produit actif (1 produit = 1 carte, jamais de collage) */}
+                  <div className={`mx-auto transition-all space-y-2 ${previewDevice === 'mobile' ? 'max-w-[290px]' : 'w-full'}`}>
                     {form.ad_format === 'sponsored_product' ||
                     (form.ad_format === 'global_campaign' && globalPreviewTab === 'product') ? (() => {
                       const prodOv =
@@ -3157,7 +3417,6 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           0
                       );
                       return (
-                      <div className="space-y-2">
                         <div
                           className={`rounded-2xl border overflow-hidden shadow-md transition-all ${
                             isDark ? 'bg-[#131926]' : 'bg-white'
@@ -3169,13 +3428,9 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                             >
                               <span>{previewBadgeTxt}</span>
                             </span>
-                            {activeSponsoredPreviewProduct?.images?.[0] || activeSponsoredPreviewProduct?.imageUrl || previewImage ? (
+                            {previewImage ? (
                               <img
-                                src={
-                                  activeSponsoredPreviewProduct?.images?.[0] ||
-                                  activeSponsoredPreviewProduct?.imageUrl ||
-                                  previewImage
-                                }
+                                src={previewImage}
                                 alt="Aperçu"
                                 referrerPolicy="no-referrer"
                                 className="max-h-full max-w-full object-contain"
@@ -3205,46 +3460,6 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                             )}
                           </div>
                         </div>
-                        {targetedProductsForPreview.length > 1 && (
-                          <div
-                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${
-                              isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-slate-50 border-slate-200'
-                            }`}
-                          >
-                            <span className="font-semibold opacity-80">
-                              Carte {(sponsoredPreviewIdx % targetedProductsForPreview.length) + 1} / {targetedProductsForPreview.length} (chaque produit a sa propre fiche sponsorisée)
-                            </span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSponsoredPreviewIdx(
-                                    (i) => (i - 1 + targetedProductsForPreview.length) % targetedProductsForPreview.length
-                                  )
-                                }
-                                className={`p-1 rounded-md border cursor-pointer ${
-                                  isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
-                                }`}
-                                title="Produit précédent"
-                              >
-                                <ChevronLeft className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSponsoredPreviewIdx((i) => (i + 1) % targetedProductsForPreview.length)
-                                }
-                                className={`p-1 rounded-md border cursor-pointer ${
-                                  isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
-                                }`}
-                                title="Produit suivant"
-                              >
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
                       );
                     })() : (() => {
                       const isShowingFlash =
@@ -3261,11 +3476,32 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                         : form.ad_format === 'featured_shop'
                         ? 'featured_shop'
                         : 'carousel_banner';
+                      const prodOv =
+                        form.target_scope !== 'shop' &&
+                        form.creative_mode === 'per_product' &&
+                        activeSponsoredPreviewProduct
+                          ? form.per_product_overrides[activeSponsoredPreviewProduct.id] || null
+                          : null;
+                      const cardOrigPrice = isShowingFlash
+                        ? Number(
+                            prodOv?.flash_original_price ||
+                              form.flash_original_price ||
+                              activeSponsoredPreviewProduct?.price_num ||
+                              0
+                          )
+                        : 0;
+                      const cardPromoPrice = isShowingFlash
+                        ? Number(prodOv?.flash_promo_price || form.flash_promo_price || 0)
+                        : 0;
+                      const cardDiscountPct = isShowingFlash
+                        ? Number(prodOv?.flash_discount_pct || form.flash_discount_pct || 20)
+                        : 0;
                       return (
                         <AdBannerTemplateCard
                           templateId={previewTemplateId}
                           adFormat={previewEffectiveFormat}
                           badge={
+                            prodOv?.badge?.trim() ||
                             form.creative_badge.trim() ||
                             (isShowingFlash
                               ? previewSpec.defaultBadge || 'VENTE FLASH'
@@ -3276,27 +3512,34 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                               : previewSpec.defaultBadge || 'SPONSORISÉ')
                           }
                           title={
-                            form.creative_headline.trim() ||
-                            (previewSpec.category === 'christmas'
-                              ? 'Offres Spéciales de Noël'
-                              : form.ad_format === 'featured_shop'
-                              ? data.shopProfile?.shop_name || 'Votre Boutique'
-                              : primarySelectedProduct?.title || 'Votre offre mise en avant')
+                            prodOv?.headline?.trim() ||
+                            (form.target_scope !== 'shop' && activeSponsoredPreviewProduct?.title
+                              ? form.creative_headline.trim() || activeSponsoredPreviewProduct.title
+                              : form.creative_headline.trim() ||
+                                (previewSpec.category === 'christmas'
+                                  ? 'Offres Spéciales de Noël'
+                                  : form.ad_format === 'featured_shop'
+                                  ? data.shopProfile?.shop_name || 'Votre Boutique'
+                                  : 'Votre offre mise en avant'))
                           }
                           subtitle={
+                            prodOv?.subtitle?.trim() ||
                             form.creative_subtitle.trim() ||
-                            `${data.shopProfile?.shop_name || 'Boutique'} · Disponible sur StudyMarket`
+                            (form.target_scope !== 'shop' && activeSponsoredPreviewProduct?.price
+                              ? `${data.shopProfile?.shop_name || 'Boutique'} · ${activeSponsoredPreviewProduct.price}`
+                              : `${data.shopProfile?.shop_name || 'Boutique'} · Disponible sur StudyMarket`)
                           }
                           cta={
+                            prodOv?.cta?.trim() ||
                             form.creative_cta.trim() ||
                             (form.target_scope === 'shop' ? 'Voir la boutique' : previewSpec.defaultCta || 'Découvrir')
                           }
                           image={previewImage}
                           images={previewImages}
                           productCount={previewProductCount}
-                          discountPct={isShowingFlash ? form.flash_discount_pct || 20 : 0}
-                          originalPrice={isShowingFlash ? form.flash_original_price : 0}
-                          promoPrice={isShowingFlash ? form.flash_promo_price : 0}
+                          discountPct={cardDiscountPct}
+                          originalPrice={cardOrigPrice}
+                          promoPrice={cardPromoPrice}
                           endAt={isShowingFlash ? form.flash_end_at : undefined}
                           fallbackCountdown={{ days: 0, hours: 11, minutes: 59, seconds: 54 }}
                           size="preview"
@@ -3304,39 +3547,80 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                         />
                       );
                     })()}
+
+                    {/* Sélecteur universel de cartes individuelles (tous formats multi-produits) */}
+                    {form.target_scope !== 'shop' && targetedProductsForPreview.length > 1 && (
+                      <div
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${
+                          isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <span className="font-semibold opacity-85 truncate">
+                          Carte {(sponsoredPreviewIdx % targetedProductsForPreview.length) + 1} /{' '}
+                          {targetedProductsForPreview.length} · 1 carte par produit
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSponsoredPreviewIdx(
+                                (i) => (i - 1 + targetedProductsForPreview.length) % targetedProductsForPreview.length
+                              )
+                            }
+                            className={`p-1 rounded-md border cursor-pointer ${
+                              isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
+                            }`}
+                            title="Carte produit précédente"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSponsoredPreviewIdx((i) => (i + 1) % targetedProductsForPreview.length)
+                            }
+                            className={`p-1 rounded-md border cursor-pointer ${
+                              isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
+                            }`}
+                            title="Carte produit suivante"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Résumé paramètres configurés */}
+                  {/* Résumé synthétique en temps réel */}
                   <div className={`rounded-xl border p-3 text-[11px] space-y-1.5 ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
                     <div className="flex justify-between gap-2">
                       <span className="opacity-65">Format</span>
                       <span className="font-bold text-right">{FORMAT_LABELS[form.ad_format]}</span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="opacity-65">
-                        {form.ad_format === 'global_campaign' ? 'Modèles visuels' : 'Modèle visuel'}
-                      </span>
-                      <span className="font-bold text-right text-orange-500">
-                        {form.ad_format === 'global_campaign'
-                          ? `${selectedThemeSpec.shortLabel} + ${selectedFlashThemeSpec.shortLabel}`
-                          : selectedThemeSpec.label}
+                      <span className="opacity-65">Cartes générées</span>
+                      <span className="font-bold text-right tabular-nums">
+                        {form.target_scope === 'shop'
+                          ? '1 carte boutique'
+                          : `${pricingBreakdown.billedProductCount} carte${pricingBreakdown.billedProductCount > 1 ? 's' : ''} individuelle${pricingBreakdown.billedProductCount > 1 ? 's' : ''}`}
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="opacity-65">Portée cible</span>
-                      <span className="font-bold text-right">{SCOPE_LABELS[form.target_scope]}</span>
+                      <span className="opacity-65">Diffusion</span>
+                      <span className="font-bold text-right text-sky-500">Algorithme intelligent · max 2/cycle</span>
                     </div>
                     <div className="flex justify-between gap-2">
-                      <span className="opacity-65">Facturation</span>
-                      <span className="font-bold text-right">{BILLING_LABELS[form.billing_model]}</span>
+                      <span className="opacity-65">Base + volume</span>
+                      <span className="font-bold text-right tabular-nums">
+                        {fmt(pricingBreakdown.baseBudgetFcfa)}
+                        {pricingBreakdown.productSurchargeFcfa > 0 ? ` + ${fmt(pricingBreakdown.productSurchargeFcfa)}` : ''}
+                      </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="opacity-65">Budget estimé</span>
-                      <span className="font-black text-orange-500 tabular-nums">{fmt(estimatedCostFcfa)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="opacity-65">Validation</span>
-                      <span className="font-bold text-amber-500">Vérification Admin avant diffusion</span>
+                    <div className="pt-1.5 mt-1 border-t border-slate-500/15 flex justify-between items-baseline">
+                      <span className="font-bold">Total estimé</span>
+                      <span className="text-sm font-black text-orange-500 tabular-nums">
+                        {isFreePrivilegedAccount ? fmt(0) : fmt(estimatedCostFcfa)}
+                      </span>
                     </div>
                   </div>
                 </SellerCard>
@@ -3345,15 +3629,15 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
           )}
 
           {/* ============================================================== */}
-          {/* ONGLET 3 : OFFRES STUDYMARKET (SYNC ABONNEMENTS APPLICATIONS)  */}
+          {/* ONGLET 3 : TARIFS DYNAMIQUES & OFFRES STUDYMARKET              */}
           {/* ============================================================== */}
           {subTab === 'offers' && (
             <div className="space-y-4">
               <SellerCard isDark={isDark} className="p-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-black">Offres officielles StudyMarket — Publicités &amp; Boost</h3>
+                  <h3 className="text-sm font-black">Offres officielles &amp; tarification par nombre de produits</h3>
                   <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Synchronisées en direct avec la section « Mes abonnements → Applications → StudyMarket ». Tout achat crédite immédiatement votre Carte Pub Visa liée à votre compte.
+                    Le 1er produit est toujours inclus. Chaque produit supplémentaire dispose de sa propre carte diffusée par l’algorithme avec un tarif journalier dégressif transparent.
                   </p>
                 </div>
                 <button
@@ -3361,8 +3645,46 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   onClick={() => setRechargeModalOpen(true)}
                   className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <CreditCard className="w-4 h-4" /> Recharge montant libre
+                  <CreditCard className="w-4 h-4" /> Recharger la Carte Pub
                 </button>
+              </SellerCard>
+
+              {/* Grille tarifaire dynamique par volume de produits */}
+              <SellerCard isDark={isDark} className="p-4 space-y-2.5 overflow-x-auto">
+                <div className="text-xs font-black">Barème dégressif par produit supplémentaire (FCFA / article / jour)</div>
+                <table className="w-full text-left text-[11.5px] border-collapse">
+                  <thead>
+                    <tr className={`border-b ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
+                      <th className="py-2 pr-3 font-bold">Format</th>
+                      <th className="py-2 px-3 font-bold">1er produit</th>
+                      <th className="py-2 px-3 font-bold">Produits 2 à 10</th>
+                      <th className="py-2 px-3 font-bold">Produits 11 à 30</th>
+                      <th className="py-2 pl-3 font-bold">31+ produits</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-500/10 tabular-nums">
+                    {(
+                      [
+                        'sponsored_product',
+                        'carousel_banner',
+                        'flash_deal',
+                        'global_campaign',
+                        'featured_shop',
+                      ] as AdFormat[]
+                    ).map((fmtId) => {
+                      const r = AD_EXTRA_PRODUCT_DAILY_RATES[fmtId];
+                      return (
+                        <tr key={fmtId}>
+                          <td className="py-2 pr-3 font-bold">{FORMAT_LABELS[fmtId]}</td>
+                          <td className="py-2 px-3 text-emerald-500 font-bold">Inclus</td>
+                          <td className="py-2 px-3">{r.tier1 > 0 ? `+${r.tier1} FCFA` : 'Forfait boutique'}</td>
+                          <td className="py-2 px-3">{r.tier2 > 0 ? `+${r.tier2} FCFA` : 'Forfait boutique'}</td>
+                          <td className="py-2 pl-3">{r.tier3 > 0 ? `+${r.tier3} FCFA` : 'Forfait boutique'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </SellerCard>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">

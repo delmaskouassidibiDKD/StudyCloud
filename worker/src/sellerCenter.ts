@@ -15,6 +15,7 @@ import {
   AD_CURRENCY_RATES_FROM_XOF,
   buildSellerAdsDashboardPayload,
   cleanAdText,
+  computeAdExtraProductSurcharge,
   debitSellerAdWalletForCampaign,
   ensureSellerAdWallet,
   ensureStudyMarketAdTables,
@@ -4578,13 +4579,21 @@ export async function handleSellerCenterRoutes(
       ? String(body.objective)
       : 'sales';
 
+    // Exclusions produits évaluées AVANT le calcul du volume facturé
+    const rawExcludedIds = Array.isArray(body.excluded_ids)
+      ? body.excluded_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 500)
+      : [];
+    const excludedIds = Array.from(new Set(rawExcludedIds));
+    const excludedSet = new Set(excludedIds);
+
     // Vérification stricte de la portée cible (anti-IDOR : un vendeur ne peut promouvoir QUE ses propres produits)
     let verifiedProductIds: string[] = [];
     let targetCategory = cleanAdText(body.target_category, 120);
+    let effectiveProductCount = 1;
 
     if (targetScope === 'selected_products') {
       const rawIds = Array.isArray(body.target_ids)
-        ? body.target_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 40)
+        ? body.target_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 200)
         : [];
       if (rawIds.length === 0) {
         return errorResponse('Sélectionnez au moins un produit de votre boutique pour cette campagne.', 400, origin);
@@ -4595,34 +4604,42 @@ export async function handleSellerCenterRoutes(
         `SELECT id FROM products WHERE seller_id = ? AND id IN (${placeholders})`,
         [sellerId, ...rawIds]
       );
-      verifiedProductIds = ownedRows.map((r: any) => String(r.id));
+      verifiedProductIds = ownedRows.map((r: any) => String(r.id)).filter((id) => !excludedSet.has(id));
       if (verifiedProductIds.length === 0) {
         return errorResponse('Aucun des produits sélectionnés n’appartient à votre boutique.', 403, origin);
       }
+      effectiveProductCount = verifiedProductIds.length;
     } else if (targetScope === 'category') {
       if (!targetCategory) {
         return errorResponse('Choisissez une catégorie à promouvoir.', 400, origin);
       }
-      const catCntRow = await safeFirst(
+      const catRows = await safeAll(
         db,
-        `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' AND LOWER(TRIM(COALESCE(category, ''))) = LOWER(TRIM(?))`,
+        `SELECT id FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' AND LOWER(TRIM(COALESCE(category, ''))) = LOWER(TRIM(?)) LIMIT 500`,
         [sellerId, targetCategory]
       );
-      if (Number(catCntRow?.cnt || 0) === 0) {
+      const activeCatIds = catRows.map((r: any) => String(r.id)).filter((id) => !excludedSet.has(id));
+      if (activeCatIds.length === 0) {
         return errorResponse('Publiez au moins un produit dans cette catégorie avant de lancer cette campagne.', 400, origin);
       }
+      effectiveProductCount = activeCatIds.length;
     } else if (targetScope === 'all_shop_products') {
-      const cntRow = await safeFirst(
+      const allRows = await safeAll(
         db,
-        `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published'`,
+        `SELECT id FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' LIMIT 500`,
         [sellerId]
       );
-      if (Number(cntRow?.cnt || 0) === 0) {
+      const activeAllIds = allRows.map((r: any) => String(r.id)).filter((id) => !excludedSet.has(id));
+      if (activeAllIds.length === 0) {
         return errorResponse('Publiez au moins un produit avant de promouvoir tous les produits de la boutique.', 400, origin);
       }
+      effectiveProductCount = activeAllIds.length;
+    } else {
+      effectiveProductCount = 1;
     }
 
     // Calcul du modèle économique et du tarif 100 % côté serveur (ZÉRO confiance aux prix client !)
+    // + Majoration progressive obligatoire selon le nombre réel de produits diffusés
     const rawBillingModel = String(body.billing_model || 'pack_duration').trim();
     const billingModel = ['pack_duration', 'pack_views', 'cpc', 'cpm'].includes(rawBillingModel)
       ? rawBillingModel
@@ -4631,6 +4648,8 @@ export async function handleSellerCenterRoutes(
 
     let durationDays = Math.max(1, Math.min(90, Math.round(Number(body.duration_days || 7) || 7)));
     let dailyBudget = Math.max(cfg.min_daily_budget_fcfa, Math.round(Number(body.daily_budget || 1000) || 1000));
+    let baseBudgetFcfa = 0;
+    let productSurchargeFcfa = 0;
     let totalBudget = 0;
     let targetImpressions = 0;
 
@@ -4643,13 +4662,20 @@ export async function handleSellerCenterRoutes(
       if (!planRow) {
         return errorResponse('Le pack publicitaire sélectionné n’est plus disponible.', 404, origin);
       }
-      totalBudget = Math.max(500, Math.round(Number(planRow.price || 0)));
       durationDays = Math.max(1, Math.min(365, Number(planRow.duration_days || 7)));
+      baseBudgetFcfa = Math.max(500, Math.round(Number(planRow.price || 0)));
+      const vol = computeAdExtraProductSurcharge(adFormat, targetScope === 'shop' ? 1 : effectiveProductCount, durationDays);
+      productSurchargeFcfa = vol.totalSurchargeFcfa;
+      totalBudget = Math.min(5000000, baseBudgetFcfa + productSurchargeFcfa);
       dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
       targetImpressions = billingModel === 'pack_views' ? Math.max(500, Math.round(totalBudget * 1.5)) : 0;
     } else if (billingModel === 'pack_views') {
       targetImpressions = Math.max(1000, Math.min(500000, Math.round(Number(body.target_impressions || 2000) || 2000)));
-      totalBudget = Math.max(500, Math.round((targetImpressions / 1000) * cfg.default_cpm_fcfa));
+      baseBudgetFcfa = Math.max(500, Math.round((targetImpressions / 1000) * cfg.default_cpm_fcfa));
+      const vol = computeAdExtraProductSurcharge(adFormat, targetScope === 'shop' ? 1 : effectiveProductCount, 1);
+      // Supplément de diffusion par carte produit supplémentaire pour les packs de vues
+      productSurchargeFcfa = Math.round(vol.perDaySurchargeFcfa * 2);
+      totalBudget = Math.min(5000000, baseBudgetFcfa + productSurchargeFcfa);
       dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
     } else if (billingModel === 'pack_duration') {
       // Pack sur mesure par durée sans plan prédéfini
@@ -4661,17 +4687,27 @@ export async function handleSellerCenterRoutes(
         global_campaign: 2200,
       };
       const perDay = baseRateByFormat[adFormat] || 800;
-      totalBudget = Math.max(500, Math.round(perDay * durationDays));
-      dailyBudget = perDay;
+      baseBudgetFcfa = Math.max(500, Math.round(perDay * durationDays));
+      const vol = computeAdExtraProductSurcharge(adFormat, targetScope === 'shop' ? 1 : effectiveProductCount, durationDays);
+      productSurchargeFcfa = vol.totalSurchargeFcfa;
+      totalBudget = Math.min(5000000, baseBudgetFcfa + productSurchargeFcfa);
+      dailyBudget = Math.max(perDay, Math.round(totalBudget / durationDays));
     } else {
-      // Mode Entreprise Performance (CPC ou CPM) : budget journalier contrôlé côté serveur
-      if (dailyBudget < cfg.min_daily_budget_fcfa || dailyBudget > cfg.max_daily_budget_fcfa) {
+      // Mode Entreprise Performance (CPC ou CPM) : plancher journalier indexé sur le nombre de produits
+      const vol = computeAdExtraProductSurcharge(adFormat, targetScope === 'shop' ? 1 : effectiveProductCount, durationDays);
+      const effectiveMinDaily = cfg.min_daily_budget_fcfa + vol.perDaySurchargeFcfa;
+      if (dailyBudget < effectiveMinDaily) {
+        dailyBudget = effectiveMinDaily;
+      }
+      if (dailyBudget > cfg.max_daily_budget_fcfa) {
         return errorResponse(
-          `Le budget journalier doit être compris entre ${cfg.min_daily_budget_fcfa.toLocaleString('fr-FR')} FCFA et ${cfg.max_daily_budget_fcfa.toLocaleString('fr-FR')} FCFA.`,
+          `Le budget journalier dépasse la limite autorisée (${cfg.max_daily_budget_fcfa.toLocaleString('fr-FR')} FCFA). Réduisez le nombre de produits ou ajustez votre durée.`,
           400,
           origin
         );
       }
+      baseBudgetFcfa = Math.round(Math.max(cfg.min_daily_budget_fcfa, Number(body.daily_budget || cfg.min_daily_budget_fcfa)) * durationDays);
+      productSurchargeFcfa = Math.max(0, Math.round(dailyBudget * durationDays) - baseBudgetFcfa);
       totalBudget = Math.round(dailyBudget * durationDays);
       if (totalBudget < 500 || totalBudget > 5000000) {
         return errorResponse('Budget total de campagne hors limites autorisées (500 à 5 000 000 FCFA).', 400, origin);
@@ -4747,11 +4783,7 @@ export async function handleSellerCenterRoutes(
           : 'flash'
         : '';
 
-    // Exclusions produits (ex : "Tous les produits sauf X")
-    const rawExcludedIds = Array.isArray(body.excluded_ids)
-      ? body.excluded_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 500)
-      : [];
-    const excludedIds = Array.from(new Set(rawExcludedIds));
+    // (excludedIds déjà résolu plus haut avant le calcul tarifaire par volume)
 
     // Personnalisation individuelle produit par produit (textes + prix flash réduit)
     const sanitizePerProductOverrides = (raw: any): Record<string, any> => {
@@ -5001,6 +5033,9 @@ export async function handleSellerCenterRoutes(
         approval_status: approvalStatus,
         is_free_privileged_ad: isFreePrivilegedAccount,
         requiresPayment: false,
+        billedProductCount: targetScope === 'shop' ? 1 : effectiveProductCount,
+        baseBudgetFcfa,
+        productSurchargeFcfa,
         totalBudgetFcfa: finalTotalBudget,
         walletBalanceFcfa: Math.max(0, Math.round(availableWallet - finalTotalBudget)),
         amountDueFcfa: 0,

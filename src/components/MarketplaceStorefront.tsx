@@ -3400,18 +3400,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         return true;
       })
       .map((b) => {
+        const isSingleProductCard = Boolean(b.productId);
         return {
-          id: `live-ad-banner-${b.campaignId}`,
+          id: `live-ad-banner-${b.campaignId}-${b.productId || 'shop'}`,
           campaignId: b.campaignId,
           productId: b.productId || '',
           targetCategory: b.targetCategory || '',
           badge: b.badge || (b.adFormat === 'flash_deal' ? 'VENTE FLASH' : 'SPONSORISÉ'),
           title: b.title,
           subtitle: b.subtitle,
-          cta: b.cta || 'Découvrir',
+          cta: b.cta || (isSingleProductCard ? 'Voir le produit' : 'Découvrir'),
           image: b.image || undefined,
-          images: Array.isArray(b.images) && b.images.length > 0 ? b.images : b.image ? [b.image] : undefined,
-          productCount: b.productCount || (Array.isArray(b.productIds) ? b.productIds.length : 0),
+          images: b.image ? [b.image] : undefined,
+          productCount: isSingleProductCard ? 1 : 0,
           theme: b.theme || (b.adFormat === 'flash_deal' ? 'flash' : 'dark'),
           adFormat: b.adFormat,
           discountPct: b.flashDiscountPct || 0,
@@ -3422,21 +3423,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           priorityRank: b.isFreePrivileged ? 1 : 0,
           onClick: async () => {
             trackAdEvent(b.campaignId, 'click', b.productId || '', activeSection);
-            if (b.targetScope === 'category' && b.targetCategory) {
-              openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
-              return;
-            }
-            if (
-              b.targetScope === 'shop' ||
-              b.targetScope === 'all_shop_products' ||
-              (Array.isArray(b.productIds) && b.productIds.length > 1)
-            ) {
-              setSelectedShop({ id: b.sellerId, name: b.shopName });
-              setShopInsideSearch('');
-              setIsShopInsideSearchOpen(false);
-              navigateSection('boutiques');
-              return;
-            }
             if (b.productId) {
               const foundLocal = productsList.find((p) => p.id === b.productId);
               if (foundLocal) {
@@ -3452,7 +3438,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 }
               } catch {}
             }
+            if (b.targetScope === 'category' && b.targetCategory) {
+              openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
+              return;
+            }
             setSelectedShop({ id: b.sellerId, name: b.shopName });
+            setShopInsideSearch('');
+            setIsShopInsideSearchOpen(false);
             navigateSection('boutiques');
           },
         };
@@ -5489,17 +5481,6 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
 
           const handleOpenFlashHero = async (hero: (typeof liveAds.flashDealsHero)[number]) => {
             trackAdEvent(hero.campaignId, 'click', hero.productId || '', 'offres');
-            if (hero.targetScope === 'category' && hero.targetCategory) {
-              openCategoryFeedDirect(hero.targetCategory, 'accueil');
-              return;
-            }
-            if (hero.targetScope === 'shop' || hero.targetScope === 'all_shop_products') {
-              setSelectedShop({ id: hero.sellerId, name: hero.shopName });
-              setShopInsideSearch('');
-              setIsShopInsideSearchOpen(false);
-              navigateSection('boutiques');
-              return;
-            }
             if (hero.productId) {
               const foundLocal =
                 liveOfferProducts.find((p) => p.id === hero.productId) ||
@@ -5517,13 +5498,19 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                 }
               } catch {}
             }
+            if (hero.targetScope === 'category' && hero.targetCategory) {
+              openCategoryFeedDirect(hero.targetCategory, 'accueil');
+              return;
+            }
             setSelectedShop({ id: hero.sellerId, name: hero.shopName });
+            setShopInsideSearch('');
+            setIsShopInsideSearchOpen(false);
             navigateSection('boutiques');
           };
 
           return (
           <div className="space-y-4 sm:space-y-5 animate-fadeIn">
-            {/* Vitrine Offres Flash & Chrono 100 % RÉELLE — défile 1-par-1 avec le vrai modèle choisi par le vendeur */}
+            {/* Vitrine Offres Flash & Chrono 100 % RÉELLE — 1 produit = 1 carte dédiée, rotation intelligente */}
             {currentEntry && currentEntry.rem && (
               <SponsoredImpressionObserver
                 campaignId={currentEntry.hero.campaignId}
@@ -5544,17 +5531,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
                       subtitle={currentEntry.hero.subtitle}
                       cta={currentEntry.hero.cta || 'Profiter de l’offre'}
                       image={currentEntry.hero.image || undefined}
-                      images={
-                        Array.isArray(currentEntry.hero.images) && currentEntry.hero.images.length > 0
-                          ? currentEntry.hero.images
-                          : currentEntry.hero.image
-                          ? [currentEntry.hero.image]
-                          : undefined
-                      }
-                      productCount={
-                        currentEntry.hero.productCount ||
-                        (Array.isArray(currentEntry.hero.productIds) ? currentEntry.hero.productIds.length : 1)
-                      }
+                      images={currentEntry.hero.image ? [currentEntry.hero.image] : undefined}
+                      productCount={currentEntry.hero.productId ? 1 : 0}
                       discountPct={currentEntry.hero.discountPct || 0}
                       originalPrice={currentEntry.hero.originalPrice || 0}
                       promoPrice={currentEntry.hero.promoPrice || 0}
