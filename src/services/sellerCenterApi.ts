@@ -272,6 +272,20 @@ export const SellerCenterAPI = {
   deleteAdDraft: (id: string) =>
     sellerFetch<{ success: boolean; id: string }>('/api/seller/ads/delete-draft', 'POST', { id }),
 
+  updateAdCampaignProducts: (payload: {
+    id: string;
+    exclude_product_id?: string;
+    restore_product_id?: string;
+    per_product_overrides?: Record<string, any>;
+  }) =>
+    sellerFetch<{
+      success: boolean;
+      id: string;
+      target_ids: string[];
+      excluded_ids: string[];
+      per_product_overrides: Record<string, any>;
+    }>('/api/seller/ads/update-products', 'POST', payload),
+
   savePromotion: (payload: Record<string, any>) =>
     sellerFetch<{ success: boolean; id: string; code?: string }>('/api/seller/promotions', 'POST', payload),
 

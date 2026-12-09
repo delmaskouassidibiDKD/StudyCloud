@@ -456,6 +456,8 @@ export async function ensureStudyMarketAdTables(db: any): Promise<void> {
     ['creative_image_url', "TEXT DEFAULT ''"],
     ['creative_theme', "TEXT DEFAULT 'dark'"],
     ['creative_flash_theme', "TEXT DEFAULT ''"],
+    ['excluded_ids_json', "TEXT DEFAULT '[]'"],
+    ['per_product_overrides_json', "TEXT DEFAULT '{}'"],
     ['flash_discount_pct', 'REAL DEFAULT 0'],
     ['flash_original_price', 'REAL DEFAULT 0'],
     ['flash_promo_price', 'REAL DEFAULT 0'],
@@ -961,10 +963,16 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
   const sellerId = String(camp.seller_id || '');
   if (!sellerId) return [];
 
+  const excludedSet = new Set(
+    parseJsonSafe<string[]>(camp.excluded_ids_json, [])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  );
+
+  let rawIds: string[] = [];
   if (scope === 'selected_products') {
-    return parseJsonSafe<string[]>(camp.target_ids_json, []).filter(Boolean);
-  }
-  if (scope === 'all_shop_products') {
+    rawIds = parseJsonSafe<string[]>(camp.target_ids_json, []).map((x) => String(x || '').trim()).filter(Boolean);
+  } else if (scope === 'all_shop_products') {
     const rows = await safeAll(
       db,
       `SELECT id FROM products
@@ -973,12 +981,11 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
          AND COALESCE(visibility, 'public') = 'public'
          AND COALESCE(moderation_status, 'active') = 'active'
          AND COALESCE(stock_qty, 1) > 0
-       ORDER BY created_at DESC LIMIT 120`,
+       ORDER BY created_at DESC LIMIT 200`,
       [sellerId]
     );
-    return rows.map((r: any) => String(r.id));
-  }
-  if (scope === 'category') {
+    rawIds = rows.map((r: any) => String(r.id));
+  } else if (scope === 'category') {
     const cat = String(camp.target_category || '').trim().toLowerCase();
     if (!cat) return [];
     const rows = await safeAll(
@@ -994,13 +1001,16 @@ export async function resolveCampaignProductIds(db: any, camp: any): Promise<str
            OR LOWER(COALESCE(subcategory, '')) LIKE ?
            OR LOWER(COALESCE(categories_json, '')) LIKE ?
          )
-       ORDER BY created_at DESC LIMIT 120`,
+       ORDER BY created_at DESC LIMIT 200`,
       [sellerId, `%${cat}%`, `%${cat}%`, `%${cat}%`]
     );
-    return rows.map((r: any) => String(r.id));
+    rawIds = rows.map((r: any) => String(r.id));
+  } else {
+    return [];
   }
-  // scope === 'shop'
-  return [];
+
+  if (excludedSet.size === 0) return rawIds;
+  return rawIds.filter((id) => !excludedSet.has(id));
 }
 
 /**
@@ -1457,6 +1467,9 @@ export async function getActiveStudyMarketAds(
       sellerId: string;
       adFormat: string;
       badge: string;
+      headline?: string;
+      subtitle?: string;
+      cta?: string;
       keywords: string[];
       targetCategory: string;
       priorityRank: number;
@@ -1538,6 +1551,9 @@ export async function getActiveStudyMarketAds(
       endDate: string;
       endAt: string;
       badge: string;
+      headline?: string;
+      subtitle?: string;
+      cta?: string;
     }
   >;
   featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank: number; isFreePrivileged: boolean }>;
@@ -1654,17 +1670,30 @@ export async function getActiveStudyMarketAds(
 
     const isGlobal = adFormat === 'global_campaign';
     const isFlashCapable = adFormat === 'flash_deal' || isGlobal;
+    const perProductOverrides = parseJsonSafe<Record<string, any>>(camp.per_product_overrides_json, {});
+    const endAtMs = endAtIso ? Date.parse(endAtIso) : NaN;
+    const isFlashExpired = Boolean(Number.isFinite(endAtMs) && Date.now() >= endAtMs);
 
     if (adFormat === 'sponsored_product' || isFlashCapable) {
       for (const pid of productIds) {
+        const ov = perProductOverrides && typeof perProductOverrides === 'object' ? perProductOverrides[pid] || {} : {};
+        const ovBadge = cleanAdText(ov.badge, 32);
+        const ovHeadline = cleanAdText(ov.headline, 90);
+        const ovSubtitle = cleanAdText(ov.subtitle, 140);
+        const ovCta = cleanAdText(ov.cta, 32);
+
         if (!sponsoredProducts[pid]) {
           sponsoredProducts[pid] = {
             campaignId: cid,
             sellerId: sid,
             adFormat,
             badge:
+              ovBadge ||
               cleanAdText(camp.creative_badge, 32) ||
               (adFormat === 'flash_deal' ? 'OFFRE FLASH' : isGlobal ? 'SPONSORISÉ' : 'Sponsorisé'),
+            headline: ovHeadline,
+            subtitle: ovSubtitle,
+            cta: ovCta,
             theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
             keywords,
             targetCategory,
@@ -1672,32 +1701,62 @@ export async function getActiveStudyMarketAds(
             isFreePrivileged: isFreePriv,
           };
         }
-        if (isFlashCapable && !flashDealProductIds[pid]) {
+        if (isFlashCapable && !isFlashExpired && !flashDealProductIds[pid]) {
+          const ovOrig = Math.max(0, Math.round(Number(ov.flashOriginalPrice ?? camp.flash_original_price ?? 0) || 0));
+          const ovPromo = Math.max(0, Math.round(Number(ov.flashPromoPrice ?? camp.flash_promo_price ?? 0) || 0));
+          const computedPct =
+            ovOrig > 0 && ovPromo > 0 && ovPromo < ovOrig
+              ? Math.max(1, Math.min(95, Math.round(((ovOrig - ovPromo) / ovOrig) * 100)))
+              : Math.max(0, Math.min(95, Math.round(Number(ov.flashDiscountPct ?? camp.flash_discount_pct ?? 0) || 0)));
           flashDealProductIds[pid] = {
             campaignId: cid,
-            discountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
-            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+            discountPct: computedPct,
+            originalPrice: ovOrig,
+            promoPrice: ovPromo,
             endDate: String(camp.end_date || ''),
             endAt: endAtIso,
-            badge: cleanAdText(camp.creative_badge, 32) || 'OFFRE FLASH',
+            badge: ovBadge || cleanAdText(camp.creative_badge, 32) || (computedPct > 0 ? `FLASH -${computedPct}%` : 'OFFRE FLASH'),
+            headline: ovHeadline,
+            subtitle: ovSubtitle,
           };
         }
       }
     }
 
     if (adFormat === 'carousel_banner' || isFlashCapable) {
-      const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
-      const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
+      const primaryPid = productIds[0] || '';
+      const primaryOv =
+        primaryPid && perProductOverrides && typeof perProductOverrides === 'object'
+          ? perProductOverrides[primaryPid] || {}
+          : {};
+      const resolvedOrig = Math.max(
+        0,
+        Math.round(Number(primaryOv.flashOriginalPrice ?? camp.flash_original_price ?? 0) || 0)
+      );
+      const resolvedPromo = Math.max(
+        0,
+        Math.round(Number(primaryOv.flashPromoPrice ?? camp.flash_promo_price ?? 0) || 0)
+      );
+      const pct =
+        resolvedOrig > 0 && resolvedPromo > 0 && resolvedPromo < resolvedOrig
+          ? Math.max(1, Math.min(95, Math.round(((resolvedOrig - resolvedPromo) / resolvedOrig) * 100)))
+          : Math.max(0, Math.min(95, Math.round(Number(primaryOv.flashDiscountPct ?? camp.flash_discount_pct ?? 0) || 0)));
+      const bannerTitle =
+        cleanAdText(primaryOv.headline, 90) ||
+        cleanAdText(camp.creative_headline, 90) ||
+        cleanAdText(primaryProduct?.title || camp.name, 90);
       const bannerSub =
+        cleanAdText(primaryOv.subtitle, 140) ||
         cleanAdText(camp.creative_subtitle, 140) ||
-        (isFlashCapable && Number(camp.flash_promo_price || 0) > 0
-          ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
+        (isFlashCapable && resolvedPromo > 0
+          ? `Prix flash ${resolvedPromo.toLocaleString('fr-FR')} FCFA • ${camp.shop_name}`
           : `${camp.shop_name}${targetCategory ? ` • ${targetCategory}` : ''}`);
       const bannerCta =
+        cleanAdText(primaryOv.cta, 32) ||
         cleanAdText(camp.creative_cta, 32) ||
         (scope === 'shop' ? 'Voir la boutique' : scope === 'category' ? 'Voir le rayon' : 'Découvrir');
       const bannerBadge =
+        cleanAdText(primaryOv.badge, 32) ||
         cleanAdText(camp.creative_badge, 32) ||
         (adFormat === 'flash_deal' ? (pct > 0 ? `FLASH -${pct}%` : 'OFFRE FLASH') : 'SPONSORISÉ');
       const carouselTheme = String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark'));
@@ -1705,32 +1764,34 @@ export async function getActiveStudyMarketAds(
         ? String(camp.creative_flash_theme || 'flash')
         : String(camp.creative_theme || 'flash');
 
-      carouselBanners.push({
-        campaignId: cid,
-        sellerId: sid,
-        shopName: String(camp.shop_name || 'Boutique'),
-        adFormat: adFormat === 'flash_deal' ? 'flash_deal' : 'carousel_banner',
-        targetScope: scope,
-        targetCategory,
-        productId: productIds[0] || '',
-        productIds,
-        productCount: productIds.length,
-        badge: bannerBadge,
-        title: bannerTitle,
-        subtitle: bannerSub,
-        cta: bannerCta,
-        image: fallbackImage,
-        images: resolvedBannerImages,
-        theme: carouselTheme,
-        endDate: String(camp.end_date || ''),
-        endAt: endAtIso,
-        flashDiscountPct: pct,
-        flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-        flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
-        isFreePrivileged: isFreePriv,
-      });
+      if (!(adFormat === 'flash_deal' && isFlashExpired)) {
+        carouselBanners.push({
+          campaignId: cid,
+          sellerId: sid,
+          shopName: String(camp.shop_name || 'Boutique'),
+          adFormat: adFormat === 'flash_deal' ? 'flash_deal' : 'carousel_banner',
+          targetScope: scope,
+          targetCategory,
+          productId: primaryPid,
+          productIds,
+          productCount: productIds.length,
+          badge: bannerBadge,
+          title: bannerTitle,
+          subtitle: bannerSub,
+          cta: bannerCta,
+          image: fallbackImage,
+          images: resolvedBannerImages,
+          theme: carouselTheme,
+          endDate: String(camp.end_date || ''),
+          endAt: endAtIso,
+          flashDiscountPct: pct,
+          flashOriginalPrice: resolvedOrig,
+          flashPromoPrice: resolvedPromo,
+          isFreePrivileged: isFreePriv,
+        });
+      }
 
-      if (isFlashCapable) {
+      if (isFlashCapable && !isFlashExpired) {
         flashDealsHero.push({
           campaignId: cid,
           sellerId: sid,
@@ -1738,10 +1799,13 @@ export async function getActiveStudyMarketAds(
           adFormat: isGlobal ? 'global_campaign' : 'flash_deal',
           targetScope: scope,
           targetCategory,
-          productId: productIds[0] || '',
+          productId: primaryPid,
           productIds,
           productCount: productIds.length,
-          badge: cleanAdText(camp.creative_badge, 32) || (pct > 0 ? `FLASH -${pct}%` : 'VENTE FLASH'),
+          badge:
+            cleanAdText(primaryOv.badge, 32) ||
+            cleanAdText(camp.creative_badge, 32) ||
+            (pct > 0 ? `FLASH -${pct}%` : 'VENTE FLASH'),
           title: bannerTitle,
           subtitle: bannerSub,
           cta: bannerCta,
@@ -1750,8 +1814,8 @@ export async function getActiveStudyMarketAds(
           theme: flashTheme,
           endAt: endAtIso,
           discountPct: pct,
-          originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-          promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+          originalPrice: resolvedOrig,
+          promoPrice: resolvedPromo,
           isFreePrivileged: isFreePriv,
         });
       }
@@ -2192,6 +2256,8 @@ export async function buildSellerAdsDashboardPayload(db: any, sellerId: string):
       target_scope: String(c.target_scope || 'selected_products'),
       target_category: String(c.target_category || ''),
       target_ids: parseJsonSafe<string[]>(c.target_ids_json, []),
+      excluded_ids: parseJsonSafe<string[]>(c.excluded_ids_json, []),
+      per_product_overrides: parseJsonSafe<Record<string, any>>(c.per_product_overrides_json, {}),
       objective: String(c.objective || 'sales'),
       billing_model: String(c.billing_model || 'pack_duration'),
       plan_id: String(c.plan_id || ''),

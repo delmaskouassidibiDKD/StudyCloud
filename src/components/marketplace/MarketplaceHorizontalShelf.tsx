@@ -12,6 +12,8 @@ export type HorizontalShelfTheme = 'mint' | 'orange' | 'emerald' | 'violet';
 export interface SponsoredMetaLike {
   campaignId: string;
   badge?: string;
+  headline?: string;
+  subtitle?: string;
   adFormat?: string;
   isFreePrivileged?: boolean;
 }
@@ -19,7 +21,13 @@ export interface SponsoredMetaLike {
 export interface FlashMetaLike {
   campaignId?: string;
   discountPct?: number;
+  originalPrice?: number;
+  promoPrice?: number;
+  endDate?: string;
+  endAt?: string;
   badge?: string;
+  headline?: string;
+  subtitle?: string;
 }
 
 /**
@@ -234,13 +242,37 @@ export const MarketplaceHorizontalShelf: React.FC<MarketplaceHorizontalShelfProp
             const reviewsCount = Number(item.reviews_count || 0);
 
             const sp = sponsoredMap[item.id];
-            const flash = flashMap[item.id];
+            const rawFlash = flashMap[item.id];
+            const flashEndRaw = rawFlash?.endAt || rawFlash?.endDate || '';
+            const flashEndMs = flashEndRaw ? Date.parse(flashEndRaw.includes('T') ? flashEndRaw : `${flashEndRaw}T23:59:59Z`) : 0;
+            const flash = rawFlash && !(Number.isFinite(flashEndMs) && flashEndMs > 0 && Date.now() >= flashEndMs)
+              ? rawFlash
+              : undefined;
             const campaignId = sp?.campaignId || item._ad_campaign_id || flash?.campaignId || '';
             const isSponsored = Boolean(sp || item._ad_is_sponsored || item.isBoosted || item.is_boosted);
             const discountPct = flash?.discountPct && flash.discountPct > 0
               ? Math.round(flash.discountPct)
               : realPromo?.discountPct || 0;
-            const oldPriceText = realPromo?.oldPriceText || null;
+            const currSym = String(item.currency || '').toUpperCase() === 'EUR'
+              ? '€'
+              : String(item.currency || '').toUpperCase() === 'USD'
+              ? '$'
+              : 'FCFA';
+            const hasFlashPromo = Boolean(flash && Number(flash.promoPrice || 0) > 0);
+            const mainPriceText = hasFlashPromo
+              ? `${Math.round(Number(flash!.promoPrice)).toLocaleString('fr-FR')} ${currSym}`
+              : item.price;
+            const oldPriceText = hasFlashPromo
+              ? Number(flash!.originalPrice || 0) > Number(flash!.promoPrice || 0)
+                ? `${Math.round(Number(flash!.originalPrice)).toLocaleString('fr-FR')} ${currSym}`
+                : item.price !== mainPriceText
+                ? item.price
+                : realPromo?.oldPriceText || null
+              : realPromo?.oldPriceText || null;
+            const displayTitle =
+              (flash?.headline && flash.headline.trim()) ||
+              (sp?.headline && sp.headline.trim()) ||
+              item.title;
 
             return (
               <SponsoredImpressionObserver
@@ -313,9 +345,9 @@ export const MarketplaceHorizontalShelf: React.FC<MarketplaceHorizontalShelfProp
                     <div className="space-y-1 min-w-0">
                       <h4
                         className="text-[12px] sm:text-[12.5px] font-semibold text-stone-900 dark:text-slate-100 line-clamp-2 leading-snug min-h-[32px]"
-                        title={item.title}
+                        title={displayTitle}
                       >
-                        {item.title}
+                        {displayTitle}
                       </h4>
 
                       {(item.sellerName || item.seller_name) && (
@@ -342,9 +374,13 @@ export const MarketplaceHorizontalShelf: React.FC<MarketplaceHorizontalShelfProp
                       )}
                     </div>
 
-                    <div className="space-y-0.5 pt-0.5">
-                      <div className="text-[13.5px] sm:text-[14.5px] font-black text-stone-950 dark:text-white leading-tight truncate">
-                        {item.price}
+                    <div className="space-y-0.5 pt-0.5 tabular-nums">
+                      <div
+                        className={`text-[13.5px] sm:text-[14.5px] font-black leading-tight truncate ${
+                          hasFlashPromo ? 'text-rose-600 dark:text-rose-400' : 'text-stone-950 dark:text-white'
+                        }`}
+                      >
+                        {mainPriceText}
                       </div>
                       {(oldPriceText || discountPct > 0) && (
                         <div className="flex items-center gap-1.5 flex-wrap">

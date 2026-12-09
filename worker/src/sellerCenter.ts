@@ -4746,9 +4746,62 @@ export async function handleSellerCenterRoutes(
           ? String(body.creative_flash_theme)
           : 'flash'
         : '';
-    const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
+
+    // Exclusions produits (ex : "Tous les produits sauf X")
+    const rawExcludedIds = Array.isArray(body.excluded_ids)
+      ? body.excluded_ids.map((x: any) => cleanAdText(x, 80)).filter(Boolean).slice(0, 500)
+      : [];
+    const excludedIds = Array.from(new Set(rawExcludedIds));
+
+    // Personnalisation individuelle produit par produit (textes + prix flash réduit)
+    const sanitizePerProductOverrides = (raw: any): Record<string, any> => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out: Record<string, any> = {};
+      const entries = Object.entries(raw).slice(0, 200);
+      for (const [pidRaw, val] of entries) {
+        const pid = cleanAdText(pidRaw, 80);
+        if (!pid || !val || typeof val !== 'object') continue;
+        const v: any = val;
+        const headline = cleanAdText(v.headline, 90);
+        const subtitle = cleanAdText(v.subtitle, 140);
+        const badge = cleanAdText(v.badge, 32);
+        const cta = cleanAdText(v.cta, 32);
+        const orig = Math.max(0, Math.round(Number(v.flashOriginalPrice || 0) || 0));
+        const promo = Math.max(0, Math.round(Number(v.flashPromoPrice || 0) || 0));
+        let pct = Math.max(0, Math.min(95, Math.round(Number(v.flashDiscountPct || 0) || 0)));
+        if (orig > 0 && promo > 0 && promo < orig) {
+          pct = Math.max(1, Math.min(95, Math.round(((orig - promo) / orig) * 100)));
+        }
+        if (headline || subtitle || badge || cta || promo > 0 || pct > 0) {
+          out[pid] = {
+            ...(headline ? { headline } : {}),
+            ...(subtitle ? { subtitle } : {}),
+            ...(badge ? { badge } : {}),
+            ...(cta ? { cta } : {}),
+            ...(orig > 0 ? { flashOriginalPrice: orig } : {}),
+            ...(promo > 0 && (orig === 0 || promo < orig) ? { flashPromoPrice: promo } : {}),
+            ...(pct > 0 ? { flashDiscountPct: pct } : {}),
+          };
+        }
+      }
+      return out;
+    };
+    const perProductOverrides = sanitizePerProductOverrides(body.per_product_overrides);
+
     const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
     const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
+    if (flashPromoPrice > 0 && flashOriginalPrice > 0 && flashPromoPrice >= flashOriginalPrice) {
+      return errorResponse(
+        'Le prix Flash réduit doit être strictement inférieur au prix normal du produit.',
+        400,
+        origin
+      );
+    }
+    const flashDiscountPct =
+      flashOriginalPrice > 0 && flashPromoPrice > 0 && flashPromoPrice < flashOriginalPrice
+        ? Math.max(1, Math.min(95, Math.round(((flashOriginalPrice - flashPromoPrice) / flashOriginalPrice) * 100)))
+        : Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
+
     const rawFlashEnd = String(body.flash_end_at || '').trim();
     let flashEndAt = '';
     if (rawFlashEnd && Number.isFinite(Date.parse(rawFlashEnd))) {
@@ -4766,16 +4819,48 @@ export async function handleSellerCenterRoutes(
     // Privilège Pubs Gratuites (Priorité Basse) — lu STRICTEMENT côté serveur depuis D1 (coché par l'Admin uniquement !)
     const isFreePrivilegedAccount = Number(wallet?.is_free_ads_enabled || 0) === 1;
     const availableWallet = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
-    const requestedPaymentMode = String(body.payment_mode || 'auto').trim().toLowerCase();
-    const shouldPayFromWallet =
-      !isFreePrivilegedAccount &&
-      (requestedPaymentMode === 'wallet' || (requestedPaymentMode === 'auto' && availableWallet >= totalBudget));
 
-    let paymentStatus: 'paid' | 'pending_payment' = 'pending_payment';
+    // RÈGLE STRICTE CARTE PUB PRÉCHARGÉE :
+    // Un vendeur doit d'abord recharger sa Carte Pub Visa avant de lancer une campagne.
+    // Si la carte est vide ou insuffisante, le serveur refuse et invite à recharger la carte d'abord.
+    if (!isFreePrivilegedAccount) {
+      if (availableWallet <= 0) {
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              'Votre Carte Pub Visa est vide (0 FCFA). Rechargez d’abord votre carte publicitaire avant de lancer une campagne.',
+            code: 'AD_CARD_EMPTY',
+            walletBalanceFcfa: 0,
+            totalBudgetFcfa: totalBudget,
+            missingFcfa: totalBudget,
+          },
+          402,
+          origin
+        );
+      }
+      if (availableWallet < totalBudget) {
+        const missingFcfa = Math.ceil(totalBudget - availableWallet);
+        return jsonResponse(
+          {
+            success: false,
+            error: `Solde insuffisant sur votre Carte Pub Visa (${Math.round(availableWallet).toLocaleString('fr-FR')} FCFA disponibles pour ${totalBudget.toLocaleString('fr-FR')} FCFA requis). Rechargez d’abord votre carte d’au moins ${missingFcfa.toLocaleString('fr-FR')} FCFA.`,
+            code: 'AD_CARD_INSUFFICIENT',
+            walletBalanceFcfa: Math.round(availableWallet),
+            totalBudgetFcfa: totalBudget,
+            missingFcfa,
+          },
+          402,
+          origin
+        );
+      }
+    }
+
+    let paymentStatus: 'paid' | 'pending_payment' = 'paid';
     let giftUsed = 0;
     let paidUsed = 0;
     let approvalStatus: 'pending_review' | 'approved' = 'pending_review';
-    let initialStatus: 'active' | 'paused' = 'paused';
+    let initialStatus: 'active' | 'paused' = 'active';
     let finalDailyBudget = dailyBudget;
     let finalTotalBudget = totalBudget;
     const isFreePrivilegedFlag = isFreePrivilegedAccount ? 1 : 0;
@@ -4800,7 +4885,7 @@ export async function handleSellerCenterRoutes(
           cleanAdText(`Campagne privilège gratuite (priorité basse) « ${name} »`, 260),
         ]
       );
-    } else if (shouldPayFromWallet) {
+    } else {
       const debit = await debitSellerAdWalletForCampaign(db, {
         userId: sellerId,
         amountFcfa: totalBudget,
@@ -4808,7 +4893,18 @@ export async function handleSellerCenterRoutes(
         note: `Campagne « ${name} » (${totalBudget.toLocaleString('fr-FR')} FCFA)`,
       });
       if (!debit.ok) {
-        return errorResponse(debit.error || 'Solde insuffisant sur la Carte Pub.', 402, origin);
+        return jsonResponse(
+          {
+            success: false,
+            error: debit.error || 'Solde insuffisant sur votre Carte Pub Visa. Rechargez d’abord votre carte.',
+            code: 'AD_CARD_INSUFFICIENT',
+            walletBalanceFcfa: Math.round(availableWallet),
+            totalBudgetFcfa: totalBudget,
+            missingFcfa: Math.max(0, Math.ceil(totalBudget - availableWallet)),
+          },
+          402,
+          origin
+        );
       }
       paymentStatus = 'paid';
       giftUsed = debit.giftUsed;
@@ -4827,20 +4923,22 @@ export async function handleSellerCenterRoutes(
     await safeExec(
       db,
       `INSERT INTO seller_ad_campaigns (
-        id, seller_id, name, promote_type, target_ids_json, objective, targeting_json,
-        daily_budget, total_budget, duration_days, start_date, end_date, status,
+        id, seller_id, name, promote_type, target_ids_json, excluded_ids_json, per_product_overrides_json,
+        objective, targeting_json, daily_budget, total_budget, duration_days, start_date, end_date, status,
         ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
         creative_cta, creative_image_url, creative_theme, creative_flash_theme, flash_discount_pct,
         flash_original_price, flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
       [
         campaignId,
         sellerId,
         name,
         promoteTypeLegacy,
         JSON.stringify(verifiedProductIds),
+        JSON.stringify(excludedIds),
+        JSON.stringify(perProductOverrides),
         objective,
         JSON.stringify(targetingObj),
         finalDailyBudget,
@@ -4878,11 +4976,9 @@ export async function handleSellerCenterRoutes(
       ]
     );
 
-    if (paymentStatus === 'paid') {
-      await syncWalletReservedBalance(db, sellerId);
-      if (approvalStatus === 'approved') {
-        await syncProductBoostFlagsForSeller(db, sellerId);
-      }
+    await syncWalletReservedBalance(db, sellerId);
+    if (approvalStatus === 'approved') {
+      await syncProductBoostFlagsForSeller(db, sellerId);
     }
 
     await logSellerAction(
@@ -4891,20 +4987,11 @@ export async function handleSellerCenterRoutes(
       actorLabel,
       isFreePrivilegedAccount
         ? `Campagne pub gratuite (priorité basse) lancée en direct`
-        : paymentStatus === 'paid'
-        ? `Campagne pub créée et soumise à validation (${finalTotalBudget.toLocaleString('fr-FR')} FCFA)`
-        : `Brouillon campagne pub en attente de paiement (${finalTotalBudget.toLocaleString('fr-FR')} FCFA)`,
+        : `Campagne pub financée via Carte Pub Visa et soumise à validation (${finalTotalBudget.toLocaleString('fr-FR')} FCFA)`,
       campaignId,
       actorUserId,
       'ads'
     );
-
-    const amountDueFcfa =
-      paymentStatus === 'paid'
-        ? 0
-        : requestedPaymentMode === 'paystack_full'
-        ? finalTotalBudget
-        : Math.max(100, Math.round(finalTotalBudget - availableWallet));
 
     return jsonResponse(
       {
@@ -4913,11 +5000,11 @@ export async function handleSellerCenterRoutes(
         payment_status: paymentStatus,
         approval_status: approvalStatus,
         is_free_privileged_ad: isFreePrivilegedAccount,
-        requiresPayment: paymentStatus === 'pending_payment',
+        requiresPayment: false,
         totalBudgetFcfa: finalTotalBudget,
-        walletBalanceFcfa: Math.round(availableWallet),
-        amountDueFcfa,
-        useWalletBalance: requestedPaymentMode !== 'paystack_full',
+        walletBalanceFcfa: Math.max(0, Math.round(availableWallet - finalTotalBudget)),
+        amountDueFcfa: 0,
+        useWalletBalance: true,
       },
       200,
       origin
@@ -5039,6 +5126,146 @@ export async function handleSellerCenterRoutes(
       'ads'
     );
     return jsonResponse({ success: true, id, deleted: true }, 200, origin);
+  }
+
+  if (path === '/api/seller/ads/update-products' && method === 'POST') {
+    const id = cleanPlainText(body.id, 80);
+    if (!id) {
+      return errorResponse('Identifiant de campagne manquant.', 400, origin);
+    }
+    const camp = await safeFirst(
+      db,
+      `SELECT id, seller_id, name, target_scope, target_ids_json, excluded_ids_json, per_product_overrides_json
+       FROM seller_ad_campaigns
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
+      [id, sellerId]
+    );
+    if (!camp) {
+      return errorResponse('Campagne introuvable.', 404, origin);
+    }
+
+    const parseJsonSafe = <T,>(raw: any, fb: T): T => {
+      try {
+        return raw ? JSON.parse(String(raw)) : fb;
+      } catch {
+        return fb;
+      }
+    };
+
+    const targetIds: string[] = Array.isArray(parseJsonSafe(camp.target_ids_json, []))
+      ? parseJsonSafe<string[]>(camp.target_ids_json, []).map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const excludedSet = new Set<string>(
+      Array.isArray(parseJsonSafe(camp.excluded_ids_json, []))
+        ? parseJsonSafe<string[]>(camp.excluded_ids_json, []).map((x) => String(x || '').trim()).filter(Boolean)
+        : []
+    );
+    let overridesMap: Record<string, any> =
+      parseJsonSafe(camp.per_product_overrides_json, {}) &&
+      typeof parseJsonSafe(camp.per_product_overrides_json, {}) === 'object'
+        ? parseJsonSafe<Record<string, any>>(camp.per_product_overrides_json, {})
+        : {};
+
+    const excludeId = cleanPlainText(body.exclude_product_id, 80);
+    const restoreId = cleanPlainText(body.restore_product_id, 80);
+
+    if (excludeId) {
+      excludedSet.add(excludeId);
+    }
+    if (restoreId) {
+      excludedSet.delete(restoreId);
+    }
+
+    if (body.per_product_overrides && typeof body.per_product_overrides === 'object' && !Array.isArray(body.per_product_overrides)) {
+      const nextOverrides: Record<string, any> = { ...overridesMap };
+      for (const [rawPid, rawVal] of Object.entries(body.per_product_overrides)) {
+        const pid = cleanPlainText(rawPid, 80);
+        if (!pid) continue;
+        if (rawVal === null) {
+          delete nextOverrides[pid];
+          continue;
+        }
+        if (typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+        const v = rawVal as any;
+        const origP = Math.max(0, Math.min(50_000_000, Math.round(Number(v.flash_original_price || 0))));
+        const promoP = Math.max(0, Math.min(50_000_000, Math.round(Number(v.flash_promo_price || 0))));
+        if (origP > 0 && promoP > 0 && promoP >= origP) {
+          return errorResponse(
+            'Le prix réduit Flash d’un produit doit être strictement inférieur à son prix normal.',
+            400,
+            origin
+          );
+        }
+        const computedPct =
+          origP > 0 && promoP > 0 && promoP < origP
+            ? Math.max(1, Math.min(95, Math.round(((origP - promoP) / origP) * 100)))
+            : Math.max(0, Math.min(95, Math.round(Number(v.flash_discount_pct || 0))));
+
+        const cleanEntry: Record<string, any> = {};
+        const h = cleanPlainText(v.headline, 120);
+        const s = cleanPlainText(v.subtitle, 160);
+        const b = cleanPlainText(v.badge, 40);
+        const c = cleanPlainText(v.cta, 40);
+        if (h) cleanEntry.headline = h;
+        if (s) cleanEntry.subtitle = s;
+        if (b) cleanEntry.badge = b;
+        if (c) cleanEntry.cta = c;
+        if (origP > 0) cleanEntry.flash_original_price = origP;
+        if (promoP > 0) cleanEntry.flash_promo_price = promoP;
+        if (computedPct > 0) cleanEntry.flash_discount_pct = computedPct;
+
+        if (Object.keys(cleanEntry).length > 0) {
+          nextOverrides[pid] = cleanEntry;
+        } else {
+          delete nextOverrides[pid];
+        }
+      }
+      // Cap total stored overrides safely
+      const capped: Record<string, any> = {};
+      for (const [k, v] of Object.entries(nextOverrides).slice(0, 400)) {
+        capped[k] = v;
+      }
+      overridesMap = capped;
+    }
+
+    const finalExcluded = Array.from(excludedSet).slice(0, 5000);
+    const nowIso = new Date().toISOString();
+
+    await safeExec(
+      db,
+      `UPDATE seller_ad_campaigns
+       SET excluded_ids_json = ?, per_product_overrides_json = ?, updated_at = ?
+       WHERE id = ? AND seller_id = ?`,
+      [JSON.stringify(finalExcluded), JSON.stringify(overridesMap), nowIso, id, sellerId]
+    );
+
+    await syncProductBoostFlagsForSeller(db, sellerId);
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      excludeId
+        ? `Produit retiré de la campagne « ${camp.name || id} »`
+        : restoreId
+        ? `Produit réintégré dans la campagne « ${camp.name || id} »`
+        : `Personnalisation des produits mise à jour sur « ${camp.name || id} »`,
+      id,
+      actorUserId,
+      'ads'
+    );
+
+    return jsonResponse(
+      {
+        success: true,
+        id,
+        excluded_ids: finalExcluded,
+        per_product_overrides: overridesMap,
+        target_ids: targetIds,
+      },
+      200,
+      origin
+    );
   }
 
   if (path === '/api/seller/promotions' && method === 'POST') {

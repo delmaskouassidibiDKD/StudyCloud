@@ -2423,6 +2423,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         sellerId: string;
         adFormat: string;
         badge: string;
+        headline?: string;
+        subtitle?: string;
+        cta?: string;
         theme?: string;
         keywords: string[];
         targetCategory: string;
@@ -2507,6 +2510,9 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         endDate: string;
         endAt?: string;
         badge: string;
+        headline?: string;
+        subtitle?: string;
+        cta?: string;
       }
     >;
     featuredShopIds: Record<string, { campaignId: string; badge: string; priorityRank?: number; isFreePrivileged?: boolean }>;
@@ -3039,7 +3045,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     const showUnitSuffix = dkdInfo.saleMode === 'wholesale_only' || (dkdInfo.unitName && dkdInfo.unitName !== 'Pièce');
 
     const activeSponsor = liveAds.sponsoredProducts[item.id];
-    const activeFlash = liveAds.flashDealProductIds[item.id];
+    const rawActiveFlash = liveAds.flashDealProductIds[item.id];
+    const activeFlashRem = rawActiveFlash ? computeRealRemaining(rawActiveFlash.endAt || rawActiveFlash.endDate) : null;
+    // Retour automatique au prix initial à la seconde exacte où le chrono expire
+    const activeFlash = rawActiveFlash && (!activeFlashRem || !activeFlashRem.expired) ? rawActiveFlash : undefined;
     const resolvedCampaignId =
       activeSponsor?.campaignId || item._ad_campaign_id || activeFlash?.campaignId || '';
     const isSponsoredItem = Boolean(
@@ -3047,6 +3056,30 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
     );
 
     const sponsorThemeStyle = isSponsoredItem ? getSponsoredProductThemeStyle(activeSponsor?.theme) : null;
+    const customProductHeadline =
+      (activeFlash?.headline && activeFlash.headline.trim()) ||
+      (activeSponsor?.headline && activeSponsor.headline.trim()) ||
+      '';
+    const customProductSubtitle =
+      (activeFlash?.subtitle && activeFlash.subtitle.trim()) ||
+      (activeSponsor?.subtitle && activeSponsor.subtitle.trim()) ||
+      '';
+    const displayCardTitle = customProductHeadline || item.title;
+
+    const flashPromoPriceNum = activeFlash && activeFlash.promoPrice > 0 ? Math.round(activeFlash.promoPrice) : 0;
+    const flashOriginalPriceNum =
+      activeFlash && activeFlash.originalPrice > 0 ? Math.round(activeFlash.originalPrice) : 0;
+    const hasLiveFlashPrice = Boolean(activeFlash && flashPromoPriceNum > 0);
+    const displayMainPrice = hasLiveFlashPrice
+      ? `${flashPromoPriceNum.toLocaleString('fr-FR')} ${currSym}`
+      : item.price;
+    const displayStrikePrice = hasLiveFlashPrice
+      ? flashOriginalPriceNum > flashPromoPriceNum
+        ? `${flashOriginalPriceNum.toLocaleString('fr-FR')} ${currSym}`
+        : item.price !== displayMainPrice
+        ? item.price
+        : oldPrice
+      : oldPrice;
 
     const cardNode = (
       <div
@@ -3071,14 +3104,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               {activeFlash ? (
                 <div className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded bg-gradient-to-r from-orange-600 to-rose-600 text-white text-[8px] sm:text-[8.5px] font-black uppercase tracking-wide shadow-2xs">
                   <span>{activeFlash.discountPct > 0 ? `FLASH -${activeFlash.discountPct}%` : activeFlash.badge || 'OFFRE FLASH'}</span>
-                  {(() => {
-                    const rem = computeRealRemaining(activeFlash.endAt || activeFlash.endDate);
-                    return rem && !rem.expired ? (
-                      <span className="px-1 py-[1px] rounded bg-black/30 text-[7.5px] font-mono tabular-nums">
-                        {rem.shortLabel}
-                      </span>
-                    ) : null;
-                  })()}
+                  {activeFlashRem && !activeFlashRem.expired ? (
+                    <span className="px-1 py-[1px] rounded bg-black/30 text-[7.5px] font-mono tabular-nums">
+                      {activeFlashRem.shortLabel}
+                    </span>
+                  ) : null}
                 </div>
               ) : isSponsoredItem ? (
                 <div
@@ -3178,10 +3208,15 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           <div className="p-2.5 sm:p-3 space-y-1">
             <h3
               className="text-xs sm:text-[13.5px] font-bold text-stone-950 dark:text-white line-clamp-2 leading-snug min-h-[34px] sm:min-h-[38px]"
-              title={item.title}
+              title={displayCardTitle}
             >
-              {item.title}
+              {displayCardTitle}
             </h3>
+            {customProductSubtitle && (
+              <p className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 truncate">
+                {customProductSubtitle}
+              </p>
+            )}
 
             <button
               type="button"
@@ -3224,18 +3259,22 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         {/* Prix en NOIR franc + Unité + Indicateur Gros + Couleurs configurées */}
         <div className="px-2 sm:px-3 pb-2.5 sm:pb-3 pt-0 space-y-1.5">
           <div>
-            <div className="flex items-baseline gap-1 flex-wrap">
-              <span className="text-sm sm:text-base font-black text-stone-950 dark:text-white">
-                {item.price}
+            <div className="flex items-baseline gap-1.5 flex-wrap tabular-nums">
+              <span
+                className={`text-sm sm:text-base font-black ${
+                  hasLiveFlashPrice ? 'text-rose-600 dark:text-rose-400' : 'text-stone-950 dark:text-white'
+                }`}
+              >
+                {displayMainPrice}
               </span>
               {showUnitSuffix && (
                 <span className="text-[10px] font-bold text-stone-500 dark:text-slate-400">
                   /{dkdInfo.unitAbbr}
                 </span>
               )}
-              {oldPrice && dkdInfo.saleMode !== 'wholesale_only' && (
+              {displayStrikePrice && dkdInfo.saleMode !== 'wholesale_only' && (
                 <span className="text-[10px] sm:text-[11px] text-stone-400 line-through font-medium">
-                  {oldPrice}
+                  {displayStrikePrice}
                 </span>
               )}
             </div>
