@@ -251,6 +251,8 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
   const [templateCategoryFilter, setTemplateCategoryFilter] = useState<
     'recommended' | 'all' | AdTemplateCategory
   >('recommended');
+  const [confirmDeleteCampId, setConfirmDeleteCampId] = useState<string>('');
+  const [sponsoredPreviewIdx, setSponsoredPreviewIdx] = useState<number>(0);
 
   const loadAdsDashboard = useCallback(
     async (silent = false) => {
@@ -444,30 +446,52 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
 
   const missingWalletFcfa = Math.max(0, estimatedCostFcfa - wallet.available_balance_fcfa);
 
-  // Produit principal sélectionné pour l'aperçu temps réel
-  const primarySelectedProduct = useMemo(() => {
-    if (form.target_scope === 'selected_products' && form.target_ids.length > 0) {
-      return publishedProducts.find((p) => p.id === form.target_ids[0]) || null;
+  // Liste complète des produits ciblés pour l'aperçu multi-produits en temps réel
+  const targetedProductsForPreview = useMemo(() => {
+    if (form.target_scope === 'selected_products') {
+      if (form.target_ids.length > 0) {
+        const byId = new Map(publishedProducts.map((p) => [p.id, p]));
+        return form.target_ids.map((id) => byId.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p));
+      }
+      return publishedProducts.slice(0, 1);
+    }
+    if (form.target_scope === 'all_shop_products') {
+      return publishedProducts;
     }
     if (form.target_scope === 'category' && form.target_category) {
-      return (
-        publishedProducts.find(
-          (p) =>
-            String(p.category || '').toLowerCase() === form.target_category.toLowerCase() ||
-            (Array.isArray(p.categories) && p.categories.some((c) => c.toLowerCase() === form.target_category.toLowerCase()))
-        ) || publishedProducts[0] || null
+      const matched = publishedProducts.filter(
+        (p) =>
+          String(p.category || '').toLowerCase() === form.target_category.toLowerCase() ||
+          (Array.isArray(p.categories) && p.categories.some((c) => c.toLowerCase() === form.target_category.toLowerCase()))
       );
+      return matched.length > 0 ? matched : publishedProducts.slice(0, 1);
     }
-    return publishedProducts[0] || null;
+    return [];
   }, [form.target_scope, form.target_ids, form.target_category, publishedProducts]);
 
-  const previewImage =
-    form.creative_image_url ||
-    primarySelectedProduct?.images?.[0] ||
-    primarySelectedProduct?.imageUrl ||
-    data.shopProfile?.shop_banner_url ||
-    data.shopProfile?.shop_avatar_url ||
-    '';
+  const primarySelectedProduct = targetedProductsForPreview[0] || publishedProducts[0] || null;
+  const activeSponsoredPreviewProduct =
+    targetedProductsForPreview.length > 0
+      ? targetedProductsForPreview[sponsoredPreviewIdx % targetedProductsForPreview.length]
+      : primarySelectedProduct;
+
+  const previewImages = useMemo(() => {
+    if (form.creative_image_url) return [form.creative_image_url];
+    const imgs: string[] = [];
+    for (const p of targetedProductsForPreview) {
+      const u = String(p?.images?.[0] || p?.imageUrl || '').trim();
+      if (u && !imgs.includes(u)) imgs.push(u);
+      if (imgs.length >= 4) break;
+    }
+    if (imgs.length > 0) return imgs;
+    const fallbackShopImg = String(
+      data.shopProfile?.shop_banner_url || data.shopProfile?.shop_avatar_url || ''
+    ).trim();
+    return fallbackShopImg ? [fallbackShopImg] : [];
+  }, [form.creative_image_url, targetedProductsForPreview, data.shopProfile]);
+
+  const previewImage = previewImages[0] || '';
+  const previewProductCount = form.target_scope === 'shop' ? 0 : targetedProductsForPreview.length;
 
   const handleUploadCreativeImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -666,14 +690,16 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
     }
   };
 
-  const handleDeleteDraft = async (campId: string) => {
+  const handleDeleteCampaignPermanently = async (campId: string) => {
     setBusyCampId(campId);
     try {
       await SellerCenterAPI.deleteAdDraft(campId);
-      notify('Brouillon supprimé.');
+      setConfirmDeleteCampId('');
+      notify('Campagne supprimée définitivement de votre historique.');
+      window.dispatchEvent(new CustomEvent('studycloud_marketplace_ads_updated'));
       await loadAdsDashboard(true);
     } catch (err: any) {
-      notify(err?.message || 'Impossible de supprimer ce brouillon.');
+      notify(err?.message || 'Impossible de supprimer cette campagne.');
     } finally {
       setBusyCampId('');
     }
@@ -820,6 +846,8 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                 subtitle={previewSubtitleText}
                 cta={form.creative_cta.trim() || tpl.defaultCta}
                 image={previewImage}
+                images={previewImages}
+                productCount={previewProductCount}
                 discountPct={form.ad_format === 'flash_deal' ? form.flash_discount_pct || 25 : tpl.id === 'promo_ticket' ? 20 : 0}
                 originalPrice={form.ad_format === 'flash_deal' ? form.flash_original_price : 0}
                 promoPrice={form.ad_format === 'flash_deal' ? form.flash_promo_price : 0}
@@ -1220,31 +1248,20 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                               </button>
 
                               {c.payment_status === 'pending_payment' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openPaystackForCampaign(
-                                        c.id,
-                                        c.name,
-                                        Math.max(100, c.total_budget - wallet.available_balance_fcfa),
-                                        true
-                                      )
-                                    }
-                                    className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <CreditCard className="w-3.5 h-3.5" /> Payer maintenant
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleDeleteDraft(c.id)}
-                                    className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
-                                    title="Supprimer ce brouillon"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPaystackForCampaign(
+                                      c.id,
+                                      c.name,
+                                      Math.max(100, c.total_budget - wallet.available_balance_fcfa),
+                                      true
+                                    )
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" /> Payer maintenant
+                                </button>
                               )}
 
                               {c.payment_status === 'paid' && c.approval_status === 'approved' && c.status === 'active' && (
@@ -1281,6 +1298,46 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                                     <Square className="w-3 h-3" /> Arrêter
                                   </button>
                                 )}
+
+                              {(c.payment_status === 'pending_payment' ||
+                                c.status === 'stopped' ||
+                                c.status === 'completed' ||
+                                c.approval_status === 'rejected' ||
+                                c.approval_status === 'suspended') &&
+                                (confirmDeleteCampId === c.id ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleDeleteCampaignPermanently(c.id)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      {isBusy ? 'Suppression...' : 'Confirmer'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => setConfirmDeleteCampId('')}
+                                      className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                        isDark
+                                          ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                                          : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      Annuler
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setConfirmDeleteCampId(c.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    title="Supprimer définitivement cette campagne de l'historique"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" /> Supprimer
+                                  </button>
+                                ))}
                             </div>
                           </div>
 
@@ -2169,38 +2226,84 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                   {/* Rendu fidèle de la bannière ou carte produit */}
                   <div className={`mx-auto transition-all ${previewDevice === 'mobile' ? 'max-w-[290px]' : 'w-full'}`}>
                     {form.ad_format === 'sponsored_product' ? (
-                      <div
-                        className={`rounded-2xl border overflow-hidden shadow-md transition-all ${
-                          isDark ? 'bg-[#131926]' : 'bg-white'
-                        } ${sponsoredThemeStyle.cardBorderCls}`}
-                      >
-                        <div className="relative h-40 bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-3">
-                          <span
-                            className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider inline-flex items-center gap-1 ${sponsoredThemeStyle.badgeCls}`}
+                      <div className="space-y-2">
+                        <div
+                          className={`rounded-2xl border overflow-hidden shadow-md transition-all ${
+                            isDark ? 'bg-[#131926]' : 'bg-white'
+                          } ${sponsoredThemeStyle.cardBorderCls}`}
+                        >
+                          <div className="relative h-40 bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-3">
+                            <span
+                              className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider inline-flex items-center gap-1 ${sponsoredThemeStyle.badgeCls}`}
+                            >
+                              <span>{form.creative_badge || selectedThemeSpec.defaultBadge || 'Sponsorisé'}</span>
+                            </span>
+                            {activeSponsoredPreviewProduct?.images?.[0] || activeSponsoredPreviewProduct?.imageUrl || previewImage ? (
+                              <img
+                                src={
+                                  activeSponsoredPreviewProduct?.images?.[0] ||
+                                  activeSponsoredPreviewProduct?.imageUrl ||
+                                  previewImage
+                                }
+                                alt="Aperçu"
+                                referrerPolicy="no-referrer"
+                                className="max-h-full max-w-full object-contain"
+                              />
+                            ) : (
+                              <Target className="w-8 h-8 opacity-30" />
+                            )}
+                          </div>
+                          <div className="p-3 space-y-1">
+                            <div className="text-xs font-bold line-clamp-2">
+                              {activeSponsoredPreviewProduct?.title ||
+                                form.creative_headline ||
+                                'Titre de votre produit sponsorisé'}
+                            </div>
+                            <div className="text-[11px] opacity-65">{data.shopProfile?.shop_name || 'Votre boutique'}</div>
+                            <div className={`text-sm font-black pt-1 tabular-nums ${sponsoredThemeStyle.accentPriceCls}`}>
+                              {activeSponsoredPreviewProduct?.price || fmt(5000)}
+                            </div>
+                          </div>
+                        </div>
+                        {targetedProductsForPreview.length > 1 && (
+                          <div
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] ${
+                              isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+                            }`}
                           >
-                            {sponsoredThemeStyle.badgePrefix && <span>{sponsoredThemeStyle.badgePrefix}</span>}
-                            <span>{form.creative_badge || selectedThemeSpec.defaultBadge || 'Sponsorisé'}</span>
-                          </span>
-                          {previewImage ? (
-                            <img
-                              src={previewImage}
-                              alt="Aperçu"
-                              referrerPolicy="no-referrer"
-                              className="max-h-full max-w-full object-contain"
-                            />
-                          ) : (
-                            <Target className="w-8 h-8 opacity-30" />
-                          )}
-                        </div>
-                        <div className="p-3 space-y-1">
-                          <div className="text-xs font-bold line-clamp-2">
-                            {form.creative_headline || primarySelectedProduct?.title || 'Titre de votre produit sponsorisé'}
+                            <span className="font-semibold opacity-80">
+                              Carte {(sponsoredPreviewIdx % targetedProductsForPreview.length) + 1} / {targetedProductsForPreview.length} (chaque produit a sa propre fiche sponsorisée)
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSponsoredPreviewIdx(
+                                    (i) => (i - 1 + targetedProductsForPreview.length) % targetedProductsForPreview.length
+                                  )
+                                }
+                                className={`p-1 rounded-md border cursor-pointer ${
+                                  isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
+                                }`}
+                                title="Produit précédent"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSponsoredPreviewIdx((i) => (i + 1) % targetedProductsForPreview.length)
+                                }
+                                className={`p-1 rounded-md border cursor-pointer ${
+                                  isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-200 hover:bg-white'
+                                }`}
+                                title="Produit suivant"
+                              >
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          <div className="text-[11px] opacity-65">{data.shopProfile?.shop_name || 'Votre boutique'}</div>
-                          <div className={`text-sm font-black pt-1 tabular-nums ${sponsoredThemeStyle.accentPriceCls}`}>
-                            {primarySelectedProduct?.price || fmt(5000)}
-                          </div>
-                        </div>
+                        )}
                       </div>
                     ) : (
                       <AdBannerTemplateCard
@@ -2233,6 +2336,8 @@ export const SellerAdsManagerPanel: React.FC<Props> = ({ data, isDark, onRefresh
                           (form.target_scope === 'shop' ? 'Voir la boutique' : selectedThemeSpec.defaultCta || 'Découvrir')
                         }
                         image={previewImage}
+                        images={previewImages}
+                        productCount={previewProductCount}
                         discountPct={form.ad_format === 'flash_deal' ? form.flash_discount_pct || 20 : 0}
                         originalPrice={form.ad_format === 'flash_deal' ? form.flash_original_price : 0}
                         promoPrice={form.ad_format === 'flash_deal' ? form.flash_promo_price : 0}

@@ -1576,23 +1576,45 @@ export async function getActiveStudyMarketAds(
         : rawEndAt
       : '';
 
-    // Résoudre une image par défaut si le vendeur n'a pas téléversé de bannière personnalisée
-    let fallbackImage = sanitizeAdImageUrl(camp.creative_image_url);
+    // Résoudre les images produits (jusqu'à 4 pour les campagnes multi-produits)
+    const customCreativeImg = sanitizeAdImageUrl(camp.creative_image_url);
+    let fallbackImage = customCreativeImg;
+    const productGalleryImages: string[] = [];
     let primaryProduct: any = null;
     if (productIds.length > 0) {
-      primaryProduct = await safeFirst(
+      const sampleIds = productIds.slice(0, 4);
+      const placeholders = sampleIds.map(() => '?').join(',');
+      const sampleRows = await safeAll(
         db,
-        `SELECT id, title, price, image_urls_json FROM products WHERE id = ? LIMIT 1`,
-        [productIds[0]]
+        `SELECT id, title, price, image_urls_json FROM products WHERE id IN (${placeholders})`,
+        sampleIds
       );
-      if (!fallbackImage && primaryProduct?.image_urls_json) {
-        const imgs = parseJsonSafe<string[]>(primaryProduct.image_urls_json, []);
-        fallbackImage = sanitizeAdImageUrl(imgs[0] || '');
+      const rowById = new Map<string, any>();
+      for (const r of sampleRows) rowById.set(String(r.id), r);
+      primaryProduct = rowById.get(String(productIds[0])) || sampleRows[0] || null;
+      for (const pid of sampleIds) {
+        const pr = rowById.get(String(pid));
+        if (!pr?.image_urls_json) continue;
+        const imgs = parseJsonSafe<string[]>(pr.image_urls_json, []);
+        const firstUrl = sanitizeAdImageUrl(imgs[0] || '');
+        if (firstUrl && !productGalleryImages.includes(firstUrl)) {
+          productGalleryImages.push(firstUrl);
+        }
+      }
+      if (!fallbackImage && productGalleryImages.length > 0) {
+        fallbackImage = productGalleryImages[0];
       }
     }
     if (!fallbackImage) {
       fallbackImage = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
     }
+    const resolvedBannerImages = customCreativeImg
+      ? [customCreativeImg]
+      : productGalleryImages.length > 0
+      ? productGalleryImages
+      : fallbackImage
+      ? [fallbackImage]
+      : [];
 
     if (adFormat === 'sponsored_product' || adFormat === 'flash_deal') {
       for (const pid of productIds) {
@@ -1647,11 +1669,13 @@ export async function getActiveStudyMarketAds(
         targetCategory,
         productId: productIds[0] || '',
         productIds,
+        productCount: productIds.length,
         badge: bannerBadge,
         title: bannerTitle,
         subtitle: bannerSub,
         cta: bannerCta,
         image: fallbackImage,
+        images: resolvedBannerImages,
         theme: String(camp.creative_theme || (adFormat === 'flash_deal' ? 'flash' : 'dark')),
         endDate: String(camp.end_date || ''),
         endAt: endAtIso,

@@ -4968,18 +4968,59 @@ export async function handleSellerCenterRoutes(
     return jsonResponse({ success: true, id, status: reqStatus, refunded_fcfa: refunded }, 200, origin);
   }
 
-  if (path === '/api/seller/ads/delete-draft' && method === 'POST') {
+  if (
+    (path === '/api/seller/ads/delete-draft' || path === '/api/seller/ads/delete-campaign') &&
+    method === 'POST'
+  ) {
     const id = cleanPlainText(body.id, 80);
-    const draft = await safeFirst(
+    if (!id) {
+      return errorResponse('Identifiant de campagne manquant.', 400, origin);
+    }
+    const camp = await safeFirst(
       db,
-      `SELECT id FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1`,
+      `SELECT id, name, status, approval_status, payment_status
+       FROM seller_ad_campaigns
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
       [id, sellerId]
     );
-    if (!draft) {
-      return errorResponse('Seul un brouillon non payé peut être supprimé.', 400, origin);
+    if (!camp) {
+      return errorResponse('Campagne introuvable.', 404, origin);
     }
+
+    const st = String(camp.status || '');
+    const appr = String(camp.approval_status || '');
+    const pay = String(camp.payment_status || '');
+    const isDeletable =
+      pay === 'pending_payment' ||
+      st === 'stopped' ||
+      st === 'completed' ||
+      appr === 'rejected' ||
+      appr === 'suspended';
+
+    if (!isDeletable) {
+      return errorResponse(
+        'Arrêtez d’abord cette campagne avant de la supprimer définitivement de votre historique.',
+        400,
+        origin
+      );
+    }
+
+    await safeExec(db, `DELETE FROM ad_tracking_events WHERE campaign_id = ?`, [id]);
+    await safeExec(db, `DELETE FROM ad_daily_stats WHERE campaign_id = ?`, [id]);
     await safeExec(db, `DELETE FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?`, [id, sellerId]);
-    return jsonResponse({ success: true, id }, 200, origin);
+    await syncWalletReservedBalance(db, sellerId);
+    await syncProductBoostFlagsForSeller(db, sellerId);
+    await logSellerAction(
+      db,
+      sellerId,
+      actorLabel,
+      `Campagne pub supprimée définitivement (${camp.name || id})`,
+      id,
+      actorUserId,
+      'ads'
+    );
+    return jsonResponse({ success: true, id, deleted: true }, 200, origin);
   }
 
   if (path === '/api/seller/promotions' && method === 'POST') {

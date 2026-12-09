@@ -2438,11 +2438,13 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       targetCategory: string;
       productId: string;
       productIds: string[];
+      productCount?: number;
       badge: string;
       title: string;
       subtitle: string;
       cta: string;
       image: string;
+      images?: string[];
       theme: string;
       endDate: string;
       endAt?: string;
@@ -3297,6 +3299,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       subtitle: string;
       cta: string;
       image?: string;
+      images?: string[];
+      productCount?: number;
       theme: string;
       adFormat?: 'carousel_banner' | 'flash_deal' | 'featured_shop';
       discountPct?: number;
@@ -3335,6 +3339,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           subtitle: b.subtitle,
           cta: b.cta || 'Découvrir',
           image: b.image || undefined,
+          images: Array.isArray(b.images) && b.images.length > 0 ? b.images : b.image ? [b.image] : undefined,
+          productCount: b.productCount || (Array.isArray(b.productIds) ? b.productIds.length : 0),
           theme: b.theme || (b.adFormat === 'flash_deal' ? 'flash' : 'dark'),
           adFormat: b.adFormat,
           discountPct: b.flashDiscountPct || 0,
@@ -3349,7 +3355,11 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
               openCategoryFeedDirect(b.targetCategory, activeSection === 'categories' ? 'split' : 'accueil');
               return;
             }
-            if (b.targetScope === 'shop' || b.targetScope === 'all_shop_products') {
+            if (
+              b.targetScope === 'shop' ||
+              b.targetScope === 'all_shop_products' ||
+              (Array.isArray(b.productIds) && b.productIds.length > 1)
+            ) {
               setSelectedShop({ id: b.sellerId, name: b.shopName });
               setShopInsideSearch('');
               setIsShopInsideSearchOpen(false);
@@ -3613,6 +3623,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           subtitle={ad.subtitle}
           cta={ad.cta}
           image={ad.image}
+          images={ad.images}
+          productCount={ad.productCount}
           discountPct={ad.discountPct}
           originalPrice={ad.originalPrice}
           promoPrice={ad.promoPrice}
@@ -3687,6 +3699,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
           subtitle={ad.subtitle}
           cta={ad.cta}
           image={ad.image}
+          images={ad.images}
+          productCount={ad.productCount}
           discountPct={ad.discountPct}
           originalPrice={ad.originalPrice}
           promoPrice={ad.promoPrice}
