@@ -145,11 +145,14 @@ export function createCloudflareOpenAiRequester(params: {
       messages,
       max_tokens: maxTokens,
     };
+    const lowerM = model.toLowerCase();
+    if (lowerM.includes("gpt-oss") || lowerM.includes("glm-4.7")) {
+      bodyObj.reasoning_effort = "low";
+    }
     if (tools.length > 0) {
       bodyObj.tools = tools;
       if (toolChoice) {
         // Gemma 4 26B & Llama 4 Scout performent beaucoup mieux avec tool_choice:"auto" qu'avec un objet forcé sur Workers AI
-        const lowerM = model.toLowerCase();
         const preferAutoToolChoice = lowerM.includes("gemma-4") || lowerM.includes("llama-4-scout");
         bodyObj.tool_choice = preferAutoToolChoice && typeof toolChoice === "object" ? "auto" : toolChoice;
       }

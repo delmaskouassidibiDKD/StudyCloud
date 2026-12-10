@@ -37,7 +37,7 @@ import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 
 import { getBasePedagogicalRules, getCreationSpecificRule, getCommonDeepCreationDirective } from "./creations/prompts";
 import { validateAndFormatCreation } from "./creations/validator";
-import { formatBlueprintForPrompt, getOrCreateDocumentBlueprint } from "./creations/documentBlueprint";
+import { formatBlueprintForPrompt, getOrCreateDocumentBlueprint, type DocumentBlueprint } from "./creations/documentBlueprint";
 import {
   computeSha256DocumentFingerprint,
   getCachedDocumentIngestion,
@@ -45,12 +45,21 @@ import {
   saveDocumentVisionOcrCache,
 } from "./creations/documentIngestionCache";
 import {
+  normalizeAndRebalanceCreation,
+  runDeterministicQaAudit,
+} from "./creations/deterministicQa";
+import {
+  inferIsScientificDocument,
+  runSpecializedCreationPole,
+  shouldUseSpecializedPole,
+} from "./creations/specializedPoles";
+import {
   reserveCreditsAtomically,
   settleCreditReservation,
   refundCreditReservation,
   type CreditReservation,
 } from "./billing/atomicCredits";
-import type { CreationResult } from "./creations/types";
+import type { CreationResult, CreationType } from "./creations/types";
 import { isChefModel, orchestrateMultiAgentTeam } from "./ai-team/orchestrator";
 import {
   AGENT_DELMAS_PUBLIC_NAME,
@@ -2103,6 +2112,7 @@ ${combinedTeacherFileContent}
           let routedCandidateModels: string[] | null = null;
           let routedMaxCtxChars = 75000;
           let actualBackendModel = sanitizeRetiredModelId(targetModel, delmasRoleConfig.role_tutor_model);
+          let resolvedBlueprint: DocumentBlueprint | null = null;
 
           // Pipeline Création Profonde (Étape 1 Blueprint D1 + Routeur Option B) pour le Menu de Création
           if (isAgentCreationTask && !isTeacherGradebook && !isSellerCenter && !useOpenRouterPowerPath) {
@@ -2133,6 +2143,7 @@ ${combinedTeacherFileContent}
                   fingerprint: docFingerprint,
                 });
                 if (bpRes.blueprint) {
+                  resolvedBlueprint = bpRes.blueprint;
                   blueprintCacheHit = bpRes.fromCache;
                   systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
                   // Lorsque le Blueprint couvre déjà l'intégralité du cours (>28K chars), on réduit le texte brut à 30K
@@ -2230,6 +2241,16 @@ CONSIGNES STRICTES DE CONTINUATION :
                 mode: "delmas" | "creation_studio";
                 steps: number;
                 toolCalls: AgentToolTraceEntry[];
+              }
+            | undefined;
+          let creationPipelineMeta:
+            | {
+                pole: string;
+                fanOutBranches: number;
+                surgicalRepairs: string[];
+                qaScore: number;
+                totalPoints?: number;
+                latexFixesApplied?: number;
               }
             | undefined;
 
@@ -2449,6 +2470,69 @@ CONSIGNES STRICTES DE CONTINUATION :
               }
             } catch (orchErr) {
               logger.warn("Agent Delmas Option B orchestrator exception, falling back to direct chain", { event: "orchestrator_error", error: orchErr });
+            }
+          }
+
+          // ══════════════════════════════════════════════════════════════════════════════
+          // BRANCHE 2 (PHASE 2 ENTERPRISE) : PÔLES SPÉCIALISÉS + FAN-OUT PARALLÈLE +
+          // AUDITEUR QA DÉTERMINISTE (0 JETON) + RÉPARATION CHIRURGICALE PAR SECTION
+          // Pour : devoir-complet, exercices-ecrits, resume, carte-mentale, carte-mentale-2,
+          //        infographie, pdf (chaque étudiant reçoit toujours une création unique !)
+          // ══════════════════════════════════════════════════════════════════════════════
+          const normalizedReqCreationType = String(body.requested_type || requestedType || "")
+            .toLowerCase()
+            .replace(/_/g, "-")
+            .trim();
+          if (
+            !answerText &&
+            isAgentCreationTask &&
+            !isTeacherGradebook &&
+            !isSellerCenter &&
+            !useOpenRouterPowerPath &&
+            cfToken &&
+            accountId &&
+            shouldUseSpecializedPole(normalizedReqCreationType)
+          ) {
+            try {
+              const poleRes = await runSpecializedCreationPole({
+                creationType: normalizedReqCreationType as CreationType,
+                creationTitle,
+                docName,
+                docContent: combinedSourceForRouting,
+                userPrompt: effectivePrompt,
+                compactSessionMemory,
+                blueprint: resolvedBlueprint,
+                roleConfig: delmasRoleConfig,
+                cfToken,
+                accountId,
+                stripReasoning: stripAiReasoningScratchpad,
+              });
+
+              if (poleRes.success && poleRes.creationResult) {
+                verifiedLoopCreation = poleRes.creationResult;
+                answerText = poleRes.creationResult.chat_response || "";
+                actualBackendModel = poleRes.modelUsed || actualBackendModel;
+                effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
+                if (poleRes.totalTokens > 0 || poleRes.promptTokens > 0 || poleRes.completionTokens > 0) {
+                  cfUsagePromptTokens = poleRes.promptTokens;
+                  cfUsageCompletionTokens = poleRes.completionTokens;
+                  cfUsageTotalTokens = poleRes.totalTokens || (poleRes.promptTokens + poleRes.completionTokens);
+                }
+                creationPipelineMeta = {
+                  pole: poleRes.poleName,
+                  fanOutBranches: poleRes.fanOutBranches,
+                  surgicalRepairs: poleRes.surgicalRepairs,
+                  qaScore: poleRes.qaReport?.score ?? 100,
+                  totalPoints: poleRes.qaReport?.totalPoints,
+                  latexFixesApplied: poleRes.qaReport?.latexFixesApplied ?? 0,
+                };
+              }
+            } catch (poleErr) {
+              logger.warn("Specialized creation pole failed, falling back to classic tool loop", {
+                event: "specialized_pole_fallback",
+                creationType: normalizedReqCreationType,
+                error: poleErr,
+              });
             }
           }
 
@@ -2997,6 +3081,39 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             }
           }
 
+          // Phase 2 — Auditeur Qualité Déterministe (0 jeton, <5ms) appliqué aussi au Pôle 1 (QCM, Vrai/Faux, Flashcards) & replis
+          if (
+            isAgentCreationTask &&
+            creationRes.mode === "creation" &&
+            creationRes.creation_type &&
+            creationRes.creation_data &&
+            !creationPipelineMeta
+          ) {
+            const isSciDoc = inferIsScientificDocument(resolvedBlueprint, docName || "", combinedSourceForRouting);
+            const norm = normalizeAndRebalanceCreation(
+              creationRes.creation_type,
+              creationRes.creation_data,
+              creationRes.creation_title || creationTitle
+            );
+            creationRes = {
+              ...creationRes,
+              creation_data: norm.data,
+            };
+            const qa = runDeterministicQaAudit({
+              creationType: creationRes.creation_type,
+              data: norm.data,
+              isScientificOrMath: isSciDoc,
+            });
+            creationPipelineMeta = {
+              pole: "pole1_evaluation",
+              fanOutBranches: 1,
+              surgicalRepairs: [],
+              qaScore: qa.score,
+              totalPoints: qa.totalPoints,
+              latexFixesApplied: norm.latexFixes,
+            };
+          }
+
           // ══════════════════════════════════════════════════════════════════════════════
           // SAUVEGARDE AUTOMATIQUE EN ARRIÈRE-PLAN DANS CLOUDFLARE D1
           // Même si l'utilisateur quitte l'écran, recharge la page ou ouvre une nouvelle conversation,
@@ -3349,6 +3466,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               visionCacheHit,
               blueprintCacheHit,
             },
+            creationPipeline: creationPipelineMeta,
           };
         };
 
@@ -3424,6 +3542,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           openRouterModelId: returnedOpenRouterModelId,
           openRouterUsage: returnedOpenRouterUsage,
           ingestionCache: returnedIngestionCache,
+          creationPipeline: returnedCreationPipeline,
         } = await executeGenerationAndPersist();
 
         return new Response(JSON.stringify({
@@ -3445,6 +3564,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               : undefined,
           agent_loop: returnedAgentLoopMeta || undefined,
           ingestion_cache: returnedIngestionCache || undefined,
+          creation_pipeline: returnedCreationPipeline || undefined,
           perceptionReport: returnedPerceptionReport || undefined,
           model: effectiveModelUsed,
           power_mode_used: Boolean(returnedUsedPower),

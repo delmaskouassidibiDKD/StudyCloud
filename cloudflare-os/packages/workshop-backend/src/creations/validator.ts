@@ -242,6 +242,7 @@ export function validateAndFormatCreation(
          parsed.columns || parsed.piliers || parsed.root || parsed.branches ||
          parsed.noeud_central || parsed.noeuds || parsed.mermaid ||
          parsed.overview || parsed.formulas || parsed.key_definitions ||
+         parsed.metrics || parsed.highlights || parsed.chapters ||
          parsed.written_exercise || parsed.sections || parsed.exercises || parsed.exercices || parsed.parts)
       ? parsed
       : null;
@@ -284,9 +285,9 @@ export function validateAndFormatCreation(
     creationType = 'carte-memoire';
   } else if (reqTypeNorm.includes('resume') || reqTypeNorm.includes('summary') || parsedTypeNorm.includes('resume') || parsedTypeNorm.includes('summary') || parsed.overview || parsed.formulas || parsed.key_definitions || payloadData?.overview || payloadData?.key_definitions) {
     creationType = 'resume';
-  } else if (reqTypeNorm.includes('infographie') || parsedTypeNorm.includes('infographie') || parsed.key_figures || parsed.steps || payloadData?.key_figures) {
+  } else if (reqTypeNorm.includes('infographie') || parsedTypeNorm.includes('infographie') || parsed.key_figures || parsed.metrics || parsed.steps || payloadData?.key_figures || payloadData?.metrics) {
     creationType = 'infographie';
-  } else if (reqTypeNorm.includes('pdf') || parsedTypeNorm.includes('pdf')) {
+  } else if (reqTypeNorm.includes('pdf') || parsedTypeNorm.includes('pdf') || parsed.chapters || payloadData?.chapters) {
     creationType = 'pdf';
   } else if (parsed.parts || payloadData?.parts) {
     creationType = 'devoir-complet';
@@ -415,6 +416,8 @@ export function validateAndFormatCreation(
       comparison_table: creationData.comparison_table || { headers: [], rows: [] },
       traps_and_tips: normTraps,
       practical_example: creationData.practical_example || { statement: '', resolution_steps: [] },
+      active_recall: Array.isArray(creationData.active_recall) ? creationData.active_recall : [],
+      key_takeaways: Array.isArray(creationData.key_takeaways) ? creationData.key_takeaways : [],
       sections: Array.isArray(creationData.sections) ? creationData.sections : []
     };
   }

@@ -161,20 +161,21 @@ export async function getOrCreateDocumentBlueprint(params: {
     }
   }
 
-  // 2. Extraction profonde ultra-rapide sans surcharge de réflexion (benchmark Cloudflare réel) :
-  // - Cours <= 115K chars : Llama 4 Scout 17B en priorité (~10-14s, 131K ctx, 0 jeton thinking, ~900 tokens)
-  // - Cours > 115K chars : Gemma 4 26B en priorité (fenêtre géante 256K contexte)
+  // 2. Extraction profonde ultra-rapide (calibrée sur benchmark live Cloudflare Workers AI) :
+  // - Cours <= 115K chars : Llama 3.3 70B Fast (~9-13s, 0 thinking bloat) puis GPT-OSS 120B (reasoning_effort: low)
+  // - Cours > 115K chars  : Gemma 4 26B en priorité (fenêtre géante 256K contexte)
   const candidateModels = Array.from(
     new Set(
       trimmed.length > 115000
         ? [
             roleConfig.role_tutor_model || OPTION_B_MODELS.TUTOR_VISION,
+            OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
             roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
           ]
         : [
-            roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
             OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
-            roleConfig.role_tutor_model || OPTION_B_MODELS.TUTOR_VISION,
+            roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
+            roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
           ]
     )
   );
@@ -244,6 +245,9 @@ SCHÉMA JSON EXACT :
           },
           body: JSON.stringify({
             model,
+            ...(model.toLowerCase().includes("gpt-oss") || model.toLowerCase().includes("glm-4.7")
+              ? { reasoning_effort: "low" }
+              : {}),
             messages: [
               { role: "system", content: systemPrompt },
               { role: "user", content: userMsg },
