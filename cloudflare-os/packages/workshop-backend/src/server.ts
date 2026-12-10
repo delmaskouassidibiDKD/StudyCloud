@@ -37,11 +37,19 @@ import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 
 import { getBasePedagogicalRules, getCreationSpecificRule, getCommonDeepCreationDirective } from "./creations/prompts";
 import { validateAndFormatCreation } from "./creations/validator";
+import { formatBlueprintForPrompt, getOrCreateDocumentBlueprint } from "./creations/documentBlueprint";
 import type { CreationResult } from "./creations/types";
 import { isChefModel, orchestrateMultiAgentTeam } from "./ai-team/orchestrator";
+import {
+  AGENT_DELMAS_PUBLIC_NAME,
+  OPTION_B_MODELS,
+  getAgentDelmasRoleConfig,
+  routeAgentDelmasModel,
+  sanitizeRetiredModelId,
+} from "./ai-team/delmasRouter";
 import { createCloudflareOpenAiRequester, type AgentToolTraceEntry } from "./agent-loop/toolLoopCore";
 import { runTeacherDelmasAgentLoop, type DelmasActionItem } from "./agent-loop/teacherDelmasAgent";
-import { runCreationStudioAgentLoop } from "./agent-loop/creationStudioAgent";
+import { auditCreationQuality, runCreationStudioAgentLoop } from "./agent-loop/creationStudioAgent";
 import {
   DEFAULT_GLOBAL_CONFIG,
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -1007,36 +1015,39 @@ Donne une observation fidèle et exhaustive sans inventer.`;
         : "image/jpeg";
     const dataUrl = `data:${detectedMime};base64,${cleanB64}`;
 
-    // Tentative 1 (Haute précision OCR) : Llama 4 Scout 17B Vision via /v1/chat/completions
-    try {
-      const scoutRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${cfToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "@cf/meta/llama-4-scout-17b-16e-instruct",
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: cfVisionPrompt },
-                { type: "image_url", image_url: { url: dataUrl } },
-              ],
-            },
-          ],
-          max_tokens: 4096,
-        }),
-      });
-      if (scoutRes.ok) {
-        const scoutData: any = await scoutRes.json();
-        const scoutText = scoutData?.choices?.[0]?.message?.content || "";
-        if (scoutText && scoutText.trim().length > 15) {
-          return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(scoutText.trim()));
+    // Tentative 1 & 2 (Option B — Vision Haute Précision OCR/PDF/Manuscrit) :
+    // Gemma 4 26B Vision ($0.10/$0.30) puis Llama 4 Scout 17B Vision ($0.27/$0.85)
+    for (const visionModel of [OPTION_B_MODELS.TUTOR_VISION, OPTION_B_MODELS.FALLBACK_MULTIMODAL]) {
+      try {
+        const visionRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${cfToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: visionModel,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: cfVisionPrompt },
+                  { type: "image_url", image_url: { url: dataUrl } },
+                ],
+              },
+            ],
+            max_tokens: 4096,
+          }),
+        });
+        if (visionRes.ok) {
+          const visionData: any = await visionRes.json();
+          const visionText = visionData?.choices?.[0]?.message?.content || "";
+          if (visionText && visionText.trim().length > 15) {
+            return stripAiReasoningScratchpad(cleanTechnicalMediaJargon(visionText.trim()));
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     // Tentative 2 (Secours éprouvé) : Llama 3.2 11B Vision avec base64 direct (compact et rapide)
     const runUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`;
@@ -1532,7 +1543,7 @@ export default {
         const orchestratorInstruction = String(body.orchestratorInstruction || '').trim();
 
         const userPrompt = String(body.message || body.prompt || "").trim();
-        let targetModel = String(body.model || body.requested_model || "@cf/meta/llama-3.3-70b-instruct-fp8-fast").trim();
+        let targetModel = String(body.model || body.requested_model || "agent-delmas").trim();
         const history = Array.isArray(body.history) ? body.history : (Array.isArray(body.messages) ? body.messages : []);
         const rawDocContent = String(body.attachedFileContent || body.file_content || body.documentContent || body.docContent || "").trim();
         const isPlaceholderDocContent = /^\[(?:Image|Image haute résolution|Enregistrement audio|Fichier Audio|Fichier Vidéo|Document PDF|Document|Présentation PowerPoint|Tableau Excel)\b[^\]]*\]$/i.test(rawDocContent);
@@ -1572,13 +1583,12 @@ export default {
           delmasModeRequested === "powerful" || isExplicitOpenRouterModel;
 
         if (!isOpenRouterRequested) {
-          if (targetModel.includes("llama-3.3") && !targetModel.includes("fp8-fast")) {
-            targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-          } else if (targetModel.includes("gemini") || targetModel.includes("flash")) {
-            // Remplacement des anciens identifiants Gemini hérités par Llama 3.3 Fast (hors OpenRouter explicite)
-            targetModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-          } else if (targetModel.includes("claude-3-5")) {
+          if (targetModel.includes("claude-3-5")) {
             targetModel = "claude-sonnet-4-5";
+          } else {
+            // Migration automatique de tous les modèles retirés (Kimi, DeepSeek V4/R1, GLM 5.3)
+            // tout en préservant les modèles actifs comme @cf/zai-org/glm-4.7-flash et @cf/google/gemma-4-26b-a4b-it
+            targetModel = sanitizeRetiredModelId(targetModel, OPTION_B_MODELS.TUTOR_VISION);
           }
         }
 
@@ -2000,13 +2010,59 @@ ${combinedTeacherFileContent}
 ══════════════════════════════════════════════════════════════════════════════`;
           }
 
+          // Configuration des rôles internes Agent Delmas (Option B — 100 % actifs Free+Paid, pilotables depuis le Tableau de bord)
+          const delmasRoleConfig = await getAgentDelmasRoleConfig(db);
+          const combinedSourceForRouting = [extractedVisionReport, docContent, audioTranscript]
+            .filter(Boolean)
+            .join("\n\n");
+          let routedCandidateModels: string[] | null = null;
+          let routedMaxCtxChars = 75000;
+          let actualBackendModel = sanitizeRetiredModelId(targetModel, delmasRoleConfig.role_tutor_model);
+
+          // Pipeline Création Profonde (Étape 1 Blueprint D1 + Routeur Option B) pour le Menu de Création
+          if (isAgentCreationTask && !isTeacherGradebook && !isSellerCenter && !useOpenRouterPowerPath) {
+            const creationRoute = routeAgentDelmasModel({
+              roleConfig: delmasRoleConfig,
+              userPrompt: effectivePrompt,
+              docName,
+              docContent: combinedSourceForRouting,
+              hasImageOrVisual: Boolean((imageBase64 && imageBase64.length > 50) || documentImages.length > 0),
+              isAgentCreationTask: true,
+              requestedType: body.requested_type || requestedType,
+            });
+            targetModel = creationRoute.primaryModel;
+            actualBackendModel = creationRoute.primaryModel;
+            routedCandidateModels = creationRoute.fallbackChain;
+            routedMaxCtxChars = creationRoute.maxContextChars;
+
+            if (combinedSourceForRouting.length >= 3500) {
+              try {
+                const docBlueprint = await getOrCreateDocumentBlueprint({
+                  db,
+                  userId,
+                  docName: docName || creationTitle,
+                  docContent: combinedSourceForRouting,
+                  cfToken,
+                  accountId,
+                  roleConfig: delmasRoleConfig,
+                });
+                if (docBlueprint) {
+                  systemPrompt += `\n\n${formatBlueprintForPrompt(docBlueprint)}`;
+                }
+              } catch (bpErr) {
+                logger.warn("Document blueprint extraction skipped", { event: "blueprint_error", error: bpErr });
+              }
+            }
+          }
+
           const friendlyNameMap: Record<string, string> = {
-            "@cf/meta/llama-3.3-70b-instruct-fp8-fast": "Agent Delmas (Chef Multi-IA)",
-            "@cf/meta/llama-3.3-70b-instruct": "Agent Delmas (Chef Multi-IA)",
-            "@cf/moonshotai/kimi-k2.7-code": "Kimi K2.7 Code",
-            "@cf/zai-org/glm-5.3-flash": "GLM 5.3 Flash",
-            "@cf/deepseek-ai/deepseek-v4-pro-0813": "DeepSeek V4 Pro",
-            "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": "DeepSeek R1 32B",
+            "@cf/google/gemma-4-26b-a4b-it": AGENT_DELMAS_PUBLIC_NAME,
+            "@cf/openai/gpt-oss-120b": AGENT_DELMAS_PUBLIC_NAME,
+            "@cf/zai-org/glm-4.7-flash": AGENT_DELMAS_PUBLIC_NAME,
+            "@cf/meta/llama-4-scout-17b-16e-instruct": AGENT_DELMAS_PUBLIC_NAME,
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast": AGENT_DELMAS_PUBLIC_NAME,
+            "@cf/meta/llama-3.3-70b-instruct": AGENT_DELMAS_PUBLIC_NAME,
+            "agent-delmas": AGENT_DELMAS_PUBLIC_NAME,
             "claude-3-5-sonnet-20241022": "Claude 3.5 Sonnet",
             "claude-sonnet-4-5": "Claude Sonnet 4.5",
             "gpt-4o-mini": "OpenAI GPT-4o Mini",
@@ -2262,9 +2318,9 @@ CONSIGNES STRICTES DE CONTINUATION :
           }
 
           // ══════════════════════════════════════════════════════════════════════════════
-          // BRANCHE 1 : AGENT DELMAS (CHEF D'ÉQUIPE MULTI-IA LLAMA 3.3 - CHAT UNIQUEMENT)
+          // BRANCHE 1 : AGENT DELMAS (ORCHESTRATEUR MULTI-MODÈLES OPTION B - CHAT)
           // ══════════════════════════════════════════════════════════════════════════════
-          if (!answerText && isChefModel(targetModel) && !isAgentCreationTask) {
+          if (!answerText && isChefModel(targetModel) && !isAgentCreationTask && !isTeacherGradebook && !isSellerCenter) {
             try {
               const orchResult = await orchestrateMultiAgentTeam({
                 targetModel,
@@ -2274,6 +2330,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                 docContent,
                 docName,
                 imageBase64,
+                mimeType,
                 audioBase64,
                 videoBase64,
                 videoUrl,
@@ -2284,14 +2341,22 @@ CONSIGNES STRICTES DE CONTINUATION :
                 perceptionReport: [extractedVisionReport, audioTranscript].filter(Boolean).join("\n\n"),
                 documentBase64,
                 documentImages,
+                roleConfig: delmasRoleConfig,
+                db,
               });
 
               if (orchResult.isOrchestrated && orchResult.finalAnswer) {
                 answerText = stripAiReasoningScratchpad(orchResult.finalAnswer);
-                effectiveModelUsed = orchResult.effectiveModelUsed;
+                effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
+                if (orchResult.actualBackendModel) {
+                  actualBackendModel = orchResult.actualBackendModel;
+                }
+                if (orchResult.promptTokens) cfUsagePromptTokens = orchResult.promptTokens;
+                if (orchResult.completionTokens) cfUsageCompletionTokens = orchResult.completionTokens;
+                if (orchResult.totalTokens) cfUsageTotalTokens = orchResult.totalTokens;
               }
             } catch (orchErr) {
-              logger.warn("Multi-agent team orchestrator exception, will fallback to direct Llama call", { event: "orchestrator_error", error: orchErr });
+              logger.warn("Agent Delmas Option B orchestrator exception, falling back to direct chain", { event: "orchestrator_error", error: orchErr });
             }
           }
 
@@ -2373,8 +2438,8 @@ CONSIGNES STRICTES DE CONTINUATION :
                       cfMessages.push({
                         role: "user",
                         content: isAgentCreationTask
-                          ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${activeInfo ? activeInfo.slice(0, 65000) : "Fichier joint par l'étudiant."}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeInfo ? activeInfo.slice(0, 65000) : "Fichier joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant travaille sur ${mediaDesc.article} (« ${docName || "Fichier joint"} ») et pose la question : « ${m.content} ».\n1. Commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou contenu réel que tu observes dans ${mediaDesc.article}.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur ${mediaDesc.article}.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
+                          ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
+                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant travaille sur ${mediaDesc.article} (« ${docName || "Fichier joint"} ») et pose la question : « ${m.content} ».\n1. Commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou contenu réel que tu observes dans ${mediaDesc.article}.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur ${mediaDesc.article}.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
                       });
                     } else {
                       cfMessages.push({ role: m.role, content: m.content });
@@ -2385,9 +2450,18 @@ CONSIGNES STRICTES DE CONTINUATION :
                 }
 
                 const candidateWorkerModels =
-                  targetModel === "@cf/moonshotai/kimi-k2.7-code"
-                    ? [targetModel, "@cf/moonshotai/kimi-k2.5"]
-                    : [targetModel];
+                  routedCandidateModels && routedCandidateModels.length > 0
+                    ? routedCandidateModels
+                    : Array.from(
+                        new Set([
+                          sanitizeRetiredModelId(targetModel, delmasRoleConfig.role_tutor_model),
+                          delmasRoleConfig.role_tutor_model,
+                          delmasRoleConfig.role_reasoning_model,
+                          delmasRoleConfig.role_structured_model,
+                          delmasRoleConfig.role_fallback_model,
+                          OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+                        ])
+                      );
 
                 // ══════════════════════════════════════════════════════════════════════════
                 // BOUCLE AGENT NATIVE (TOOL CALLING + ZOD + AUTO-CORRECTION MULTI-ÉTAPES)
@@ -2497,10 +2571,10 @@ CONSIGNES STRICTES DE CONTINUATION :
                         creationLoop.finalText ||
                         creationLoop.verifiedCreation?.chat_response ||
                         "";
-                      effectiveModelUsed =
-                        friendlyNameMap[creationLoop.modelUsed || targetModel] ||
-                        friendlyNameMap[targetModel] ||
-                        targetModel;
+                      if (creationLoop.modelUsed) {
+                        actualBackendModel = creationLoop.modelUsed;
+                      }
+                      effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
                       agentLoopMeta = {
                         enabled: true,
                         mode: "creation_studio",
@@ -2517,6 +2591,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                 }
 
                 let cfRes: Response | null = null;
+                let directModelUsed = targetModel;
                 if (!answerText) {
                   for (const modelCandidate of candidateWorkerModels) {
                     cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
@@ -2531,12 +2606,15 @@ CONSIGNES STRICTES DE CONTINUATION :
                         max_tokens: 8192,
                       }),
                     });
-                    if (cfRes.ok) break;
+                    if (cfRes.ok) {
+                      directModelUsed = modelCandidate;
+                      break;
+                    }
                   }
                 }
 
                 // Si le modèle sélectionné ne supporte pas nativement le format multimodal image_url,
-                // fallback automatique avec Cloudflare Vision (conservé aussi pour le secours Llama 3.3 !)
+                // fallback automatique avec Cloudflare Vision (Gemma 4 / Llama 4 Scout)
                 if (!answerText && (!cfRes || !cfRes.ok) && imageBase64 && imageBase64.length > 50) {
                   try {
                     if (!extractedVisionReport) {
@@ -2563,7 +2641,10 @@ CONSIGNES STRICTES DE CONTINUATION :
                           headers: { "Authorization": `Bearer ${cfToken}`, "Content-Type": "application/json" },
                           body: JSON.stringify({ model: modelCandidate, messages: textFallbackMessages, max_tokens: 8192 }),
                         });
-                        if (cfRes.ok) break;
+                        if (cfRes.ok) {
+                          directModelUsed = modelCandidate;
+                          break;
+                        }
                       }
                     }
                   } catch {}
@@ -2580,7 +2661,11 @@ CONSIGNES STRICTES DE CONTINUATION :
                   }
                   if (rawAns) {
                     answerText = stripAiReasoningScratchpad(rawAns);
-                    effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
+                    actualBackendModel = directModelUsed;
+                    effectiveModelUsed =
+                      isTeacherGradebook || isSellerCenter
+                        ? friendlyNameMap[directModelUsed] || directModelUsed
+                        : AGENT_DELMAS_PUBLIC_NAME;
                   }
                 }
               } catch (cfErr) {
@@ -2669,30 +2754,48 @@ CONSIGNES STRICTES DE CONTINUATION :
                   }
                 }
 
-                const cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-                  method: "POST",
-                  headers: {
-                    "Authorization": `Bearer ${cfToken}`,
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-                    messages: cfMessages,
-                    max_tokens: 8192,
-                  }),
-                });
+                const emergencyFallbackChain = Array.from(
+                  new Set([
+                    delmasRoleConfig.role_tutor_model,
+                    delmasRoleConfig.role_fallback_model,
+                    delmasRoleConfig.role_structured_model,
+                    OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
+                  ])
+                );
 
-                if (cfRes.ok) {
-                  const cfData: any = await cfRes.json();
-                  const msg = cfData?.choices?.[0]?.message;
-                  const rawAns = msg?.content || msg?.reasoning_content || "";
-                  if (cfData?.usage) {
-                    cfUsagePromptTokens = Math.max(0, Number(cfData.usage.prompt_tokens || 0));
-                    cfUsageCompletionTokens = Math.max(0, Number(cfData.usage.completion_tokens || 0));
-                    cfUsageTotalTokens = Math.max(0, Number(cfData.usage.total_tokens || 0));
+                for (const fbModel of emergencyFallbackChain) {
+                  const cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
+                    method: "POST",
+                    headers: {
+                      "Authorization": `Bearer ${cfToken}`,
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      model: fbModel,
+                      messages: cfMessages,
+                      max_tokens: 8192,
+                    }),
+                  });
+
+                  if (cfRes.ok) {
+                    const cfData: any = await cfRes.json();
+                    const msg = cfData?.choices?.[0]?.message;
+                    const rawAns = msg?.content || msg?.reasoning_content || "";
+                    if (rawAns && String(rawAns).trim()) {
+                      if (cfData?.usage) {
+                        cfUsagePromptTokens = Math.max(0, Number(cfData.usage.prompt_tokens || 0));
+                        cfUsageCompletionTokens = Math.max(0, Number(cfData.usage.completion_tokens || 0));
+                        cfUsageTotalTokens = Math.max(0, Number(cfData.usage.total_tokens || 0));
+                      }
+                      answerText = stripAiReasoningScratchpad(rawAns);
+                      actualBackendModel = fbModel;
+                      effectiveModelUsed =
+                        isTeacherGradebook || isSellerCenter
+                          ? friendlyNameMap[fbModel] || fbModel
+                          : AGENT_DELMAS_PUBLIC_NAME;
+                      break;
+                    }
                   }
-                  answerText = stripAiReasoningScratchpad(rawAns);
-                  effectiveModelUsed = friendlyNameMap[targetModel] || targetModel;
                 }
               } catch (cfErr) {
                 logger.error("Cloudflare Workers AI fallback exception", { event: "cloudflare_fallback_error", error: cfErr });
@@ -2702,26 +2805,87 @@ CONSIGNES STRICTES DE CONTINUATION :
 
           // Secours final gracieux
           if (!answerText) {
-            answerText = "Bonjour ! Je suis Delmas IA, votre assistant d'étude StudyCloud. Les services d'IA distants sont momentanément indisponibles. N'hésitez pas à relancer votre question dans un instant.";
-            effectiveModelUsed = "Delmas IA (Mode de secours)";
+            answerText = "Bonjour ! Je suis Agent Delmas, votre assistant d'étude StudyCloud. Les services d'IA sont momentanément saturés. N'hésitez pas à relancer votre demande dans un instant.";
+            effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
           }
 
           // ══════════════════════════════════════════════════════════════════════════════
-          // VALIDATION & NORMALISATION DES 12 CRÉATIONS (MODULE DÉDIÉ + BOUCLE AGENT ZOD)
+          // VALIDATION & CONTRÔLE QUALITÉ (ÉTAPE 3 : AUTO-RÉPARATION SI SORTIE INCOMPLÈTE)
           // ══════════════════════════════════════════════════════════════════════════════
-          const creationRes = verifiedLoopCreation
+          let creationRes: CreationResult = verifiedLoopCreation
             ? verifiedLoopCreation
             : isAgentCreationTask
             ? validateAndFormatCreation(answerText, body.requested_type, docName)
             : {
-              is_creation: false,
               mode: "chat" as const,
               decision: "chat" as const,
               chat_response: answerText,
-              creation_type: undefined,
-              creation_title: undefined,
-              creation_data: undefined,
+              creation_type: null,
+              creation_title: null,
+              creation_data: null,
             };
+
+          if (isAgentCreationTask && !verifiedLoopCreation && cfToken && accountId) {
+            const initialAudit = auditCreationQuality(creationRes, null);
+            if (initialAudit.errors.length > 0) {
+              const repairModels = Array.from(
+                new Set([
+                  delmasRoleConfig.role_reasoning_model,
+                  delmasRoleConfig.role_tutor_model,
+                ])
+              );
+              const repairPrompt = `La sortie précédente pour le module « ${body.requested_type || requestedType} » sur « ${docName || creationTitle} » est incomplète ou non conforme aux critères suivants :
+- ${initialAudit.errors.join("\n- ")}
+
+Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au document et conforme au schéma exact attendu (entouré de \`\`\`json et \`\`\`).`;
+
+              for (const rModel of repairModels) {
+                try {
+                  const rRes = await fetch(
+                    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                    {
+                      method: "POST",
+                      headers: {
+                        Authorization: `Bearer ${cfToken}`,
+                        "Content-Type": "application/json",
+                      },
+                      body: JSON.stringify({
+                        model: rModel,
+                        messages: [
+                          { role: "system", content: systemPrompt },
+                          {
+                            role: "user",
+                            content: `${combinedSourceForRouting ? `[EXTRAIT DOCUMENT « ${docName || "Cours"} »] :\n${combinedSourceForRouting.slice(0, 60000)}\n\n` : ""}${repairPrompt}`,
+                          },
+                        ],
+                        max_tokens: 8192,
+                      }),
+                    }
+                  );
+                  if (!rRes.ok) continue;
+                  const rData: any = await rRes.json();
+                  const rRaw = rData?.choices?.[0]?.message?.content || "";
+                  if (!rRaw) continue;
+                  const repaired = validateAndFormatCreation(
+                    stripAiReasoningScratchpad(rRaw),
+                    body.requested_type,
+                    docName
+                  );
+                  const repairedAudit = auditCreationQuality(repaired, null);
+                  if (
+                    repaired.mode === "creation" &&
+                    repaired.creation_data &&
+                    (repairedAudit.errors.length === 0 || repairedAudit.itemCount > initialAudit.itemCount)
+                  ) {
+                    creationRes = repaired;
+                    answerText = repaired.chat_response || answerText;
+                    actualBackendModel = rModel;
+                    break;
+                  }
+                } catch {}
+              }
+            }
+          }
 
           // ══════════════════════════════════════════════════════════════════════════════
           // SAUVEGARDE AUTOMATIQUE EN ARRIÈRE-PLAN DANS CLOUDFLARE D1
@@ -2770,8 +2934,11 @@ CONSIGNES STRICTES DE CONTINUATION :
               promptPreview: effectivePrompt,
             });
           } else {
-            const workersRule = await getWorkersAiModelBillingRule(db, targetModel);
-            if (workersRule?.displayName && (!effectiveModelUsed || effectiveModelUsed === targetModel || effectiveModelUsed.startsWith("@cf/"))) {
+            const billingModelId = actualBackendModel || targetModel;
+            const workersRule = await getWorkersAiModelBillingRule(db, billingModelId);
+            if (!isTeacherGradebook && !isSellerCenter) {
+              effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
+            } else if (workersRule?.displayName && (!effectiveModelUsed || effectiveModelUsed === billingModelId || effectiveModelUsed.startsWith("@cf/"))) {
               effectiveModelUsed = workersRule.displayName;
             }
 

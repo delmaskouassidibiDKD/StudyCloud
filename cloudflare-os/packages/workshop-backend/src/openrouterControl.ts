@@ -14,10 +14,11 @@
  */
 
 import type { ChatCompletionRequester } from "./agent-loop/toolLoopCore.js";
+import { OPTION_B_MODELS, sanitizeRetiredModelId } from "./ai-team/delmasRouter.js";
 
 export const DEFAULT_OPENROUTER_SECRET_NAME = "Studycloud_openrouteur_gemini_4_neon";
 export const DEFAULT_OPENROUTER_MODEL_ID = "google/gemini-4-neon";
-export const DEFAULT_STANDARD_DELMAS_MODEL_ID = "@cf/moonshotai/kimi-k2.7-code";
+export const DEFAULT_STANDARD_DELMAS_MODEL_ID = OPTION_B_MODELS.TUTOR_VISION;
 
 export type OpenRouterReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
 export type OpenRouterBillingMode = "weighted_tokens" | "sum_tokens" | "cost_multiplier" | "fixed_per_call";
@@ -142,7 +143,7 @@ export async function ensureOpenRouterTables(db: any): Promise<void> {
           id TEXT PRIMARY KEY DEFAULT 'default',
           is_power_mode_enabled INTEGER DEFAULT 1,
           active_power_model_id TEXT DEFAULT 'google/gemini-4-neon',
-          standard_model_id TEXT DEFAULT '@cf/moonshotai/kimi-k2.7-code',
+          standard_model_id TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
           reasoning_effort TEXT DEFAULT 'low',
           max_output_tokens INTEGER DEFAULT 4096,
           max_tool_steps INTEGER DEFAULT 3,
@@ -292,7 +293,10 @@ export async function getOpenRouterGlobalConfig(db: any): Promise<OpenRouterGlob
     return {
       is_power_mode_enabled: Number(row.is_power_mode_enabled ?? 1),
       active_power_model_id: String(row.active_power_model_id || DEFAULT_OPENROUTER_MODEL_ID).trim(),
-      standard_model_id: String(row.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID).trim(),
+      standard_model_id: sanitizeRetiredModelId(
+        String(row.standard_model_id || DEFAULT_STANDARD_DELMAS_MODEL_ID).trim(),
+        DEFAULT_STANDARD_DELMAS_MODEL_ID
+      ),
       reasoning_effort: validEffort,
       max_output_tokens: Math.max(256, Math.min(32768, Number(row.max_output_tokens || 4096))),
       max_tool_steps: Math.max(1, Math.min(6, Number(row.max_tool_steps || 3))),

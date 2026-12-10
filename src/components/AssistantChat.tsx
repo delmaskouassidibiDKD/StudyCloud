@@ -1826,23 +1826,22 @@ Tu es un Agent de Conception Académique d'Élite de StudyCloud. Quelle que soit
    - Extrais TOUTE la substance du document : chaque notion, chaque théorème, chaque montage ou configuration, chaque cas particulier et chaque application. Ce que tu livres à l'étudiant doit être IMPRESSIONNANT de richesse, de précision et de profondeur académique.
 
 2. STRUCTURATION EXCLUSIVE PAR LE CONTENU UTILE — INTERDICTION FORMELLE DE RECOPIER LE PLAN OU LE SOMMAIRE DU COURS ("Grand 1, 2, petit 1, petit 2...") :
-   - INTERDICTION STRICTE de recopier le squelette administratif ou la table des matières du polycopié (ex: "Grand 1", "Chapitre I", "A. Généralités", "1. Définition", "2. Rappels").
-   - Ne conserve QUE les CONTENUS UTILES, les concepts opérationnels et les compétences réelles d'examen.
-   - Structure ton support par de VRAIS piliers thématiques portant le nom précis des concepts ou théorèmes (ex: "Théorème de Millman et Équations Nodales", "Filtre Sallen-Key du 2nd ordre & Réponse Fréquentielle", "Comportement Asymptotique et Stabilité").
-   - Dans la Carte Mentale, les libellés ("label") des branches et feuilles doivent être des concepts scientifiques concrets ou des formules, JAMAIS des intitulés de sommaire creux.
+   - INTERDICTION STRICTE de recopier le squelette administratif ou la table des matières du document (ex: "Grand 1", "Chapitre I", "A. Généralités", "1. Définition", "2. Rappels", "Introduction").
+   - Ne conserve QUE les CONTENUS UTILES, les concepts opérationnels et les compétences réelles d'examen issus DU DOCUMENT RÉEL DE L'ÉTUDIANT.
+   - Structure ton support par de VRAIS piliers thématiques portant le nom précis des concepts, lois, règles ou mécanismes du document fourni (quelle que soit la discipline : Sciences, Maths, Physique, Droit, Économie, Biologie, Histoire, Informatique, Gestion, Littérature...).
+   - Dans la Carte Mentale, les libellés ("label") des branches et feuilles doivent être des concepts réels du document, JAMAIS des intitulés de sommaire creux.
    - Dans le Résumé, les titres ("heading") des sections doivent être les véritables mécanismes explicatifs et non des numéros de sommaire.
 
 3. ÉCLAIRCISSEMENT SYSTÉMATIQUE DES « ZONES D'OMBRE » (SUBTILITÉS, HYPOTHÈSES CACHÉES & PIÈGES D'EXAMEN) :
-   - Dans tout support de cours, il existe des « zones d'ombre » : étapes de démonstration sous-entendues par l'enseignant, hypothèses physiques ou mathématiques implicites (ex: régime linéaire vs saturé d'un AOP, impédance d'entrée infinie $i^+ = i^- = 0$, approximations basses/hautes fréquences $\\omega \\to 0$ et $\\omega \\to \\infty$, conditions de validité d'une loi, conventions de signe, cas limites).
-   - Tu dois DÉBUSQUER et EXPLIQUER clairement toutes ces zones d'ombre dans ton support (dans les explications des QCM/Vrai-Faux, dans les branches/feuilles de la Carte Mentale, dans les sections/pièges du Résumé, au verso des Cartes Mémoires, et dans les corrigés des Exercices/Devoirs) pour que l'étudiant comprenne ce qui n'est pas dit explicitement et ne soit jamais bloqué en examen.
+   - Dans tout support de cours, il existe des « zones d'ombre » : étapes implicites, conditions de validité d'une loi ou règle, exceptions, distinctions subtiles, cas limites et pièges récurrents en examen.
+   - Tu dois DÉBUSQUER et EXPLIQUER clairement toutes ces zones d'ombre issues de CE document dans ton support pour que l'étudiant comprenne ce qui fait la différence en examen.
 
-4. EXTRACTION EXHAUSTIVE DE TOUTES LES FORMULES ET DE LEUR LOGIQUE COMPLÈTE :
-   - Extrais et intègre TOUTES les formules mathématiques, physiques ou scientifiques du document (lois fondamentales, fonctions de transfert, formes canoniques, pulsations propres $\\omega_0$, fréquences de coupure $f_c$, facteurs de qualité $Q_0$, gains $A_0$ ou $T_0$, déphasages $\\varphi$, pentes asymptotiques en dB/décade, etc.).
-   - Écris OBLIGATOIREMENT chaque formule en LaTeX irréprochable ($...$ ou $$...$$) avec de VRAIES fractions verticales \\dfrac{numérateur}{dénominateur} (ZÉRO slash '/').
-   - Explique toujours la LOGIQUE de chaque formule : d'où elle vient (quel théorème ou quelle loi permet de l'établir : diviseur de tension, Millman, loi des mailles/nœuds, impédances complexes $Z_C = \\dfrac{1}{jC\\omega}$, $Z_L = jL\\omega$...), que signifie physiquement chaque terme avec son unité SI, et comment on passe d'une expression brute à la forme canonique.
+4. ADAPTATION STRICTE À LA VRAIE DISCIPLINE DU DOCUMENT (FORMULES OU RÈGLES CLÉS) :
+   - Si le document est scientifique, mathématique, physique, chimique, technique ou économique quantitatif : extrais TOUTES les formules réellement présentes en LaTeX ($...$ ou $$...$$) avec de vraies fractions verticales \\dfrac{numérateur}{dénominateur} (ZÉRO slash '/'), explique la signification/unité de chaque variable et la logique d'établissement.
+   - Si le document est non scientifique (Droit, Histoire, Géographie, Littérature, Philosophie, Biologie descriptive, Management...) : N'INVENTE JAMAIS de formules mathématiques hors sujet ; extrais les définitions officielles, dates/articles/principes clés, typologies, arguments et études de cas réelles du document.
 
 5. MAÎTRISE DE LA LOGIQUE PROFONDE (« LE POURQUOI ET LE COMMENT ») :
-   - Fais ressortir la logique interne du cours : le lien de cause à effet entre les concepts, l'intuition physique ou logique (ex: pourquoi un condensateur se comporte comme un interrupteur ouvert en basse fréquence $\\omega \\to 0$ et comme un fil en haute fréquence $\\omega \\to \\infty$, comment reconnaître immédiatement la nature d'un filtre ou d'une équation avant même de calculer), et les méthodes de vérification rapide.
+   - Fais ressortir la logique interne du cours : liens de cause à effet, mécanismes profonds, comparaisons utiles et réflexes de vérification rapide.
 
 6. EXIGENCE DE DENSITÉ MAXIMALE SELON TON FORMAT INDIVIDUEL :
    - Tout en respectant strictement le schéma JSON propre à ton module individuel :
@@ -1902,15 +1901,15 @@ RÈGLES CRUCIALES POUR LES VRAI OU FAUX :
       "children": [
         {
           "id": "pilier-1",
-          "label": "Théorème de Millman & Lois Fondamentales des Circuits",
+          "label": "Pilier Conceptuel 1 issu du document réel",
           "children": [
             {
               "id": "sub-1-1",
-              "label": "Montage Amplificateur Non-Inverseur à AOP",
+              "label": "Sous-concept, méthode ou mécanisme clé du cours",
               "children": [
-                { "id": "leaf-1-1-1", "label": "Gain en tension en régime linéaire : $$ A_v = 1 + \\\\dfrac{R_2}{R_1} $$" },
-                { "id": "leaf-1-1-2", "label": "Potentiel de nœud inverseur : $$ V^- = \\\\dfrac{R_1}{R_1 + R_2} V_s $$" },
-                { "id": "leaf-1-1-3", "label": "Zone d'ombre & Piège d'examen : condition $$ |V_s| < V_{sat} $$ et courants de polarisation négligés $$ i^+ = i^- = 0 $$" }
+                { "id": "leaf-1-1-1", "label": "Définition exacte, règle ou formule clé du cours (en LaTeX \\\\dfrac{}{} si scientifique)" },
+                { "id": "leaf-1-1-2", "label": "Application concrète ou relation essentielle du document" },
+                { "id": "leaf-1-1-3", "label": "Zone d'ombre & Piège d'examen : condition de validité ou subtilité à maîtriser" }
               ]
             }
           ]
@@ -1938,21 +1937,21 @@ RÈGLES CRUCIALES POUR LA CARTE MENTALE :
     "written_exercise": {
       "title": "${title}",
       "theme": "${docName}",
-      "context": "Mise en situation technique concrète et réaliste : présentation du système étudié (ex: chaîne d'acquisition de capteur biomédical, étage de filtrage audio, alimentation à découpage), schéma du montage, composants ($R_1 = 10\\\\text{ k}\\\\Omega$, $C_1 = 100\\\\text{ nF}$...), hypothèses physiques et valeurs numériques complètes. STRICTEMENT EN FRANÇAIS.",
+      "context": "Mise en situation concrète, réaliste et fidèle à la vraie discipline du document étudié : présentation du cas/système, données initiales, hypothèses de travail et éléments clés à analyser. STRICTEMENT EN FRANÇAIS.",
       "questions": [
         {
           "id": "q1",
           "number": 1,
-          "text": "1. Énoncé précis et rigoureux de la première question avec formules KaTeX ($...$)",
+          "text": "1. Énoncé précis et rigoureux de la première question basé sur le document",
           "points": 2.5,
-          "sampleAnswer": "Correction officielle exhaustive pas à pas : rappel du théorème/loi, développement littéral avec fractions verticales \\\\dfrac{}{}, calcul numérique avec unités SI et résultat encadré $$ \\\\boxed{...} $$"
+          "sampleAnswer": "Correction officielle exhaustive pas à pas : rappel des principes/formules du cours, démonstration ou argumentation complète (avec \\\\dfrac{}{} et \\\\boxed{...} si scientifique)"
         },
         {
           "id": "q2",
           "number": 2,
-          "text": "2. Énoncé précis de la deuxième question (ex: établir l'expression de la fonction de transfert sous forme canonique)",
+          "text": "2. Énoncé précis de la deuxième question progressive",
           "points": 2.5,
-          "sampleAnswer": "Démonstration complète pas à pas avec \\\\dfrac{}{} et résultat encadré $$ \\\\boxed{...} $$"
+          "sampleAnswer": "Développement complet pas à pas et conclusion rigoureuse"
         }
       ],
       "correction": {
@@ -3785,8 +3784,8 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     return [];
   };
 
-  // Identité unique de l'agent dans le Menu de création (orchestrateur multi-modèles transparent)
-  const AGENT_DELMAS_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+  // Identité unique de l'agent dans le Menu de création (routeur intelligent Option B côté serveur)
+  const AGENT_DELMAS_MODEL_ID = 'agent-delmas';
 
   // Modèles IA actifs chargés en arrière-plan pour l'orchestration interne d'Agent Delmas
   const [availableModels, setAvailableModels] = useState<Array<{

@@ -140,18 +140,36 @@ export function createCloudflareOpenAiRequester(params: {
     if (tools.length > 0) {
       bodyObj.tools = tools;
       if (toolChoice) {
-        bodyObj.tool_choice = toolChoice;
+        // Gemma 4 26B & Llama 4 Scout performent beaucoup mieux avec tool_choice:"auto" qu'avec un objet forcé sur Workers AI
+        const lowerM = model.toLowerCase();
+        const preferAutoToolChoice = lowerM.includes("gemma-4") || lowerM.includes("llama-4-scout");
+        bodyObj.tool_choice = preferAutoToolChoice && typeof toolChoice === "object" ? "auto" : toolChoice;
       }
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.apiToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(bodyObj),
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 48_000);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(bodyObj),
+        signal: controller.signal,
+      });
+    } catch (fetchErr: any) {
+      clearTimeout(timeoutId);
+      return {
+        ok: false,
+        status: 504,
+        unsupportedTools: false,
+        errorText: fetchErr?.name === "AbortError" ? "Timeout modèle (48s)" : String(fetchErr || "Erreur réseau"),
+      };
+    }
+    clearTimeout(timeoutId);
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");

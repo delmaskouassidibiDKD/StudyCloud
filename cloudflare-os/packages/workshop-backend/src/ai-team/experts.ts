@@ -1,18 +1,20 @@
 /**
  * ============================================================================
- * STUDYCLOUD - EXPERTS SPÉCIALISÉS DE L'ÉQUIPE MULTI-AGENTS
+ * STUDYCLOUD - EXPERTS SPÉCIALISÉS D'AGENT DELMAS (OPTION B — 100 % ACTIFS)
  * ============================================================================
- * 1. 👂 Expert Audio : Whisper (@cf/openai/whisper)
- * 2. 👁️ Expert Vision : Llama 3.2 11B Vision (@cf/meta/llama-3.2-11b-vision-instruct)
- * 3. 🎬 Expert Vidéo : Gemini 2.5 Flash Multimodal (Google AI)
- * 4. 🧮 Expert Calcul : DeepSeek R1 Distill 32B (@cf/deepseek-ai/deepseek-r1-distill-qwen-32b)
+ * Flotte 100 % active Cloudflare Workers AI (zéro modèle supprimé le 20 nov. 2026) :
+ *   1. Audio STT     : Whisper Large v3 Turbo (@cf/openai/whisper-large-v3-turbo) + secours Whisper
+ *   2. Vision & OCR  : Gemma 4 26B (@cf/google/gemma-4-26b-a4b-it) + secours Llama 4 Scout 17B
+ *   3. Maths/Calcul  : GPT-OSS 120B (@cf/openai/gpt-oss-120b) + secours Gemma 4 26B
+ *   4. Code & Algo   : GPT-OSS 120B (@cf/openai/gpt-oss-120b) + secours Gemma 4 26B
  * ============================================================================
  */
 
-import { ExpertReport } from './types';
+import { ExpertReport } from "./types.js";
+import { OPTION_B_MODELS } from "./delmasRouter.js";
 
 function base64ToUint8Array(base64Str: string): Uint8Array {
-  const clean = base64Str.replace(/^data:[^;]+;base64,/, '').trim();
+  const clean = base64Str.replace(/^data:[^;]+;base64,/, "").trim();
   const binaryString = atob(clean);
   const len = binaryString.length;
   const bytes = new Uint8Array(len);
@@ -23,7 +25,7 @@ function base64ToUint8Array(base64Str: string): Uint8Array {
 }
 
 /**
- * Expert Audio : Transcrit l'audio ou note vocale via Whisper (Cloudflare Workers AI)
+ * Expert Audio : Transcrit l'audio ou note vocale via Whisper Large v3 Turbo (secours Whisper)
  */
 export async function callWhisperExpert(
   audioBase64: string,
@@ -31,29 +33,56 @@ export async function callWhisperExpert(
   accountId: string
 ): Promise<ExpertReport> {
   try {
-    const bytes = base64ToUint8Array(audioBase64);
+    const cleanB64 = audioBase64.includes("base64,")
+      ? audioBase64.split("base64,")[1].trim()
+      : audioBase64.trim();
+    const bytes = base64ToUint8Array(cleanB64);
     if (bytes.length === 0) {
-      return { expert: 'whisper-audio', status: 'skipped', summary: 'Audio vide', content: '' };
+      return { expert: "whisper-audio", status: "skipped", summary: "Audio vide", content: "" };
     }
 
-    // Tentative 1 : Envoi binaire application/octet-stream
-    const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/openai/whisper`;
+    // Tentative 1 : Whisper Large v3 Turbo (JSON base64)
+    try {
+      const turboUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${OPTION_B_MODELS.AUDIO_WHISPER_TURBO}`;
+      const turboRes = await fetch(turboUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ audio: cleanB64 }),
+      });
+      if (turboRes.ok) {
+        const data: any = await turboRes.json();
+        const transcription = data?.result?.text || data?.text || "";
+        if (transcription.trim()) {
+          return {
+            expert: "whisper-audio",
+            status: "success",
+            summary: "Audio retranscrit par Whisper Large v3 Turbo",
+            content: transcription.trim(),
+          };
+        }
+      }
+    } catch {}
+
+    // Tentative 2 : Secours Whisper standard (octet-stream puis JSON array)
+    const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${OPTION_B_MODELS.AUDIO_WHISPER_BACKUP}`;
     let res = await fetch(cfUrl, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Authorization': `Bearer ${cfToken}`,
-        'Content-Type': 'application/octet-stream',
+        Authorization: `Bearer ${cfToken}`,
+        "Content-Type": "application/octet-stream",
       },
       body: bytes as any,
     });
 
-    // Tentative 2 : Si échec octet-stream, essai avec JSON { audio: [...] }
     if (!res.ok) {
       res = await fetch(cfUrl, {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'Authorization': `Bearer ${cfToken}`,
-          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfToken}`,
+          "Content-Type": "application/json",
         },
         body: JSON.stringify({ audio: Array.from(bytes.slice(0, 1000000)) }),
       });
@@ -61,28 +90,28 @@ export async function callWhisperExpert(
 
     if (res.ok) {
       const data: any = await res.json();
-      const transcription = data?.result?.text || data?.text || '';
+      const transcription = data?.result?.text || data?.text || "";
       if (transcription.trim()) {
         return {
-          expert: 'whisper-audio',
-          status: 'success',
-          summary: 'Audio oral retranscrit par Whisper',
+          expert: "whisper-audio",
+          status: "success",
+          summary: "Audio retranscrit par Whisper",
           content: transcription.trim(),
         };
       }
     }
     return {
-      expert: 'whisper-audio',
-      status: 'failed',
-      summary: 'Échec transcription Whisper',
-      content: '',
+      expert: "whisper-audio",
+      status: "failed",
+      summary: "Échec transcription audio",
+      content: "",
     };
   } catch (err: any) {
     return {
-      expert: 'whisper-audio',
-      status: 'failed',
-      summary: `Erreur Whisper: ${err?.message}`,
-      content: '',
+      expert: "whisper-audio",
+      status: "failed",
+      summary: `Erreur audio: ${err?.message}`,
+      content: "",
     };
   }
 }
@@ -91,250 +120,247 @@ export async function callWhisperExpert(
 const visionOcrCache = new Map<string, string>();
 
 /**
- * Expert Vision & Extraction OCR : Analyse et extrait les exercices, devoirs, manuscrits
- * et schémas via Llama 3.2 11B Vision Instruct (100% Cloudflare Workers AI sans clé externe).
+ * Expert Vision & OCR : Analyse images, schémas, PDF scannés et exercices manuscrits
+ * via Gemma 4 26B Vision (principal) + Llama 4 Scout 17B Vision (secours).
  */
 export async function callVisionExpert(
   imageBase64: string,
   cfToken: string,
   accountId: string,
-  userPrompt?: string
+  userPrompt?: string,
+  visionModelOverride?: string,
+  fallbackVisionModel?: string
 ): Promise<ExpertReport> {
   try {
-    const rawB64 = imageBase64.includes('base64,')
-      ? imageBase64.split('base64,')[1].trim()
+    const rawB64 = imageBase64.includes("base64,")
+      ? imageBase64.split("base64,")[1].trim()
       : imageBase64.trim();
 
     if (!rawB64 || rawB64.length < 20) {
       return {
-        expert: 'llama-vision',
-        status: 'failed',
-        summary: 'Base64 image vide ou invalide',
-        content: '',
+        expert: "gemma-vision",
+        status: "failed",
+        summary: "Base64 image vide ou invalide",
+        content: "",
       };
     }
 
-    const studentDemand = (userPrompt || '').trim();
+    const detectedMime = imageBase64.startsWith("data:image/png")
+      ? "image/png"
+      : imageBase64.startsWith("data:image/webp")
+      ? "image/webp"
+      : "image/jpeg";
+    const dataUrl = `data:${detectedMime};base64,${rawB64}`;
 
-    // Vérification du cache OCR en mémoire (pour les tours de conversation 2, 3...)
+    const studentDemand = (userPrompt || "").trim();
     const cacheKey = `${rawB64.length}_${rawB64.slice(0, 80)}_${studentDemand.slice(0, 40)}`;
     if (visionOcrCache.has(cacheKey)) {
       const cachedContent = visionOcrCache.get(cacheKey)!;
       return {
-        expert: 'llama-vision',
-        status: 'success',
-        summary: 'Image et exercice résolus par le modèle Vision (Cache instantané)',
+        expert: "gemma-vision",
+        status: "success",
+        summary: "Contenu visuel extrait (cache instantané)",
         content: cachedContent,
       };
     }
 
-    const promptVision = `Tu es le professeur tuteur spécialiste en analyse d'images et résolution d'exercices de StudyCloud.
-CONSIGNE DIRECTE DE L'ÉTUDIANT : "${studentDemand || "Résous complètement l'exercice présent sur cette image."}"
+    const promptVision = `Tu es le moteur d'analyse visuelle haute précision d'Agent Delmas (StudyCloud).
+CONSIGNE DE L'ÉTUDIANT : "${studentDemand || "Analyse fidèlement ce visuel et extrais tout le contenu utile."}"
 
-DIRECTIVES STRICTES ET OBLIGATOIRES :
-1. TRANSCRIPTION EXACTE DE L'ÉNONCÉ ET DES VALEURS :
-   - Extrais avec exactitude tout le texte, les numéros de questions, toutes les valeurs numériques avec leurs unités, et toutes les formules mathématiques en LaTeX standard ($...$ en ligne, $$...$$ en bloc).
-2. RÉSOLUTION COMPLÈTE ET CORRIGÉ DÉTAILLÉ (INTERDICTION DE SE LIMITER AUX ÉTAPES) :
-   - RÉSOUD COMPLÈTEMENT ET TOTALEMENT chaque question ou exercice présent sur l'image.
-   - Ne te contente JAMAIS de lister des étapes abstraites ou de donner des conseils généraux sans calculer !
-   - Pour chaque question :
-     * Rappelle la formule de départ.
-     * Pose l'application numérique avec TOUTES les valeurs de l'énoncé.
-     * Effectue le calcul mathématique/physique complet jusqu'à la valeur numérique finale.
-     * Encadre le résultat final avec \\boxed{...} et ses unités.
-3. SCHÉMAS, CIRCUITS ET FIGURES :
-   - Si l'image comporte un schéma ou circuit, décris fidèlement chaque composant, valeur et liaison.`;
+DIRECTIVES STRICTES :
+1. TRANSCRIPTION EXACTE : Extrais intégralement le texte visible, les numéros de questions, les valeurs numériques avec leurs unités, les tableaux et toutes les formules mathématiques en LaTeX ($...$ ou $$...$$ avec \\dfrac{}{}).
+2. SCHÉMAS, GRAPHIQUES & FIGURES : Décris avec précision chaque composant, axe, courbe, étiquette ou relation visible.
+3. SI C'EST UN EXERCICE À RÉSOUDRE : Prépare toutes les données numériques exactes et les équations nécessaires sans rien inventer.`;
 
-    const runUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`;
+    const visionCandidates = Array.from(
+      new Set([
+        visionModelOverride || OPTION_B_MODELS.TUTOR_VISION,
+        fallbackVisionModel || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
+      ])
+    );
 
-    let runRes = await fetch(runUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${cfToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        prompt: promptVision,
-        image: rawB64,
-        max_tokens: 4096,
-      }),
-    });
-
-    // Gestion automatique des conditions de licence Meta si nécessaire
-    if (runRes.status === 403) {
-      const errText = await runRes.text();
-      if (errText.includes('agree')) {
-        await fetch(runUrl, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${cfToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: 'agree' }),
-        }).catch(() => {});
-
-        runRes = await fetch(runUrl, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${cfToken}`, 'Content-Type': 'application/json' },
+    const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+    for (const model of visionCandidates) {
+      try {
+        const res = await fetch(chatUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfToken}`,
+            "Content-Type": "application/json",
+          },
           body: JSON.stringify({
-            prompt: promptVision,
-            image: rawB64,
+            model,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: promptVision },
+                  { type: "image_url", image_url: { url: dataUrl } },
+                ],
+              },
+            ],
             max_tokens: 4096,
           }),
         });
-      }
-    }
 
-    if (runRes.ok) {
-      const runData: any = await runRes.json();
-      const runContent = runData?.result?.response || runData?.response || '';
-      if (runContent.trim()) {
-        visionOcrCache.set(cacheKey, runContent.trim());
-        return {
-          expert: 'llama-vision',
-          status: 'success',
-          summary: 'Image et exercice résolus par le modèle Vision',
-          content: runContent.trim(),
-        };
+        if (res.ok) {
+          const data: any = await res.json();
+          const runContent = data?.choices?.[0]?.message?.content || "";
+          if (runContent.trim().length > 10) {
+            visionOcrCache.set(cacheKey, runContent.trim());
+            return {
+              expert: "gemma-vision",
+              status: "success",
+              summary: `Analyse visuelle réussie (${model})`,
+              content: runContent.trim(),
+            };
+          }
+        }
+      } catch {
+        // Passe au modèle vision suivant
       }
     }
 
     return {
-      expert: 'llama-vision',
-      status: 'failed',
-      summary: 'Échec analyse visuelle Llama 3.2 Vision',
-      content: '',
+      expert: "gemma-vision",
+      status: "failed",
+      summary: "Échec analyse visuelle multimodale",
+      content: "",
     };
   } catch (err: any) {
     return {
-      expert: 'llama-vision',
-      status: 'failed',
-      summary: `Erreur Llama Vision: ${err?.message}`,
-      content: '',
+      expert: "gemma-vision",
+      status: "failed",
+      summary: `Erreur Vision: ${err?.message}`,
+      content: "",
     };
   }
 }
 
-
 /**
- * Expert Math & Raisonnement : Établit les calculs lourds via DeepSeek R1 32B
+ * Expert Math & Raisonnement : Vérifie les calculs lourds via GPT-OSS 120B (secours Gemma 4 26B)
  */
 export async function callMathExpert(
   userPrompt: string,
   context: string,
   cfToken: string,
-  accountId: string
+  accountId: string,
+  reasoningModelOverride?: string
 ): Promise<ExpertReport> {
-  try {
-    const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
-    const res = await fetch(chatUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${cfToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-        messages: [
-          {
-            role: 'system',
-            content: 'Tu es l\'Expert Calcul et Démonstrations Algébriques de StudyCloud. Résous avec rigueur les calculs et démonstrations demandés. Écris toutes les fractions verticales avec \\dfrac{numérateur}{dénominateur} et encadre les résultats avec \\boxed{...}.',
-          },
-          {
-            role: 'user',
-            content: `Contexte du document : ${context.slice(0, 4000)}\n\nCalcul à résoudre : ${userPrompt}`,
-          },
-        ],
-        max_tokens: 4096,
-      }),
-    });
+  const candidates = Array.from(
+    new Set([reasoningModelOverride || OPTION_B_MODELS.REASONING_CODE, OPTION_B_MODELS.TUTOR_VISION])
+  );
+  const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
 
-    if (res.ok) {
-      const data: any = await res.json();
-      const msg = data?.choices?.[0]?.message;
-      const content = msg?.content || msg?.reasoning_content || '';
-      if (content.trim()) {
-        return {
-          expert: 'deepseek-math',
-          status: 'success',
-          summary: 'Calculs résolus par DeepSeek R1',
-          content: content.trim(),
-        };
+  for (const model of candidates) {
+    try {
+      const res = await fetch(chatUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                "Tu es le vérificateur scientifique et mathématique interne d'Agent Delmas. Résous avec rigueur les calculs et démonstrations demandés. Écris les fractions verticales avec \\dfrac{numérateur}{dénominateur} et encadre les résultats finaux avec \\boxed{...}.",
+            },
+            {
+              role: "user",
+              content: `Contexte du document : ${context.slice(0, 12000)}\n\nCalcul ou démonstration à résoudre : ${userPrompt}`,
+            },
+          ],
+          max_tokens: 4096,
+        }),
+      });
+
+      if (res.ok) {
+        const data: any = await res.json();
+        const msg = data?.choices?.[0]?.message;
+        const content = msg?.content || msg?.reasoning_content || "";
+        if (content.trim()) {
+          return {
+            expert: "gpt-oss-math",
+            status: "success",
+            summary: `Calculs vérifiés (${model})`,
+            content: content.trim(),
+          };
+        }
       }
-    }
-    return {
-      expert: 'deepseek-math',
-      status: 'failed',
-      summary: 'Échec calcul DeepSeek R1',
-      content: '',
-    };
-  } catch (err: any) {
-    return {
-      expert: 'deepseek-math',
-      status: 'failed',
-      summary: `Erreur DeepSeek: ${err?.message}`,
-      content: '',
-    };
+    } catch {}
   }
+
+  return {
+    expert: "gpt-oss-math",
+    status: "failed",
+    summary: "Échec vérification mathématique",
+    content: "",
+  };
 }
 
 /**
- * Expert Code & Algorithmique : Rédige, optimise et résout les exercices de programmation
- * et d'algorithmes via Kimi K2.7 Code (@cf/moonshotai/kimi-k2.7-code).
+ * Expert Code & Algorithmique : Résout programmation et algorithmes via GPT-OSS 120B (secours Gemma 4 26B)
  */
 export async function callCodeExpert(
   userPrompt: string,
   context: string,
   cfToken: string,
-  accountId: string
+  accountId: string,
+  reasoningModelOverride?: string
 ): Promise<ExpertReport> {
-  try {
-    const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
-    const res = await fetch(chatUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${cfToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: '@cf/moonshotai/kimi-k2.7-code',
-        messages: [
-          {
-            role: 'system',
-            content: 'Tu es l\'Expert Informatique, Algorithmes et Programmation de StudyCloud (Kimi K2.7 Code). Conçois le code optimal, propre, commenté et modulaire. Explique l\'algorithme, détaille la complexité en temps et en mémoire O(n), et propose des cas de tests concrets.',
-          },
-          {
-            role: 'user',
-            content: `Contexte du document/cours : ${context.slice(0, 6000)}\n\nDemande de programmation ou d'algorithme : ${userPrompt}`,
-          },
-        ],
-        max_tokens: 4096,
-      }),
-    });
+  const candidates = Array.from(
+    new Set([reasoningModelOverride || OPTION_B_MODELS.REASONING_CODE, OPTION_B_MODELS.TUTOR_VISION])
+  );
+  const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
 
-    if (res.ok) {
-      const data: any = await res.json();
-      const msg = data?.choices?.[0]?.message;
-      const content = msg?.content || msg?.reasoning_content || '';
-      if (content.trim()) {
-        return {
-          expert: 'kimi-code',
-          status: 'success',
-          summary: 'Code et algorithme résolus par Kimi K2.7 Code',
-          content: content.trim(),
-        };
+  for (const model of candidates) {
+    try {
+      const res = await fetch(chatUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                "Tu es le spécialiste informatique et algorithmique interne d'Agent Delmas. Produis un code propre, commenté et exécutable, explique l'algorithme et la complexité temps/mémoire, et donne un exemple de test concret.",
+            },
+            {
+              role: "user",
+              content: `Contexte du cours : ${context.slice(0, 12000)}\n\nDemande de code ou d'algorithme : ${userPrompt}`,
+            },
+          ],
+          max_tokens: 4096,
+        }),
+      });
+
+      if (res.ok) {
+        const data: any = await res.json();
+        const msg = data?.choices?.[0]?.message;
+        const content = msg?.content || msg?.reasoning_content || "";
+        if (content.trim()) {
+          return {
+            expert: "gpt-oss-code",
+            status: "success",
+            summary: `Code et algorithme résolus (${model})`,
+            content: content.trim(),
+          };
+        }
       }
-    }
-
-    return {
-      expert: 'kimi-code',
-      status: 'failed',
-      summary: 'Échec génération code Kimi',
-      content: '',
-    };
-  } catch (err: any) {
-    return {
-      expert: 'kimi-code',
-      status: 'failed',
-      summary: `Erreur Kimi Code: ${err?.message}`,
-      content: '',
-    };
+    } catch {}
   }
+
+  return {
+    expert: "gpt-oss-code",
+    status: "failed",
+    summary: "Échec génération code",
+    content: "",
+  };
 }

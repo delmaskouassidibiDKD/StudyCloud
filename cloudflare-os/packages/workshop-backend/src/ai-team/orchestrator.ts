@@ -1,29 +1,36 @@
 /**
  * ============================================================================
- * STUDYCLOUD - ORCHESTRATEUR DE L'ÉQUIPE MULTI-AGENTS (CHEF D'ÉQUIPE)
+ * STUDYCLOUD - ORCHESTRATEUR CENTRAL AGENT DELMAS (OPTION B — 100 % ACTIF)
  * ============================================================================
- * Llama 3.3 70B Fast est désigné comme Chef d'Équipe.
- * Quand Llama 3.3 est sélectionné :
- * - Il mobilise les experts spécialisés (Whisper Audio, Llama Vision, Kimi Code, DeepSeek Calcul).
- * - Il synthétise tous leurs rapports et produit la réponse finale pédagogique.
- * 
- * 100% CLOUDFLARE WORKERS AI - ZÉRO API GOOGLE GEMINI
+ * Un seul visage pour l'étudiant : « Agent Delmas ».
+ * En coulisses, Agent Delmas sélectionne intelligemment le meilleur modèle actif
+ * de la flotte Option B (Gemma 4 26B, GPT-OSS 120B, GLM 4.7 Flash, Llama 4 Scout)
+ * selon la nature exacte du problème, du document et des médias joints, avec
+ * chaîne de secours automatique transparente (0 erreur 410, 0 modèle retiré).
  * ============================================================================
  */
 
-import { OrchestrationInput, OrchestrationResult, ExpertReport } from './types';
-import { callWhisperExpert, callVisionExpert, callMathExpert, callCodeExpert } from './experts';
+import { OrchestrationInput, OrchestrationResult } from "./types.js";
+import { callWhisperExpert, callVisionExpert } from "./experts.js";
+import {
+  AGENT_DELMAS_PUBLIC_NAME,
+  DEFAULT_DELMAS_ROLE_CONFIG,
+  OPTION_B_MODEL_METADATA,
+  routeAgentDelmasModel,
+} from "./delmasRouter.js";
 
 export function isChefModel(targetModel: string): boolean {
   if (!targetModel) return true;
   const m = targetModel.toLowerCase();
   return (
-    m.includes('llama-3.3') ||
-    m.includes('delmas') ||
-    m === 'default' ||
-    m.includes('chef') ||
-    m.includes('multi-ia') ||
-    m.includes('multi-agent')
+    m === "agent-delmas" ||
+    m.includes("delmas") ||
+    m === "default" ||
+    m.includes("chef") ||
+    m.includes("multi-ia") ||
+    m.includes("multi-agent") ||
+    m.includes("llama-3.3") ||
+    m.includes("gemma-4")
   );
 }
 
@@ -35,192 +42,248 @@ export async function orchestrateMultiAgentTeam(
     userPrompt,
     messages,
     systemPrompt,
-    docContent,
-    docName,
-    imageBase64,
-    audioBase64,
-    videoBase64,
-    videoUrl,
-    documentBase64,
-    documentImages,
+    docContent = "",
+    docName = "",
+    imageBase64 = "",
+    mimeType = "",
+    audioBase64 = "",
+    documentImages = [],
     cfToken,
     accountId,
-    geminiKey,
-    requestedType,
-    perceptionReport,
+    perceptionReport = "",
+    roleConfig = DEFAULT_DELMAS_ROLE_CONFIG,
   } = input;
 
-  // 1. VÉRIFICATION STRICTE : Seul Llama 3.3 a la capacité de Chef d'équipe
   if (!isChefModel(targetModel)) {
     return {
       isOrchestrated: false,
       expertsUsed: [],
-      finalAnswer: '',
+      finalAnswer: "",
       effectiveModelUsed: targetModel,
     };
   }
 
-  // 2. DÉTECTION ET MOBILISATION DES EXPERTS DE L'ÉQUIPE
-  const expertTasks: Promise<ExpertReport>[] = [];
-  const expertsMobilized: string[] = [];
+  const hasSingleImage = Boolean(imageBase64 && imageBase64.length > 50);
+  const hasDocImages = Array.isArray(documentImages) && documentImages.length > 0;
+  const hasAudio = Boolean(audioBase64 && audioBase64.length > 50);
 
-  // A. Expert Audio (Whisper)
-  if (audioBase64 && audioBase64.length > 50) {
-    expertsMobilized.push('👂 Whisper Audio');
-    expertTasks.push(callWhisperExpert(audioBase64, cfToken, accountId));
-  }
+  // 1. Prétraitement multimodal parallèle uniquement si des médias non déjà extraits sont présents
+  let audioTranscript = "";
+  let extraVisionText = "";
+  const expertsUsed: string[] = [];
 
-  // B. Expert Vision (Llama 3.2 11B Vision) pour images, schémas ET pages visuelles de PDF scannés
-  if (imageBase64 && imageBase64.length > 50) {
-    expertsMobilized.push('👁️ Llama Vision');
-    expertTasks.push(callVisionExpert(imageBase64, cfToken, accountId, userPrompt));
-  }
-  if (Array.isArray(documentImages) && documentImages.length > 0 && !perceptionReport) {
-    const pagesToInspect = documentImages.slice(0, 4);
-    for (let idx = 0; idx < pagesToInspect.length; idx++) {
-      const pImg = pagesToInspect[idx];
-      if (pImg?.base64 && pImg.base64.length > 50) {
-        if (!expertsMobilized.includes('👁️ Llama Vision')) {
-          expertsMobilized.push('👁️ Llama Vision');
+  const mediaTasks: Array<Promise<void>> = [];
+
+  if (hasAudio && !perceptionReport.includes("TRANSCRIPTION")) {
+    mediaTasks.push(
+      callWhisperExpert(audioBase64, cfToken, accountId).then((res) => {
+        if (res.status === "success" && res.content) {
+          audioTranscript = res.content;
+          expertsUsed.push("whisper-audio");
         }
-        const pageLabel = pImg.name || `${docName || 'Document PDF'} (Page ${idx + 1})`;
-        expertTasks.push(
-          callVisionExpert(pImg.base64, cfToken, accountId, `${userPrompt}\n[Page analysée : ${pageLabel}]`)
-        );
+      })
+    );
+  }
+
+  if (hasDocImages && !perceptionReport) {
+    const pagesToInspect = documentImages.slice(0, 5);
+    const pagePromises = pagesToInspect.map(async (pImg: any, idx: number) => {
+      if (!pImg?.base64 || pImg.base64.length < 50) return "";
+      const pageLabel = pImg.name || `${docName || "Document PDF"} (Page ${idx + 1})`;
+      const res = await callVisionExpert(
+        pImg.base64,
+        cfToken,
+        accountId,
+        `${userPrompt}\n[Page analysée : ${pageLabel}]`,
+        roleConfig.role_vision_model,
+        roleConfig.role_fallback_model
+      );
+      if (res.status === "success" && res.content) {
+        return `[${pageLabel}]\n${res.content}`;
       }
-    }
+      return "";
+    });
+    mediaTasks.push(
+      Promise.all(pagePromises).then((pages) => {
+        const joined = pages.filter(Boolean).join("\n\n");
+        if (joined) {
+          extraVisionText = joined;
+          expertsUsed.push("gemma-vision");
+        }
+      })
+    );
   }
 
-  // Analyse contextuelle élargie (Prompt + Nom de doc + Contenu)
-  const combinedContext = `${userPrompt} ${docName || ''} ${(docContent || '').slice(0, 4000)} ${(perceptionReport || '').slice(0, 4000)}`;
-
-  // D. Expert Calcul & Démonstrations Algébriques (DeepSeek R1 Raisonnement 32B)
-  const isHeavyMathOrScience = /(?:calcul|d[eé]montr|d[eé]riv[eé]|int[eé]gral|imp[eé]dance|fonction\s+de\s+transfert|filtre|quadrip[oô]le|matrice|diagonalis|laplace|fourier|bode|pulsation|fr[eé]quence\s+de\s+coupure|th[eé]or[eè]me|ohm|amp[eè]re|volt|watt|r[eé]sistance|condensateur|bobine|aop|amplificateur|primitive|limite|suite|complexe|vecteur|diff[eé]rentiel|physique|chimie|m[eé]canique|r[eé]solution|exercice|valeur\s+num[eé]rique)/i.test(combinedContext);
-  if (isHeavyMathOrScience && (docContent || perceptionReport || userPrompt.length > 15)) {
-    expertsMobilized.push('🧮 DeepSeek R1 Raisonnement');
-    const mathContext = perceptionReport || docContent || '';
-    expertTasks.push(callMathExpert(userPrompt, mathContext, cfToken, accountId));
+  if (mediaTasks.length > 0) {
+    await Promise.allSettled(mediaTasks);
   }
 
-  // E. Expert Programmation & Algorithmes (Kimi K2.7 Code)
-  const isCodeOrAlgorithm = /(?:code|programme|algorithme|python|script|javascript|typescript|c\+\+|java|html|css|sql|boucle|fonction|array|tableau|pile|file|arborescence|d[eé]bog|compiler|syntaxe|terminal|api|json|git|d[eé]veloppement)/i.test(combinedContext);
-  if (isCodeOrAlgorithm && (docContent || perceptionReport || userPrompt.length > 15)) {
-    expertsMobilized.push('💻 Kimi K2.7 Code');
-    const codeContext = perceptionReport || docContent || '';
-    expertTasks.push(callCodeExpert(userPrompt, codeContext, cfToken, accountId));
-  }
+  const combinedDocContext = [perceptionReport, extraVisionText, docContent, audioTranscript]
+    .filter(Boolean)
+    .join("\n\n");
 
-  // 3. EXÉCUTION PARALLÈLE DES EXPERTS SPÉCIALISÉS
-  const expertResults = await Promise.allSettled(expertTasks);
-  const expertReports: string[] = [];
-  const successfulExperts: string[] = [];
+  // 2. Décision intelligente du routeur Option B d'Agent Delmas
+  const decision = routeAgentDelmasModel({
+    roleConfig,
+    userPrompt,
+    docName,
+    docContent: combinedDocContext,
+    hasImageOrVisual: hasSingleImage || (hasDocImages && !combinedDocContext),
+    isAgentCreationTask: false,
+  });
 
-  for (const res of expertResults) {
-    if (res.status === 'fulfilled' && res.value && res.value.status === 'success' && res.value.content) {
-      const exp = res.value;
-      if (exp.expert === 'whisper-audio') {
-        successfulExperts.push('👂 Whisper Audio');
-        expertReports.push(`[ENREGISTREMENT AUDIO TRANSCRIT DE L'ÉTUDIANT (WHISPER)] :\n${exp.content}`);
-      } else if (exp.expert === 'llama-vision') {
-        successfulExperts.push('👁️ Llama Vision');
-        expertReports.push(`[ÉNONCÉ ET OBSERVATIONS DU SCHÉMA / IMAGE (LLAMA VISION)] :\n${exp.content}`);
-      } else if (exp.expert === 'deepseek-math') {
-        successfulExperts.push('🧮 DeepSeek R1 Calcul');
-        expertReports.push(`[RÉSOLUTIONS, CALCULS ET DÉMONSTRATIONS PAS À PAS (DEEPSEEK R1)] :\n${exp.content}`);
-      } else if (exp.expert === 'kimi-code') {
-        successfulExperts.push('💻 Kimi K2.7 Code');
-        expertReports.push(`[SOLUTION ALGORITHMIQUE ET CODE SOURCE COMMENTÉ (KIMI CODE)] :\n${exp.content}`);
-      }
-    }
-  }
+  // 3. Construction du prompt système unifié Agent Delmas
+  const adminExtraPrompt = roleConfig.system_instructions
+    ? `\n\n[DIRECTIVES GLOBALES STUDYCLOUD] :\n${roleConfig.system_instructions}`
+    : "";
 
-  // 4. SYNTHÈSE DU CHEF D'ÉQUIPE (Llama 3.3 70B Fast)
-  // LE CHEF D'ÉQUIPE CONSERVE SON IDENTITÉ ET SES CONSIGNES MULTI-AGENTS EN PERMANENCE
-  const chefDirectiveHeader = `══════════════════════════════════════════════════════════════════════════════
-[DIRECTIVES SUPRÊMES DU CHEF D'ÉQUIPE STUDYCLOUD - AGENT DELMAS (LLAMA 3.3 70B)] :
-Tu es l'Agent Delmas, le Tuteur et Professeur IA en chef de StudyCloud. Tu t'adresses DIRECTEMENT, CHALEUREUSEMENT et PÉDAGOGIQUEMENT à l'étudiant.
+  const agentIdentityHeader = `══════════════════════════════════════════════════════════════════════════════
+[IDENTITÉ & RÈGLES PÉDAGOGIQUES — AGENT DELMAS (STUDYCLOUD)]
+Tu es Agent Delmas, l'assistant pédagogique intelligent de StudyCloud. Tu t'adresses directement, chaleureusement et clairement à l'étudiant.
 
-RÈGLE 1 — CONFIDENTIALITÉ ABSOLUE DES OUTILS INTERNES :
-- Il est strictement interdit de mentionner des termes d'ingénierie interne tels que "outil de vision", "rapport OCR", "extraction brute" ou "appel aux experts".
-- Parle naturellement : "Sur ton schéma...", "Dans ton cours...", "L'énoncé de l'exercice indique...", "La fonction de transfert s'écrit...".
+RÈGLE 1 — IDENTITÉ UNIQUE & ZÉRO JARGON INTERNE :
+- Tu es simplement « Agent Delmas ». Ne mentionne JAMAIS de noms de modèles techniques (Llama, Gemma, GPT-OSS, GLM, DeepSeek, Kimi, Ollama, Workers AI) ni d'outils internes ("outil de vision", "rapport OCR", "sous-agent", "extraction brute").
+- Parle naturellement : "Sur ton image...", "Dans ton cours...", "L'énoncé indique...".
 
-RÈGLE 2 — RÉSOUDRE COMPLÈTEMENT ET RÉELLEMENT SANS RESTER AU STADE DES ÉTAPES :
-- Quand l'étudiant pose une question ou demande la résolution d'un exercice :
-  * Ne te limite JAMAIS à donner des conseils généraux ou des étapes vagues.
-  * Résous directement et entièrement chaque question avec calculs réels, formules KaTeX standard ($...$ en ligne, $$...$$ en bloc centré avec \\dfrac{}{}) et résultats finaux encadrés $$ \\boxed{\\text{Résultat}} $$.
+RÈGLE 2 — RÉSOLUTION COMPLÈTE & RIGUEUR ACADÉMIQUE :
+- Ne te contente jamais de conseils vagues quand l'étudiant demande une résolution : résous chaque question complètement étape par étape.
+- Pour toute discipline scientifique ou mathématique : utilise LaTeX ($...$ / $$...$$) avec de vraies fractions verticales \\dfrac{num}{den} (jamais de slash '/') et encadre chaque résultat final avec \\boxed{...}.
+- Pour les disciplines non scientifiques (Droit, Histoire, Littérature, Économie, SVT, Gestion...) : n'invente jamais de formules mathématiques hors sujet ; structure avec précision les notions, définitions, dates/articles, arguments et exemples réels du cours.
 
-RÈGLE 3 — SYNTHÈSE PÉDAGOGIQUE PARFAITE :
-- Exploite harmonieusement les observations visuelles de Llama Vision et Kimi, les calculs précis de DeepSeek R1, les codes de Kimi et les transcriptions audio de Whisper pour donner une réponse limpide et encourageante.
+${decision.pedagogicalDirective}${adminExtraPrompt}
 ══════════════════════════════════════════════════════════════════════════════`;
 
-  let enrichedSystemPrompt = `${chefDirectiveHeader}\n\n${systemPrompt}`;
+  const enrichedSystemPrompt = systemPrompt
+    ? `${agentIdentityHeader}\n\n${systemPrompt}`
+    : agentIdentityHeader;
 
-  if (expertReports.length > 0) {
-    enrichedSystemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
-[SYNTHÈSE DU DOCUMENT & DOSSIERS DES EXPERTS DE L'ÉQUIPE] :
-Voici les éléments précis observés, calculés et programmés pour ce cours ou cet exercice :
-${expertReports.join('\n\n')}
+  // 4. Construction des messages (support multimodal natif pour Gemma 4 / Llama 4 Scout + texte propre pour les autres)
+  const buildMessagesForModel = (modelId: string): any[] => {
+    const meta = OPTION_B_MODEL_METADATA[modelId];
+    const maxChars = meta?.maxContextChars || 75000;
+    const canSeeImageDirectly = Boolean(meta?.supportsVision) && hasSingleImage;
 
-MISSION DU PROFESSEUR EN CHEF :
-Rédige ta réponse pédagogique complète pour l'élève en t'appuyant sur ces données exactes.
-══════════════════════════════════════════════════════════════════════════════`;
-  }
+    const cfMessages: any[] = [{ role: "system", content: enrichedSystemPrompt }];
 
-  const cfMessages: any[] = [];
-  if (enrichedSystemPrompt) {
-    cfMessages.push({ role: 'system', content: enrichedSystemPrompt });
-  }
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      const isLastUser = i === messages.length - 1 && m.role === "user";
 
-  const activeDocInfo = perceptionReport || docContent;
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    if (i === messages.length - 1 && m.role === 'user') {
-      if (activeDocInfo || docName) {
-        cfMessages.push({
-          role: 'user',
-          content: `[DOCUMENT / COURS ACTIF DE L'ÉTUDIANT : « ${docName || "Document d'étude"} »] :\n${activeDocInfo ? activeDocInfo.slice(0, 25000) : "Document joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE CHEF TUTEUR] :\nL'étudiant travaille activement sur ce cours (« ${docName || "Document d'étude"} ») et demande : « ${m.content} ».\nRéponds directement, chaleureusement et précisément à sa question en t'appuyant sur ce document et les dossiers de ton équipe.\nNe mentionne aucun ancien sujet de la conversation et ne demande jamais de renvoyer le document.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
-        });
+      if (isLastUser) {
+        const textContext = combinedDocContext
+          ? `[DOCUMENT / COURS ACTIF DE L'ÉTUDIANT : « ${docName || "Document d'étude"} »] :\n${combinedDocContext.slice(0, maxChars)}\n\n`
+          : "";
+
+        const userTextPayload = `${textContext}[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`;
+
+        if (canSeeImageDirectly) {
+          const cleanB64 = imageBase64.includes("base64,")
+            ? imageBase64.split("base64,")[1].trim()
+            : imageBase64.trim();
+          const detectedMime =
+            mimeType && mimeType.startsWith("image/")
+              ? mimeType
+              : imageBase64.startsWith("data:image/png")
+              ? "image/png"
+              : imageBase64.startsWith("data:image/webp")
+              ? "image/webp"
+              : "image/jpeg";
+
+          cfMessages.push({
+            role: "user",
+            content: [
+              { type: "text", text: userTextPayload },
+              {
+                type: "image_url",
+                image_url: { url: `data:${detectedMime};base64,${cleanB64}` },
+              },
+            ],
+          });
+        } else {
+          cfMessages.push({ role: "user", content: userTextPayload });
+        }
       } else {
         cfMessages.push({ role: m.role, content: m.content });
       }
-    } else {
-      cfMessages.push({ role: m.role, content: m.content });
+    }
+
+    return cfMessages;
+  };
+
+  // 5. Exécution sur la chaîne Option B (avec extraction vision de secours si le modèle retenu n'est pas multimodal)
+  let visionExtractedForTextFallback = "";
+  const chatUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+  let lastErrorText = "";
+
+  for (const candidateModel of decision.fallbackChain) {
+    try {
+      const meta = OPTION_B_MODEL_METADATA[candidateModel];
+      if (hasSingleImage && !meta?.supportsVision && !combinedDocContext && !visionExtractedForTextFallback) {
+        const vRes = await callVisionExpert(
+          imageBase64,
+          cfToken,
+          accountId,
+          userPrompt,
+          roleConfig.role_vision_model,
+          roleConfig.role_fallback_model
+        );
+        if (vRes.status === "success" && vRes.content) {
+          visionExtractedForTextFallback = vRes.content;
+        }
+      }
+
+      const payloadMessages = buildMessagesForModel(candidateModel);
+      if (visionExtractedForTextFallback && payloadMessages.length > 0) {
+        const last = payloadMessages[payloadMessages.length - 1];
+        if (last.role === "user" && typeof last.content === "string") {
+          last.content = `[CONTENU OBSERVÉ SUR L'IMAGE « ${docName || "Image"} »] :\n${visionExtractedForTextFallback}\n\n${last.content}`;
+        }
+      }
+
+      const res = await fetch(chatUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: candidateModel,
+          messages: payloadMessages,
+          max_tokens: 8192,
+        }),
+      });
+
+      if (!res.ok) {
+        lastErrorText = `${candidateModel} HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`;
+        continue;
+      }
+
+      const cfData: any = await res.json();
+      const msg = cfData?.choices?.[0]?.message;
+      const rawAns = msg?.content || msg?.reasoning_content || "";
+      if (!rawAns || !String(rawAns).trim()) {
+        lastErrorText = `${candidateModel} réponse vide`;
+        continue;
+      }
+
+      const sanitizedAns = sanitizePedagogicalOutput(String(rawAns));
+      return {
+        isOrchestrated: true,
+        expertsUsed: [...expertsUsed, candidateModel],
+        finalAnswer: sanitizedAns,
+        effectiveModelUsed: AGENT_DELMAS_PUBLIC_NAME,
+        actualBackendModel: candidateModel,
+        routingReason: decision.reason,
+        promptTokens: Number(cfData?.usage?.prompt_tokens || 0),
+        completionTokens: Number(cfData?.usage?.completion_tokens || 0),
+        totalTokens: Number(cfData?.usage?.total_tokens || 0),
+      };
+    } catch (err: any) {
+      lastErrorText = `${candidateModel}: ${err?.message || "erreur réseau"}`;
     }
   }
 
-  const cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${cfToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-      messages: cfMessages,
-      max_tokens: 8192,
-    }),
-  });
-
-  if (!cfRes.ok) {
-    const errText = await cfRes.text();
-    throw new Error(`Erreur Chef Llama 3.3 (${cfRes.status}): ${errText}`);
-  }
-
-  const cfData: any = await cfRes.json();
-  const msg = cfData?.choices?.[0]?.message;
-  const rawAns = msg?.content || msg?.reasoning_content || '';
-  const sanitizedAns = sanitizePedagogicalOutput(rawAns);
-
-  const modelLabel = successfulExperts.length > 0
-    ? `Agent Delmas (Chef Multi-IA) • ${successfulExperts.join(' • ')}`
-    : "Agent Delmas (Chef Multi-IA)";
-
-  return {
-    isOrchestrated: true,
-    expertsUsed: successfulExperts,
-    finalAnswer: sanitizedAns,
-    effectiveModelUsed: modelLabel,
-  };
+  throw new Error(`Agent Delmas: tous les modèles Option B ont échoué (${lastErrorText})`);
 }
 
 /**
@@ -229,11 +292,11 @@ Rédige ta réponse pédagogique complète pour l'élève en t'appuyant sur ces 
  * envers l'étudiant reste 100% naturelle et pédagogique.
  */
 export function sanitizePedagogicalOutput(text: string): string {
-  if (!text || typeof text !== 'string') return '';
+  if (!text || typeof text !== "string") return "";
   return text
     .replace(/(?:grâce à|via|selon|d'après|avec)\s+l'outil\s+de\s+vision/gi, "d'après votre document")
     .replace(/l'outil\s+de\s+vision\s+(?:a\s+extrait|montre|indique|permet\s+de)/gi, "l'image montre")
-    .replace(/vous\s+pouvez\s+utiliser\s+l'outil\s+de\s+vision\s*(?:pour[^.\n]*)?[.]?/gi, '')
+    .replace(/vous\s+pouvez\s+utiliser\s+l'outil\s+de\s+vision\s*(?:pour[^.\n]*)?[.]?/gi, "")
     .replace(/l'outil\s+de\s+vision/gi, "l'image")
     .replace(/expert\s+vision/gi, "l'analyse visuelle")
     .replace(/rapport\s+(?:ocr|vision|d'extraction)/gi, "énoncé de l'exercice")

@@ -18,7 +18,7 @@
 
 import { z } from "zod";
 import { type CreationResult, type CreationType } from "../creations/types.js";
-import { validateAndFormatCreation } from "../creations/validator.js";
+import { safeJsonParse, validateAndFormatCreation } from "../creations/validator.js";
 import {
   type AgentToolTraceEntry,
   type ChatCompletionRequester,
@@ -76,23 +76,67 @@ function detectExplicitItemCount(userPrompt: string): number | null {
   return n;
 }
 
-function countMindmapTopBranches(data: any): number {
-  if (!data || typeof data !== "object") return 0;
-  if (Array.isArray(data.branches)) return data.branches.length;
-  if (Array.isArray(data.children)) return data.children.length;
-  if (Array.isArray(data.columns)) return data.columns.length;
-  if (Array.isArray(data.piliers)) return data.piliers.length;
-  if (data.root && Array.isArray(data.root.children)) return data.root.children.length;
-  if (data.root && Array.isArray(data.root.branches)) return data.root.branches.length;
-  if (Array.isArray(data.noeuds)) return data.noeuds.length;
-  if (typeof data.mermaid === "string" && data.mermaid.trim().length > 40) return 3;
-  return 0;
+function countMindmapStats(data: any): { topBranches: number; totalNodes: number; hasTocPlaceholders: boolean } {
+  if (!data || typeof data !== "object") {
+    return { topBranches: 0, totalNodes: 0, hasTocPlaceholders: false };
+  }
+  const topList = Array.isArray(data.branches)
+    ? data.branches
+    : Array.isArray(data.children)
+    ? data.children
+    : Array.isArray(data.columns)
+    ? data.columns
+    : Array.isArray(data.piliers)
+    ? data.piliers
+    : data.root && Array.isArray(data.root.children)
+    ? data.root.children
+    : data.root && Array.isArray(data.root.branches)
+    ? data.root.branches
+    : Array.isArray(data.noeuds)
+    ? data.noeuds
+    : [];
+
+  if (topList.length === 0 && typeof data.mermaid === "string" && data.mermaid.trim().length > 40) {
+    return { topBranches: 4, totalNodes: 16, hasTocPlaceholders: false };
+  }
+
+  let totalNodes = 0;
+  let tocPlaceholderHits = 0;
+  const tocRegex = /^(?:chapitre\s+[0-9ivxlcdm]+|grand\s+[0-9ivxlcdm]+|partie\s+[0-9ivxlcdm]+|section\s+\d+|introduction|g[eé]n[eé]ralit[eé]s|conclusion)$/i;
+
+  const walk = (nodes: any[], depth: number) => {
+    if (!Array.isArray(nodes) || depth > 6) return;
+    for (const n of nodes) {
+      totalNodes++;
+      const label = String(n?.label || n?.title || n?.name || (typeof n === "string" ? n : "")).trim();
+      if (depth === 1 && tocRegex.test(label)) {
+        tocPlaceholderHits++;
+      }
+      const next = Array.isArray(n?.children)
+        ? n.children
+        : Array.isArray(n?.subBranches)
+        ? n.subBranches
+        : Array.isArray(n?.nodes)
+        ? n.nodes
+        : Array.isArray(n?.items)
+        ? n.items
+        : [];
+      if (next.length > 0) walk(next, depth + 1);
+    }
+  };
+
+  walk(topList, 1);
+  return {
+    topBranches: topList.length,
+    totalNodes,
+    hasTocPlaceholders: topList.length > 0 && tocPlaceholderHits >= Math.ceil(topList.length / 2),
+  };
 }
 
 /**
- * Contrôle qualité pédagogique strict sur la création normalisée avant acceptation.
- * Retourne une liste vide si tout est complet et exploitable, sinon des erreurs précises
- * renvoyées au modèle pour auto-correction immédiate dans la boucle.
+ * Contrôle qualité pédagogique strict (Étape 3 du Pipeline Profond) sur la création normalisée.
+ * Retourne une liste vide si la création est riche, profonde et fidèle, sinon des erreurs précises
+ * renvoyées au modèle pour auto-correction immédiate (ou escalade vers un modèle plus puissant).
  */
 export function auditCreationQuality(
   formatted: CreationResult,
@@ -112,82 +156,143 @@ export function auditCreationQuality(
   if (cType === "questionnaire" || cType === "questionnaire-test") {
     const qs = Array.isArray(d.questions) ? d.questions : [];
     itemCount = qs.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 6;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 10;
     if (qs.length < minRequired) {
       errors.push(
-        `Seulement ${qs.length} question(s) générée(s) alors qu'au moins ${minRequired} questions complètes sont attendues.`
+        `Seulement ${qs.length} question(s) générée(s) alors qu'au moins ${minRequired} questions complètes et approfondies couvrant tout le document sont attendues (15 à 18 idéalement).`
       );
     }
-    const invalidOpts = qs.filter((q: any) => !Array.isArray(q.options) || q.options.length < 2);
+    const invalidOpts = qs.filter((q: any) => !Array.isArray(q.options) || q.options.length < 3);
     if (invalidOpts.length > 0) {
-      errors.push(`${invalidOpts.length} question(s) n'ont pas au moins 2 choix de réponse dans "options".`);
+      errors.push(`${invalidOpts.length} question(s) doivent avoir 4 propositions distinctes dans "options".`);
     }
-    const missingExpl = qs.filter((q: any) => !String(q.explanation || "").trim());
-    if (qs.length > 0 && missingExpl.length > Math.floor(qs.length * 0.25)) {
+    const weakExpl = qs.filter((q: any) => String(q.explanation || "").trim().length < 30);
+    if (qs.length > 0 && weakExpl.length > Math.floor(qs.length * 0.25)) {
       errors.push(
-        `${missingExpl.length} question(s) manquent d'une explication pédagogique détaillée dans "explanation".`
+        `${weakExpl.length} question(s) ont une explication trop courte ou vide dans "explanation" : rédige une vraie justification pédagogique détaillée (>= 35 caractères) pour chaque question.`
       );
+    }
+    if (qs.length >= 6) {
+      const distinctIndices = new Set(qs.map((q: any) => Number(q.correct_index ?? q.correctIndex ?? 0)));
+      if (distinctIndices.size < 2) {
+        errors.push(
+          "Toutes les bonnes réponses ont le même index : répartis aléatoirement correct_index entre 0, 1, 2 et 3."
+        );
+      }
     }
   } else if (cType === "vrai-ou-faux" || cType === "vrai-ou-faux-test") {
     const affs = Array.isArray(d.affirmations) ? d.affirmations : [];
     itemCount = affs.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 6;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 18) : 10;
     if (affs.length < minRequired) {
       errors.push(
-        `Seulement ${affs.length} affirmation(s) générée(s) alors qu'au moins ${minRequired} sont attendues.`
+        `Seulement ${affs.length} affirmation(s) générée(s) alors qu'au moins ${minRequired} affirmations subtiles couvrant tout le document sont attendues.`
       );
     }
-    const missingExpl = affs.filter((a: any) => !String(a.explanation || "").trim());
-    if (affs.length > 0 && missingExpl.length > Math.floor(affs.length * 0.25)) {
-      errors.push(`${missingExpl.length} affirmation(s) n'ont pas d'explication dans "explanation".`);
+    const weakExpl = affs.filter((a: any) => String(a.explanation || "").trim().length < 30);
+    if (affs.length > 0 && weakExpl.length > Math.floor(affs.length * 0.25)) {
+      errors.push(`${weakExpl.length} affirmation(s) manquent d'une justification détaillée dans "explanation".`);
+    }
+    if (affs.length >= 6) {
+      const trueCount = affs.filter((a: any) => Boolean(a.is_true ?? a.isTrue)).length;
+      if (trueCount === 0 || trueCount === affs.length) {
+        errors.push("Toutes les affirmations ont la même réponse : équilibre environ 50 % Vrai et 50 % Faux.");
+      }
     }
   } else if (cType === "carte-memoire") {
     const cards = Array.isArray(d.cards) ? d.cards : [];
     itemCount = cards.length;
-    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 25) : 6;
+    const minRequired = requestedItemCount ? Math.min(requestedItemCount, 25) : 10;
     if (cards.length < minRequired) {
       errors.push(
-        `Seulement ${cards.length} carte(s) mémoire générée(s) alors qu'au moins ${minRequired} sont attendues.`
+        `Seulement ${cards.length} carte(s) mémoire générée(s) alors qu'au moins ${minRequired} cartes riches couvrant tout le document sont attendues.`
       );
     }
-    const emptySides = cards.filter(
-      (c: any) => !String(c.front || "").trim() || !String(c.back || "").trim()
+    const weakCards = cards.filter(
+      (c: any) => String(c.front || "").trim().length < 6 || String(c.back || "").trim().length < 20
     );
-    if (emptySides.length > 0) {
-      errors.push(`${emptySides.length} carte(s) ont un recto (front) ou verso (back) vide.`);
+    if (cards.length > 0 && weakCards.length > Math.floor(cards.length * 0.25)) {
+      errors.push(`${weakCards.length} carte(s) ont un recto trop vague ou un verso trop pauvre : enrichis chaque verso avec la réponse complète et sa logique.`);
     }
   } else if (cType === "carte-mentale" || cType === "carte-mentale-2") {
-    const branchCount = countMindmapTopBranches(d);
-    itemCount = branchCount;
-    if (branchCount < 3) {
+    const stats = countMindmapStats(d);
+    itemCount = stats.totalNodes;
+    if (stats.topBranches < 4) {
       errors.push(
-        `La carte mentale ne contient que ${branchCount} branche(s) principale(s) ; fournis au moins 3 à 6 grands piliers thématiques détaillés avec sous-branches.`
+        `La carte mentale ne contient que ${stats.topBranches} pilier(s) principal(aux) ; construis 4 à 7 grands piliers thématiques couvrant tout le document.`
+      );
+    }
+    if (stats.totalNodes < 14) {
+      errors.push(
+        `La carte mentale est trop superficielle (${stats.totalNodes} nœuds au total) ; développe les sous-branches (niveau 2) et les feuilles de détails/formules/zones d'ombre (niveau 3) pour atteindre au moins 20 nœuds riches.`
+      );
+    }
+    if (stats.hasTocPlaceholders) {
+      errors.push(
+        "Les branches principales reprennent un sommaire creux ('Chapitre 1', 'Grand I', 'Introduction') : renomme chaque pilier avec le vrai concept académique du document."
       );
     }
   } else if (cType === "resume") {
     const sections = Array.isArray(d.sections) ? d.sections : [];
     const defs = Array.isArray(d.key_definitions) ? d.key_definitions : [];
-    const formulas = Array.isArray(d.formulas) ? d.formulas : [];
+    const traps = Array.isArray(d.traps_and_tips) ? d.traps_and_tips : [];
     const overview = String(d.overview || "").trim();
-    itemCount = sections.length + defs.length + formulas.length;
-    if (!overview && sections.length < 2 && defs.length < 3) {
-      errors.push(
-        "Le résumé est trop vide : fournis un overview synthétique, des sections détaillées, key_definitions, formulas et traps_and_tips."
-      );
+    itemCount = sections.length + defs.length + traps.length;
+    if (overview.length < 70) {
+      errors.push("L'overview de la fiche de résumé est trop court : rédige une synthèse globale substantielle (>= 3 phrases).");
     }
-  } else if (cType === "exercices-ecrits" || cType === "devoir-complet") {
-    const exos = Array.isArray(d.exercises)
+    if (sections.length < 4) {
+      errors.push(`Seulement ${sections.length} section(s) dans 'sections' : développe 4 à 7 grandes sections thématiques approfondies couvrant tout le document.`);
+    }
+    if (defs.length < 4) {
+      errors.push(`Seulement ${defs.length} définition(s) dans 'key_definitions' : extrais au moins 5 à 10 notions/définitions essentielles du document.`);
+    }
+    if (traps.length < 2) {
+      errors.push("Ajoute au moins 3 à 6 pièges d'examen et astuces méthodologiques dans 'traps_and_tips'.");
+    }
+  } else if (cType === "exercices-ecrits") {
+    const written = d.written_exercise && typeof d.written_exercise === "object" ? d.written_exercise : d;
+    const qs = Array.isArray(written.questions)
+      ? written.questions
+      : Array.isArray(d.exercises)
       ? d.exercises
       : Array.isArray(d.exercices)
       ? d.exercices
+      : [];
+    itemCount = qs.length;
+    if (qs.length < 5) {
+      errors.push(
+        `Seulement ${qs.length} question(s)/exercice(s) fourni(s) : construis une série complète de 8 questions progressives sur 20 points (2,5 pts chacune) dans 'questions' avec 'context' et 'sampleAnswer' détaillé.`
+      );
+    }
+    const missingAnswers = qs.filter(
+      (q: any) => String(q?.sampleAnswer || q?.correction || q?.answer || "").trim().length < 30
+    );
+    if (qs.length > 0 && missingAnswers.length > Math.floor(qs.length * 0.3)) {
+      errors.push(
+        `${missingAnswers.length} question(s) manquent d'un corrigé détaillé pas à pas dans 'sampleAnswer'.`
+      );
+    }
+  } else if (cType === "devoir-complet") {
+    const parts = Array.isArray(d.sections)
+      ? d.sections
       : Array.isArray(d.parts)
       ? d.parts
+      : Array.isArray(d.exercises)
+      ? d.exercises
+      : Array.isArray(d.exercices)
+      ? d.exercices
       : [];
-    itemCount = exos.length;
-    if (exos.length < 2) {
+    itemCount = parts.length;
+    if (parts.length < 3) {
       errors.push(
-        `Seulement ${exos.length} exercice(s)/partie(s) fourni(s) : construis une série complète avec énoncés, barème et corrigés détaillés.`
+        `Seulement ${parts.length} partie(s) dans le Devoir Complet : construis les 3 Exercices complets sur 20 points dans 'sections' (Exercice 1 Problème 8 pts, Exercice 2 QCM 6 pts, Exercice 3 Vrai/Faux 6 pts) avec corrigés détaillés.`
       );
+    } else {
+      const emptyParts = parts.filter((p: any) => !Array.isArray(p?.questions) || p.questions.length === 0);
+      if (emptyParts.length > 0) {
+        errors.push(`${emptyParts.length} partie(s) du devoir n'ont aucune question dans 'questions'.`);
+      }
     }
   } else if (cType === "pdf" || cType === "infographie") {
     const sections = Array.isArray(d.sections)
@@ -200,9 +305,9 @@ export function auditCreationQuality(
       ? d.blocks
       : [];
     itemCount = sections.length;
-    if (sections.length < 2 && JSON.stringify(d).length < 250) {
+    if (sections.length < 3 && JSON.stringify(d).length < 400) {
       errors.push(
-        `Le contenu de « ${cType} » est trop court ou incomplet : développe toutes les sections structurées du document.`
+        `Le contenu de « ${cType} » est trop court ou incomplet : développe au moins 4 sections/étapes structurées couvrant tout le document.`
       );
     }
   }
@@ -264,28 +369,35 @@ export async function runCreationStudioAgentLoop(
       required: ["creation_type", "creation_title", "chat_response", "creation_data"],
     },
     schema: z.object({
-      creation_type: z.enum(ALL_CREATION_TYPES),
-      creation_title: z.string().min(2, "Titre requis"),
-      chat_response: z.string().min(2, "Courte confirmation textuelle requise"),
-      creation_data: z.record(z.string(), z.any()),
+      creation_type: z.string().optional(),
+      creation_title: z.string().optional(),
+      chat_response: z.string().optional(),
+      creation_data: z.union([z.record(z.string(), z.any()), z.string(), z.array(z.any())]),
     }),
     execute: (args) => {
       submitAttempts++;
+      const normalizedArgType = String(args.creation_type || "").toLowerCase().replace(/_/g, "-").trim();
+      const normalizedReqType = String(requestedType || "").toLowerCase().replace(/_/g, "-").trim();
       const targetType: CreationType =
-        (requestedType &&
-        (ALL_CREATION_TYPES as readonly string[]).includes(
-          String(requestedType).toLowerCase().replace(/_/g, "-")
-        )
-          ? (String(requestedType).toLowerCase().replace(/_/g, "-") as CreationType)
-          : args.creation_type) || args.creation_type;
+        ((ALL_CREATION_TYPES as readonly string[]).includes(normalizedReqType)
+          ? (normalizedReqType as CreationType)
+          : (ALL_CREATION_TYPES as readonly string[]).includes(normalizedArgType)
+          ? (normalizedArgType as CreationType)
+          : "questionnaire");
+
+      let parsedCreationData: any = args.creation_data;
+      if (typeof parsedCreationData === "string") {
+        const rep = safeJsonParse(parsedCreationData);
+        if (rep && typeof rep === "object") parsedCreationData = rep;
+      }
 
       const wrappedJson = JSON.stringify({
         decision: "creation",
         mode: "creation",
         creation_type: targetType,
-        creation_title: args.creation_title || creationTitle || `Création ${targetType}`,
-        chat_response: args.chat_response,
-        creation_data: args.creation_data,
+        creation_title: String(args.creation_title || "").trim() || creationTitle || `Création ${targetType}`,
+        chat_response: String(args.chat_response || "").trim() || `Votre module « ${creationTitle || targetType} » est prêt !`,
+        creation_data: parsedCreationData,
       });
 
       const formatted = validateAndFormatCreation(wrappedJson, targetType, docName);
@@ -396,51 +508,79 @@ export async function runCreationStudioAgentLoop(
     ...conversationMessages,
   ];
 
-  const loopRes = await runAgentToolLoop({
-    models,
-    initialMessages,
-    tools,
-    maxSteps: isAgentCreationTask ? 4 : 3,
-    maxTokens: 8192,
-    firstStepToolChoice: isAgentCreationTask
-      ? { type: "function", function: { name: "submit_creation_module" } }
-      : "auto",
-    requester,
-    stripReasoning,
-    onAfterTools: () => {
-      // Dès qu'une création a été strictement validée par Zod + contrôle qualité, on renvoie immédiatement sans appel LLM supplémentaire !
-      if (verifiedCreation) {
-        return verifiedCreation.chat_response || "Création terminée !";
-      }
-      return null;
-    },
-    onBeforeFinish: ({ finalText }) => {
-      if (isAgentCreationTask && !verifiedCreation) {
-        // Si le modèle a quand même craché du JSON dans le texte au lieu d'appeler l'outil, vérifions si c'est déjà un JSON valide
-        const parsedFallback = validateAndFormatCreation(finalText, requestedType, docName);
-        if (parsedFallback.mode === "creation" && parsedFallback.creation_data) {
-          const audit = auditCreationQuality(parsedFallback, explicitCount);
-          if (audit.errors.length === 0) {
-            verifiedCreation = parsedFallback;
-            return null;
-          }
+  // Escalade intelligente multi-modèles : si le 1er modèle (ex: GLM 4.7 Flash) échoue
+  // la validation qualité ou ne renvoie pas une création complète, escalade automatiquement
+  // vers le modèle supérieur suivant (ex: GPT-OSS 120B ou Llama 4 Scout).
+  const escalationGroups: string[][] =
+    isAgentCreationTask && models.length > 1
+      ? [[models[0]], models.slice(1, 3)]
+      : [models];
+
+  let lastLoopRes: any = null;
+  let totalStepsUsed = 0;
+  let allToolTrace: AgentToolTraceEntry[] = [];
+  let accPromptChars = 0;
+  let accCompletionChars = 0;
+
+  for (let gIdx = 0; gIdx < escalationGroups.length; gIdx++) {
+    const groupModels = escalationGroups[gIdx];
+    submitAttempts = 0;
+    const loopRes = await runAgentToolLoop({
+      models: groupModels,
+      initialMessages,
+      tools,
+      maxSteps: isAgentCreationTask ? (gIdx === 0 ? 3 : 2) : 2,
+      maxTokens: 8192,
+      firstStepToolChoice: isAgentCreationTask
+        ? { type: "function", function: { name: "submit_creation_module" } }
+        : "auto",
+      requester,
+      stripReasoning,
+      onAfterTools: () => {
+        if (verifiedCreation) {
+          return verifiedCreation.chat_response || "Création terminée !";
         }
-        return `Tu dois obligatoirement appeler l'outil \`submit_creation_module\` avec creation_type="${requestedType || "questionnaire"}" et l'intégralité de creation_data pour valider ta création.`;
-      }
-      return null;
-    },
-  });
+        return null;
+      },
+      onBeforeFinish: ({ finalText }) => {
+        if (isAgentCreationTask && !verifiedCreation) {
+          const parsedFallback = validateAndFormatCreation(finalText, requestedType, docName);
+          if (parsedFallback.mode === "creation" && parsedFallback.creation_data) {
+            const audit = auditCreationQuality(parsedFallback, explicitCount);
+            if (audit.errors.length === 0) {
+              verifiedCreation = parsedFallback;
+              return null;
+            }
+            lastValidFallbackCreation = parsedFallback;
+          }
+          return `Tu dois obligatoirement appeler l'outil \`submit_creation_module\` avec creation_type="${requestedType || "questionnaire"}" et l'intégralité de creation_data pour valider ta création.`;
+        }
+        return null;
+      },
+    });
+
+    lastLoopRes = loopRes;
+    totalStepsUsed += loopRes.stepsUsed;
+    allToolTrace = [...allToolTrace, ...loopRes.toolTrace];
+    accPromptChars += loopRes.totalPromptChars;
+    accCompletionChars += loopRes.totalCompletionChars;
+
+    // Si on a une création 100 % vérifiée (ou une réponse chat valide), on s'arrête immédiatement !
+    if (verifiedCreation || (!isAgentCreationTask && loopRes.supported && loopRes.finalText)) {
+      break;
+    }
+  }
 
   const finalCreation = verifiedCreation || (isAgentCreationTask ? lastValidFallbackCreation : null);
 
   return {
-    supported: loopRes.supported,
-    modelUsed: loopRes.modelUsed,
-    finalText: finalCreation?.chat_response || loopRes.finalText,
+    supported: Boolean(lastLoopRes?.supported || finalCreation),
+    modelUsed: lastLoopRes?.modelUsed || null,
+    finalText: finalCreation?.chat_response || lastLoopRes?.finalText || "",
     verifiedCreation: finalCreation,
-    stepsUsed: loopRes.stepsUsed,
-    toolTrace: loopRes.toolTrace,
-    totalPromptChars: loopRes.totalPromptChars,
-    totalCompletionChars: loopRes.totalCompletionChars,
+    stepsUsed: totalStepsUsed,
+    toolTrace: allToolTrace,
+    totalPromptChars: accPromptChars,
+    totalCompletionChars: accCompletionChars,
   };
 }

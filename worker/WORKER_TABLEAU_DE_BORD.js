@@ -289,62 +289,77 @@ async function ensureStorageTables(db) {
     await db.prepare(`
       CREATE TABLE IF NOT EXISTS robot_rouge_global_config (
         id TEXT PRIMARY KEY DEFAULT 'default',
-        default_model TEXT DEFAULT '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-        fallback_model TEXT DEFAULT '@cf/moonshotai/kimi-k2.7-code',
+        default_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
+        fallback_model TEXT DEFAULT '@cf/meta/llama-4-scout-17b-16e-instruct',
         default_provider TEXT DEFAULT 'cloudflare',
         openai_api_key TEXT DEFAULT '',
         anthropic_api_key TEXT DEFAULT '',
         gemini_api_key TEXT DEFAULT '',
         cf_ai_token TEXT DEFAULT '',
-        system_instructions TEXT DEFAULT 'Tu es l''assistant d''étude IA officiel de StudyCloud (Robot Rouge). Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
+        system_instructions TEXT DEFAULT 'Tu es Agent Delmas, l''assistant d''étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
         cost_per_request INTEGER DEFAULT 1,
         welcome_credits INTEGER DEFAULT 50,
         is_maintenance INTEGER DEFAULT 0,
         edge_router_url TEXT DEFAULT 'https://router.delmaskouassidibi.workers.dev',
-        allowed_models_json TEXT DEFAULT '["@cf/meta/llama-3.3-70b-instruct-fp8-fast","@cf/moonshotai/kimi-k2.7-code","@cf/zai-org/glm-5.3-flash"]',
+        allowed_models_json TEXT DEFAULT '["@cf/google/gemma-4-26b-a4b-it","@cf/openai/gpt-oss-120b","@cf/zai-org/glm-4.7-flash","@cf/meta/llama-4-scout-17b-16e-instruct","@cf/meta/llama-3.3-70b-instruct-fp8-fast"]',
+        role_tutor_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
+        role_reasoning_model TEXT DEFAULT '@cf/openai/gpt-oss-120b',
+        role_structured_model TEXT DEFAULT '@cf/zai-org/glm-4.7-flash',
+        role_vision_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
+        role_fallback_model TEXT DEFAULT '@cf/meta/llama-4-scout-17b-16e-instruct',
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )
     `).run().catch(() => {});
 
-    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN default_model TEXT DEFAULT '@cf/meta/llama-3.3-70b-instruct-fp8-fast'").run(); } catch (e) {}
-    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN fallback_model TEXT DEFAULT '@cf/moonshotai/kimi-k2.7-code'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN default_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN fallback_model TEXT DEFAULT '@cf/meta/llama-4-scout-17b-16e-instruct'").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN default_provider TEXT DEFAULT 'cloudflare'").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN openai_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN anthropic_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN gemini_api_key TEXT DEFAULT ''").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN cf_ai_token TEXT DEFAULT ''").run(); } catch (e) {}
-    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN system_instructions TEXT DEFAULT 'Tu es l''assistant d''étude IA officiel de StudyCloud (Robot Rouge). Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN system_instructions TEXT DEFAULT 'Tu es Agent Delmas, l''assistant d''étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair.'").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN cost_per_request INTEGER DEFAULT 1").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN welcome_credits INTEGER DEFAULT 50").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN is_maintenance INTEGER DEFAULT 0").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN edge_router_url TEXT DEFAULT 'https://router.delmaskouassidibi.workers.dev'").run(); } catch (e) {}
     try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN allowed_models_json TEXT DEFAULT '[]'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN role_tutor_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN role_reasoning_model TEXT DEFAULT '@cf/openai/gpt-oss-120b'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN role_structured_model TEXT DEFAULT '@cf/zai-org/glm-4.7-flash'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN role_vision_model TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it'").run(); } catch (e) {}
+    try { await db.prepare("ALTER TABLE robot_rouge_global_config ADD COLUMN role_fallback_model TEXT DEFAULT '@cf/meta/llama-4-scout-17b-16e-instruct'").run(); } catch (e) {}
 
     await db.prepare(`
       INSERT OR IGNORE INTO robot_rouge_global_config (
-        id, default_model, fallback_model, default_provider, system_instructions, cost_per_request, welcome_credits, is_maintenance, edge_router_url
+        id, default_model, fallback_model, default_provider, system_instructions, cost_per_request, welcome_credits, is_maintenance, edge_router_url,
+        role_tutor_model, role_reasoning_model, role_structured_model, role_vision_model, role_fallback_model
       ) VALUES (
-        'default', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/moonshotai/kimi-k2.7-code', 'cloudflare',
-        'Tu es l''assistant d''étude IA officiel de StudyCloud (Robot Rouge). Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
-        1, 50, 0, 'https://router.delmaskouassidibi.workers.dev'
+        'default', '@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-4-scout-17b-16e-instruct', 'cloudflare',
+        'Tu es Agent Delmas, l''assistant d''étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
+        1, 50, 0, 'https://router.delmaskouassidibi.workers.dev',
+        '@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash', '@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-4-scout-17b-16e-instruct'
       )
     `).run().catch(() => {});
 
-    // Configuration automatique : Purge absolue de Gemini et modèles tiers
+    // Migration Option B (100% actifs Free+Paid) : Purge automatique des modèles retirés par Cloudflare le 20 nov. 2026 (HTTP 410 / 5028)
     try {
-      await db.prepare("UPDATE robot_rouge_global_config SET default_model = '@cf/meta/llama-3.3-70b-instruct-fp8-fast' WHERE default_model LIKE '%gemini%' OR default_model = '' OR default_model IS NULL").run().catch(() => {});
-      await db.prepare("UPDATE robot_rouge_global_config SET fallback_model = '@cf/moonshotai/kimi-k2.7-code' WHERE fallback_model LIKE '%gemini%' OR fallback_model = '' OR fallback_model IS NULL").run().catch(() => {});
-      
-      // Suppression définitive de tous les modèles Gemini et non-workers
-      await db.prepare("DELETE FROM robot_rouge_models WHERE id LIKE '%gemini%' OR model_id LIKE '%gemini%' OR provider IN ('google', 'anthropic', 'openai') OR model_id LIKE '%claude%' OR model_id LIKE '%gpt%' OR id LIKE '%claude%' OR id LIKE '%gpt%'").run().catch(() => {});
+      const retiredSqlIn = "('@cf/moonshotai/kimi-k2.7-code','@cf/moonshotai/kimi-k2.6','@cf/moonshotai/kimi-k2.5','@cf/zai-org/glm-5.3-flash','@cf/zai-org/glm-5.2','@cf/deepseek-ai/deepseek-v4-pro-0813','@cf/deepseek-ai/deepseek-v4-flash-0731','@cf/deepseek-ai/deepseek-r1-distill-qwen-32b','@cf/qwen/qwq-32b','@cf/qwen/qwen3-30b-a3b-fp8','@cf/meta/llama-3.2-11b-vision-instruct')";
+      await db.prepare(`UPDATE robot_rouge_global_config SET default_model = '@cf/google/gemma-4-26b-a4b-it' WHERE default_model LIKE '%gemini%' OR default_model = '' OR default_model IS NULL OR default_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET fallback_model = '@cf/meta/llama-4-scout-17b-16e-instruct' WHERE fallback_model LIKE '%gemini%' OR fallback_model = '' OR fallback_model IS NULL OR fallback_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET role_tutor_model = '@cf/google/gemma-4-26b-a4b-it' WHERE role_tutor_model IS NULL OR role_tutor_model = '' OR role_tutor_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET role_reasoning_model = '@cf/openai/gpt-oss-120b' WHERE role_reasoning_model IS NULL OR role_reasoning_model = '' OR role_reasoning_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET role_structured_model = '@cf/zai-org/glm-4.7-flash' WHERE role_structured_model IS NULL OR role_structured_model = '' OR role_structured_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET role_vision_model = '@cf/google/gemma-4-26b-a4b-it' WHERE role_vision_model IS NULL OR role_vision_model = '' OR role_vision_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE robot_rouge_global_config SET role_fallback_model = '@cf/meta/llama-4-scout-17b-16e-instruct' WHERE role_fallback_model IS NULL OR role_fallback_model = '' OR role_fallback_model IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare(`UPDATE openrouter_global_config SET standard_model_id = '@cf/google/gemma-4-26b-a4b-it' WHERE standard_model_id IN ${retiredSqlIn}`).run().catch(() => {});
 
-      await db.prepare("UPDATE robot_rouge_models SET model_id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast', id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name = 'Llama 3.3 70B (Fast)' WHERE model_id = '@cf/meta/llama-3.3-70b-instruct' OR id = '@cf/meta/llama-3.3-70b-instruct'").run().catch(() => {});
+      // Suppression définitive des modèles supprimés par Cloudflare + anciens modèles externes non-Workers (en préservant @cf/openai/gpt-oss-120b et @cf/google/gemma-4-26b-a4b-it !)
+      await db.prepare(`DELETE FROM robot_rouge_models WHERE id IN ${retiredSqlIn} OR model_id IN ${retiredSqlIn}`).run().catch(() => {});
+      await db.prepare("DELETE FROM robot_rouge_models WHERE provider IN ('google', 'anthropic', 'openai') OR (id NOT LIKE '@cf/%' AND (id LIKE '%gemini%' OR model_id LIKE '%gemini%' OR id LIKE '%claude%' OR model_id LIKE '%claude%' OR id LIKE '%gpt%' OR model_id LIKE '%gpt%'))").run().catch(() => {});
+      // Supprimer l'ancien doublon llama-3.3-70b-instruct pour éviter les doublons de surnom
+      await db.prepare("DELETE FROM robot_rouge_models WHERE id = '@cf/meta/llama-3.3-70b-instruct' OR model_id = '@cf/meta/llama-3.3-70b-instruct'").run().catch(() => {});
 
-      // Nettoyage automatique et définitif de tout résidu "Workers AI" en base D1 pour ne jamais l'afficher aux utilisateurs
-      await db.prepare("UPDATE robot_rouge_models SET name = 'Llama 3.3 70B (Fast)' WHERE id LIKE '%llama%' OR model_id LIKE '%llama%'").run().catch(() => {});
-      await db.prepare("UPDATE robot_rouge_models SET name = 'Kimi K2.7 Code' WHERE id LIKE '%kimi%' OR model_id LIKE '%kimi%'").run().catch(() => {});
-      await db.prepare("UPDATE robot_rouge_models SET name = 'GLM 5.3 Flash' WHERE id LIKE '%glm-5.3%' OR model_id LIKE '%glm-5.3%'").run().catch(() => {});
-      await db.prepare("UPDATE robot_rouge_models SET name = 'DeepSeek V4 Pro 0813' WHERE id LIKE '%deepseek-v4%' OR model_id LIKE '%deepseek-v4%'").run().catch(() => {});
       await db.prepare("UPDATE robot_rouge_models SET name = REPLACE(name, ' (Workers AI)', '') WHERE name LIKE '%(Workers AI)%'").run().catch(() => {});
       await db.prepare("UPDATE robot_rouge_models SET name = REPLACE(name, '(Workers AI)', '') WHERE name LIKE '%(Workers AI)%'").run().catch(() => {});
       await db.prepare("UPDATE robot_rouge_models SET name = REPLACE(name, ' Workers AI', '') WHERE name LIKE '%Workers AI%'").run().catch(() => {});
@@ -373,39 +388,117 @@ async function ensureStorageTables(db) {
       )
     `).run().catch(() => {});
 
-    // Initialisation automatique des modèles Workers uniquement (aucun modèle nécessitant une clé client)
-    try {
-      // Insertion ou activation du modèle principal Llama 3.3 70B Fast
-      await db.prepare(`
-        INSERT INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window, output_limit, api_token) 
-        VALUES ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'cloudflare', 'Llama 3.3 70B (Fast)', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 1, 1, 131072, 8192, '')
-        ON CONFLICT(id) DO UPDATE SET
-          name = 'Llama 3.3 70B (Fast)',
-          model_id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-          provider = 'cloudflare',
-          is_default = 1,
-          is_active = 1,
-          context_window = 131072,
-          output_limit = 8192
-      `).run().catch(() => {});
-      await db.prepare("DELETE FROM robot_rouge_models WHERE id LIKE '%gemini%' OR model_id LIKE '%gemini%'").run().catch(() => {});
-      await db.prepare("UPDATE robot_rouge_global_config SET gemini_api_key = ''").run().catch(() => {});
+    // Colonnes de tarification & surnom créées AVANT le seed Option B
+    try { await db.prepare("ALTER TABLE robot_rouge_models ADD COLUMN nickname TEXT DEFAULT ''").run(); } catch (e) {}
+    const rrmBillingAlterColsPre = [
+      "ALTER TABLE robot_rouge_models ADD COLUMN billing_mode TEXT DEFAULT 'sum_tokens'",
+      "ALTER TABLE robot_rouge_models ADD COLUMN tokens_per_credit INTEGER DEFAULT 1000",
+      "ALTER TABLE robot_rouge_models ADD COLUMN input_token_weight REAL DEFAULT 1.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN output_token_weight REAL DEFAULT 1.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN min_credits_per_call REAL DEFAULT 0.01",
+      "ALTER TABLE robot_rouge_models ADD COLUMN fixed_credits_per_call REAL DEFAULT 0.0",
+      "ALTER TABLE robot_rouge_models ADD COLUMN provider_input_price_per_1m REAL DEFAULT 0.10",
+      "ALTER TABLE robot_rouge_models ADD COLUMN provider_output_price_per_1m REAL DEFAULT 0.30"
+    ];
+    for (const sql of rrmBillingAlterColsPre) {
+      try { await db.prepare(sql).run(); } catch (e) {}
+    }
 
-      const existingCount = await db.prepare("SELECT COUNT(*) as cnt FROM robot_rouge_models").first();
-      if (!existingCount || Number(existingCount.cnt) <= 1) {
-        await db.batch([
-          db.prepare(`INSERT OR IGNORE INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window) 
-            VALUES ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'cloudflare', 'Llama 3.3 70B (Fast)', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 1, 131072)`),
-          db.prepare(`INSERT OR IGNORE INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window) 
-            VALUES ('@cf/moonshotai/kimi-k2.7-code', 'cloudflare', 'Kimi K2.7 Code', '@cf/moonshotai/kimi-k2.7-code', 0, 1, 262144)`),
-          db.prepare(`INSERT OR IGNORE INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window) 
-            VALUES ('@cf/zai-org/glm-5.3-flash', 'cloudflare', 'GLM 5.3 Flash', '@cf/zai-org/glm-5.3-flash', 0, 1, 1048576)`),
-          db.prepare(`INSERT OR IGNORE INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window) 
-            VALUES ('@cf/deepseek-ai/deepseek-v4-pro-0813', 'cloudflare', 'DeepSeek V4 Pro 0813', '@cf/deepseek-ai/deepseek-v4-pro-0813', 0, 1, 1048576)`),
-          db.prepare(`INSERT OR IGNORE INTO robot_rouge_models (id, provider, name, model_id, is_default, is_active, context_window) 
-            VALUES ('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', 'cloudflare', 'DeepSeek R1 32B', '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', 0, 1, 131072)`)
-        ]).catch(() => {});
-      }
+    // Initialisation automatique de la flotte Option B (100 % actifs Gratuit + Paid, tarifs officiels Cloudflare)
+    try {
+      await db.prepare("UPDATE robot_rouge_global_config SET gemini_api_key = ''").run().catch(() => {});
+      await db.batch([
+        db.prepare(`
+          INSERT INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/google/gemma-4-26b-a4b-it', 'cloudflare', 'Gemma 4 26B (Vision + 256K)', 'Agent Delmas',
+            '@cf/google/gemma-4-26b-a4b-it', 1, 1, 262144, 8192, '',
+            'sum_tokens', 1500, 0.01, 0.10, 0.30
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            name = 'Gemma 4 26B (Vision + 256K)',
+            provider = 'cloudflare',
+            is_active = 1,
+            context_window = 262144,
+            output_limit = 8192,
+            provider_input_price_per_1m = 0.10,
+            provider_output_price_per_1m = 0.30
+        `),
+        db.prepare(`
+          INSERT INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/openai/gpt-oss-120b', 'cloudflare', 'GPT-OSS 120B (Maths, Code & Examens)', '',
+            '@cf/openai/gpt-oss-120b', 0, 1, 131072, 8192, '',
+            'sum_tokens', 1000, 0.02, 0.35, 0.75
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            name = 'GPT-OSS 120B (Maths, Code & Examens)',
+            provider = 'cloudflare',
+            is_active = 1,
+            context_window = 131072,
+            output_limit = 8192,
+            provider_input_price_per_1m = 0.35,
+            provider_output_price_per_1m = 0.75
+        `),
+        db.prepare(`
+          INSERT INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/zai-org/glm-4.7-flash', 'cloudflare', 'GLM 4.7 Flash (JSON Rapide & Éco)', '',
+            '@cf/zai-org/glm-4.7-flash', 0, 1, 131072, 8192, '',
+            'sum_tokens', 1500, 0.01, 0.0605, 0.40
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            name = 'GLM 4.7 Flash (JSON Rapide & Éco)',
+            provider = 'cloudflare',
+            is_active = 1,
+            context_window = 131072,
+            output_limit = 8192,
+            provider_input_price_per_1m = 0.0605,
+            provider_output_price_per_1m = 0.40
+        `),
+        db.prepare(`
+          INSERT INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/meta/llama-4-scout-17b-16e-instruct', 'cloudflare', 'Llama 4 Scout 17B (Secours Vision)', '',
+            '@cf/meta/llama-4-scout-17b-16e-instruct', 0, 1, 131072, 8192, '',
+            'sum_tokens', 1200, 0.01, 0.27, 0.85
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            name = 'Llama 4 Scout 17B (Secours Vision)',
+            provider = 'cloudflare',
+            is_active = 1,
+            context_window = 131072,
+            output_limit = 8192,
+            provider_input_price_per_1m = 0.27,
+            provider_output_price_per_1m = 0.85
+        `),
+        db.prepare(`
+          INSERT INTO robot_rouge_models (
+            id, provider, name, nickname, model_id, is_default, is_active, context_window, output_limit, api_token,
+            billing_mode, tokens_per_credit, min_credits_per_call, provider_input_price_per_1m, provider_output_price_per_1m
+          ) VALUES (
+            '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'cloudflare', 'Llama 3.3 70B Fast (Secours Texte)', '',
+            '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 0, 1, 131072, 8192, '',
+            'sum_tokens', 1000, 0.02, 0.293, 2.253
+          )
+          ON CONFLICT(id) DO UPDATE SET
+            name = 'Llama 3.3 70B Fast (Secours Texte)',
+            provider = 'cloudflare',
+            is_default = 0,
+            context_window = 131072,
+            output_limit = 8192,
+            provider_input_price_per_1m = 0.293,
+            provider_output_price_per_1m = 2.253
+        `)
+      ]).catch(() => {});
     } catch (eInitModels) {}
 
     // 1. Colonnes indispensables sur 'users' (garantit qu'aucun SELECT ne plantera)
@@ -7990,18 +8083,18 @@ function renderDashboardHtml(data) {
 
           <!-- Modèle Principal -->
           <div class="space-y-1.5">
-            <label class="text-[11px] font-bold text-slate-300 block">Modèle d'IA Principal par Défaut *</label>
+            <label class="text-[11px] font-bold text-slate-300 block">Modèle Principal par Défaut (Option B — 100 % Actif Free+Paid) *</label>
             <select 
               id="robot-default-model" 
               class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition cursor-pointer"
             >
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.default_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' || rc.default_model === '@cf/meta/llama-3.3-70b-instruct' || !rc.default_model || rc.default_model.includes('gemini') ? 'selected' : ''}>🚀 Llama 3.3 70B Fast (Worker)</option>
-              <option value="@cf/moonshotai/kimi-k2.7-code" ${rc.default_model === '@cf/moonshotai/kimi-k2.7-code' ? 'selected' : ''}>🔬 Kimi K2.7 Code (Worker)</option>
-              <option value="@cf/zai-org/glm-5.3-flash" ${rc.default_model === '@cf/zai-org/glm-5.3-flash' ? 'selected' : ''}>⚡ GLM 5.3 Flash (Worker)</option>
-              <option value="@cf/deepseek-ai/deepseek-v4-pro-0813" ${rc.default_model === '@cf/deepseek-ai/deepseek-v4-pro-0813' ? 'selected' : ''}>🤖 DeepSeek V4 Pro (Worker)</option>
-              <option value="@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" ${rc.default_model === '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' ? 'selected' : ''}>🧠 DeepSeek R1 32B (Worker)</option>
+              <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.default_model || rc.default_model === '@cf/google/gemma-4-26b-a4b-it' || rc.default_model.includes('gemini') ? 'selected' : ''}>🌟 Gemma 4 26B — Vision + 256K ($0.10 / $0.30)</option>
+              <option value="@cf/openai/gpt-oss-120b" ${rc.default_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>🧠 GPT-OSS 120B — Maths, Code & Examens ($0.35 / $0.75)</option>
+              <option value="@cf/zai-org/glm-4.7-flash" ${rc.default_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>⚡ GLM 4.7 Flash — JSON Rapide & Éco (~$0.06 / ~$0.40)</option>
+              <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.default_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>👁️ Llama 4 Scout 17B — Multimodal Vision ($0.27 / $0.85)</option>
+              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.default_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' || rc.default_model === '@cf/meta/llama-3.3-70b-instruct' ? 'selected' : ''}>🚀 Llama 3.3 70B Fast — Secours Texte ($0.29 / $2.25)</option>
             </select>
-            <p class="text-[10px] text-slate-400">Ce modèle Worker sera utilisé automatiquement dès qu'un étudiant utilise StudyCloud.</p>
+            <p class="text-[10px] text-slate-400">L'élève voit uniquement <strong>Agent Delmas</strong>. En coulisses, ce modèle pilote les échanges généraux.</p>
           </div>
 
           <!-- Modèle de Secours -->
@@ -8011,12 +8104,67 @@ function renderDashboardHtml(data) {
               id="robot-fallback-model" 
               class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500/60 focus:border-orange-500 outline-none transition cursor-pointer"
             >
-              <option value="@cf/moonshotai/kimi-k2.7-code" ${rc.fallback_model === '@cf/moonshotai/kimi-k2.7-code' || !rc.fallback_model || rc.fallback_model.includes('gemini') ? 'selected' : ''}>🔬 Kimi K2.7 Code (Worker)</option>
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.fallback_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' || rc.fallback_model === '@cf/meta/llama-3.3-70b-instruct' ? 'selected' : ''}>🚀 Llama 3.3 70B Fast (Edge Worker)</option>
-              <option value="@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" ${rc.fallback_model === '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b' ? 'selected' : ''}>🧠 DeepSeek R1 32B (Worker)</option>
-              <option value="@cf/zai-org/glm-5.3-flash" ${rc.fallback_model === '@cf/zai-org/glm-5.3-flash' ? 'selected' : ''}>⚡ GLM 5.3 Flash (Worker)</option>
+              <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${!rc.fallback_model || rc.fallback_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>👁️ Llama 4 Scout 17B — Secours Vision ($0.27 / $0.85)</option>
+              <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.fallback_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>🌟 Gemma 4 26B — Vision + 256K ($0.10 / $0.30)</option>
+              <option value="@cf/zai-org/glm-4.7-flash" ${rc.fallback_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>⚡ GLM 4.7 Flash — Éco (~$0.06 / ~$0.40)</option>
+              <option value="@cf/openai/gpt-oss-120b" ${rc.fallback_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>🧠 GPT-OSS 120B — Raisonnement ($0.35 / $0.75)</option>
+              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.fallback_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>🚀 Llama 3.3 70B Fast ($0.29 / $2.25)</option>
             </select>
-            <p class="text-[10px] text-slate-400">Si le fournisseur principal est temporairement indisponible, le Robot bascule instantanément sur ce secours.</p>
+            <p class="text-[10px] text-slate-400">Si le modèle principal échoue ou sature, Agent Delmas bascule silencieusement sur ce secours.</p>
+          </div>
+
+          <!-- Rôles Spécialisés Internes d'Agent Delmas (Option B) -->
+          <div class="p-3 rounded-xl bg-slate-950/80 border border-indigo-500/30 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-[11px] font-extrabold text-indigo-300">🎛️ Orchestration Interne — Rôles d'Agent Delmas (Option B)</div>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">Invisible élève</span>
+            </div>
+            <p class="text-[10px] text-slate-400 leading-snug">Assignez chaque modèle actif Cloudflare (100 % Free+Paid, zéro modèle retiré) à une spécialité. Agent Delmas choisit automatiquement le bon selon la demande.</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="text-[10px] font-bold text-slate-300 block mb-1">📘 Tuteur, Longs Cours (256K) & Synthèses</label>
+                <select id="robot-role-tutor" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
+                  <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.role_tutor_model || rc.role_tutor_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
+                  <option value="@cf/openai/gpt-oss-120b" ${rc.role_tutor_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
+                  <option value="@cf/zai-org/glm-4.7-flash" ${rc.role_tutor_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
+                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_tutor_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout ($0.27/$0.85)</option>
+                  <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_tutor_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B ($0.29/$2.25)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-[10px] font-bold text-slate-300 block mb-1">🧮 Maths, Sciences, Code, Devoirs & Exercices</label>
+                <select id="robot-role-reasoning" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
+                  <option value="@cf/openai/gpt-oss-120b" ${!rc.role_reasoning_model || rc.role_reasoning_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
+                  <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_reasoning_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
+                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_reasoning_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout ($0.27/$0.85)</option>
+                  <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_reasoning_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B ($0.29/$2.25)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-[10px] font-bold text-slate-300 block mb-1">⚡ QCM, Vrai/Faux & Flashcards (JSON Éco)</label>
+                <select id="robot-role-structured" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
+                  <option value="@cf/zai-org/glm-4.7-flash" ${!rc.role_structured_model || rc.role_structured_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
+                  <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_structured_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B ($0.10/$0.30)</option>
+                  <option value="@cf/openai/gpt-oss-120b" ${rc.role_structured_model === '@cf/openai/gpt-oss-120b' ? 'selected' : ''}>GPT-OSS 120B ($0.35/$0.75)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-[10px] font-bold text-slate-300 block mb-1">👁️ Vision, PDF Scannés, Schémas & OCR</label>
+                <select id="robot-role-vision" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
+                  <option value="@cf/google/gemma-4-26b-a4b-it" ${!rc.role_vision_model || rc.role_vision_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B Vision ($0.10/$0.30)</option>
+                  <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${rc.role_vision_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout Vision ($0.27/$0.85)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-slate-300 block mb-1">🛡️ Secours Multimodal Automatique</label>
+              <select id="robot-role-fallback" class="w-full bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 border border-slate-700 outline-none focus:border-indigo-500">
+                <option value="@cf/meta/llama-4-scout-17b-16e-instruct" ${!rc.role_fallback_model || rc.role_fallback_model === '@cf/meta/llama-4-scout-17b-16e-instruct' ? 'selected' : ''}>Llama 4 Scout 17B Vision ($0.27/$0.85)</option>
+                <option value="@cf/google/gemma-4-26b-a4b-it" ${rc.role_fallback_model === '@cf/google/gemma-4-26b-a4b-it' ? 'selected' : ''}>Gemma 4 26B Vision ($0.10/$0.30)</option>
+                <option value="@cf/zai-org/glm-4.7-flash" ${rc.role_fallback_model === '@cf/zai-org/glm-4.7-flash' ? 'selected' : ''}>GLM 4.7 Flash ($0.06/$0.40)</option>
+                <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast" ${rc.role_fallback_model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast' ? 'selected' : ''}>Llama 3.3 70B Fast ($0.29/$2.25)</option>
+              </select>
+            </div>
           </div>
 
           <!-- URL du Déploiement Edge Router -->
@@ -8300,10 +8448,11 @@ function renderDashboardHtml(data) {
           <div>
             <label class="block text-[11px] font-bold text-slate-300 mb-1">Modèle Mode Standard (Cloudflare IA)</label>
             <select id="or-cfg-standard-model" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-orange-500">
-              <option value="@cf/moonshotai/kimi-k2.7-code">Kimi K2.7 Code (actuel)</option>
-              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B FP8 Fast (Ultra-rapide)</option>
-              <option value="@cf/zai-org/glm-5.3-flash">GLM 5.3 Flash (Rapide)</option>
-              <option value="@cf/moonshotai/kimi-k2.5">Kimi K2.5</option>
+              <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B Vision + 256K ($0.10/$0.30 — Recommandé)</option>
+              <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B — Maths & Code ($0.35/$0.75)</option>
+              <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash — Ultra-Éco ($0.06/$0.40)</option>
+              <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B Vision ($0.27/$0.85)</option>
+              <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B FP8 Fast ($0.29/$2.25)</option>
             </select>
           </div>
         </div>
@@ -8902,10 +9051,11 @@ function renderDashboardHtml(data) {
         </div>
         <div class="flex items-center gap-1.5 flex-wrap">
           <button type="button" onclick="resetWorkersAiModelEditor()" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-black cursor-pointer">➕ Nouveau modèle</button>
-          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-3.3-70b-instruct-fp8-fast')" class="px-2 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 text-[10px] font-bold cursor-pointer">Llama 3.3 70B Fast</button>
-          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-4-scout-17b-16e-instruct')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">+ Llama 4 Scout</button>
-          <button type="button" onclick="fillWorkersAiPreset('@cf/moonshotai/kimi-k2.7-code')" class="px-2 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 text-[10px] font-bold cursor-pointer">+ Kimi K2.7 Code</button>
-          <button type="button" onclick="fillWorkersAiPreset('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b')" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold cursor-pointer">+ DeepSeek R1 32B</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/google/gemma-4-26b-a4b-it')" class="px-2 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-[10px] font-bold cursor-pointer">🌟 Gemma 4 26B</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/openai/gpt-oss-120b')" class="px-2 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 text-[10px] font-bold cursor-pointer">🧠 GPT-OSS 120B</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/zai-org/glm-4.7-flash')" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-bold cursor-pointer">⚡ GLM 4.7 Flash</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-4-scout-17b-16e-instruct')" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold cursor-pointer">👁️ Llama 4 Scout</button>
+          <button type="button" onclick="fillWorkersAiPreset('@cf/meta/llama-3.3-70b-instruct-fp8-fast')" class="px-2 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 text-orange-300 text-[10px] font-bold cursor-pointer">Llama 3.3 70B</button>
         </div>
       </div>
 
@@ -9735,13 +9885,12 @@ function renderDashboardHtml(data) {
         >
           <option value="">Choisir un modèle d'IA...</option>
           
-          <optgroup label="Modèles Workers Cloudflare">
-            <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B Fast (Worker)</option>
-            <option value="@cf/moonshotai/kimi-k2.7-code">Kimi K2.7 Code (Worker)</option>
-            <option value="@cf/zai-org/glm-5.2">GLM 5.2 (Worker)</option>
-            <option value="@cf/zai-org/glm-5.3-flash">GLM 5.3 Flash (Worker)</option>
-            <option value="@cf/deepseek-ai/deepseek-v4-pro-0813">DeepSeek V4 Pro (Worker)</option>
-            <option value="@cf/deepseek-ai/deepseek-r1-distill-qwen-32b">DeepSeek R1 32B (Worker)</option>
+          <optgroup label="Modèles Workers Cloudflare Actifs (Option B — Gratuit + Paid)">
+            <option value="@cf/google/gemma-4-26b-a4b-it">Gemma 4 26B — Vision + 256K ($0.10/$0.30)</option>
+            <option value="@cf/openai/gpt-oss-120b">GPT-OSS 120B — Maths, Code & Examens ($0.35/$0.75)</option>
+            <option value="@cf/zai-org/glm-4.7-flash">GLM 4.7 Flash — JSON Rapide & Éco ($0.06/$0.40)</option>
+            <option value="@cf/meta/llama-4-scout-17b-16e-instruct">Llama 4 Scout 17B — Vision ($0.27/$0.85)</option>
+            <option value="@cf/meta/llama-3.3-70b-instruct-fp8-fast">Llama 3.3 70B Fast — Secours Texte ($0.29/$2.25)</option>
             <option value="other-cloudflare">Autre Worker Cloudflare...</option>
           </optgroup>
 
@@ -9801,7 +9950,7 @@ function renderDashboardHtml(data) {
           <input 
             type="text" 
             id="form-model-id" 
-            placeholder="Ex: @cf/moonshotai/kimi-k2.7-code" 
+            placeholder="Ex: @cf/google/gemma-4-26b-a4b-it" 
             class="w-full bg-slate-900 text-white text-xs rounded-xl px-3.5 py-2.5 border border-slate-700 hover:border-orange-500 focus:border-orange-500 outline-none transition font-mono"
           >
         </div>
@@ -17939,6 +18088,21 @@ function formatBytes(bytes, decimals = 2) {
       const fbModel = document.getElementById('robot-fallback-model');
       if (fbModel && cfg.fallback_model) fbModel.value = cfg.fallback_model;
 
+      const rTutor = document.getElementById('robot-role-tutor');
+      if (rTutor && cfg.role_tutor_model) rTutor.value = cfg.role_tutor_model;
+
+      const rReas = document.getElementById('robot-role-reasoning');
+      if (rReas && cfg.role_reasoning_model) rReas.value = cfg.role_reasoning_model;
+
+      const rStruct = document.getElementById('robot-role-structured');
+      if (rStruct && cfg.role_structured_model) rStruct.value = cfg.role_structured_model;
+
+      const rVis = document.getElementById('robot-role-vision');
+      if (rVis && cfg.role_vision_model) rVis.value = cfg.role_vision_model;
+
+      const rFb = document.getElementById('robot-role-fallback');
+      if (rFb && cfg.role_fallback_model) rFb.value = cfg.role_fallback_model;
+
       const edgeUrl = document.getElementById('robot-edge-url');
       if (edgeUrl && cfg.edge_router_url) edgeUrl.value = cfg.edge_router_url;
 
@@ -18020,8 +18184,13 @@ function formatBytes(bytes, decimals = 2) {
 
       try {
         const payload = {
-          default_model: document.getElementById('robot-default-model')?.value || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-          fallback_model: document.getElementById('robot-fallback-model')?.value || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          default_model: document.getElementById('robot-default-model')?.value || '@cf/google/gemma-4-26b-a4b-it',
+          fallback_model: document.getElementById('robot-fallback-model')?.value || '@cf/meta/llama-4-scout-17b-16e-instruct',
+          role_tutor_model: document.getElementById('robot-role-tutor')?.value || '@cf/google/gemma-4-26b-a4b-it',
+          role_reasoning_model: document.getElementById('robot-role-reasoning')?.value || '@cf/openai/gpt-oss-120b',
+          role_structured_model: document.getElementById('robot-role-structured')?.value || '@cf/zai-org/glm-4.7-flash',
+          role_vision_model: document.getElementById('robot-role-vision')?.value || '@cf/google/gemma-4-26b-a4b-it',
+          role_fallback_model: document.getElementById('robot-role-fallback')?.value || '@cf/meta/llama-4-scout-17b-16e-instruct',
           edge_router_url: document.getElementById('robot-edge-url')?.value || 'https://router.delmaskouassidibi.workers.dev',
           is_maintenance: document.getElementById('robot-is-maintenance')?.checked ? 1 : 0,
           gemini_api_key: document.getElementById('robot-gemini-key')?.value || '',
@@ -18286,14 +18455,12 @@ function formatBytes(bytes, decimals = 2) {
       const outInput = document.getElementById('form-model-output');
 
       const presetMap = {
+        '@cf/google/gemma-4-26b-a4b-it': { name: 'Gemma 4 26B (Vision + 256K)', id: '@cf/google/gemma-4-26b-a4b-it', prov: 'cloudflare', ctx: 262144, out: 8192 },
+        '@cf/openai/gpt-oss-120b': { name: 'GPT-OSS 120B (Maths, Code & Examens)', id: '@cf/openai/gpt-oss-120b', prov: 'cloudflare', ctx: 131072, out: 8192 },
+        '@cf/zai-org/glm-4.7-flash': { name: 'GLM 4.7 Flash (JSON Rapide & Éco)', id: '@cf/zai-org/glm-4.7-flash', prov: 'cloudflare', ctx: 131072, out: 8192 },
+        '@cf/meta/llama-4-scout-17b-16e-instruct': { name: 'Llama 4 Scout 17B (Vision)', id: '@cf/meta/llama-4-scout-17b-16e-instruct', prov: 'cloudflare', ctx: 131072, out: 8192 },
         '@cf/meta/llama-3.3-70b-instruct-fp8-fast': { name: 'Llama 3.3 70B Fast', id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/moonshotai/kimi-k2.7-code': { name: 'Kimi K2.7 Code', id: '@cf/moonshotai/kimi-k2.7-code', prov: 'cloudflare', ctx: 262144, out: 8192 },
-        '@cf/zai-org/glm-5.2': { name: 'GLM 5.2', id: '@cf/zai-org/glm-5.2', prov: 'cloudflare', ctx: 131072, out: 4096 },
-        '@cf/zai-org/glm-5.3-flash': { name: 'GLM 5.3 Flash', id: '@cf/zai-org/glm-5.3-flash', prov: 'cloudflare', ctx: 131072, out: 4096 },
-        '@cf/deepseek-ai/deepseek-v4-pro-0813': { name: 'DeepSeek V4 Pro', id: '@cf/deepseek-ai/deepseek-v4-pro-0813', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b': { name: 'DeepSeek R1 32B', id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        '@cf/meta/llama-3.3-70b-instruct': { name: 'Llama 3.3 70B Instruct', id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', prov: 'cloudflare', ctx: 131072, out: 8192 },
-        'other-cloudflare': { name: 'Modèle Cloudflare Edge', id: '@cf/', prov: 'cloudflare', ctx: 131072, out: 4096 },
+        'other-cloudflare': { name: 'Modèle Cloudflare Edge', id: '@cf/', prov: 'cloudflare', ctx: 131072, out: 8192 },
         'custom-model': { name: 'Modèle Personnalisé', id: '', prov: 'custom', ctx: 32768, out: 4096 }
       };
 
@@ -18872,32 +19039,39 @@ function formatBytes(bytes, decimals = 2) {
 
     function fillWorkersAiPreset(modelId) {
       const presets = {
+        '@cf/google/gemma-4-26b-a4b-it': {
+          model_id: '@cf/google/gemma-4-26b-a4b-it',
+          name: 'Gemma 4 26B (Vision + 256K)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1500, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.01, fixed_credits_per_call: 0.2, provider_input_price_per_1m: 0.10, provider_output_price_per_1m: 0.30,
+          is_active: 1, is_default: 1
+        },
+        '@cf/openai/gpt-oss-120b': {
+          model_id: '@cf/openai/gpt-oss-120b',
+          name: 'GPT-OSS 120B (Maths, Code & Examens)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.02, fixed_credits_per_call: 0.4, provider_input_price_per_1m: 0.35, provider_output_price_per_1m: 0.75,
+          is_active: 1, is_default: 0
+        },
+        '@cf/zai-org/glm-4.7-flash': {
+          model_id: '@cf/zai-org/glm-4.7-flash',
+          name: 'GLM 4.7 Flash (JSON Rapide & Éco)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1500, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.01, fixed_credits_per_call: 0.15, provider_input_price_per_1m: 0.0605, provider_output_price_per_1m: 0.40,
+          is_active: 1, is_default: 0
+        },
+        '@cf/meta/llama-4-scout-17b-16e-instruct': {
+          model_id: '@cf/meta/llama-4-scout-17b-16e-instruct',
+          name: 'Llama 4 Scout 17B (Secours Vision)',
+          billing_mode: 'sum_tokens', tokens_per_credit: 1200, input_token_weight: 1.0, output_token_weight: 1.0,
+          min_credits_per_call: 0.01, fixed_credits_per_call: 0.3, provider_input_price_per_1m: 0.27, provider_output_price_per_1m: 0.85,
+          is_active: 1, is_default: 0
+        },
         '@cf/meta/llama-3.3-70b-instruct-fp8-fast': {
           model_id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
           name: 'Llama 3.3 70B (Fast)',
           billing_mode: 'sum_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 1.0,
-          min_credits_per_call: 0.05, fixed_credits_per_call: 0.5, provider_input_price_per_1m: 0.293, provider_output_price_per_1m: 2.253,
-          is_active: 1, is_default: 1
-        },
-        '@cf/meta/llama-4-scout-17b-16e-instruct': {
-          model_id: '@cf/meta/llama-4-scout-17b-16e-instruct',
-          name: 'Llama 4 Scout 17B (Éco & Rapide)',
-          billing_mode: 'sum_tokens', tokens_per_credit: 1500, input_token_weight: 1.0, output_token_weight: 1.0,
-          min_credits_per_call: 0.05, fixed_credits_per_call: 0.3, provider_input_price_per_1m: 0.27, provider_output_price_per_1m: 0.85,
-          is_active: 1, is_default: 0
-        },
-        '@cf/moonshotai/kimi-k2.7-code': {
-          model_id: '@cf/moonshotai/kimi-k2.7-code',
-          name: 'Kimi K2.7 Code',
-          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 3.0,
-          min_credits_per_call: 0.1, fixed_credits_per_call: 1.0, provider_input_price_per_1m: 0.95, provider_output_price_per_1m: 4.0,
-          is_active: 1, is_default: 0
-        },
-        '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b': {
-          model_id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-          name: 'DeepSeek R1 32B (Raisonnement)',
-          billing_mode: 'weighted_tokens', tokens_per_credit: 1000, input_token_weight: 1.0, output_token_weight: 4.0,
-          min_credits_per_call: 0.15, fixed_credits_per_call: 1.0, provider_input_price_per_1m: 0.5, provider_output_price_per_1m: 4.88,
+          min_credits_per_call: 0.02, fixed_credits_per_call: 0.5, provider_input_price_per_1m: 0.293, provider_output_price_per_1m: 2.253,
           is_active: 1, is_default: 0
         }
       };
@@ -19390,7 +19564,7 @@ function formatBytes(bytes, decimals = 2) {
         const setVal = function(id, val) { const el = document.getElementById(id); if (el) el.value = val; };
         const setChk = function(id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(Number(val)); };
         setChk('or-cfg-power-enabled', cfg.is_power_mode_enabled ?? 1);
-        setVal('or-cfg-standard-model', cfg.standard_model_id || '@cf/moonshotai/kimi-k2.7-code');
+        setVal('or-cfg-standard-model', cfg.standard_model_id || '@cf/google/gemma-4-26b-a4b-it');
         setVal('or-cfg-reasoning-effort', cfg.reasoning_effort || 'low');
         setVal('or-cfg-max-output', cfg.max_output_tokens || 4096);
         setVal('or-cfg-max-steps', cfg.max_tool_steps || 3);
@@ -19628,7 +19802,7 @@ function formatBytes(bytes, decimals = 2) {
         const payload = {
           is_power_mode_enabled: document.getElementById('or-cfg-power-enabled')?.checked ? 1 : 0,
           active_power_model_id: document.getElementById('or-cfg-active-model')?.value || 'google/gemini-4-neon',
-          standard_model_id: document.getElementById('or-cfg-standard-model')?.value || '@cf/moonshotai/kimi-k2.7-code',
+          standard_model_id: document.getElementById('or-cfg-standard-model')?.value || '@cf/google/gemma-4-26b-a4b-it',
           reasoning_effort: document.getElementById('or-cfg-reasoning-effort')?.value || 'low',
           max_output_tokens: Number(document.getElementById('or-cfg-max-output')?.value || 4096),
           max_tool_steps: Number(document.getElementById('or-cfg-max-steps')?.value || 3),
@@ -32546,15 +32720,20 @@ self.addEventListener('fetch', (event) => {
       } catch (e) {}
       if (!robotRougeConfigRes) {
         robotRougeConfigRes = {
-          default_model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-          fallback_model: '@cf/moonshotai/kimi-k2.7-code',
+          default_model: '@cf/google/gemma-4-26b-a4b-it',
+          fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+          role_tutor_model: '@cf/google/gemma-4-26b-a4b-it',
+          role_reasoning_model: '@cf/openai/gpt-oss-120b',
+          role_structured_model: '@cf/zai-org/glm-4.7-flash',
+          role_vision_model: '@cf/google/gemma-4-26b-a4b-it',
+          role_fallback_model: '@cf/meta/llama-4-scout-17b-16e-instruct',
           edge_router_url: 'https://router.delmaskouassidibi.workers.dev',
           is_maintenance: 0,
           gemini_api_key: '',
           openai_api_key: '',
           anthropic_api_key: '',
           cf_ai_token: '',
-          system_instructions: 'Tu es l\'assistant d\'étude IA officiel de StudyCloud (Robot Rouge). Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
+          system_instructions: 'Tu es Agent Delmas, l\'assistant d\'étude IA officiel de StudyCloud. Sois pédagogique, précis, encourageant et clair. Utilise le format Markdown et LaTeX pour les formules mathématiques.',
           cost_per_request: 1,
           welcome_credits: 50
         };
@@ -32566,7 +32745,7 @@ self.addEventListener('fetch', (event) => {
       } catch (e) {}
 
       // ----------------------------------------------------------------------
-      // ROUTES ROBOT ROUGE (STUDIO IA - CLOUDFLARE OS)
+      // ROUTES ROBOT ROUGE (STUDIO IA - AGENT DELMAS OPTION B)
       // ----------------------------------------------------------------------
       if (request.method === 'GET' && (path === '/api/admin/robot-rouge-config' || path === '/api/public/robot-rouge-config')) {
         let cfg = null;
@@ -32577,6 +32756,21 @@ self.addEventListener('fetch', (event) => {
           cfg = robotRougeConfigRes;
         }
 
+        const retiredSet = new Set([
+          '@cf/moonshotai/kimi-k2.7-code',
+          '@cf/moonshotai/kimi-k2.6',
+          '@cf/moonshotai/kimi-k2.5',
+          '@cf/zai-org/glm-5.3-flash',
+          '@cf/zai-org/glm-5.2',
+          '@cf/deepseek-ai/deepseek-v4-pro-0813',
+          '@cf/deepseek-ai/deepseek-v4-flash-0731',
+          '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+          '@cf/qwen/qwq-32b',
+          '@cf/qwen/qwen3-30b-a3b-fp8',
+          '@cf/meta/llama-3.2-11b-vision-instruct'
+        ]);
+        const safeOptB = (val, fb) => (!val || val.includes('gemini') || retiredSet.has(val)) ? fb : val;
+
         // Auto-synchronisation des clés API depuis robot_rouge_models si vides dans la config globale
         try {
           if (!cfg.cf_ai_token || cfg.cf_ai_token.trim() === '') {
@@ -32586,55 +32780,67 @@ self.addEventListener('fetch', (event) => {
         } catch (errSync) {}
 
         const isPublic = path.includes('/public');
+        const normalizedRoles = {
+          default_model: safeOptB(cfg.default_model, '@cf/google/gemma-4-26b-a4b-it'),
+          fallback_model: safeOptB(cfg.fallback_model, '@cf/meta/llama-4-scout-17b-16e-instruct'),
+          role_tutor_model: safeOptB(cfg.role_tutor_model || cfg.default_model, '@cf/google/gemma-4-26b-a4b-it'),
+          role_reasoning_model: safeOptB(cfg.role_reasoning_model, '@cf/openai/gpt-oss-120b'),
+          role_structured_model: safeOptB(cfg.role_structured_model, '@cf/zai-org/glm-4.7-flash'),
+          role_vision_model: safeOptB(cfg.role_vision_model, '@cf/google/gemma-4-26b-a4b-it'),
+          role_fallback_model: safeOptB(cfg.role_fallback_model || cfg.fallback_model, '@cf/meta/llama-4-scout-17b-16e-instruct'),
+        };
         const resConfig = isPublic ? {
-          default_model: (cfg.default_model && !cfg.default_model.includes('gemini')) ? cfg.default_model : '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-          fallback_model: (cfg.fallback_model && !cfg.fallback_model.includes('gemini')) ? cfg.fallback_model : '@cf/moonshotai/kimi-k2.7-code',
+          ...normalizedRoles,
           is_maintenance: cfg.is_maintenance,
           system_instructions: cfg.system_instructions,
           cost_per_request: cfg.cost_per_request,
           welcome_credits: cfg.welcome_credits,
           edge_router_url: cfg.edge_router_url
-        } : cfg;
+        } : {
+          ...cfg,
+          ...normalizedRoles
+        };
 
         let modelsList = [];
         try {
-          const mRes = await db.prepare("SELECT * FROM robot_rouge_models WHERE is_active = 1 AND provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%' ORDER BY is_default DESC, created_at ASC").all();
+          const mRes = await db.prepare("SELECT * FROM robot_rouge_models WHERE is_active = 1 AND (provider = 'cloudflare' OR (provider NOT IN ('anthropic', 'openai', 'google') AND id NOT LIKE '%claude%' AND id NOT LIKE '%gpt%' AND id NOT LIKE '%gemini%' AND model_id NOT LIKE '%gemini%')) ORDER BY is_default DESC, created_at ASC").all();
           modelsList = (mRes && mRes.results) ? mRes.results : [];
-          // Normaliser les modèles pour éviter les erreurs 5007 et 404, et nettoyer toute mention de Workers AI
-          modelsList = modelsList
-            .filter(m => {
-              const mid = ((m.id || m.model_id) || '').toLowerCase();
-              return !mid.includes('gemini') && m.provider !== 'google';
-            })
-            .map(m => {
-              let modelId = m.model_id;
-              let id = m.id;
-              let provider = m.provider;
-              let name = (m.name || id)
-                .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
-                .replace(/\bworkers?\s*ai\b/gi, '')
-                .replace(/\s{2,}/g, ' ')
-                .trim();
-              let nickname = (m.nickname || '')
-                .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
-                .replace(/\bworkers?\s*ai\b/gi, '')
-                .replace(/\s{2,}/g, ' ')
-                .trim();
-              if (modelId === '@cf/meta/llama-3.3-70b-instruct') {
-                modelId = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-                id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-                name = 'Llama 3.3 70B (Fast)';
-              }
-              return {
-                ...m,
-                id,
-                model_id: modelId,
-                provider,
-                name,
-                nickname,
-                api_token: (provider === 'cloudflare' || isPublic) ? '' : (m.api_token || '')
-              };
-            });
+          const seenIds = new Map();
+          for (const m of modelsList) {
+            let modelId = m.model_id || m.id;
+            let id = m.id || modelId;
+            if (retiredSet.has(modelId) || retiredSet.has(id)) continue;
+            if ((id || '').toLowerCase().includes('gemini') && m.provider !== 'openrouter') continue;
+            if (modelId === '@cf/meta/llama-3.3-70b-instruct') {
+              modelId = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+              id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+            }
+            const name = (m.name || id)
+              .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
+              .replace(/\bworkers?\s*ai\b/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            const nickname = (m.nickname || '')
+              .replace(/\s*\(?\s*workers?\s*ai\s*\)?/gi, '')
+              .replace(/\bworkers?\s*ai\b/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            const normalized = {
+              ...m,
+              id,
+              model_id: modelId,
+              provider: m.provider || 'cloudflare',
+              name,
+              nickname,
+              api_token: (m.provider === 'cloudflare' || isPublic) ? '' : (m.api_token || '')
+            };
+            if (!seenIds.has(id)) {
+              seenIds.set(id, normalized);
+            } else if (!seenIds.get(id).nickname && nickname) {
+              seenIds.get(id).nickname = nickname;
+            }
+          }
+          modelsList = Array.from(seenIds.values());
         } catch (e) {}
 
         return new Response(JSON.stringify({ 
@@ -32650,19 +32856,38 @@ self.addEventListener('fetch', (event) => {
       if (request.method === 'POST' && path === '/api/admin/robot-rouge-config') {
         const b = await request.json().catch(() => ({}));
         try {
-          const existingRc = await safeFirst(db, "SELECT cost_per_request, welcome_credits FROM robot_rouge_global_config WHERE id = 'default'") || {};
+          const existingRc = await safeFirst(db, "SELECT * FROM robot_rouge_global_config WHERE id = 'default'") || {};
           const currentCost = b.cost_per_request !== undefined ? Number(b.cost_per_request) : (existingRc.cost_per_request !== undefined ? Number(existingRc.cost_per_request) : 1);
           const currentWelcome = b.welcome_credits !== undefined ? Number(b.welcome_credits) : (existingRc.welcome_credits !== undefined ? Number(existingRc.welcome_credits) : 55);
 
-          const safeDefModel = (b.default_model && !b.default_model.includes('gemini')) ? (b.default_model === '@cf/meta/llama-3.3-70b-instruct' ? '@cf/meta/llama-3.3-70b-instruct-fp8-fast' : b.default_model) : '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-          const safeFbModel = (b.fallback_model && !b.fallback_model.includes('gemini')) ? (b.fallback_model === '@cf/meta/llama-3.3-70b-instruct' ? '@cf/meta/llama-3.3-70b-instruct-fp8-fast' : b.fallback_model) : '@cf/moonshotai/kimi-k2.7-code';
+          const retiredPost = new Set([
+            '@cf/moonshotai/kimi-k2.7-code', '@cf/moonshotai/kimi-k2.6', '@cf/moonshotai/kimi-k2.5',
+            '@cf/zai-org/glm-5.3-flash', '@cf/zai-org/glm-5.2',
+            '@cf/deepseek-ai/deepseek-v4-pro-0813', '@cf/deepseek-ai/deepseek-v4-flash-0731', '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'
+          ]);
+          const cleanM = (v, fb) => {
+            const s = String(v || '').trim();
+            if (!s || s.includes('gemini') || retiredPost.has(s)) return fb;
+            if (s === '@cf/meta/llama-3.3-70b-instruct') return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+            return s;
+          };
+
+          const safeDefModel = cleanM(b.default_model || existingRc.default_model, '@cf/google/gemma-4-26b-a4b-it');
+          const safeFbModel = cleanM(b.fallback_model || existingRc.fallback_model, '@cf/meta/llama-4-scout-17b-16e-instruct');
+          const safeRoleTutor = cleanM(b.role_tutor_model || existingRc.role_tutor_model || safeDefModel, '@cf/google/gemma-4-26b-a4b-it');
+          const safeRoleReasoning = cleanM(b.role_reasoning_model || existingRc.role_reasoning_model, '@cf/openai/gpt-oss-120b');
+          const safeRoleStructured = cleanM(b.role_structured_model || existingRc.role_structured_model, '@cf/zai-org/glm-4.7-flash');
+          const safeRoleVision = cleanM(b.role_vision_model || existingRc.role_vision_model, '@cf/google/gemma-4-26b-a4b-it');
+          const safeRoleFallback = cleanM(b.role_fallback_model || existingRc.role_fallback_model || safeFbModel, '@cf/meta/llama-4-scout-17b-16e-instruct');
 
           await db.prepare(`
             INSERT INTO robot_rouge_global_config (
               id, default_model, fallback_model, edge_router_url, is_maintenance,
               gemini_api_key, openai_api_key, anthropic_api_key, cf_ai_token,
-              system_instructions, cost_per_request, welcome_credits, updated_at
-            ) VALUES ('default', ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              system_instructions, cost_per_request, welcome_credits,
+              role_tutor_model, role_reasoning_model, role_structured_model, role_vision_model, role_fallback_model,
+              updated_at
+            ) VALUES ('default', ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               default_model = excluded.default_model,
               fallback_model = excluded.fallback_model,
@@ -32674,6 +32899,11 @@ self.addEventListener('fetch', (event) => {
               system_instructions = excluded.system_instructions,
               cost_per_request = excluded.cost_per_request,
               welcome_credits = excluded.welcome_credits,
+              role_tutor_model = excluded.role_tutor_model,
+              role_reasoning_model = excluded.role_reasoning_model,
+              role_structured_model = excluded.role_structured_model,
+              role_vision_model = excluded.role_vision_model,
+              role_fallback_model = excluded.role_fallback_model,
               updated_at = CURRENT_TIMESTAMP
           `).bind(
             safeDefModel,
@@ -32685,7 +32915,12 @@ self.addEventListener('fetch', (event) => {
             b.cf_ai_token || '',
             b.system_instructions || '',
             currentCost,
-            currentWelcome
+            currentWelcome,
+            safeRoleTutor,
+            safeRoleReasoning,
+            safeRoleStructured,
+            safeRoleVision,
+            safeRoleFallback
           ).run();
 
           // Synchroniser les clés dans robot_rouge_models
@@ -33070,7 +33305,7 @@ self.addEventListener('fetch', (event) => {
               id TEXT PRIMARY KEY DEFAULT 'default',
               is_power_mode_enabled INTEGER DEFAULT 1,
               active_power_model_id TEXT DEFAULT 'google/gemini-4-neon',
-              standard_model_id TEXT DEFAULT '@cf/moonshotai/kimi-k2.7-code',
+              standard_model_id TEXT DEFAULT '@cf/google/gemma-4-26b-a4b-it',
               reasoning_effort TEXT DEFAULT 'low',
               max_output_tokens INTEGER DEFAULT 4096,
               max_tool_steps INTEGER DEFAULT 3,
@@ -33288,7 +33523,7 @@ self.addEventListener('fetch', (event) => {
             `).bind(
               b.is_power_mode_enabled ? 1 : 0,
               String(b.active_power_model_id || 'google/gemini-4-neon').trim(),
-              String(b.standard_model_id || '@cf/moonshotai/kimi-k2.7-code').trim(),
+              String(b.standard_model_id || '@cf/google/gemma-4-26b-a4b-it').trim(),
               ['none', 'minimal', 'low', 'medium', 'high'].includes(String(b.reasoning_effort)) ? String(b.reasoning_effort) : 'low',
               Math.max(256, Math.min(32768, parseInt(b.max_output_tokens || 4096, 10))),
               Math.max(1, Math.min(6, parseInt(b.max_tool_steps || 3, 10))),

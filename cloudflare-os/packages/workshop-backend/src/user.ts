@@ -553,13 +553,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     } catch (e) {}
 
     return [
-      { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Agent Delmas (Chef Multi-IA)", type: "agent" },
-      { id: "@cf/moonshotai/kimi-k2.7-code", name: "Kimi K2.7 Code", type: "agent" },
-      { id: "@cf/zai-org/glm-5.3-flash", name: "GLM 5.3 Flash", type: "agent" },
-      { id: "@cf/deepseek-ai/deepseek-v4-pro-0813", name: "DeepSeek V4 Pro", type: "agent" },
-      { id: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", name: "DeepSeek R1 32B", type: "agent" },
-      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", type: "agent" },
-      { id: "gpt-4o-mini", name: "OpenAI GPT-4o Mini", type: "agent" }
+      { id: "@cf/google/gemma-4-26b-a4b-it", name: "Agent Delmas (Gemma 4 26B Vision)", type: "agent" },
+      { id: "@cf/openai/gpt-oss-120b", name: "GPT-OSS 120B (Maths & Code)", type: "agent" },
+      { id: "@cf/zai-org/glm-4.7-flash", name: "GLM 4.7 Flash (Rapide)", type: "agent" },
+      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B (Vision)", type: "agent" },
+      { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Llama 3.3 70B Fast", type: "agent" }
     ];
   }
 

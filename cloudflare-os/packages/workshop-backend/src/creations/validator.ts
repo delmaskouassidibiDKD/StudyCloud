@@ -242,7 +242,7 @@ export function validateAndFormatCreation(
          parsed.columns || parsed.piliers || parsed.root || parsed.branches ||
          parsed.noeud_central || parsed.noeuds || parsed.mermaid ||
          parsed.overview || parsed.formulas || parsed.key_definitions ||
-         parsed.sections || parsed.exercises || parsed.exercices || parsed.parts)
+         parsed.written_exercise || parsed.sections || parsed.exercises || parsed.exercices || parsed.parts)
       ? parsed
       : null;
 
@@ -256,13 +256,17 @@ export function validateAndFormatCreation(
     return defaultChat;
   }
 
-  // Détection du type exact
+  // Détection du type exact (devoir-complet et exercices-ecrits AVANT pdf pour ne jamais confondre sections d'examen avec un PDF !)
   const reqTypeNorm = String(requestedType || '').toLowerCase().replace(/_/g, '-');
   const parsedTypeNorm = String(parsed.creation_type || parsed.type || '').toLowerCase().replace(/_/g, '-');
 
   let creationType: CreationType = 'questionnaire';
 
-  if (reqTypeNorm.includes('vrai') || parsedTypeNorm.includes('vrai') || parsed.affirmations) {
+  if (reqTypeNorm.includes('devoir') || parsedTypeNorm.includes('devoir')) {
+    creationType = 'devoir-complet';
+  } else if (reqTypeNorm.includes('exercice') || parsedTypeNorm.includes('exercice') || payloadData?.written_exercise || parsed.written_exercise) {
+    creationType = 'exercices-ecrits';
+  } else if (reqTypeNorm.includes('vrai') || parsedTypeNorm.includes('vrai') || parsed.affirmations || payloadData?.affirmations) {
     creationType = reqTypeNorm.includes('test') || parsedTypeNorm.includes('test') ? 'vrai-ou-faux-test' : 'vrai-ou-faux';
   } else if (
     reqTypeNorm.includes('carte-mentale-2') || parsedTypeNorm.includes('carte-mentale-2') ||
@@ -276,19 +280,23 @@ export function validateAndFormatCreation(
     (parsed.children && parsed.label) || payloadData?.type === 'box' || (payloadData?.children && payloadData?.label)
   ) {
     creationType = 'carte-mentale';
-  } else if (reqTypeNorm.includes('carte-memoire') || parsedTypeNorm.includes('carte-memoire') || reqTypeNorm.includes('flashcard') || parsed.cards) {
+  } else if (reqTypeNorm.includes('carte-memoire') || parsedTypeNorm.includes('carte-memoire') || reqTypeNorm.includes('flashcard') || parsed.cards || payloadData?.cards) {
     creationType = 'carte-memoire';
-  } else if (reqTypeNorm.includes('resume') || reqTypeNorm.includes('summary') || parsedTypeNorm.includes('resume') || parsedTypeNorm.includes('summary') || parsed.overview || parsed.formulas || parsed.key_definitions) {
+  } else if (reqTypeNorm.includes('resume') || reqTypeNorm.includes('summary') || parsedTypeNorm.includes('resume') || parsedTypeNorm.includes('summary') || parsed.overview || parsed.formulas || parsed.key_definitions || payloadData?.overview || payloadData?.key_definitions) {
     creationType = 'resume';
-  } else if (reqTypeNorm.includes('pdf') || parsedTypeNorm.includes('pdf') || parsed.sections) {
-    creationType = 'pdf';
-  } else if (reqTypeNorm.includes('infographie') || parsedTypeNorm.includes('infographie') || parsed.key_figures || parsed.steps) {
+  } else if (reqTypeNorm.includes('infographie') || parsedTypeNorm.includes('infographie') || parsed.key_figures || parsed.steps || payloadData?.key_figures) {
     creationType = 'infographie';
-  } else if (reqTypeNorm.includes('devoir-complet') || parsedTypeNorm.includes('devoir-complet') || parsed.parts) {
+  } else if (reqTypeNorm.includes('pdf') || parsedTypeNorm.includes('pdf')) {
+    creationType = 'pdf';
+  } else if (parsed.parts || payloadData?.parts) {
     creationType = 'devoir-complet';
-  } else if (reqTypeNorm.includes('exercice') || parsedTypeNorm.includes('exercice') || parsed.exercises || parsed.exercices) {
+  } else if (parsed.exercises || parsed.exercices || payloadData?.exercises || payloadData?.exercices) {
     creationType = 'exercices-ecrits';
-  } else if (reqTypeNorm.includes('questionnaire') || parsedTypeNorm.includes('questionnaire') || parsed.questions) {
+  } else if (parsed.sections || payloadData?.sections) {
+    const secs = Array.isArray(payloadData?.sections) ? payloadData.sections : (Array.isArray(parsed.sections) ? parsed.sections : []);
+    const looksLikeExam = secs.some((s: any) => Array.isArray(s?.questions) && s.questions.length > 0);
+    creationType = looksLikeExam ? 'devoir-complet' : 'pdf';
+  } else if (reqTypeNorm.includes('questionnaire') || parsedTypeNorm.includes('questionnaire') || parsed.questions || payloadData?.questions) {
     creationType = reqTypeNorm.includes('test') || parsedTypeNorm.includes('test') ? 'questionnaire-test' : 'questionnaire';
   }
 
