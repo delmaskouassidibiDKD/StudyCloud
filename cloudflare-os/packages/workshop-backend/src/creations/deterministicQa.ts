@@ -38,7 +38,7 @@ export interface DeterministicQaReport {
 
 // Expressions caractéristiques d'une hallucination d'électronique sur un document non scientifique
 const ELECTRONICS_LEAK_REGEX =
-  /\b(?:amplificateur\s+op[eé]rationnel|th[eé]or[eè]me\s+de\s+millman|diagramme\s+de\s+bode|filtre\s+passe-?(?:bas|haut|bande)|fonction\s+de\s+transfert\s+h\s*\(\s*j|facteur\s+de\s+qualit[eé]\s+q_?0|imp[eé]dance\s+complexe\s+z_?c)\b/i;
+  /\b(?:amplificateur\s+op[eé]rationnel|th[eé]or[eè]me\s+de\s+millman|diagramme\s+de\s+bode|filtre\s+passe-?(?:bas|haut|bande)|filtres?\s+actifs?\s+du\s+second\s+ordre|sallen-?key|fonction\s+de\s+transfert\s+h\s*\(\s*j|facteur\s+de\s+qualit[eé]\s+q_?0|imp[eé]dance\s+complexe\s+z_?c)\b/i;
 
 const TOC_PLACEHOLDER_REGEX =
   /^(?:chapitre\s+[0-9ivxlcdm]+|grand\s+[0-9ivxlcdm]+|partie\s+[0-9ivxlcdm]+|section\s+\d+|introduction(?:\s+g[eé]n[eé]rale)?|g[eé]n[eé]ralit[eé]s|conclusion(?:\s+g[eé]n[eé]rale)?|sommaire|plan\s+du\s+cours|axe\s+\d+)\s*:?\s*$/i;
@@ -851,4 +851,167 @@ export function runDeterministicQaAudit(params: {
     repairTargets: Array.from(repairTargetsSet),
     latexFixesApplied: 0,
   };
+}
+
+export interface DeliverableBillingCheck {
+  valid: boolean;
+  reason?: string;
+  leakCount: number;
+  itemCount: number;
+}
+
+/**
+ * Porte de sécurité finale AVANT facturation & persistance D1 :
+ * Garanti à 100 % qu'un utilisateur n'est JAMAIS débité pour une création :
+ *  - vide ou squelette sans éléments exploitables,
+ *  - contenant la moindre fuite d'instruction interne / gabarit technique,
+ *  - contaminée par une hallucination disciplinaire (ex: AOP/Bode/Sallen-Key sur du Droit).
+ */
+export function validateCreationDeliverableForBilling(params: {
+  creationType: CreationType | string;
+  data: any;
+  isScientificOrMath?: boolean;
+}): DeliverableBillingCheck {
+  const { data, isScientificOrMath } = params;
+  const cType = String(params.creationType || "").toLowerCase().replace(/_/g, "-").trim();
+
+  if (!data || typeof data !== "object") {
+    return { valid: false, reason: "empty_creation_data", leakCount: 0, itemCount: 0 };
+  }
+
+  // 1. Zéro tolérance sur les fuites de prompts / consignes internes / gabarits
+  const leaks = detectPromptOrInstructionLeaks(data);
+  if (leaks.length > 0) {
+    return {
+      valid: false,
+      reason: `prompt_leak_rejected:${leaks.length}`,
+      leakCount: leaks.length,
+      itemCount: 0,
+    };
+  }
+
+  // 2. Zéro tolérance sur la contamination disciplinaire électronique sur cours non scientifique
+  if (isScientificOrMath === false) {
+    const serialized = JSON.stringify(data);
+    if (ELECTRONICS_LEAK_REGEX.test(serialized)) {
+      return {
+        valid: false,
+        reason: "discipline_leak_rejected",
+        leakCount: 1,
+        itemCount: 0,
+      };
+    }
+  }
+
+  // 3. Vérification de contenu réel exploitable selon le module
+  if (cType === "questionnaire" || cType === "questionnaire-test") {
+    const qs = Array.isArray(data.questions) ? data.questions : [];
+    const validQs = qs.filter((q: any) => {
+      const txt = String(q?.question || q?.texte || q?.title || "").trim();
+      const opts = Array.isArray(q?.options) ? q.options : Array.isArray(q?.choices) ? q.choices : [];
+      const realOpts = opts.filter(
+        (o: any) => String(o || "").trim().length >= 1 && !PLACEHOLDER_OPTION_REGEX.test(String(o || "").trim())
+      );
+      return txt.length >= 6 && realOpts.length >= 2;
+    });
+    return validQs.length >= 3
+      ? { valid: true, leakCount: 0, itemCount: validQs.length }
+      : { valid: false, reason: `insufficient_qcm_items:${validQs.length}`, leakCount: 0, itemCount: validQs.length };
+  }
+
+  if (cType === "vrai-ou-faux" || cType === "vrai-ou-faux-test") {
+    const affs = Array.isArray(data.affirmations) ? data.affirmations : [];
+    const validAffs = affs.filter((a: any) => {
+      const stmt = String(a?.statement || a?.affirmation || a?.texte || a?.question || "").trim();
+      return stmt.length >= 8 && !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(stmt);
+    });
+    return validAffs.length >= 3
+      ? { valid: true, leakCount: 0, itemCount: validAffs.length }
+      : { valid: false, reason: `insufficient_vf_items:${validAffs.length}`, leakCount: 0, itemCount: validAffs.length };
+  }
+
+  if (cType === "carte-memoire") {
+    const cards = Array.isArray(data.cards) ? data.cards : Array.isArray(data.flashcards) ? data.flashcards : [];
+    const validCards = cards.filter((c: any) => {
+      const front = String(c?.front || c?.question || c?.recto || "").trim();
+      const back = String(c?.back || c?.answer || c?.verso || c?.definition || "").trim();
+      return front.length >= 4 && back.length >= 8;
+    });
+    return validCards.length >= 3
+      ? { valid: true, leakCount: 0, itemCount: validCards.length }
+      : { valid: false, reason: `insufficient_flashcards:${validCards.length}`, leakCount: 0, itemCount: validCards.length };
+  }
+
+  if (cType === "carte-mentale" || cType === "carte-mentale-2") {
+    if (typeof data.mermaid === "string" && data.mermaid.trim().length >= 40) {
+      return { valid: true, leakCount: 0, itemCount: 6 };
+    }
+    const stats = countMindmapTree(data);
+    return stats.topBranches >= 2 && stats.totalNodes >= 5
+      ? { valid: true, leakCount: 0, itemCount: stats.totalNodes }
+      : { valid: false, reason: `insufficient_mindmap_nodes:${stats.totalNodes}`, leakCount: 0, itemCount: stats.totalNodes };
+  }
+
+  if (cType === "resume") {
+    const sections = Array.isArray(data.sections) ? data.sections : [];
+    const defs = Array.isArray(data.key_definitions) ? data.key_definitions : Array.isArray(data.definitions) ? data.definitions : [];
+    const formulas = Array.isArray(data.formulas) ? data.formulas : [];
+    const overview = String(data.overview || "").trim();
+    const count = sections.length + defs.length + formulas.length;
+    return (overview.length >= 35 && count >= 2) || sections.length >= 2 || defs.length >= 3
+      ? { valid: true, leakCount: 0, itemCount: Math.max(1, count) }
+      : { valid: false, reason: `insufficient_resume_content:${count}`, leakCount: 0, itemCount: count };
+  }
+
+  if (cType === "exercices-ecrits") {
+    const inner = data.written_exercise && typeof data.written_exercise === "object" ? data.written_exercise : data;
+    const qs = Array.isArray(inner.questions)
+      ? inner.questions
+      : Array.isArray(data.exercises)
+      ? data.exercises
+      : Array.isArray(data.exercices)
+      ? data.exercices
+      : [];
+    const validQs = qs.filter((q: any) => String(q?.text || q?.texte || q?.question || "").trim().length >= 8);
+    return validQs.length >= 2
+      ? { valid: true, leakCount: 0, itemCount: validQs.length }
+      : { valid: false, reason: `insufficient_exercises:${validQs.length}`, leakCount: 0, itemCount: validQs.length };
+  }
+
+  if (cType === "devoir-complet") {
+    const inner = data.complete_exam && typeof data.complete_exam === "object" ? data.complete_exam : data;
+    const secs = Array.isArray(inner.sections) ? inner.sections : Array.isArray(inner.parts) ? inner.parts : [];
+    const totalQs = secs.reduce((acc: number, s: any) => {
+      const qs = Array.isArray(s?.questions) ? s.questions : [];
+      return acc + qs.filter((q: any) => String(q?.texte || q?.text || q?.question || q?.statement || "").trim().length >= 8).length;
+    }, 0);
+    return secs.length >= 2 && totalQs >= 3
+      ? { valid: true, leakCount: 0, itemCount: totalQs }
+      : { valid: false, reason: `insufficient_exam_questions:${totalQs}`, leakCount: 0, itemCount: totalQs };
+  }
+
+  if (cType === "infographie") {
+    const metrics = Array.isArray(data.metrics) ? data.metrics : Array.isArray(data.key_figures) ? data.key_figures : [];
+    const steps = Array.isArray(data.steps) ? data.steps : Array.isArray(data.sections) ? data.sections : [];
+    const concepts = Array.isArray(data.keyConcepts) ? data.keyConcepts : [];
+    const count = metrics.length + steps.length + concepts.length;
+    return count >= 3
+      ? { valid: true, leakCount: 0, itemCount: count }
+      : { valid: false, reason: `insufficient_infographie_items:${count}`, leakCount: 0, itemCount: count };
+  }
+
+  if (cType === "pdf") {
+    const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+    const sections = Array.isArray(data.sections) ? data.sections : [];
+    const chapterSections = chapters.reduce(
+      (acc: number, ch: any) => acc + (Array.isArray(ch?.sections) ? ch.sections.length : 0),
+      0
+    );
+    const total = chapterSections + sections.length;
+    return total >= 2 || chapters.length >= 1
+      ? { valid: true, leakCount: 0, itemCount: Math.max(total, chapters.length) }
+      : { valid: false, reason: `insufficient_pdf_sections:${total}`, leakCount: 0, itemCount: total };
+  }
+
+  return { valid: Object.keys(data).length > 0, leakCount: 0, itemCount: Object.keys(data).length };
 }

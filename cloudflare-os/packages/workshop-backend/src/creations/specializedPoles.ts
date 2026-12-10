@@ -45,6 +45,7 @@ import {
 import {
   normalizeAndRebalanceCreation,
   runDeterministicQaAudit,
+  validateCreationDeliverableForBilling,
   type DeterministicQaReport,
 } from "./deterministicQa.js";
 import type { CreationResult, CreationType } from "./types.js";
@@ -1929,6 +1930,29 @@ function finalizeResult(params: {
     counter,
     fallbackModel,
   } = params;
+
+  const hasCriticalLeak = (qaReport?.defects || []).some(
+    (d) => d.code === "PROMPT_LEAK_DETECTED" || d.code === "DISCIPLINE_LEAK" || d.code === "EMPTY_DATA"
+  );
+  const deliverableCheck = validateCreationDeliverableForBilling({
+    creationType,
+    data,
+  });
+
+  if (hasCriticalLeak || !deliverableCheck.valid) {
+    return {
+      success: false,
+      creationResult: null,
+      poleName,
+      modelUsed: counter.modelsUsed[0] || fallbackModel,
+      fanOutBranches,
+      surgicalRepairs,
+      qaReport,
+      promptTokens: counter.promptTokens,
+      completionTokens: counter.completionTokens,
+      totalTokens: counter.totalTokens || counter.promptTokens + counter.completionTokens,
+    };
+  }
 
   const creationResult: CreationResult = {
     mode: "creation",

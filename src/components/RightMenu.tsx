@@ -250,6 +250,9 @@ export function RightMenu({
     if (item.status === 'generating' || item.status === 'queued' || (item.content && item.content.status === 'generating')) {
       return "En cours de génération...";
     }
+    if (item.status === 'error' || item.status === 'failed' || item.content?.status === 'failed' || item.content?.refunded) {
+      return "0 crédit (remboursé)";
+    }
     const rawTokens = getCreationTokens(item);
     const normLang = (studyLang || 'fr').toLowerCase();
     const getUnit = (val: number) => {
@@ -300,6 +303,8 @@ export function RightMenu({
           let itemStatus = item.status || (parsedContent && typeof parsedContent === 'object' && parsedContent.status) || 'ready';
           if (itemStatus === 'running') {
             itemStatus = 'generating';
+          } else if (itemStatus === 'failed') {
+            itemStatus = 'error';
           }
           // Si une création est restée bloquée en cours depuis plus de 10 minutes, marquer en échec
           if (itemStatus === 'generating' || itemStatus === 'queued') {
@@ -416,6 +421,10 @@ export function RightMenu({
             setLivePercent(100);
             setCreationPhase('idle');
             return updatedActive;
+          }
+          if (updatedActive.status === 'error' || updatedActive.status === 'failed' || updatedActive.content?.status === 'failed') {
+            setCreationPhase('idle');
+            return { ...prev, ...updatedActive, status: 'error' };
           }
           return prev;
         });
@@ -990,6 +999,11 @@ export function RightMenu({
       } catch {}
     }
 
+    const isFailedItem =
+      item.status === 'error' ||
+      item.status === 'failed' ||
+      item.content?.status === 'failed';
+
     const creationToLoad = {
       ...item,
       id: item.id,
@@ -1001,7 +1015,7 @@ export function RightMenu({
       contentJson: parsedContent,
       sourceFileName: item.sourceFileName || item.source_file_name,
       createdAt: item.createdAt || item.created_at,
-      status: 'ready',
+      status: isFailedItem ? 'error' : 'ready',
     };
     setCreationPhase('idle');
     setActiveCreation(creationToLoad);
@@ -1176,8 +1190,9 @@ export function RightMenu({
                 progressPercent: resolvedPercent || c.progressPercent,
                 tokens: creation?.tokens || (creation?.content && creation.content.tokens) || c.tokens,
                 credits: creation?.credits || (creation?.content && (creation.content.credits || creation.content.tokens)) || c.credits,
-                progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Erreur'),
-                content: status === 'ready' ? (newContent || c.content) : c.content,
+                progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Échec • 0 crédit'),
+                errorText: errorText || c.errorText,
+                content: status === 'ready' ? (newContent || c.content) : status === 'error' ? { ...(c.content || {}), status: 'failed', refunded: true, credits: 0, error: errorText || c.content?.error } : c.content,
               };
             }
             return c;
@@ -1244,10 +1259,19 @@ export function RightMenu({
               data: finalContent || prev.data,
               status: 'ready',
             };
-          } else if (status === 'error' || status === 'insufficient_credits') {
+          } else if (status === 'insufficient_credits') {
             setCreationPhase('idle');
-            setLiveStatusText(errorText || (status === 'insufficient_credits' ? 'Crédit IA insuffisant' : 'Erreur lors de la création'));
+            setLiveStatusText(errorText || 'Crédit IA insuffisant');
             return null;
+          } else if (status === 'error' || status === 'failed') {
+            setCreationPhase('idle');
+            setLiveStatusText(errorText || "Création non finalisée (0 crédit prélevé)");
+            return {
+              ...prev,
+              status: 'error',
+              errorText: errorText || prev.errorText || "La génération n'a pas pu produire un support fiable. Aucun crédit n'a été prélevé (remboursement automatique à 100 %).",
+              content: { ...(prev.content || {}), status: 'failed', refunded: true, credits: 0, error: errorText || prev.content?.error },
+            };
           }
         } else if (status === 'ready' && creation && creation.content && !prev) {
           // Si aucune autre création n'était ouverte à l'écran, afficher celle qui vient de se terminer
@@ -1708,8 +1732,41 @@ export function RightMenu({
           </div>
         )}
 
-        {/* Si une création est active : UniversalContentRenderer sur fond opaque net (zéro flou DotField) */}
-        {activeCreation && creationPhase === 'idle' && (
+        {/* Si une création active a échoué / été rejetée par le contrôle qualité : message honnête + 0 crédit prélevé */}
+        {activeCreation && creationPhase === 'idle' && (activeCreation.status === 'error' || activeCreation.status === 'failed' || activeCreation.content?.status === 'failed') && (
+          <div className="absolute inset-0 z-20 overflow-y-auto flex flex-col items-center justify-center p-6 bg-[#0D1017] text-center animate-fadeIn">
+            <div className="max-w-md w-full rounded-2xl border border-rose-500/30 bg-[#151924] p-6 shadow-2xl space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  0 crédit prélevé • Remboursement automatique 100 %
+                </span>
+                <h3 className="text-base font-bold text-white pt-1">
+                  Création non finalisée
+                </h3>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {activeCreation.content?.error ||
+                    activeCreation.errorText ||
+                    "La génération n'a pas pu produire un support fiable et exploitable à partir de ce document. Vos crédits n'ont pas été débités."}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveCreation(null)}
+                  className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Retour au Studio
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Si une création est active et prête : UniversalContentRenderer sur fond opaque net (zéro flou DotField) */}
+        {activeCreation && creationPhase === 'idle' && activeCreation.status !== 'error' && activeCreation.status !== 'failed' && activeCreation.content?.status !== 'failed' && (
           <div className="absolute inset-0 z-20 overflow-hidden flex flex-col bg-[#0D1017] animate-fadeIn">
             <UniversalContentRenderer
               item={activeCreation}
@@ -1861,9 +1918,9 @@ export function RightMenu({
                             <Clock className="w-2.5 h-2.5 text-amber-400" />
                             {tStudy("status_queued", "En attente")}
                           </span>
-                        ) : item.status === 'error' ? (
+                        ) : (item.status === 'error' || item.status === 'failed' || item.content?.status === 'failed') ? (
                           <span className="shrink-0 text-[9px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 font-semibold flex items-center gap-1">
-                            {tStudy("status_error", "Échec")}</span>
+                            {tStudy("status_error", "Échec")} • 0 crédit</span>
                         ) : isItemActive ? (
                           <span className="shrink-0 text-[9px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold flex items-center gap-1">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -1958,7 +2015,7 @@ export function RightMenu({
                             <span>Crédit insuffisant</span>
                           </span>
                         </div>
-                      ) : (item.status !== 'generating' && item.status !== 'queued' && (
+                      ) : (item.status !== 'generating' && item.status !== 'queued' && item.status !== 'error' && item.status !== 'failed' && item.content?.status !== 'failed' && (
                         <button
                           type="button"
                           onClick={(e) => {

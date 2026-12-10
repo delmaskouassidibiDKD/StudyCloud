@@ -1690,7 +1690,7 @@ const FRONTEND_LEAKED_PROMPT_REGEXES: RegExp[] = [
 function hasLeakedCreationInstructions(content: any): boolean {
   let leakCount = 0;
   const walk = (node: any, depth = 0) => {
-    if (leakCount >= 2 || depth > 8) return;
+    if (leakCount >= 1 || depth > 8) return;
     if (typeof node === 'string') {
       const s = node.trim();
       if (s.length >= 6 && FRONTEND_LEAKED_PROMPT_REGEXES.some((re) => re.test(s))) {
@@ -1710,7 +1710,7 @@ function hasLeakedCreationInstructions(content: any): boolean {
     }
   };
   walk(content, 0);
-  return leakCount >= 2;
+  return leakCount >= 1;
 }
 
 function hasRealCreationData(type: string, content: any): boolean {
@@ -1996,8 +1996,8 @@ RÈGLES CRUCIALES POUR LA CARTE MENTALE :
       "correction": {
         "steps": "Méthode générale de résolution étape par étape et critères de notation...",
         "examples": [
-          "Exemple d'application numérique avec contrôle de cohérence des unités SI",
-          "Piège classique d'examen à éviter (ex: condition de validité du régime linéaire)"
+          "Exemple d'application concrète cohérente avec le document",
+          "Piège classique d'examen à éviter issu du cours"
         ]
       }
     }
@@ -2011,10 +2011,10 @@ RÈGLES IMPÉRATIVES POUR LES EXERCICES ÉCRITS :
    - AUCUN MONOLOGUE INTERNE, AUCUN SCRATCHPAD OU TEXTE MÉTA DANS LES VALEURS DU JSON.
 1. CONCEPTION D'UN NOUVEAU SUJET ORIGINAL ET SÉRIEUX (PAS DE RECOPIE DU DOCUMENT) :
    - INTERDICTION FORMELLE DE RECOPIER LES EXERCICES OU TD DÉJÀ PRÉSENTS DANS LE DOCUMENT DE L'UTILISATEUR.
-   - Tu dois concevoir un VRAI NOUVEAU SUJET D'EXAMEN inédit, inspiré des lois, principes et montages du document, avec une mise en situation technique réaliste, des composants et des valeurs numériques complètes.
+   - Tu dois concevoir un VRAI NOUVEAU SUJET D'EXAMEN inédit, fidèle à la vraie discipline du document, avec une mise en situation concrète et réaliste.
 2. 8 QUESTIONS PROGRESSIVES TOTALISANT STRICTEMENT 20 POINTS (8 questions de 2.5 points chacune).
-   - Chaque question doit être une vraie question d'épreuve (Définitions, Démonstration de formule avec \\\\dfrac{}{}, Forme canonique, Comportement asymptotique, Fréquence de coupure, Application numérique chiffrée, Analyse de courbe/Bode, Conclusion critique).
-3. CORRIGÉ MODÈLE EXHAUSTIF DANS 'sampleAnswer' pour chaque question (formules, étapes littérales, calculs et \\\\boxed{}).`;
+   - Adapte 100 % des questions à la matière réelle du document (formules LaTeX \\\\dfrac{}{} uniquement si la discipline est scientifique ; zéro formule ou circuit inventé sur un cours non scientifique).
+3. CORRIGÉ MODÈLE EXHAUSTIF DANS 'sampleAnswer' pour chaque question.`;
 
     case 'devoir-complet':
       return `FORMAT JSON ATTENDU :
@@ -2096,39 +2096,39 @@ RÈGLES CRUCIALES POUR LES CARTES MÉMOIRES :
   "creation_title": "${title}",
   "chat_response": "Fiche de synthèse et révision prête !",
   "creation_data": {
-    "title": "Titre thématique valorisant du cours (ex: Mécanique du Point, Géodynamique Terrestre - ne JAMAIS mettre de nom de fichier avec .pdf)",
-    "theme": "Discipline ou Thème précis (ex: Électronique Analogique)",
-    "overview": "Synthèse globale approfondie (2 à 3 paragraphes denses) expliquant l'objectif fondamental du cours, le contexte scientifique et les compétences clés ciblées (INTERDICTION FORMELLE de mentionner des phrases méta comme 'L'étudiant a dit...' ou 'Le système me demande...').",
+    "title": "<Titre académique réel du cours, sans extension .pdf>",
+    "theme": "<Discipline ou domaine réel du document>",
+    "overview": "<Synthèse globale approfondie en 2 à 3 paragraphes présentant les enjeux et objectifs réels du cours>",
     "key_definitions": [
-      { "concept": "Nom exact du concept", "definition": "Définition complète, rigoureuse et explication des subtilités", "objective": "Rôle concret et application dans le cours/TD" }
+      { "concept": "<Nom exact du concept>", "definition": "<Définition rigoureuse>", "objective": "<Rôle concret dans le cours>" }
     ],
     "sections": [
       {
         "number": 1,
-        "heading": "Théorie des Filtres Actifs du Second Ordre & Formes Canoniques de Sallen-Key",
-        "body": "Développement pédagogique approfondi et détaillé rédigé comme dans le chat : analyse du système, hypothèses, démonstration mathématique avec KaTeX ($$...$$ et $...$), explications physiques et interprétation des résultats. INTERDICTION FORMELLE de recopier le plan formel du cours ('Grand I', 'Introduction', 'Généralités'). Structure uniquement par les véritables mécanismes utiles et concepts clés opérationnels.",
+        "heading": "<Titre conceptuel réel d'un grand mécanisme du document>",
+        "body": "<Développement pédagogique détaillé du concept : mécanismes, conditions de validité, raisonnements (formules LaTeX $$...$$ uniquement si la matière est scientifique)>",
         "points": [
-          "Forme canonique : $$ H(p) = \\\\dfrac{H_0}{1 + 2m\\\\dfrac{p}{\\\\omega_0} + \\\\dfrac{p^2}{\\\\omega_0^2}} $$",
-          "Signification du facteur de qualité $Q = \\\\dfrac{1}{2m}$ et de la pulsation propre $\\\\omega_0$",
-          "Zone d'ombre éclaircie : condition d'absence de résonance pour $m > \\\\dfrac{1}{\\\\sqrt{2}}$"
+          "<Point clé opérationnel 1 tiré du document>",
+          "<Point clé opérationnel 2 avec règle ou formule exacte>",
+          "<Zone d'ombre éclaircie : nuance ou condition limite essentielle>"
         ]
       }
     ],
     "formulas": [
       {
-        "name": "Nom officiel de la loi ou fonction de transfert",
-        "latex": "T(j\\\\omega) = \\\\dfrac{T_0}{1 + j\\\\dfrac{\\\\omega}{\\\\omega_0}}",
-        "target_goal": "Ce que cette formule permet de calculer et sa signification physique",
-        "variables": "Détail de chaque variable et son unité SI",
-        "when_to_use": "Conditions exactes de validité (zones d'ombre éclaircies)",
-        "how_to_derive": "Logique, méthode ou théorème utilisé pour l'établir",
-        "demonstration_steps": ["Étape 1 : ...", "Étape 2 : ...", "Étape 3 : mise sous forme canonique"],
-        "exam_trap": "Piège classique d'examen sur cette formule et comment l'éviter"
+        "name": "<Intitulé exact de la loi, règle ou formule du cours>",
+        "latex": "<Formule ou énoncé synthétique issu du document>",
+        "target_goal": "<Ce que cette relation ou règle permet de déterminer>",
+        "variables": "<Détail des variables/unités ou conditions d'application>",
+        "when_to_use": "<Conditions exactes de validité>",
+        "how_to_derive": "<Logique ou méthode pour l'établir>",
+        "demonstration_steps": ["<Étape 1>", "<Étape 2>", "<Étape 3>"],
+        "exam_trap": "<Piège classique d'examen sur cette notion>"
       }
     ],
     "comparison_table": {
-      "headers": ["Type / Montage", "Fonction de transfert canonique", "Comportement BF (ω→0) & HF (ω→∞)", "Propriétés clés", "Piège / Zone d'ombre"],
-      "rows": [["Élément 1 du cours", "$$ ... $$", "Comportement aux limites", "Propriétés", "Vigilance"]]
+      "headers": ["<Catégorie>", "<Caractéristique clé>", "<Conditions / Limites>", "<Règle ou Formule>", "<Point de vigilance>"],
+      "rows": [["<Élément réel 1>", "<Détail>", "<Condition>", "<Règle/Formule>", "<Vigilance>"]]
     },
     "traps_and_tips": [
       { "type": "trap", "title": "ZONE D'OMBRE & PIÈGE D'EXAMEN", "content": "Explication détaillée d'une subtilité cachée du document et comment ne pas se tromper." },
@@ -5581,7 +5581,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
             written_exercise: {
               title: cleanTitle,
               theme: effectiveThemeTitle,
-              context: cleanCtx || `Mise en situation d'évaluation : Étude technique approfondie et modélisation appliquée basée sur le thème « ${effectiveThemeTitle} ». Rédigez vos démonstrations pas à pas et justifiez chaque résultat avec rigueur.`,
+              context: cleanCtx,
               questions: rawExs,
               correction: we.correction || undefined
             }

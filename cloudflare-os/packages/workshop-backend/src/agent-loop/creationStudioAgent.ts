@@ -414,20 +414,26 @@ export async function runCreationStudioAgentLoop(
 
       const formatted = validateAndFormatCreation(wrappedJson, targetType, docName);
       const { errors, itemCount } = auditCreationQuality(formatted, explicitCount);
+      const hasPromptLeak = formatted.creation_data
+        ? detectPromptOrInstructionLeaks(formatted.creation_data).length > 0
+        : false;
 
-      if (formatted.mode === "creation" && formatted.creation_data) {
+      // Ne JAMAIS stocker comme fallback un objet vide ou contenant une fuite d'instruction !
+      if (formatted.mode === "creation" && formatted.creation_data && !hasPromptLeak && itemCount > 0) {
         lastValidFallbackCreation = formatted;
       }
 
-      // À la 1re tentative, rejeter si incomplet afin que le modèle s'auto-corrige dans la boucle !
-      // À partir de la 2e tentative, si l'objet est structurellement valide avec des éléments, on l'accepte pour éviter une boucle sans fin.
-      if (errors.length > 0 && (submitAttempts < 2 || itemCount === 0)) {
+      // Zéro tolérance : si fuite d'instruction OU 0 élément -> TOUJOURS rejeter (même au 2e essai) !
+      // Pour les autres défauts mineurs de quantité, on exige l'auto-correction au 1er essai.
+      if (hasPromptLeak || itemCount === 0 || (errors.length > 0 && submitAttempts < 2)) {
         return {
           ok: false,
-          error: "La création soumise est incomplète ou non conforme aux critères de qualité.",
+          error: hasPromptLeak
+            ? "Fuite d'instruction technique ou de texte gabarit détectée : création rejetée."
+            : "La création soumise est incomplète ou non conforme aux critères de qualité.",
           validation_errors: errors,
           instruction:
-            "Complète et enrichis creation_data selon les erreurs exactes ci-dessus, puis rappelle immédiatement submit_creation_module.",
+            "Supprime absolument toute consigne/gabarit interne, complète et enrichis creation_data avec du contenu 100 % réel issu du document, puis rappelle immédiatement submit_creation_module.",
         };
       }
 
@@ -562,11 +568,14 @@ export async function runCreationStudioAgentLoop(
           const parsedFallback = validateAndFormatCreation(finalText, requestedType, docName);
           if (parsedFallback.mode === "creation" && parsedFallback.creation_data) {
             const audit = auditCreationQuality(parsedFallback, explicitCount);
-            if (audit.errors.length === 0) {
+            const hasLeak = detectPromptOrInstructionLeaks(parsedFallback.creation_data).length > 0;
+            if (audit.errors.length === 0 && !hasLeak && audit.itemCount > 0) {
               verifiedCreation = parsedFallback;
               return null;
             }
-            lastValidFallbackCreation = parsedFallback;
+            if (!hasLeak && audit.itemCount > 0) {
+              lastValidFallbackCreation = parsedFallback;
+            }
           }
           return `Tu dois obligatoirement appeler l'outil \`submit_creation_module\` avec creation_type="${requestedType || "questionnaire"}" et l'intégralité de creation_data pour valider ta création.`;
         }

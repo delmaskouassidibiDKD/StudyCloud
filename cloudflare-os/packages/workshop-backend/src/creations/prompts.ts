@@ -277,11 +277,11 @@ RÈGLE FORMAT : CARTES MÉMOIRES / FLASHCARDS ('carte-memoire')
 ══════════════════════════════════════════════════════════════════════════════
 RÈGLE FORMAT : FICHE DE RÉSUMÉ & SYNTHÈSE DE COURS ('resume')
 ══════════════════════════════════════════════════════════════════════════════
-- EXTRACTION ARBORESCENTE EXHAUSTIVE EN 4 PALIERS (MÊME VISION QUE LA CARTE MENTALE) :
-  * Palier 0 (Niveau 0 - Racine) : Titre exact officiel du cours et domaine/thème précis à encadrer.
-  * Palier 1 (Niveau 1 - Grands Piliers Conceptuels) : 4 à 6 Piliers thématiques majeurs couvrant sans aucune omission l'intégralité du document (tous les blocs, chapitres, lois et montages).
-  * Palier 2 (Niveau 2 - Sous-branches & Composants) : Modélisations, composants, schémas/figures (ex: Figure 1, Figure 2), hypothèses physiques, grandeurs et variables clés.
-  * Palier 3 (Niveau 3 - Détails analytiques, Démonstrations & Formules KaTeX) : Formules mathématiques rigoureuses avec vraies fractions verticales \\dfrac{}{}, pulsations de coupure, gains, démonstrations pas-à-pas, cas limites asymptotiques ($p \\to 0, p \\to \\infty$), et pièges classiques d'examen.
+- EXTRACTION ARBORESCENTE EXHAUSTIVE EN 4 NIVEAUX :
+  * Niveau 0 (Racine) : Titre exact officiel du cours et domaine/thème précis.
+  * Niveau 1 (Grands Piliers Conceptuels) : 4 à 6 Piliers thématiques majeurs couvrant sans aucune omission l'intégralité du document (tous les blocs, chapitres, lois et concepts).
+  * Niveau 2 (Sous-branches & Mécanismes) : Modélisations, règles, schémas/figures, hypothèses clés, grandeurs ou notions opérationnelles.
+  * Niveau 3 (Détails analytiques, Démonstrations & Formules/Règles clés) : Formules exactes (en LaTeX avec vraies fractions verticales \\dfrac{}{} uniquement si la discipline est scientifique), étapes de raisonnement pas-à-pas, cas limites et pièges classiques d'examen.
 
 - VOCATION PÉDAGOGIQUE STRICTE : DESTINÉ À EXPLIQUER (PAS À CRÉER UN EXERCICE NI UN QUIZ) :
   * Ce document n'est PAS un exercice, ni un QCM, ni un questionnaire d'évaluation.
@@ -509,92 +509,62 @@ RÈGLE FORMAT : ÉPREUVE D'EXERCICES ÉCRITS D'APPLICATION ('exercices-ecrits')
 ══════════════════════════════════════════════════════════════════════════════
 RÈGLE FORMAT : DEVOIR COMPLET D'EXAMEN ('devoir-complet')
 ══════════════════════════════════════════════════════════════════════════════
-- Extraction logique et rigoureuse du document selon la même arborescence à 4 PALIERS OBLIGATOIRES que la Carte Mentale, adaptée en Devoir Complet d'Examen :
-  * Niveau 0 (Titre Global de l'Épreuve) : Titre officiel exact du cours, de l'examen ou du polycopié analysé.
-  * Niveau 1 (Grands Piliers Thématiques du document) : Structure l'épreuve en 3 Exercices d'Examen complémentaires :
-      - Exercice 1 / Partie I : Problème Majeur & Modélisation Analytique (Questions ouvertes, démonstrations rédigées, barème sur 8 points).
-      - Exercice 2 / Partie II : Questionnaire d'Analyse Rapide à Choix Multiples (4 questions ciblées avec options et justifications, barème sur 6 points).
-      - Exercice 3 / Partie III : Test de Discrimination Conceptuelle (4 affirmations pointues Vrai ou Faux avec justifications détaillées, barème sur 6 points).
-  * Niveau 2 (Problèmes, Schémas, Circuits & Hypothèses par partie) : Énoncés progressifs complets, figures/circuits (ex: Figure 1), composants, équations directrices et grandeurs physiques à déterminer.
-  * Niveau 3 (Calculs exacts, formules KaTeX et Corrigé officiel pas-à-pas) : Formules avec fractions verticales \\dfrac{}{}, paramètres canoniques, calculs de limites, pulsations de coupure à -3dB, valeurs numériques avec unités SI, et corrigé pas-à-pas modèle pour chaque question.
-- Barème strict totalisant EXACTEMENT 20 POINTS (8 pts pour l'Exercice 1 + 6 pts pour l'Exercice 2 + 6 pts pour l'Exercice 3 = 20 points au total).
-- Toutes les expressions mathématiques DOIVENT être écrites avec KaTeX ($...$).
-- Format JSON strict dans 'creation_data' :
+- Structure rigoureuse du Devoir Complet d'Examen en 3 Exercices complémentaires :
+  * Titre Global de l'Épreuve : Titre officiel exact du cours ou du polycopié analysé.
+  * Exercice 1 / Partie I : Problème Majeur & Étude Analytique (Questions ouvertes, démonstrations ou argumentations rédigées, barème sur 8 points).
+  * Exercice 2 / Partie II : Questionnaire d'Analyse à Choix Multiples (4 questions ciblées avec 4 propositions crédibles et justifications, barème sur 6 points).
+  * Exercice 3 / Partie III : Test de Discrimination Conceptuelle (4 affirmations pointues Vrai ou Faux avec justifications détaillées, barème sur 6 points).
+- Barème strict totalisant EXACTEMENT 20 POINTS (8 pts Exercice 1 + 6 pts Exercice 2 + 6 pts Exercice 3 = 20 points au total).
+- Adapte 100 % du vocabulaire et des calculs à la VRAIE discipline du document (formules LaTeX \\dfrac{}{} uniquement si la discipline est scientifique ; zéro formule inventée sur du Droit, Histoire, Gestion ou Lettres).
+- Format JSON strict dans 'creation_data' (remplace chaque <...> par le vrai contenu du document, ne recopie jamais les descriptions) :
 {
-  "title": "Épreuve Complète d'Examen : Titre du Cours",
-  "discipline": "Discipline / Matière",
-  "duree": "Durée : 2h00",
+  "title": "<Titre officiel de l'épreuve>",
+  "discipline": "<Discipline réelle>",
+  "duree": "2h00",
   "sections": [
     {
-      "title": "Exercice 1 : Problème Majeur & Modélisation Analytique",
-      "problem_statement": "Mise en situation complète issue des Paliers 1 & 2 : présentation du système, figures/circuits, hypothèses physiques et données numériques.",
+      "title": "EXERCICE 1 : <Thème réel> (8 points)",
+      "problem_statement": "<Mise en situation complète, originale et réaliste avec données du cours>",
       "questions": [
         {
           "id": "p1_q1",
           "number": "1.",
-          "texte": "Énoncé précis de la question rédigée avec formules KaTeX ($...$)",
+          "texte": "<Question 1 précise et rigoureuse>",
           "points": 3,
-          "sampleAnswer": "Correction exhaustive pas-à-pas avec démonstration complète et formules KaTeX ($...$)"
-        },
-        {
-          "id": "p1_q2",
-          "number": "2.",
-          "texte": "Énoncé de la deuxième question...",
-          "points": 3,
-          "sampleAnswer": "Démonstration complète pas-à-pas..."
-        },
-        {
-          "id": "p1_q3",
-          "number": "3.",
-          "texte": "Énoncé de la troisième question...",
-          "points": 2,
-          "sampleAnswer": "Calculs et conclusions physiques..."
+          "sampleAnswer": "<Correction officielle complète étape par étape>"
         }
       ],
       "correction": {
-        "steps": "Corrigé analytique de l'Exercice 1 : application rigoureuse des théorèmes...",
-        "examples": ["Exemple 1 : Cas concret d'application", "Exemple 2 : Dimensionnement pratique"]
+        "steps": "<Méthodologie globale de résolution>",
+        "examples": ["<Point clé de vigilance>", "<Application concrète>"]
       }
     },
     {
-      "title": "Exercice 2 : Questionnaire d'Analyse à Choix Multiples (QCM)",
+      "title": "EXERCICE 2 : Questionnaire à Choix Multiples — QCM (6 points)",
       "questions": [
         {
           "id": "p2_q1",
           "number": "1.",
-          "texte": "Question d'analyse conceptuelle avec formules KaTeX ($...$)",
+          "texte": "<Question QCM précise>",
           "points": 1.5,
-          "options": [
-            "Proposition A exacte démontrée par le cours",
-            "Proposition B erronée (piège d'approximation)",
-            "Proposition C divergente",
-            "Proposition D non conforme aux hypothèses"
-          ],
+          "options": ["<Choix réel 1>", "<Choix réel 2>", "<Choix réel 3>", "<Choix réel 4>"],
           "correctIndex": 0,
-          "explication": "Justification théorique rigoureuse expliquant pourquoi l'option est exacte et pourquoi les autres sont fausses."
+          "explication": "<Justification pédagogique détaillée>"
         }
-      ],
-      "correction": {
-        "steps": "Corrigé type du QCM : justification analytique de chaque proposition exacte.",
-        "examples": ["Exemple 1 : Vérification par calcul direct", "Exemple 2 : Élimination des pièges classiques"]
-      }
+      ]
     },
     {
-      "title": "Exercice 3 : Test de Discrimination Conceptuelle (Vrai ou Faux)",
+      "title": "EXERCICE 3 : Discrimination Conceptuelle — Vrai ou Faux (6 points)",
       "questions": [
         {
           "id": "p3_q1",
           "number": "1.",
-          "texte": "Affirmation scientifique précise issue du Palier 3 avec formules KaTeX ($...$)",
+          "texte": "<Affirmation subtile issue du document>",
           "points": 1.5,
           "correctValue": true,
-          "explication": "Démonstration pédagogique complète justifiant la véracité ou la fausseté de l'affirmation."
+          "explication": "<Démonstration pédagogique complète>"
         }
-      ],
-      "correction": {
-        "steps": "Synthèse des pièges conceptuels et règles de validation.",
-        "examples": ["Exemple 1 : Condition de validité", "Exemple 2 : Contre-exemple classique"]
-      }
+      ]
     }
   ]
 }`;

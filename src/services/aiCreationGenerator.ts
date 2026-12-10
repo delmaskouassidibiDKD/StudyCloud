@@ -12,8 +12,6 @@ import {
 } from '../components/ai-creations/types';
 import { safeJsonParse } from './api';
 import {
-  detectExamDomain,
-  getDomainExamTemplate,
   isGenericOrPlaceholderText,
   cleanExamTitle
 } from './examDomainTemplates';
@@ -144,11 +142,8 @@ function autoCorrectQuiz(quiz: any, safeDocName: string): QuizContent {
     // Mélange aléatoire obligatoire des options avec recalcul fidèle de l'index
     const { shuffledOptions, newCorrectIndex } = shuffleOptionsWithCorrectIndex(rawOptions, ansIdx);
 
-    let expl = sanitizeText(q?.explanation);
-    if (!expl) {
-      expl = `La proposition correcte est validée par le cours "${safeDocName}".`;
-    }
-    const cleanExpl = cleanExplanationOfStaticLetterPrefixes(expl) || expl;
+    const expl = sanitizeText(q?.explanation);
+    const cleanExpl = expl ? (cleanExplanationOfStaticLetterPrefixes(expl) || expl) : '';
 
     validQuestions.push({
       id: sanitizeText(q?.id) || `q-${validQuestions.length + 1}`,
@@ -733,12 +728,14 @@ function parseSummaryFromText(rawText: string, safeDocName: string): SummaryCont
   const exMatch = rawText.match(/(?:###\s*5\.\s*🛠️?[^\n]*|Exemple\s+Pratique[^\n]*)([\s\S]*?)(?:$|(?=\n###\s*\d))/i);
   if (exMatch && exMatch[1].trim().length > 30) {
     const exLines = exMatch[1].split('\n').map(l => l.trim()).filter(Boolean);
-    const statement = exLines[0] || 'Mini-cas concret d\'application.';
+    const statement = exLines[0] || '';
     const resolution_steps = exLines.slice(1).filter(l => /^[0-9\-\*•]/.test(l));
-    practical_example = {
-      statement,
-      resolution_steps: resolution_steps.length > 0 ? resolution_steps : ['Application rigoureuse de la relation fondamentale.']
-    };
+    if (statement && resolution_steps.length > 0) {
+      practical_example = {
+        statement,
+        resolution_steps,
+      };
+    }
   }
 
   return {
@@ -772,7 +769,7 @@ function parseDocumentFromText(rawText: string, safeDocName: string): DocumentCo
 
       sections.push({
         heading,
-        body: bodyLines.join('\n').trim() || 'Contenu de synthèse.',
+        body: bodyLines.join('\n').trim(),
         bulletPoints: bulletLines.length > 0 ? bulletLines : undefined,
       });
     }
@@ -785,17 +782,17 @@ function parseDocumentFromText(rawText: string, safeDocName: string): DocumentCo
 
   return {
     title: `Fiche d'Étude : ${safeDocName}`,
-    subtitle: 'Ressource d\'apprentissage StudyCloud',
+    subtitle: '',
     dateStr: new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }),
     sections,
-    summaryBox: 'Document complet généré par l\'IA pour vos séances de travail et de révision.',
+    summaryBox: '',
   };
 }
 
 /**
  * Extraction dynamique de Vrai ou Faux à partir du texte brut de l'IA
  */
-function parseVraiOuFauxFromText(rawText: string, safeDocName: string): { affirmations: AffirmationVraiFaux[] } {
+function parseVraiOuFauxFromText(rawText: string, _safeDocName: string): { affirmations: AffirmationVraiFaux[] } {
   const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
   const affirmations: AffirmationVraiFaux[] = [];
   let currentItem: Partial<AffirmationVraiFaux> | null = null;
@@ -806,12 +803,12 @@ function parseVraiOuFauxFromText(rawText: string, safeDocName: string): { affirm
     const explMatch = line.match(/(?:explication|justification|car|pourquoi|note)\s*[:=]\s*(.*)/i);
 
     if (numMatch) {
-      if (currentItem && currentItem.statement) {
+      if (currentItem && currentItem.statement && currentItem.statement.length >= 8) {
         affirmations.push({
           id: currentItem.id || `vf_${affirmations.length + 1}`,
           statement: currentItem.statement,
           isTrue: currentItem.isTrue ?? true,
-          explanation: currentItem.explanation || `Validé par l'analyse du document "${safeDocName}".`,
+          explanation: currentItem.explanation || '',
         });
       }
       const rawStmt = numMatch[2] || numMatch[1] || line;
@@ -824,12 +821,14 @@ function parseVraiOuFauxFromText(rawText: string, safeDocName: string): { affirm
         .replace(/[:\-–—\(\)\[\]*]/g, ' ')
         .trim();
 
-      currentItem = {
-        id: `vf_${affirmations.length + 1}`,
-        statement: cleanStmt || `Affirmation sur ${safeDocName}`,
-        isTrue,
-        explanation: '',
-      };
+      currentItem = cleanStmt.length >= 8
+        ? {
+            id: `vf_${affirmations.length + 1}`,
+            statement: cleanStmt,
+            isTrue,
+            explanation: '',
+          }
+        : null;
     } else if (explMatch && currentItem) {
       currentItem.explanation = explMatch[1].trim();
     } else if (vfMatch && currentItem) {
@@ -837,12 +836,12 @@ function parseVraiOuFauxFromText(rawText: string, safeDocName: string): { affirm
     }
   }
 
-  if (currentItem && currentItem.statement) {
+  if (currentItem && currentItem.statement && currentItem.statement.length >= 8) {
     affirmations.push({
       id: currentItem.id || `vf_${affirmations.length + 1}`,
       statement: currentItem.statement,
       isTrue: currentItem.isTrue ?? true,
-      explanation: currentItem.explanation || `Validé par l'analyse du document "${safeDocName}".`,
+      explanation: currentItem.explanation || '',
     });
   }
 
@@ -924,11 +923,8 @@ function parseExercicesFromText(rawText: string, safeDocName: string): any {
                 sampleAnswer: typeof q === 'object' ? sanitizeText(q.sampleAnswer || q.reponse || q.correction || q.answer || '') : ''
               })),
               correction: cd.correction || {
-                steps: `Correction détaillée pas à pas issue du cours « ${safeDocName} ».`,
-                examples: [
-                  `Exemple concret 1 : Cas pratique d'application directe des concepts de « ${safeDocName} ».`,
-                  `Exemple concret 2 : Cas particulier et vérification des hypothèses limites.`
-                ]
+                steps: '',
+                examples: []
               }
             }
           };

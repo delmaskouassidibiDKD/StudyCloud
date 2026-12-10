@@ -47,6 +47,7 @@ import {
 import {
   normalizeAndRebalanceCreation,
   runDeterministicQaAudit,
+  validateCreationDeliverableForBilling,
 } from "./creations/deterministicQa";
 import {
   inferIsScientificDocument,
@@ -3147,6 +3148,40 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           }
 
           // ══════════════════════════════════════════════════════════════════════════════
+          // PORTE DE SÉCURITÉ FINALE AVANT FACTURATION (ZÉRO CRÉDIT GASPILLÉ) :
+          // Refuse toute création vide, inexploitable ou contenant une fuite d'instruction/gabarit
+          // et déclenche un remboursement atomique 100 % automatique (0.00 crédit prélevé).
+          // ══════════════════════════════════════════════════════════════════════════════
+          let deliverableRejectionReason: string | null = null;
+          if (isAgentCreationTask && creationRes.creation_data) {
+            const isSciFinal = inferIsScientificDocument(resolvedBlueprint, docName || "", combinedSourceForRouting);
+            const finalGate = validateCreationDeliverableForBilling({
+              creationType: creationRes.creation_type || normalizedReqCreationType || "questionnaire",
+              data: creationRes.creation_data,
+              isScientificOrMath: isSciFinal,
+            });
+            if (!finalGate.valid) {
+              deliverableRejectionReason = finalGate.reason || "invalid_deliverable";
+              logger.warn("Creation rejected by final billing QA gate — 100% credit refund triggered", {
+                event: "ai.creation.billing_gate_rejected",
+                creationType: creationRes.creation_type || normalizedReqCreationType,
+                reason: deliverableRejectionReason,
+                leakCount: finalGate.leakCount,
+                itemCount: finalGate.itemCount,
+              });
+              creationRes = {
+                mode: "chat",
+                decision: "chat",
+                creation_type: null,
+                creation_title: null,
+                creation_data: null,
+                chat_response:
+                  "La génération n'a pas pu produire un support fiable et exploitable à partir de ce document. Aucun crédit n'a été prélevé (remboursement automatique à 100 %). Vous pouvez réessayer ou joindre un document plus lisible.",
+              };
+            }
+          }
+
+          // ══════════════════════════════════════════════════════════════════════════════
           // SAUVEGARDE AUTOMATIQUE EN ARRIÈRE-PLAN DANS CLOUDFLARE D1
           // Même si l'utilisateur quitte l'écran, recharge la page ou ouvre une nouvelle conversation,
           // la réponse et la création sont automatiquement enregistrées et persistées côté serveur.
@@ -3249,7 +3284,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               await refundCreditReservation(
                 db,
                 activeCreditReservation,
-                usedGracefulFallback ? "models_saturated" : "empty_creation_data"
+                deliverableRejectionReason || (usedGracefulFallback ? "models_saturated" : "empty_creation_data")
               );
             }
           } else if (db && userId && userId !== "default-user" && activeCreditReservation) {
@@ -3466,6 +3501,31 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             }
           }
 
+          // Si une création asynchrone ou ciblée échoue / est rejetée par la porte QA (0 crédit prélevé),
+          // mettre immédiatement à jour `ai_generated_contents` en `failed` (remboursé) pour éviter tout blocage côté client.
+          if (isAgentCreationTask && failedWithoutDeliverable && db && creationId) {
+            await upsertAiGeneratedContent({
+              db,
+              id: creationId,
+              userId,
+              conversationId: convId || null,
+              toolType: body.requested_type || requestedType || "creation",
+              title: creationTitle || "Création Studio",
+              contentObj: {
+                status: "failed",
+                refunded: true,
+                credits: 0,
+                error:
+                  creationRes.chat_response ||
+                  "La génération n'a pas pu produire un support exploitable à partir de ce document. Aucun crédit n'a été prélevé (remboursement automatique à 100 %).",
+                reason: deliverableRejectionReason || (usedGracefulFallback ? "models_saturated" : "empty_creation_data"),
+                title: creationTitle || "Création Studio",
+                toolType: body.requested_type || requestedType || "creation",
+              },
+              sourceFileName: docName || null,
+            }).catch(() => {});
+          }
+
           // Phase 3 : Enregistrement télémétrie ROI & Santé IA dans D1 (`ai_creation_runs`)
           if (isAgentCreationTask && db) {
             await recordAiCreationRun({
@@ -3516,6 +3576,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               blueprintCacheHit,
             },
             creationPipeline: creationPipelineMeta,
+            refunded: failedWithoutDeliverable,
+            rejectionReason: deliverableRejectionReason || undefined,
           };
         };
 
@@ -3533,7 +3595,16 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                 SET content_json = ?, updated_at = ?
                 WHERE id = ?
               `).bind(
-                JSON.stringify({ status: isInsufficient ? "insufficient_credits" : "failed", error: isInsufficient ? "Crédit insuffisant" : (bgErr?.message || "Erreur de génération"), title: creationTitle, toolType: requestedType }),
+                JSON.stringify({
+                  status: isInsufficient ? "insufficient_credits" : "failed",
+                  refunded: !isInsufficient,
+                  credits: 0,
+                  error: isInsufficient
+                    ? "Crédit insuffisant"
+                    : "La génération a été interrompue. Aucun crédit n'a été prélevé (remboursement automatique à 100 %).",
+                  title: creationTitle,
+                  toolType: requestedType,
+                }),
                 Date.now(),
                 creationId
               ).run().catch(() => { });
@@ -3592,6 +3663,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           openRouterUsage: returnedOpenRouterUsage,
           ingestionCache: returnedIngestionCache,
           creationPipeline: returnedCreationPipeline,
+          refunded: returnedRefunded,
+          rejectionReason: returnedRejectionReason,
         } = await executeGenerationAndPersist();
 
         return new Response(JSON.stringify({
@@ -3602,6 +3675,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           creation_title: creationRes.creation_title,
           creation_data: creationRes.creation_data,
           creation_id: creationRes.creation_data ? creationId : undefined,
+          refunded: Boolean(returnedRefunded),
+          rejection_reason: returnedRejectionReason || undefined,
           conversation_id: convId || undefined,
           ai_msg_id: aiMsgId,
           response: creationRes.chat_response,
