@@ -8031,6 +8031,89 @@ function renderDashboardHtml(data) {
     </div>
 
     <!-- ================================================================== -->
+    <!-- SECTION 0 (PHASE 3) : RENTABILITÉ, CACHE SHA-256 & SANTÉ IA        -->
+    <!-- ================================================================== -->
+    <div class="neo-card p-4 sm:p-5 space-y-4 border-l-4 border-l-emerald-500 shrink-0">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <div>
+          <div class="flex items-center gap-2 text-white font-extrabold text-sm sm:text-base">
+            <span>📊</span>
+            <span>Rentabilité, Cache SHA-256 &amp; Santé des Créations IA (Agent Delmas)</span>
+            <span id="ai-health-period-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold border border-emerald-500/30">
+              30 derniers jours
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Télémétrie temps réel Cloudflare D1 : qualité QA, taux de réutilisation du cache d'ingestion SHA-256, vitesse du Fan-Out parallèle, coût réel Cloudflare et sécurité des crédits.
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick="loadAiCreationHealth()"
+          class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-extrabold text-xs flex items-center gap-1.5 border border-emerald-500/30 active:scale-95 transition-all cursor-pointer shrink-0"
+        >
+          <span>🔄</span>
+          <span>Actualiser Télémétrie</span>
+        </button>
+      </div>
+
+      <!-- 5 Cartes KPI Rentabilité & Qualité -->
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">🎯 Score QA &amp; Succès</div>
+          <div id="kpi-ai-qa" class="text-lg font-black text-emerald-400 font-mono">--</div>
+          <div id="kpi-ai-qa-sub" class="text-[10px] text-slate-400">Chargement...</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">⚡ Cache SHA-256</div>
+          <div id="kpi-ai-cache" class="text-lg font-black text-sky-400 font-mono">--</div>
+          <div id="kpi-ai-cache-sub" class="text-[10px] text-slate-400">0 doc indexé</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">🚀 Vitesse Fan-Out</div>
+          <div id="kpi-ai-speed" class="text-lg font-black text-amber-400 font-mono">--</div>
+          <div id="kpi-ai-speed-sub" class="text-[10px] text-slate-400">Latence moyenne</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">💵 Coût Cloudflare Réel</div>
+          <div id="kpi-ai-cost" class="text-lg font-black text-violet-300 font-mono">--</div>
+          <div id="kpi-ai-cost-sub" class="text-[10px] text-slate-400">Crédits facturés : --</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1 col-span-2 lg:col-span-1">
+          <div class="text-[10px] text-slate-400 font-bold uppercase">🛡️ Sécurité Crédits</div>
+          <div id="kpi-ai-refunds" class="text-lg font-black text-teal-300 font-mono">--</div>
+          <div id="kpi-ai-refunds-sub" class="text-[10px] text-slate-400">0 crédit perdu</div>
+        </div>
+      </div>
+
+      <!-- Répartition par format -->
+      <div id="ai-health-format-pills" class="flex flex-wrap gap-2 text-[11px]"></div>
+
+      <!-- Tableau des dernières créations Enterprise -->
+      <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/60">
+        <table class="w-full text-left text-[11px]">
+          <thead class="bg-slate-900/90 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+            <tr>
+              <th class="px-3 py-2">Format / Titre</th>
+              <th class="px-3 py-2">Pôle &amp; Fan-Out</th>
+              <th class="px-3 py-2">Score QA</th>
+              <th class="px-3 py-2">Cache SHA-256</th>
+              <th class="px-3 py-2">Temps</th>
+              <th class="px-3 py-2">Tokens</th>
+              <th class="px-3 py-2">Coût Est.</th>
+              <th class="px-3 py-2">Statut</th>
+            </tr>
+          </thead>
+          <tbody id="ai-health-runs-tbody" class="divide-y divide-slate-800/70 text-slate-300">
+            <tr>
+              <td colspan="8" class="px-3 py-4 text-center text-slate-500">Chargement des exécutions récentes...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
     <!-- SECTION 1 : MODÈLES D'IA CONFIGURÉS DANS D1 (ACTIFS ÉTUDIANTS)     -->
     <!-- ================================================================== -->
     <div class="neo-card p-4 sm:p-5 space-y-4 border-l-4 border-l-amber-500 shrink-0">
@@ -11332,6 +11415,9 @@ function formatBytes(bytes, decimals = 2) {
           }
           if (typeof loadRobotRougeModels === 'function') {
             loadRobotRougeModels();
+          }
+          if (typeof loadAiCreationHealth === 'function') {
+            loadAiCreationHealth();
           }
         } catch(e) {
           console.warn('Erreur chargement Robot Rouge:', e);
@@ -18173,6 +18259,90 @@ function formatBytes(bytes, decimals = 2) {
         showToast('⚠️ Erreur de connexion D1 : ' + err.message);
       }
       loadRobotRougeModels();
+      if (typeof loadAiCreationHealth === 'function') loadAiCreationHealth();
+    }
+
+    async function loadAiCreationHealth() {
+      try {
+        const res = await fetch('/api/admin/ai-creation-health?_t=' + Date.now());
+        const data = await res.json();
+        if (!data || !data.success) return;
+        const s = data.summary || {};
+        const cache = data.ingestionCache || {};
+        const resv = data.creditReservations || {};
+
+        const elQa = document.getElementById('kpi-ai-qa');
+        const elQaSub = document.getElementById('kpi-ai-qa-sub');
+        if (elQa) elQa.textContent = (s.avgQaScore != null ? s.avgQaScore : 100) + '/100';
+        if (elQaSub) elQaSub.textContent = (s.totalRuns || 0) + ' créations • ' + (s.successRate != null ? s.successRate : 100) + '% succès';
+
+        const elCache = document.getElementById('kpi-ai-cache');
+        const elCacheSub = document.getElementById('kpi-ai-cache-sub');
+        if (elCache) elCache.textContent = (s.blueprintHitRate || 0) + '%';
+        if (elCacheSub) elCacheSub.textContent = (cache.cachedDocuments || 0) + ' docs • ' + ((cache.savedVisionCalls || 0) + (cache.savedBlueprintCalls || 0)) + ' appels économisés';
+
+        const elSpeed = document.getElementById('kpi-ai-speed');
+        const elSpeedSub = document.getElementById('kpi-ai-speed-sub');
+        if (elSpeed) elSpeed.textContent = ((s.avgLatencyMs || 0) / 1000).toFixed(1) + ' s';
+        if (elSpeedSub) elSpeedSub.textContent = 'Réparations chirurgicales : ' + (s.totalSurgicalRepairs || 0);
+
+        const costUsd = Number(s.totalCostUsd || 0);
+        const costFcfa = Math.round(costUsd * 610);
+        const elCost = document.getElementById('kpi-ai-cost');
+        const elCostSub = document.getElementById('kpi-ai-cost-sub');
+        if (elCost) elCost.textContent = '$' + costUsd.toFixed(4) + ' (' + costFcfa + ' F)';
+        if (elCostSub) elCostSub.textContent = 'Facturé : ' + Number(s.totalCreditsDeducted || 0).toFixed(2) + ' crédits • ' + (s.totalTokens || 0).toLocaleString('fr-FR') + ' tok';
+
+        const elRef = document.getElementById('kpi-ai-refunds');
+        const elRefSub = document.getElementById('kpi-ai-refunds-sub');
+        if (elRef) elRef.textContent = (resv.settledCount || 0) + ' OK / ' + (resv.refundedCount || 0) + ' remb.';
+        if (elRefSub) elRefSub.textContent = 'En cours (hold) : ' + (resv.heldCount || 0);
+
+        const pillsEl = document.getElementById('ai-health-format-pills');
+        if (pillsEl) {
+          const byType = Array.isArray(data.byToolType) ? data.byToolType : [];
+          pillsEl.innerHTML = byType.length === 0
+            ? '<span class="text-slate-500 text-[11px]">Aucune création enregistrée sur la période.</span>'
+            : byType.map(function(row) {
+                return '<span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-200 font-semibold">'
+                  + escapeHtml(row.tool_type) + ' : <strong class="text-orange-300">' + row.cnt + '</strong>'
+                  + ' <span class="text-slate-400">(' + Math.round(row.avg_qa || 100) + '/100 • ' + ((row.avg_ms || 0) / 1000).toFixed(1) + 's)</span>'
+                  + '</span>';
+              }).join('');
+        }
+
+        const tbody = document.getElementById('ai-health-runs-tbody');
+        if (tbody) {
+          const runs = Array.isArray(data.recentRuns) ? data.recentRuns : [];
+          if (runs.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="8" class="px-3 py-4 text-center text-slate-500">Aucune exécution enregistrée pour le moment.</td></tr>';
+          } else {
+            tbody.innerHTML = runs.map(function(r) {
+              const qaBadge = Number(r.qa_score || 0) >= 90
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+              const cacheLabel = r.blueprint_cache_hit || r.vision_cache_hit
+                ? '<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold">HIT</span>'
+                : '<span class="text-slate-500">Frais</span>';
+              const stBadge = r.status === 'ready'
+                ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">OK</span>'
+                : '<span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-bold">' + escapeHtml(r.status || 'err') + '</span>';
+              return '<tr class="hover:bg-slate-900/60">'
+                + '<td class="px-3 py-2"><div class="font-bold text-white">' + escapeHtml(r.tool_type) + '</div><div class="text-[10px] text-slate-400 truncate max-w-[200px]">' + escapeHtml(r.title || '') + '</div></td>'
+                + '<td class="px-3 py-2 font-mono text-[10px]">' + escapeHtml(r.pole || '-') + '<div class="text-slate-400">' + (r.fan_out_branches || 1) + ' br. • ' + (r.surgical_repairs_count || 0) + ' rép.</div></td>'
+                + '<td class="px-3 py-2"><span class="px-1.5 py-0.5 rounded border font-mono font-bold ' + qaBadge + '">' + (r.qa_score != null ? r.qa_score : 100) + '/100</span></td>'
+                + '<td class="px-3 py-2">' + cacheLabel + '</td>'
+                + '<td class="px-3 py-2 font-mono">' + ((Number(r.latency_ms || 0)) / 1000).toFixed(1) + 's</td>'
+                + '<td class="px-3 py-2 font-mono">' + Number(r.total_tokens || 0).toLocaleString('fr-FR') + '</td>'
+                + '<td class="px-3 py-2 font-mono text-violet-300">$' + Number(r.estimated_cost_usd || 0).toFixed(4) + '</td>'
+                + '<td class="px-3 py-2">' + stBadge + '</td>'
+                + '</tr>';
+            }).join('');
+          }
+        }
+      } catch (err) {
+        console.warn('Erreur loadAiCreationHealth:', err);
+      }
     }
 
     async function saveRobotRougeConfig() {
@@ -32851,6 +33021,114 @@ self.addEventListener('fetch', (event) => {
           status: 200,
           headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
         });
+      }
+
+      // Phase 3 : API Admin Rentabilité, Cache SHA-256 & Santé des Créations IA (Agent Delmas)
+      if (request.method === 'GET' && path === '/api/admin/ai-creation-health') {
+        try {
+          const since30d = Date.now() - 30 * 24 * 60 * 60 * 1000;
+          const summaryRow = await safeFirst(
+            db,
+            `SELECT
+              COUNT(*) AS total_runs,
+              SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ok_runs,
+              AVG(qa_score) AS avg_qa,
+              AVG(latency_ms) AS avg_ms,
+              SUM(surgical_repairs_count) AS total_repairs,
+              SUM(blueprint_cache_hit) AS bp_hits,
+              SUM(vision_cache_hit) AS vis_hits,
+              SUM(total_tokens) AS total_tokens,
+              SUM(estimated_cost_usd) AS total_cost_usd,
+              SUM(credits_deducted) AS total_credits
+            FROM ai_creation_runs WHERE created_at >= ?`,
+            [since30d]
+          ).catch(() => null);
+
+          const byTypeRows = await db
+            .prepare(
+              `SELECT tool_type, COUNT(*) AS cnt, AVG(qa_score) AS avg_qa, AVG(latency_ms) AS avg_ms, SUM(estimated_cost_usd) AS cost_usd
+               FROM ai_creation_runs WHERE created_at >= ?
+               GROUP BY tool_type ORDER BY cnt DESC LIMIT 12`
+            )
+            .bind(since30d)
+            .all()
+            .then((r) => r?.results || [])
+            .catch(() => []);
+
+          const recentRuns = await db
+            .prepare(
+              `SELECT id, user_id, tool_type, title, pole, model_used, fan_out_branches, surgical_repairs_count,
+                      qa_score, vision_cache_hit, blueprint_cache_hit, total_tokens, estimated_cost_usd,
+                      credits_deducted, latency_ms, status, created_at
+               FROM ai_creation_runs ORDER BY created_at DESC LIMIT 15`
+            )
+            .all()
+            .then((r) => r?.results || [])
+            .catch(() => []);
+
+          const ingRow = await safeFirst(
+            db,
+            `SELECT COUNT(*) AS docs, COALESCE(SUM(hit_count), 0) AS hits,
+                    COALESCE(SUM(saved_vision_calls), 0) AS saved_vision
+             FROM ai_document_ingestions`
+          ).catch(() => null);
+
+          const resvRow = await safeFirst(
+            db,
+            `SELECT
+              SUM(CASE WHEN status = 'settled' THEN 1 ELSE 0 END) AS settled_cnt,
+              SUM(CASE WHEN status = 'refunded' THEN 1 ELSE 0 END) AS refunded_cnt,
+              SUM(CASE WHEN status = 'held' THEN 1 ELSE 0 END) AS held_cnt
+             FROM ai_credit_reservations`
+          ).catch(() => null);
+
+          const totalRuns = Number(summaryRow?.total_runs || 0);
+          const okRuns = Number(summaryRow?.ok_runs || 0);
+          const bpHits = Number(summaryRow?.bp_hits || 0);
+
+          return new Response(
+            JSON.stringify({
+              success: true,
+              summary: {
+                totalRuns,
+                okRuns,
+                successRate: totalRuns > 0 ? Math.round((okRuns / totalRuns) * 100) : 100,
+                avgQaScore: totalRuns > 0 ? Math.round(Number(summaryRow?.avg_qa || 100)) : 100,
+                avgLatencyMs: Math.round(Number(summaryRow?.avg_ms || 0)),
+                totalSurgicalRepairs: Number(summaryRow?.total_repairs || 0),
+                blueprintHitRate: totalRuns > 0 ? Math.round((bpHits / totalRuns) * 100) : 0,
+                totalTokens: Number(summaryRow?.total_tokens || 0),
+                totalCostUsd: Number(summaryRow?.total_cost_usd || 0),
+                totalCreditsDeducted: Number(summaryRow?.total_credits || 0),
+              },
+              ingestionCache: {
+                cachedDocuments: Number(ingRow?.docs || 0),
+                totalHits: Number(ingRow?.hits || 0),
+                savedVisionCalls: Number(ingRow?.saved_vision || 0),
+                savedBlueprintCalls: Number(ingRow?.hits || 0),
+              },
+              creditReservations: {
+                settledCount: Number(resvRow?.settled_cnt || 0),
+                refundedCount: Number(resvRow?.refunded_cnt || 0),
+                heldCount: Number(resvRow?.held_cnt || 0),
+              },
+              byToolType: byTypeRows,
+              recentRuns,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+            }
+          );
+        } catch (err) {
+          return new Response(
+            JSON.stringify({ success: false, error: err?.message || String(err) }),
+            {
+              status: 500,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) },
+            }
+          );
+        }
       }
 
       if (request.method === 'POST' && path === '/api/admin/robot-rouge-config') {

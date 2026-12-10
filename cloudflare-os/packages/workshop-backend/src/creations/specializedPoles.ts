@@ -67,6 +67,7 @@ export interface SpecializedCreationParams {
   cfToken: string;
   accountId: string;
   stripReasoning?: (text: string) => string;
+  onProgressStage?: (stage: 3 | 4, customText?: string) => Promise<void> | void;
 }
 
 export interface SpecializedCreationResult {
@@ -1251,7 +1252,14 @@ export async function runSpecializedCreationPole(
     cfToken,
     accountId,
     stripReasoning,
+    onProgressStage,
   } = params;
+
+  const notifyStage = async (stage: 3 | 4, text?: string) => {
+    try {
+      if (onProgressStage) await onProgressStage(stage, text);
+    } catch {}
+  };
 
   const isScientific = inferIsScientificDocument(blueprint, docName || "", docContent);
   const disciplineLabel = blueprint?.discipline || (isScientific ? "Sciences & Techniques" : "Étude Académique");
@@ -1347,6 +1355,7 @@ export async function runSpecializedCreationPole(
       };
 
       // Audit QA + Réparation Chirurgicale ciblée (SEULE la branche défectueuse est relancée)
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité 20/20 & équilibrage du barème...");
       let norm = normalizeAndRebalanceCreation("devoir-complet", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "devoir-complet", data: norm.data, isScientificOrMath: isScientific });
 
@@ -1456,6 +1465,7 @@ export async function runSpecializedCreationPole(
         correction: resB.data?.correction || { steps: "", examples: [] },
       };
 
+      await notifyStage(4, "Étape 4/4 • Contrôle qualité 20/20 & validation KaTeX...");
       let norm = normalizeAndRebalanceCreation("exercices-ecrits", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "exercices-ecrits", data: norm.data, isScientificOrMath: isScientific });
 
@@ -1583,6 +1593,7 @@ export async function runSpecializedCreationPole(
         active_recall: Array.isArray(resC.data?.active_recall) ? resC.data.active_recall : [],
       };
 
+      await notifyStage(4, "Étape 4/4 • Assemblage des 3 branches & contrôle qualité...");
       let norm = normalizeAndRebalanceCreation("resume", rawCreationData, creationTitle);
       let qa = runDeterministicQaAudit({ creationType: "resume", data: norm.data, isScientificOrMath: isScientific });
 

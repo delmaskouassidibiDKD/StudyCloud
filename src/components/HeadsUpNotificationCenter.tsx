@@ -17,7 +17,7 @@ export interface HeadsUpNotificationItem {
   appLabel?: string;
   avatar?: string;
   createdAt: number;
-  kind: 'cliptok' | 'notifications' | 'seller_center';
+  kind: 'cliptok' | 'notifications' | 'seller_center' | 'ai_creation';
   convId?: string;
   targetUserId?: string;
   targetName?: string;
@@ -25,6 +25,8 @@ export interface HeadsUpNotificationItem {
   targetPhone?: string;
   targetRole?: string;
   section?: string;
+  creationId?: string;
+  creationPayload?: any;
 }
 
 export function isClipTokNotificationsEnabled(): boolean {
@@ -390,6 +392,18 @@ export const HeadsUpNotificationCenter: React.FC<HeadsUpNotificationCenterProps>
           targetPhone: item.targetPhone,
           targetRole: item.targetRole,
         });
+      } else if (item.kind === 'ai_creation') {
+        try {
+          window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 2 } }));
+          window.dispatchEvent(
+            new CustomEvent('studycloud-open-creation', {
+              detail: {
+                creation: item.creationPayload,
+                creationId: item.creationId,
+              },
+            })
+          );
+        } catch {}
       } else {
         onOpenNotificationsCenter(item.section || 'all');
       }

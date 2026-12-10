@@ -159,7 +159,9 @@ export function RightMenu({
   const [creationPhase, setCreationPhase] = useState<CreationPhase>('idle');
   const isGenerating = creationPhase === 'creating';
   const [generatingToolTitle, setGeneratingToolTitle] = useState<string>('');
-  const [liveStatusText, setLiveStatusText] = useState<string>('Je prépare votre support avec soin...');
+  const [liveStatusText, setLiveStatusText] = useState<string>('Étape 1/4 • Analyse du document...');
+  const [liveStage, setLiveStage] = useState<number>(1);
+  const [livePercent, setLivePercent] = useState<number>(18);
   const [isRightDrawerOpen, setIsRightDrawerOpen] = useState<boolean>(false);
   const [savedCreations, setSavedCreations] = useState<any[]>(() => getStoredCreations());
   const [isLoadingCreations, setIsLoadingCreations] = useState<boolean>(false);
@@ -307,6 +309,15 @@ export function RightMenu({
             }
           }
           const tokens = item.tokens || (parsedContent && typeof parsedContent === 'object' && (parsedContent.tokens || parsedContent.credits)) || undefined;
+          const srvStage = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.stage === 'number'
+            ? parsedContent.stage
+            : (itemStatus === 'ready' ? 4 : itemStatus === 'generating' ? 1 : 0);
+          const srvPercent = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressPercent === 'number'
+            ? parsedContent.progressPercent
+            : (itemStatus === 'ready' ? 100 : itemStatus === 'generating' ? 18 : 0);
+          const srvProgressText = parsedContent && typeof parsedContent === 'object' && typeof parsedContent.progressText === 'string'
+            ? parsedContent.progressText
+            : undefined;
           return {
             ...item,
             id: item.id,
@@ -316,6 +327,9 @@ export function RightMenu({
             content: parsedContent,
             data: parsedContent,
             status: itemStatus,
+            stage: srvStage,
+            progressPercent: srvPercent,
+            progressText: srvProgressText || item.progressText,
             tokens,
             credits: tokens,
             sourceFileName: item.source_file_name || item.sourceFileName,
@@ -379,6 +393,32 @@ export function RightMenu({
 
         setSavedCreations(merged);
         persistCreationsLocally(merged);
+
+        // Phase 3 : Synchroniser en direct l'écran de progression 4 étapes si l'utilisateur regarde cette création
+        setActiveCreation((prev) => {
+          if (!prev) return prev;
+          const updatedActive = merged.find((m: any) => m.id === prev.id);
+          if (!updatedActive) return prev;
+          if (updatedActive.status === 'generating') {
+            if (typeof updatedActive.stage === 'number' && updatedActive.stage > 0) {
+              setLiveStage(updatedActive.stage);
+            }
+            if (typeof updatedActive.progressPercent === 'number' && updatedActive.progressPercent > 0) {
+              setLivePercent(updatedActive.progressPercent);
+            }
+            if (updatedActive.progressText) {
+              setLiveStatusText(updatedActive.progressText);
+            }
+            return { ...prev, ...updatedActive };
+          }
+          if (updatedActive.status === 'ready' && (prev.status === 'generating' || prev.status === 'queued' || !prev.content)) {
+            setLiveStage(4);
+            setLivePercent(100);
+            setCreationPhase('idle');
+            return updatedActive;
+          }
+          return prev;
+        });
       }
     } catch (err) {
       console.warn('[RightMenu] Erreur synchronisation créations D1:', err);
@@ -919,10 +959,13 @@ export function RightMenu({
       setActiveCreation(item);
       const title = item.title || CREATION_NAME_MAP[item.toolType || item.type] || 'Création Studio';
       setGeneratingToolTitle(title);
+      const isQueuedItem = item.status === 'queued' || item.content?.status === 'queued';
+      setLiveStage(isQueuedItem ? 0 : Number(item.stage || item.content?.stage || 1));
+      setLivePercent(isQueuedItem ? 8 : Number(item.progressPercent || item.content?.progressPercent || 18));
       setLiveStatusText(
-        item.status === 'queued' || item.content?.status === 'queued'
+        isQueuedItem
           ? "En attente... Démarrage dès qu'une création se termine"
-          : (item.progressText || item.content?.progressText || "L'IA conçoit actuellement votre support en arrière-plan...")
+          : (item.progressText || item.content?.progressText || "Étape 1/4 • Analyse du document...")
       );
       setCreationPhase('creating');
 
@@ -1104,8 +1147,11 @@ export function RightMenu({
     };
 
     const handleCreationStatusChanged = (e: any) => {
-      const { creationId, status, progressText, creation, title, toolType, errorText } = e.detail || {};
+      const { creationId, status, progressText, stage, progressPercent, creation, title, toolType, errorText } = e.detail || {};
       if (!creationId) return;
+
+      const resolvedStage = typeof stage === 'number' ? stage : (status === 'ready' ? 4 : status === 'generating' ? 1 : 0);
+      const resolvedPercent = typeof progressPercent === 'number' ? progressPercent : (status === 'ready' ? 100 : status === 'generating' ? 18 : 0);
 
       setSavedCreations(prev => {
         const exists = prev.some(c => c.id === creationId);
@@ -1118,9 +1164,11 @@ export function RightMenu({
                 ...c,
                 title: title || creation?.title || c.title,
                 status,
+                stage: resolvedStage || c.stage,
+                progressPercent: resolvedPercent || c.progressPercent,
                 tokens: creation?.tokens || (creation?.content && creation.content.tokens) || c.tokens,
                 credits: creation?.credits || (creation?.content && (creation.content.credits || creation.content.tokens)) || c.credits,
-                progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Création en cours...' : status === 'ready' ? 'Prêt' : 'Erreur'),
+                progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Erreur'),
                 content: status === 'ready' ? (newContent || c.content) : c.content,
               };
             }
@@ -1136,9 +1184,11 @@ export function RightMenu({
             sourceFileName: creation?.sourceFileName || resolvedDocName || undefined,
             createdAt: creation?.createdAt || new Date().toISOString(),
             status,
+            stage: resolvedStage,
+            progressPercent: resolvedPercent,
             tokens: creation?.tokens || (creation?.content && creation.content.tokens),
             credits: creation?.credits || (creation?.content && (creation.content.credits || creation.content.tokens)),
-            progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Création en cours...' : status === 'ready' ? 'Prêt' : 'Erreur'),
+            progressText: progressText || (status === 'queued' ? 'En attente...' : status === 'generating' ? 'Étape 1/4 • Analyse du document...' : status === 'ready' ? 'Prêt' : 'Erreur'),
             content: status === 'ready' ? newContent : null,
           };
           updated = [newItem, ...prev];
@@ -1157,15 +1207,27 @@ export function RightMenu({
           if (status === 'generating') {
             setCreationPhase('creating');
             setGeneratingToolTitle(title || prev.title);
-            setLiveStatusText(progressText || 'Création en cours...');
-            return { ...prev, status: 'generating', progressText: progressText || 'Création en cours...' };
+            if (resolvedStage > 0) setLiveStage(resolvedStage);
+            if (resolvedPercent > 0) setLivePercent(resolvedPercent);
+            setLiveStatusText(progressText || 'Étape 1/4 • Analyse du document...');
+            return {
+              ...prev,
+              status: 'generating',
+              stage: resolvedStage || prev.stage,
+              progressPercent: resolvedPercent || prev.progressPercent,
+              progressText: progressText || 'Étape 1/4 • Analyse du document...',
+            };
           } else if (status === 'queued') {
             setCreationPhase('creating');
             setGeneratingToolTitle(title || prev.title);
+            setLiveStage(0);
+            setLivePercent(8);
             setLiveStatusText(progressText || "En attente... Démarrage dès qu'une création se termine");
             return { ...prev, status: 'queued', progressText: progressText || 'En attente...' };
           } else if (status === 'ready') {
             const finalContent = creation?.content || creation?.data;
+            setLiveStage(4);
+            setLivePercent(100);
             setCreationPhase('idle');
             return {
               ...prev,
@@ -1189,9 +1251,21 @@ export function RightMenu({
     };
 
     const handleOpenCreation = (e: any) => {
-      const creation = e.detail?.creation || e.detail?.item || e.detail;
+      const creation = e.detail?.creation || e.detail?.item || (e.detail?.content || e.detail?.data ? e.detail : null);
       if (creation) {
         handleOpenSavedCreation(creation);
+        return;
+      }
+      const targetId = e.detail?.creationId || e.detail?.id;
+      if (targetId) {
+        const stored = getStoredCreations();
+        const found = stored.find((c: any) => c.id === targetId);
+        if (found) {
+          handleOpenSavedCreation(found);
+        } else {
+          fetchUserCreations();
+          setIsRightDrawerOpen(true);
+        }
       }
     };
 
@@ -1550,25 +1624,72 @@ export function RightMenu({
                 intro
               />
 
-              {/* Ce que l'IA fait en direct au milieu de l'écran */}
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center pointer-events-none z-20">
-                <div className="flex flex-col items-center gap-3 max-w-sm px-6 py-5 rounded-3xl bg-black/75 backdrop-blur-md border border-orange-500/25 shadow-[0_0_30px_rgba(249,115,22,0.18)]">
-                  <div className="inline-flex items-center px-3 py-1 rounded-full bg-orange-500/20 border border-orange-500/30">
+              {/* Ce que l'IA fait en direct au milieu de l'écran (Phase 3 : Progression Cloud 4 étapes) */}
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none z-20">
+                <div className="flex flex-col items-center gap-3 max-w-md w-full px-6 py-5 rounded-3xl bg-black/80 backdrop-blur-md border border-orange-500/30 shadow-[0_0_35px_rgba(249,115,22,0.22)]">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/20 border border-orange-500/30">
                     <span className="text-[11px] font-bold text-orange-300 uppercase tracking-wider">
                       {activeCreation?.status === 'queued' ? 'EN ATTENTE' : getCreationBadgeLabel(generatingToolTitle)}
                     </span>
+                    {activeCreation?.status !== 'queued' && (
+                      <span className="text-[10px] font-mono font-bold text-amber-300">
+                        {Math.min(99, Math.max(12, livePercent))}%
+                      </span>
+                    )}
                   </div>
 
-                  {/* Statut dynamique en temps réel */}
-                  <p className="text-sm sm:text-base font-semibold text-white tracking-wide leading-relaxed animate-pulse">
-                    {liveStatusText || "Création en cours..."}
+                  {/* Statut dynamique en temps réel envoyé par le serveur Cloudflare */}
+                  <p className="text-sm sm:text-[15px] font-semibold text-white tracking-wide leading-snug">
+                    {liveStatusText || "Étape 1/4 • Analyse du document..."}
+                  </p>
+
+                  {/* Barre de progression 4 étapes en temps réel */}
+                  {activeCreation?.status !== 'queued' && (
+                    <div className="w-full space-y-2 pt-0.5">
+                      <div className="w-full h-1.5 rounded-full bg-zinc-800/90 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-orange-500 via-amber-400 to-orange-400 transition-all duration-700 ease-out"
+                          style={{ width: `${Math.min(100, Math.max(12, livePercent))}%` }}
+                        />
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+                        {[
+                          { n: 1, label: 'Analyse' },
+                          { n: 2, label: 'Plan' },
+                          { n: 3, label: 'Rédaction' },
+                          { n: 4, label: 'Qualité QA' },
+                        ].map((step) => {
+                          const isDone = liveStage > step.n;
+                          const isCurrent = liveStage === step.n || (liveStage === 0 && step.n === 1);
+                          return (
+                            <div
+                              key={step.n}
+                              className={`px-1.5 py-1 rounded-lg border font-semibold transition-all ${
+                                isDone
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : isCurrent
+                                  ? 'bg-orange-500/20 border-orange-500/45 text-orange-200 animate-pulse'
+                                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-500'
+                              }`}
+                            >
+                              {isDone ? '✓ ' : `${step.n}. `}
+                              {step.label}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-zinc-400 leading-snug">
+                    Vous pouvez continuer à travailler ou verrouiller votre téléphone : une notification vous avertira dès que c'est prêt.
                   </p>
 
                   {/* Bouton Annuler au centre */}
                   <button
                     type="button"
                     onClick={handleCancelGeneration}
-                    className="mt-1 pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white text-xs border border-zinc-800 hover:border-zinc-700 transition-colors cursor-pointer"
+                    className="mt-0.5 pointer-events-auto flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white text-xs border border-zinc-800 hover:border-zinc-700 transition-colors cursor-pointer"
                   >
                     <X className="w-3 h-3" />
                     <span>Annuler</span>
@@ -1764,6 +1885,21 @@ export function RightMenu({
                           <BookOpen className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
                           <span className="truncate">{item.sourceFileName}</span>
                         </p>
+                      )}
+
+                      {/* Phase 3 : Barre de progression temps réel 4 étapes dans le tiroir Mes Créations */}
+                      {item.status === 'generating' && (
+                        <div className="mt-1.5 space-y-1">
+                          <div className="w-full h-1 rounded-full bg-zinc-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-700"
+                              style={{ width: `${Math.min(96, Math.max(18, Number(item.progressPercent || item.content?.progressPercent || 22)))}%` }}
+                            />
+                          </div>
+                          <p className="text-[10px] text-orange-300/90 truncate">
+                            {item.progressText || item.content?.progressText || 'Étape 1/4 • Analyse du document...'}
+                          </p>
+                        </div>
                       )}
 
                       {/* Consommation de la création dépliée : UNIQUEMENT pour les créations prêtes/terminées */}

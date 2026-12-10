@@ -54,6 +54,13 @@ import {
   shouldUseSpecializedPole,
 } from "./creations/specializedPoles";
 import {
+  CREATION_STAGES,
+  insertCreationReadyNotification,
+  recordAiCreationRun,
+  updateAsyncCreationStage,
+  upsertAiGeneratedContent,
+} from "./creations/creationTelemetry";
+import {
   reserveCreditsAtomically,
   settleCreditReservation,
   refundCreditReservation,
@@ -1648,27 +1655,21 @@ export default {
                 ? "Votre compte a été suspendu par l'administration StudyCloud. Veuillez contacter le support."
                 : "Votre solde de crédits IA est épuisé (0 crédit restant). Veuillez recharger vos crédits depuis le menu « Mes Crédits IA » pour continuer à interagir avec l'IA.";
               if (creationId && db && isAsync) {
-                try {
-                  await db.prepare(`
-                    INSERT INTO ai_generated_contents (
-                      id, user_id, conversation_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                      content_json = excluded.content_json,
-                      updated_at = excluded.updated_at
-                  `).bind(
-                    creationId,
-                    userId,
-                    convId || null,
-                    requestedType,
-                    creationTitle,
-                    JSON.stringify({ status: "insufficient_credits", error: isBlocked ? "Compte suspendu" : "Crédit insuffisant", title: creationTitle, toolType: requestedType }),
-                    docName || null,
-                    Date.now(),
-                    Date.now()
-                  ).run().catch(() => { });
-                } catch { }
+                await upsertAiGeneratedContent({
+                  db,
+                  id: creationId,
+                  userId,
+                  conversationId: convId || null,
+                  toolType: requestedType,
+                  title: creationTitle,
+                  contentObj: {
+                    status: "insufficient_credits",
+                    error: isBlocked ? "Compte suspendu" : "Crédit insuffisant",
+                    title: creationTitle,
+                    toolType: requestedType,
+                  },
+                  sourceFileName: docName || null,
+                });
               }
               return new Response(JSON.stringify({
                 success: false,
@@ -1832,42 +1833,16 @@ export default {
 
         if (isAsync && db && userId && userId !== "default-user") {
           try {
-            await db.prepare(`
-              CREATE TABLE IF NOT EXISTS ai_generated_contents (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                file_id TEXT,
-                conversation_id TEXT,
-                tool_type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                content_json TEXT NOT NULL,
-                source_file_name TEXT,
-                is_pinned INTEGER DEFAULT 0,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-              )
-            `).run().catch(() => { });
-
-            await db.prepare(`
-              INSERT INTO ai_generated_contents (
-                id, user_id, conversation_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at
-              )
-              VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-              ON CONFLICT(id) DO UPDATE SET
-                content_json = excluded.content_json,
-                title = excluded.title,
-                updated_at = excluded.updated_at
-            `).bind(
+            await updateAsyncCreationStage({
+              db,
               creationId,
               userId,
-              convId || null,
-              requestedType,
-              creationTitle,
-              JSON.stringify({ status: "generating", title: creationTitle, toolType: requestedType }),
-              docName || null,
-              Date.now(),
-              Date.now()
-            ).run().catch(() => { });
+              conversationId: convId || null,
+              toolType: requestedType,
+              title: creationTitle,
+              sourceFileName: docName || null,
+              stage: 1,
+            });
           } catch (initD1Err) {
             logger.warn("Pré-enregistrement D1 création async échoué", { event: "ai.creation.d1_init_error", error: initD1Err });
           }
@@ -1875,6 +1850,20 @@ export default {
 
         const executeGenerationAndPersist = async () => {
           const generationStartedAt = Date.now();
+          const emitAsyncStage = async (stage: 1 | 2 | 3 | 4, customText?: string) => {
+            if (!isAsync || !db || !creationId || !userId || userId === "default-user") return;
+            await updateAsyncCreationStage({
+              db,
+              creationId,
+              userId,
+              conversationId: convId || null,
+              toolType: body.requested_type || requestedType || "creation",
+              title: creationTitle || "Création Studio",
+              sourceFileName: docName || null,
+              stage,
+              customText,
+            });
+          };
           const accountId = "c80164ed977e6535efd1b67a54741ed6";
           const cfToken = ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
           const skipPreExtractionForOpenRouter =
@@ -2132,6 +2121,7 @@ ${combinedTeacherFileContent}
 
             if (combinedSourceForRouting.length >= 3500) {
               try {
+                await emitAsyncStage(2, "Étape 2/4 • Cartographie des notions clés du cours...");
                 const bpRes = await getOrCreateDocumentBlueprint({
                   db,
                   userId,
@@ -2145,6 +2135,9 @@ ${combinedTeacherFileContent}
                 if (bpRes.blueprint) {
                   resolvedBlueprint = bpRes.blueprint;
                   blueprintCacheHit = bpRes.fromCache;
+                  if (bpRes.fromCache) {
+                    await emitAsyncStage(2, "Étape 2/4 • Carte Maîtresse récupérée du cache (instantané)");
+                  }
                   systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
                   // Lorsque le Blueprint couvre déjà l'intégralité du cours (>28K chars), on réduit le texte brut à 30K
                   // pour diviser les jetons d'entrée par 2 sans perdre aucun détail (ni les TD de fin de cours !)
@@ -2155,6 +2148,8 @@ ${combinedTeacherFileContent}
               } catch (bpErr) {
                 logger.warn("Document blueprint extraction skipped", { event: "blueprint_error", error: bpErr });
               }
+            } else {
+              await emitAsyncStage(2, "Étape 2/4 • Structuration pédagogique du document...");
             }
           }
 
@@ -2494,6 +2489,14 @@ CONSIGNES STRICTES DE CONTINUATION :
             shouldUseSpecializedPole(normalizedReqCreationType)
           ) {
             try {
+              await emitAsyncStage(
+                3,
+                normalizedReqCreationType === "resume"
+                  ? "Étape 3/4 • Rédaction parallèle (3 branches) par Agent Delmas..."
+                  : normalizedReqCreationType === "devoir-complet" || normalizedReqCreationType === "exercices-ecrits"
+                  ? "Étape 3/4 • Conception parallèle de l'épreuve 20/20..."
+                  : "Étape 3/4 • Structuration approfondie par Agent Delmas..."
+              );
               const poleRes = await runSpecializedCreationPole({
                 creationType: normalizedReqCreationType as CreationType,
                 creationTitle,
@@ -2506,6 +2509,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                 cfToken,
                 accountId,
                 stripReasoning: stripAiReasoningScratchpad,
+                onProgressStage: (st, txt) => emitAsyncStage(st, txt),
               });
 
               if (poleRes.success && poleRes.creationResult) {
@@ -2722,6 +2726,9 @@ CONSIGNES STRICTES DE CONTINUATION :
                   (isAgentCreationTask || !hasMedia)
                 ) {
                   try {
+                    if (isAgentCreationTask) {
+                      await emitAsyncStage(3, "Étape 3/4 • Génération interactive par Agent Delmas...");
+                    }
                     const creationLoop = await runCreationStudioAgentLoop({
                       models: candidateWorkerModels,
                       systemPrompt,
@@ -3089,6 +3096,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             creationRes.creation_data &&
             !creationPipelineMeta
           ) {
+            await emitAsyncStage(4, "Étape 4/4 • Contrôle qualité & mise en forme finale...");
             const isSciDoc = inferIsScientificDocument(resolvedBlueprint, docName || "", combinedSourceForRouting);
             const norm = normalizeAndRebalanceCreation(
               creationRes.creation_type,
@@ -3393,52 +3401,69 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
                     JSON.stringify(creationRes.creation_data)
                   ).run().catch(() => { });
 
-                  // Table globale ai_generated_contents avec crédits / tokens inclus
-                  await db.prepare(`
-                  CREATE TABLE IF NOT EXISTS ai_generated_contents (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    file_id TEXT,
-                    conversation_id TEXT,
-                    tool_type TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    content_json TEXT NOT NULL,
-                    source_file_name TEXT,
-                    is_pinned INTEGER DEFAULT 0,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                  )
-                `).run().catch(() => { });
-
+                  // Table globale ai_generated_contents avec crédits / tokens inclus (migration conversation_id garantie)
                   const creationPayload = {
                     status: 'ready',
+                    stage: 4,
+                    totalStages: 4,
+                    progressPercent: 100,
+                    qaScore: creationPipelineMeta?.qaScore ?? 100,
                     data: creationRes.creation_data || creationRes,
                     tokens: calculatedTokens,
                     credits: creditsDeducted,
                   };
 
-                  await db.prepare(`
-                  INSERT INTO ai_generated_contents (
-                    id, user_id, conversation_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at
-                  )
-                  VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-                  ON CONFLICT(id) DO UPDATE SET content_json = excluded.content_json, title = excluded.title, updated_at = excluded.updated_at
-                `).bind(
-                    creationId,
+                  await upsertAiGeneratedContent({
+                    db,
+                    id: creationId,
                     userId,
-                    convId,
-                    creationRes.creation_type || body.requested_type || 'creation',
-                    creationRes.creation_title || creationTitle || 'Création Studio',
-                    JSON.stringify(creationPayload),
-                    docName || null,
-                    Date.now(),
-                    Date.now()
-                  ).run().catch(() => { });
+                    conversationId: convId || null,
+                    toolType: creationRes.creation_type || body.requested_type || 'creation',
+                    title: creationRes.creation_title || creationTitle || 'Création Studio',
+                    contentObj: creationPayload,
+                    sourceFileName: docName || null,
+                  });
+
+                  // Phase 3 : Notification persistante dans la cloche D1 à la fin d'une création asynchrone
+                  if (isAsync && !failedWithoutDeliverable && userId && userId !== "default-user") {
+                    await insertCreationReadyNotification({
+                      db,
+                      userId,
+                      creationId,
+                      title: creationRes.creation_title || creationTitle || "Création Studio",
+                      toolType: creationRes.creation_type || body.requested_type || "creation",
+                      docName,
+                    });
+                  }
                 }
               } catch (autoSaveErr) {
                 logger.warn("Erreur auto-save D1 chat", { event: "d1_autosave_warning", error: autoSaveErr });
               }
             }
+          }
+
+          // Phase 3 : Enregistrement télémétrie ROI & Santé IA dans D1 (`ai_creation_runs`)
+          if (isAgentCreationTask && db) {
+            await recordAiCreationRun({
+              db,
+              creationId: creationId || `run_${Date.now()}`,
+              userId: userId || "default-user",
+              toolType: creationRes.creation_type || body.requested_type || requestedType || "creation",
+              title: creationRes.creation_title || creationTitle || "Création Studio",
+              pole: creationPipelineMeta?.pole || "pole1_evaluation",
+              modelUsed: actualBackendModel || targetModel,
+              fanOutBranches: creationPipelineMeta?.fanOutBranches || 1,
+              surgicalRepairs: creationPipelineMeta?.surgicalRepairs || [],
+              qaScore: creationPipelineMeta?.qaScore ?? (failedWithoutDeliverable ? 0 : 100),
+              visionCacheHit,
+              blueprintCacheHit,
+              promptTokens: loggedPromptTokens,
+              completionTokens: loggedCompletionTokens,
+              totalTokens: calculatedTokens,
+              creditsDeducted,
+              latencyMs: Date.now() - generationStartedAt,
+              status: failedWithoutDeliverable ? "refunded" : "ready",
+            });
           }
 
           return {
@@ -3890,6 +3915,108 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         });
       } catch (err: any) {
         logger.error("Erreur POST /api/ai/messages", { event: "post_messages_error", error: err });
+        return new Response(JSON.stringify({ success: false, error: err?.message || String(err) }), {
+          status: 500,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      }
+    }
+
+    // 5b. Phase 3 — Statut temps réel 4 étapes d'une création asynchrone (pour reprise & suivi live)
+    if (url.pathname === "/api/ai/creation-status" && req.method === "GET") {
+      try {
+        const id = url.searchParams.get("id") || url.searchParams.get("creationId");
+        const userIdParam = url.searchParams.get("userId");
+        if (!id) {
+          return new Response(JSON.stringify({ success: false, error: "id manquant" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const db = getD1Database();
+        if (!db) {
+          return new Response(JSON.stringify({ success: true, id, status: "unknown" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const runRow: any = userIdParam
+          ? await db
+              .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ? AND user_id = ?")
+              .bind(id, userIdParam)
+              .first()
+              .catch(() => null)
+          : await db
+              .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ?")
+              .bind(id)
+              .first()
+              .catch(() => null);
+
+        if (runRow) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              id: runRow.id,
+              toolType: runRow.tool_type,
+              title: runRow.title,
+              status: runRow.status || "generating",
+              stage: Number(runRow.stage || (runRow.status === "ready" ? 4 : 1)),
+              totalStages: 4,
+              stageKey: runRow.stage_key || (runRow.status === "ready" ? "done" : "analyzing"),
+              progressPercent: Number(runRow.progress_percent ?? (runRow.status === "ready" ? 100 : 18)),
+              progressText: runRow.progress_text || (runRow.status === "ready" ? "Création prête !" : "Étape 1/4 • Analyse du document..."),
+              qaScore: runRow.qa_score ?? undefined,
+              updatedAt: runRow.updated_at,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            }
+          );
+        }
+
+        const row: any = userIdParam
+          ? await db
+              .prepare("SELECT id, tool_type, title, content_json, updated_at FROM ai_generated_contents WHERE id = ? AND user_id = ?")
+              .bind(id, userIdParam)
+              .first()
+              .catch(() => null)
+          : await db
+              .prepare("SELECT id, tool_type, title, content_json, updated_at FROM ai_generated_contents WHERE id = ?")
+              .bind(id)
+              .first()
+              .catch(() => null);
+        if (!row) {
+          return new Response(JSON.stringify({ success: true, id, status: "not_found" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        let parsed: any = {};
+        try {
+          parsed = typeof row.content_json === "string" ? JSON.parse(row.content_json) : row.content_json || {};
+        } catch {}
+        return new Response(
+          JSON.stringify({
+            success: true,
+            id: row.id,
+            toolType: row.tool_type,
+            title: row.title,
+            status: parsed.status || "ready",
+            stage: Number(parsed.stage || (parsed.status === "ready" ? 4 : 1)),
+            totalStages: Number(parsed.totalStages || 4),
+            stageKey: parsed.stageKey || (parsed.status === "ready" ? "done" : "analyzing"),
+            progressPercent: Number(parsed.progressPercent ?? (parsed.status === "ready" ? 100 : 18)),
+            progressText: parsed.progressText || (parsed.status === "ready" ? "Création prête !" : "Analyse du document..."),
+            qaScore: parsed.qaScore ?? undefined,
+            updatedAt: row.updated_at,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          }
+        );
+      } catch (err: any) {
         return new Response(JSON.stringify({ success: false, error: err?.message || String(err) }), {
           status: 500,
           headers: { "Content-Type": "application/json", ...corsHeaders },

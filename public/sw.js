@@ -3,7 +3,7 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-v91';
+const CACHE_NAME = 'studycloud-pwa-v92';
 const SHELL_BACKUP_CACHE = 'studycloud-shell-backup';
 const IS_DEV_PREVIEW_HOST =
   self.location.hostname === 'localhost' ||
@@ -684,7 +684,12 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const payload = (event.notification && event.notification.data) || {};
   const targetUrl = payload.url || '/?view=notifications';
-  const msgType = payload.type === 'OPEN_CLIPTOK' ? 'OPEN_CLIPTOK' : 'OPEN_NOTIFICATIONS';
+  const msgType =
+    payload.type === 'OPEN_CLIPTOK'
+      ? 'OPEN_CLIPTOK'
+      : payload.type === 'OPEN_CREATION'
+      ? 'OPEN_CREATION'
+      : 'OPEN_NOTIFICATIONS';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {

@@ -9,6 +9,7 @@
  */
 
 import { StudyCloudAPI } from './api';
+import { PushNotificationService } from './pushNotifications';
 
 export const MAX_CONCURRENT_REQUESTS = 3;
 
@@ -29,6 +30,10 @@ export interface BackgroundAiTask {
   enqueuedAt: number;
   lastUpdated: number;
   progressText?: string;
+  stage?: number;
+  totalStages?: number;
+  progressPercent?: number;
+  stageKey?: string;
   resultResponse?: string;
   resultCreation?: any;
   errorText?: string;
@@ -39,8 +44,55 @@ export type TaskExecutor = () => Promise<{ response?: string; creation?: any; as
 
 const STORAGE_KEY = 'studycloud_active_ai_tasks';
 const memoryExecutors = new Map<string, TaskExecutor>();
+const notifiedCompletedCreations = new Set<string>();
 let cloudPollerTimer: any = null;
 let isQueuePausedForCredits = false;
+
+function notifyCreationCompleted(creationId: string, title: string, resultCreation?: any): void {
+  if (typeof window === 'undefined' || !creationId) return;
+  if (notifiedCompletedCreations.has(creationId)) return;
+  notifiedCompletedCreations.add(creationId);
+  if (notifiedCompletedCreations.size > 40) {
+    const first = notifiedCompletedCreations.values().next().value;
+    if (first) notifiedCompletedCreations.delete(first);
+  }
+
+  const cleanTitle = String(title || 'Création Studio').trim();
+
+  // 1. Alerte Heads-Up in-app cliquable (ouvre directement la création terminée)
+  try {
+    window.dispatchEvent(
+      new CustomEvent('studycloud_headsup_push', {
+        detail: {
+          id: `hu_crea_${creationId}`,
+          title: '✨ Création prête !',
+          body: `« ${cleanTitle} » a été finalisée par Agent Delmas. Touchez pour l'ouvrir.`,
+          appLabel: 'Agent Delmas • Studio',
+          kind: 'ai_creation',
+          creationId,
+          creationPayload: resultCreation,
+          createdAt: Date.now(),
+        },
+      })
+    );
+  } catch {}
+
+  // 2. Notification système / PWA native (bandeau en haut du téléphone ou bureau si autorisé)
+  try {
+    const isHidden = typeof document !== 'undefined' && document.visibilityState !== 'visible';
+    if (isHidden || PushNotificationService.getPermission() === 'granted') {
+      PushNotificationService.showNotification('✨ Création prête — Agent Delmas', {
+        body: `« ${cleanTitle} » est prête dans votre Studio de Créations StudyCloud.`,
+        tag: `studycloud-creation-${creationId}`,
+        data: {
+          type: 'OPEN_CREATION',
+          creationId,
+          url: '/',
+        },
+      }).catch(() => {});
+    }
+  } catch {}
+}
 
 function safeGetStorage(): BackgroundAiTask[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -366,13 +418,25 @@ export const aiBackgroundManager = {
 
     if (typeof window !== 'undefined') {
       if (completedCreationId || resultCreation) {
+        const finalId = completedCreationId || resultCreation?.id;
+        const matchedTask = tasks.find(t => t.creationId === finalId || t.taskId === explicitTaskId);
+        const finalTitle = resultCreation?.title || matchedTask?.title || 'Création Studio';
+
         window.dispatchEvent(new CustomEvent('studycloud-creation-status-changed', {
           detail: {
-            creationId: completedCreationId || resultCreation?.id,
+            creationId: finalId,
             status: 'ready',
+            stage: 4,
+            totalStages: 4,
+            progressPercent: 100,
+            progressText: 'Création prête !',
             creation: resultCreation,
           }
         }));
+
+        if (finalId) {
+          notifyCreationCompleted(finalId, finalTitle, resultCreation);
+        }
       }
 
       window.dispatchEvent(new CustomEvent('studycloud-ai-task-completed', {
@@ -668,12 +732,15 @@ export const aiBackgroundManager = {
                 match.content.flashcards ||
                 match.content.root ||
                 match.content.branches ||
+                match.content.columns ||
                 match.content.nodes ||
                 match.content.overview ||
                 match.content.resume ||
                 match.content.written_exercise ||
                 match.content.complete_exam ||
                 match.content.sections ||
+                match.content.chapters ||
+                match.content.metrics ||
                 match.content.data
               )
             );
@@ -722,6 +789,49 @@ export const aiBackgroundManager = {
               this.completeAiTask(task.conversationId, task.aiMsgId, undefined, fullCreation, task.taskId);
             } else if (isFailed) {
               this.failAiTask(task.taskId, match.content?.error || 'Échec de la génération sur le serveur');
+            } else if (match.content && typeof match.content === 'object') {
+              // Phase 3 : Synchroniser en direct la progression 4 étapes écrite côté serveur (D1)
+              const srvStage = Number(match.content.stage || 0);
+              const srvPercent = Number(match.content.progressPercent || 0);
+              const srvText = typeof match.content.progressText === 'string' ? match.content.progressText : '';
+              const srvStageKey = typeof match.content.stageKey === 'string' ? match.content.stageKey : undefined;
+
+              if (srvStage > 0 && (srvStage !== task.stage || srvText !== task.progressText)) {
+                const stored = safeGetStorage();
+                const updatedTasks = stored.map((t) =>
+                  t.taskId === task.taskId
+                    ? {
+                        ...t,
+                        stage: srvStage,
+                        totalStages: Number(match.content.totalStages || 4),
+                        progressPercent: srvPercent || srvStage * 22,
+                        stageKey: srvStageKey,
+                        progressText: srvText || t.progressText,
+                        lastUpdated: Date.now(),
+                      }
+                    : t
+                );
+                safeSetStorage(updatedTasks);
+
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(
+                    new CustomEvent('studycloud-creation-status-changed', {
+                      detail: {
+                        creationId: task.creationId,
+                        taskId: task.taskId,
+                        status: 'generating',
+                        title: task.title,
+                        toolType: task.toolType,
+                        stage: srvStage,
+                        totalStages: Number(match.content.totalStages || 4),
+                        progressPercent: srvPercent || srvStage * 22,
+                        stageKey: srvStageKey,
+                        progressText: srvText || task.progressText,
+                      },
+                    })
+                  );
+                }
+              }
             }
           }
         }
@@ -756,6 +866,21 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     aiBackgroundManager.syncCloudTasksFromD1();
   });
+
+  // Écouteur de clic sur une notification système PWA ("Création prête")
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+      const msg = event?.data;
+      if (msg?.type === 'OPEN_CREATION' && msg?.payload?.creationId) {
+        window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 2 } }));
+        window.dispatchEvent(
+          new CustomEvent('studycloud-open-creation', {
+            detail: { creationId: msg.payload.creationId },
+          })
+        );
+      }
+    });
+  }
 
   // Vérification de reprise au rechargement de la page si des tâches étaient en cours
   setTimeout(() => {
