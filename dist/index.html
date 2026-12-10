@@ -6,6 +6,8 @@
     <title>StudyCloud - Écosystème Tout-en-Un : Outils &amp; Pépites Web, Cloud, Boutiques &amp; IA</title>
     
     <!-- PWA Web App Manifest & Balises Mobiles -->
+    <link rel="preconnect" href="https://cliptok.dkd-technologies.com" crossorigin />
+    <link rel="dns-prefetch" href="https://cliptok.dkd-technologies.com" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#1e40af" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -159,14 +161,31 @@
         window.__SC_DEFERRED_INSTALL_PROMPT__ = e;
         window.dispatchEvent(new CustomEvent('studycloud_install_prompt_ready'));
       });
+      var __scIsDevPreview =
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1' ||
+        window.location.hostname.indexOf('.run.app') !== -1;
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js', { scope: '/' })
-          .then(function(reg) {
-            if (reg && reg.update) reg.update().catch(function() {});
-          })
-          .catch(function(err) {
-            console.warn('[StudyCloud PWA] Erreur enregistrement Service Worker:', err);
-          });
+        if (__scIsDevPreview) {
+          navigator.serviceWorker.getRegistrations()
+            .then(function(regs) {
+              regs.forEach(function(reg) { reg.unregister().catch(function() {}); });
+            })
+            .catch(function() {});
+          if (typeof caches !== 'undefined' && caches.keys) {
+            caches.keys().then(function(names) {
+              names.forEach(function(n) { caches.delete(n).catch(function() {}); });
+            }).catch(function() {});
+          }
+        } else {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' })
+            .then(function(reg) {
+              if (reg && reg.update) reg.update().catch(function() {});
+            })
+            .catch(function(err) {
+              console.warn('[StudyCloud PWA] Erreur enregistrement Service Worker:', err);
+            });
+        }
       }
     </script>
     <script>
@@ -213,16 +232,13 @@
       }
     </script>
     <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit" async defer></script>
-    <script type="module" crossorigin src="/assets/index-DRbNxOmC.js"></script>
+    <script type="module" crossorigin src="/assets/index-DONtElId.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/vendor-react-DQyCuIb2.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-BGPTmQGx.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-pdf-B5tYFR6d.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-office-TtYmHSRp.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-math-B1DGHzvn.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-calendar-BLx5pBbz.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-charts-D7EJoZef.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-DGLlYG5w.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-pdf-Dhy4g1cn.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-math-DNOcQa6O.js">
     <link rel="stylesheet" crossorigin href="/assets/vendor-math-BOvhZl6_.css">
-    <link rel="stylesheet" crossorigin href="/assets/index-zYy5su6z.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-BKks_MCg.css">
   </head>
   <body>
     <div id="google_translate_element" style="display:none !important; visibility:hidden !important; position:absolute !important; top:-9999px !important;"></div>
@@ -439,9 +455,11 @@
           window.__SC_RECOVER_APP__('boot_timeout', false);
         }
 
-        bootTimer = setTimeout(checkBootHealth, 6500);
+        if (!window.__scIsDevPreview && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && window.location.hostname.indexOf('.run.app') === -1) {
+          bootTimer = setTimeout(checkBootHealth, 6500);
+        }
       })();
-    </script>
+    </script>
     <script>
       // 1. Force block text selection and copying everywhere except inputs
       ['selectstart', 'copy', 'contextmenu'].forEach(eventType => {
@@ -498,19 +516,6 @@
         }
         lastTouchEnd = now;
       }, { passive: false, capture: true });
-
-      if (window.visualViewport) {
-        const initialHeight = window.visualViewport.height;
-        window.visualViewport.addEventListener('resize', () => {
-          const bottomNav = document.querySelector('.bottom-nav');
-          if (!bottomNav) return;
-          if (window.visualViewport.height < initialHeight * 0.8) {
-            bottomNav.style.display = 'none';
-          } else {
-            bottomNav.style.display = 'flex';
-          }
-        });
-      }
     </script>
   </body>
 </html>

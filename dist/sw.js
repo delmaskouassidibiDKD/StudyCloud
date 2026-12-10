@@ -3,15 +3,20 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-vmx9dw6qb';
+const CACHE_NAME = 'studycloud-pwa-vmxhbj4xl';
+const IS_DEV_PREVIEW_HOST =
+  self.location.hostname === 'localhost' ||
+  self.location.hostname === '127.0.0.1' ||
+  self.location.hostname.endsWith('.run.app');
 
 // Liste injectée automatiquement à chaque build Vite (contient index-*.js, vendor-react-*.js, index-*.css...)
-const BUILD_APP_ASSETS = ["/assets/index-DRbNxOmC.js","/assets/vendor-react-DQyCuIb2.js","/assets/vendor-icons-BGPTmQGx.js","/assets/vendor-pdf-B5tYFR6d.js","/assets/vendor-office-TtYmHSRp.js","/assets/vendor-math-B1DGHzvn.js","/assets/vendor-calendar-BLx5pBbz.js","/assets/vendor-charts-D7EJoZef.js","/assets/vendor-math-BOvhZl6_.css","/assets/index-zYy5su6z.css"];
+const BUILD_APP_ASSETS = ["/assets/index-DONtElId.js","/assets/vendor-react-DQyCuIb2.js","/assets/vendor-icons-DGLlYG5w.js","/assets/vendor-pdf-Dhy4g1cn.js","/assets/vendor-math-DNOcQa6O.js","/assets/vendor-math-BOvhZl6_.css","/assets/index-BKks_MCg.css"];
 
 // Ressources fondamentales du "Shell" de l'application pré-mises en cache dès l'installation
+// IMPORTANT : ne jamais pré-cacher '/index.html' car Cloudflare Workers Assets répond 307 -> '/'
+// et Chrome bloque tout Response avec redirected=true sur une navigation (ERR_FAILED).
 const CORE_SHELL_ASSETS = [
   '/',
-  '/index.html',
   '/manifest.json',
   '/apple-touch-icon.png',
   '/icon-192x192.png',
@@ -67,6 +72,67 @@ async function purgeShellHtmlFromAllCaches() {
   } catch {}
 }
 
+// Garantit qu'une Response renvoyée à une navigation n'a JAMAIS redirected=true (évite ERR_FAILED sur Chrome/Cloudflare)
+async function cleanResponse(response) {
+  if (!response || !response.redirected) return response;
+  const body = await response.clone().arrayBuffer();
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+  });
+}
+
+// Vérifie que tous les bundles /assets/* référencés dans un HTML sont bien présents en cache (zéro écran blanc)
+async function hasHtmlAssetsCached(cache, htmlText) {
+  try {
+    const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
+    for (const attr of assetMatches) {
+      const m = /["'](\/assets\/[^"']+)["']/.exec(attr);
+      if (!m) continue;
+      const hit = await cache.match(m[1]);
+      if (!hit) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Revalidation silencieuse du shell HTML ('/') + pré-téléchargement atomique des nouveaux bundles en arrière-plan
+async function revalidateShellAndAssets() {
+  try {
+    const rawRes = await fetchWithTimeout(
+      new Request('/', { method: 'GET', cache: 'no-cache', credentials: 'same-origin' }),
+      4500
+    );
+    if (!isValidAssetResponse('/', rawRes)) return;
+    const res = await cleanResponse(rawRes);
+    const htmlText = await res.clone().text();
+    const cache = await caches.open(CACHE_NAME);
+    const assetMatches = htmlText.match(/(?:src|href)=["'](\/assets\/[^"']+)["']/g) || [];
+    const assetPaths = [];
+    for (const attr of assetMatches) {
+      const m = /["'](\/assets\/[^"']+)["']/.exec(attr);
+      if (m) assetPaths.push(m[1]);
+    }
+    await Promise.allSettled(
+      assetPaths.map(async (assetPath) => {
+        const existing = await cache.match(assetPath);
+        if (existing) return;
+        const assetRes = await fetch(assetPath);
+        if (isValidAssetResponse(assetPath.toLowerCase(), assetRes)) {
+          await cache.put(assetPath, await cleanResponse(assetRes));
+        }
+      })
+    );
+    const ready = await hasHtmlAssetsCached(cache, htmlText);
+    if (ready) {
+      await cache.put('/', res.clone());
+    }
+  } catch {}
+}
+
 // Helper : fetch réseau avec timeout strict pour ne jamais bloquer l'ouverture hors-ligne sur mobile
 function fetchWithTimeout(request, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -89,9 +155,12 @@ function fetchWithTimeout(request, timeoutMs) {
 self.addEventListener('install', (event) => {
   // Activation immédiate du nouveau Service Worker pour servir les derniers bundles sans blocage de cache
   self.skipWaiting();
+  if (IS_DEV_PREVIEW_HOST) {
+    return;
+  }
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte
+      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte (sans jamais stocker de réponse redirigée)
       await Promise.allSettled(
         PRECACHE_ASSETS.map(async (assetUrl) => {
           try {
@@ -99,10 +168,8 @@ self.addEventListener('install', (event) => {
             const res = await fetch(req);
             const pathLower = String(assetUrl || '').split('?')[0].toLowerCase();
             if (isValidAssetResponse(pathLower, res)) {
-              await cache.put(assetUrl, res.clone());
-              if (assetUrl === '/index.html') {
-                await cache.put('/', res.clone());
-              }
+              const safeRes = await cleanResponse(res);
+              await cache.put(assetUrl, safeRes.clone());
             }
           } catch (err) {
             console.warn('[PWA Precache Warning] Impossible de pré-cacher:', assetUrl, err);
@@ -143,7 +210,7 @@ self.addEventListener('activate', (event) => {
       caches.keys().then((cacheNames) =>
         Promise.all(
           cacheNames.map((name) => {
-            if (name !== CACHE_NAME) {
+            if (IS_DEV_PREVIEW_HOST || name !== CACHE_NAME) {
               return caches.delete(name);
             }
             return Promise.resolve();
@@ -158,8 +225,22 @@ self.addEventListener('activate', (event) => {
 // 3. STRATÉGIE DE REQUÊTES (OUVERTURE HORS-LIGNE INSTANTANÉE & PROTECTION RAM)
 // ─────────────────────────────────────────────────────────────────────────────
 self.addEventListener('fetch', (event) => {
+  if (IS_DEV_PREVIEW_HOST) {
+    return;
+  }
+
   const { request } = event;
   const url = new URL(request.url);
+
+  // Ne jamais intercepter les modules Vite dev ni les routes internes
+  if (
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/__aistudio')
+  ) {
+    return;
+  }
 
   // Ignorer les requêtes non-GET
   if (request.method !== 'GET') {
@@ -188,11 +269,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / rafraîchissement / démarrage PWA)
-  // Stratégie : Réseau frais garanti (no-cache, timeout 4.5s) avec bascule propre sur le cache hors-ligne
+  // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / retour de veille mobile / démarrage PWA)
+  // Stratégie : Shell instantané (<15 ms) depuis cache disque vérifié (jamais redirigé) + revalidation en arrière-plan.
+  // Si ?_sc_r= est présent (mise à jour explicite), on force le réseau frais en priorité.
   if (request.mode === 'navigate') {
+    const forceNetworkFresh = url.searchParams.has('_sc_r');
     event.respondWith(
       (async () => {
+        if (!forceNetworkFresh) {
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            const cachedHtml = await cache.match('/');
+            if (cachedHtml && isValidAssetResponse('/', cachedHtml)) {
+              const safeCached = await cleanResponse(cachedHtml);
+              const htmlText = await safeCached.clone().text();
+              const assetsOk = await hasHtmlAssetsCached(cache, htmlText);
+              if (assetsOk) {
+                event.waitUntil(revalidateShellAndAssets());
+                return safeCached;
+              }
+            }
+          } catch {}
+        }
+
         try {
           const freshNavRequest = new Request(request.url, {
             method: 'GET',
@@ -201,28 +300,25 @@ self.addEventListener('fetch', (event) => {
             redirect: 'follow',
           });
           const networkResponse = await fetchWithTimeout(freshNavRequest, 4500);
-          if (isValidAssetResponse('/index.html', networkResponse)) {
-            const copyForIndex = networkResponse.clone();
-            const copyForRoot = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put('/index.html', copyForIndex).catch(() => {});
-              cache.put('/', copyForRoot).catch(() => {});
-            });
-            return networkResponse;
+          const safeNetwork = await cleanResponse(networkResponse);
+          if (isValidAssetResponse('/', safeNetwork)) {
+            event.waitUntil(revalidateShellAndAssets());
+            return safeNetwork;
           }
           // Si le serveur renvoie une erreur (5xx), essayer le cache avant d'échouer
-          const fallbackCached =
-            (await caches.match('/index.html', { ignoreSearch: true })) ||
-            (await caches.match('/', { ignoreSearch: true }));
-          if (fallbackCached && isValidAssetResponse('/index.html', fallbackCached)) return fallbackCached;
-          return networkResponse;
+          const fallbackCached = await caches.match('/', { ignoreSearch: true });
+          if (fallbackCached && isValidAssetResponse('/', fallbackCached)) {
+            return await cleanResponse(fallbackCached);
+          }
+          return safeNetwork;
         } catch {
           // Hors-ligne ou réseau injoignable -> ouvrir instantanément l'app depuis le cache !
           const cachedApp =
-            (await caches.match('/index.html', { ignoreSearch: true })) ||
             (await caches.match('/', { ignoreSearch: true })) ||
             (await caches.match(request, { ignoreSearch: true }));
-          if (cachedApp && isValidAssetResponse('/index.html', cachedApp)) return cachedApp;
+          if (cachedApp && isValidAssetResponse('/', cachedApp)) {
+            return await cleanResponse(cachedApp);
+          }
 
           return new Response(
             `<!doctype html>
@@ -391,28 +487,73 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const options = {
-    body: data.body,
-    icon: data.icon || '/icons/icon-192x192.png',
-    badge: data.badge || '/icons/icon-72x72.png',
-    vibrate: [200, 100, 200],
-    tag: data.tag || 'studycloud-notification',
-    renotify: true,
-    data: data.data || { url: '/?view=notifications' },
-  };
+  event.waitUntil(
+    (async () => {
+      const tag = data.tag || (data.data && data.data.convId ? `cliptok-${data.data.convId}` : 'studycloud-notification');
+      let lines = Array.isArray(data.lines) ? data.lines.filter(Boolean).map(String) : [];
+      if (lines.length === 0) {
+        try {
+          const existing = await self.registration.getNotifications({ tag });
+          if (existing && existing.length > 0 && Array.isArray(existing[0].data && existing[0].data.lines)) {
+            lines = existing[0].data.lines.map(String);
+          }
+        } catch {}
+        if (data.body) lines.push(String(data.body));
+      }
+      const lastFive = lines.slice(-5);
+      const groupedBody = lastFive.length > 0 ? lastFive.join('\n') : data.body;
+      const totalUnread = Number(data.totalUnread || (data.data && data.data.totalUnread) || 0);
+      if (totalUnread > 0 && self.navigator && typeof self.navigator.setAppBadge === 'function') {
+        try { await self.navigator.setAppBadge(totalUnread); } catch {}
+      }
+      const isClipChatPush = Boolean(data.data && data.data.type === 'OPEN_CLIPTOK');
+      const cleanTitle = String(data.title || (isClipChatPush ? 'ClipChat' : 'StudyCloud'))
+        .replace(/\s*[—–-]\s*StudyCloud\s*$/i, '')
+        .replace(/^StudyCloud\s*[•·—–-]\s*/i, '')
+        .trim() || (isClipChatPush ? 'ClipChat' : 'StudyCloud');
+      await self.registration.showNotification(cleanTitle, {
+        body: groupedBody,
+        icon: data.icon || '/icons/clipchat-logo.png',
+        badge: data.badge || '/icons/icon-72x72.png',
+        vibrate: [200, 100, 200],
+        tag,
+        renotify: true,
+        data: { ...(data.data || { url: '/?view=notifications' }), lines: lastFive, totalUnread },
+      });
+    })()
+  );
+});
 
-  event.waitUntil(self.registration.showNotification(data.title, options));
+self.addEventListener('notificationclose', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const remaining = await self.registration.getNotifications();
+        if (!remaining || remaining.length === 0) {
+          if (self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+            try { await self.navigator.clearAppBadge(); } catch {}
+          }
+          const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          for (const client of windowClients) {
+            try { client.postMessage({ type: 'CLIPCHAT_NOTIFS_CLEARED' }); } catch {}
+          }
+        }
+      } catch {}
+    })()
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/?view=notifications';
+  const payload = (event.notification && event.notification.data) || {};
+  const targetUrl = payload.url || '/?view=notifications';
+  const msgType = payload.type === 'OPEN_CLIPTOK' ? 'OPEN_CLIPTOK' : 'OPEN_NOTIFICATIONS';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
         if ('focus' in client) {
-          client.postMessage({ type: 'OPEN_NOTIFICATIONS' });
+          client.postMessage({ type: msgType, payload });
           return client.focus();
         }
       }
@@ -423,4 +564,15 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// BUILD_DEPLOY_VERSION_mx9dw6qb
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data.type === 'CLIPCHAT_SET_BADGE' && self.navigator && typeof self.navigator.setAppBadge === 'function') {
+    const c = Math.max(0, Math.floor(Number(event.data.count) || 0));
+    if (c > 0) self.navigator.setAppBadge(c).catch(() => {});
+    else if (typeof self.navigator.clearAppBadge === 'function') self.navigator.clearAppBadge().catch(() => {});
+  } else if (event.data.type === 'CLIPCHAT_CLEAR_BADGE' && self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+    self.navigator.clearAppBadge().catch(() => {});
+  }
+});
+
+// BUILD_DEPLOY_VERSION_mxhbj4xl

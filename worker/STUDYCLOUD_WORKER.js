@@ -2454,12 +2454,27 @@ function scoreSponsoredCandidate(cand, seed, userContext = {}) {
   const prefKws = (userContext.preferredKeywords || []).map(normalizeText).filter(Boolean);
   let kwMatches = 0;
   for (const kw of prefKws) {
-    if (textBlob.includes(kw)) {
+    if (kw.length >= 3 && textBlob.includes(kw)) {
       kwMatches++;
-      if (kwMatches >= 3) break;
+      if (kwMatches >= 4) break;
     }
   }
-  relevanceScore += kwMatches * 5;
+  relevanceScore += kwMatches * 6;
+  const domainKws = (userContext.userDomainKeywords || []).map(normalizeText).filter((k) => k.length >= 3);
+  let domainMatches = 0;
+  for (const dk of domainKws) {
+    if (textBlob.includes(dk)) {
+      domainMatches++;
+      if (domainMatches >= 3) break;
+    }
+  }
+  if (domainMatches > 0) {
+    relevanceScore += Math.min(26, domainMatches * 11);
+  }
+  const candProdId = String(cand.product?.id || "");
+  if (candProdId && Array.isArray(userContext.likedProductIds) && userContext.likedProductIds.includes(candProdId)) {
+    relevanceScore += 18;
+  }
   const targetCountries = Array.isArray(targeting?.countries) ? targeting.countries.map(normalizeText) : targeting?.country ? [normalizeText(targeting.country)] : [];
   const uCountry = normalizeText(userContext.userCountry);
   if (uCountry && targetCountries.length > 0 && targetCountries.some((tc) => tc.includes(uCountry) || uCountry.includes(tc))) {
@@ -2467,20 +2482,43 @@ function scoreSponsoredCandidate(cand, seed, userContext = {}) {
   }
   const targetFiliere = normalizeText(targeting?.filiere || "");
   const uFiliere = normalizeText(userContext.userFiliere);
-  if (uFiliere && targetFiliere && (targetFiliere.includes(uFiliere) || uFiliere.includes(targetFiliere))) {
-    relevanceScore += 10;
+  if (uFiliere) {
+    if (targetFiliere && (targetFiliere.includes(uFiliere) || uFiliere.includes(targetFiliere))) {
+      relevanceScore += 14;
+    } else if (textBlob.includes(uFiliere)) {
+      relevanceScore += 12;
+    }
+  }
+  const uSchool = normalizeText(userContext.userSchool);
+  if (uSchool && textBlob.includes(uSchool)) {
+    relevanceScore += 8;
   }
   const qualityBonus = Number(cand.product?._quality_score || 0) * 0.25 + Number(cand.product?._shop_quality_score || 0) * 0.2;
   const recentImps = Math.max(0, Number(cand.recentUserImpressions || 0));
+  const cardKey = `${cand.campaignId}:${candProdId}`;
+  const cardSeen = userContext.cardImpressions72h?.get(cardKey);
+  const nowMs = Date.now();
   let freqPenalty = 0;
-  if (recentImps >= 5 && !cand.recentUserClicked) {
-    freqPenalty -= 55;
-  } else if (recentImps >= 3) {
-    freqPenalty -= 28;
-  } else if (recentImps >= 1) {
-    freqPenalty -= 9;
+  if (cardSeen) {
+    const minutesSinceLastSeen = cardSeen.lastSeenMs > 0 ? (nowMs - cardSeen.lastSeenMs) / 6e4 : 9999;
+    if (minutesSinceLastSeen < 35 && !cardSeen.clicked) {
+      freqPenalty -= 95;
+    } else if (minutesSinceLastSeen < 240 && cardSeen.count >= 2 && !cardSeen.clicked) {
+      freqPenalty -= 75;
+    } else if (cardSeen.count >= 3 && !cardSeen.clicked) {
+      freqPenalty -= 60;
+    } else if (cardSeen.count >= 1) {
+      freqPenalty -= 22;
+    }
+  } else {
+    freqPenalty += 14;
   }
-  const jitter = (hashToUnit(`ad:${seed}:${cand.campaignId}:${cand.product?.id || ""}`) - 0.5) * 18;
+  if (recentImps >= 6 && !cand.recentUserClicked) {
+    freqPenalty -= 35;
+  } else if (recentImps >= 3) {
+    freqPenalty -= 14;
+  }
+  const jitter = (hashToUnit(`ad:${seed}:${cand.campaignId}:${candProdId}`) - 0.5) * 24;
   return {
     eligible: true,
     score: tierBase + budgetScore + ctrBonus + relevanceScore + qualityBonus + pacingAdjustment + freqPenalty + jitter
@@ -2563,8 +2601,8 @@ function interleaveSponsoredProducts(organicProducts, sponsoredCandidates, optio
   }
   return output;
 }
-function rankAdPlacements(items, metaByCampaignId, seed, userContext = {}) {
-  if (!Array.isArray(items) || items.length <= 1) return items;
+function rankAdPlacements(items, metaByCampaignId, seed, userContext = {}, options = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
   const scored = [];
   for (const item of items) {
     const meta = metaByCampaignId.get(String(item.campaignId)) || {
@@ -2575,11 +2613,17 @@ function rankAdPlacements(items, metaByCampaignId, seed, userContext = {}) {
       clicks: 0,
       recentUserImpressions: 0
     };
+    const pid = String(item.productId || item.campaignId);
     const res = scoreSponsoredCandidate(
       {
-        product: { id: item.campaignId, category: item.targetCategory || "" },
+        product: {
+          id: pid,
+          title: item.title || "",
+          description: item.subtitle || "",
+          category: item.targetCategory || ""
+        },
         campaignId: item.campaignId,
-        sellerId: "",
+        sellerId: String(item.sellerId || ""),
         adFormat: "placement",
         badge: "",
         priorityRank: item.isFreePrivileged ? 1 : 0,
@@ -2603,7 +2647,36 @@ function rankAdPlacements(items, metaByCampaignId, seed, userContext = {}) {
     }
   }
   scored.sort((a, b) => b.score - a.score);
-  return scored.map((s) => s.item);
+  const maxPerCampaign = Math.max(1, Number(options.maxPerCampaign || 2));
+  const maxPerSeller = Math.max(1, Number(options.maxPerSeller || 2));
+  const maxTotal = Math.max(1, Number(options.maxTotal || 12));
+  const picked = [];
+  const countByCampaign = /* @__PURE__ */ new Map();
+  const countBySeller = /* @__PURE__ */ new Map();
+  const usedCardKeys = /* @__PURE__ */ new Set();
+  let lastSellerId = "";
+  const pickPass = (avoidSameSellerRun) => {
+    for (const entry of scored) {
+      if (picked.length >= maxTotal) break;
+      const cid = String(entry.item.campaignId || "");
+      const sid = String(entry.item.sellerId || cid);
+      const cardKey = `${cid}:${String(entry.item.productId || "")}`;
+      if (usedCardKeys.has(cardKey)) continue;
+      if ((countByCampaign.get(cid) || 0) >= maxPerCampaign) continue;
+      if ((countBySeller.get(sid) || 0) >= maxPerSeller) continue;
+      if (avoidSameSellerRun && lastSellerId && sid === lastSellerId) continue;
+      picked.push(entry.item);
+      usedCardKeys.add(cardKey);
+      countByCampaign.set(cid, (countByCampaign.get(cid) || 0) + 1);
+      countBySeller.set(sid, (countBySeller.get(sid) || 0) + 1);
+      lastSellerId = sid;
+    }
+  };
+  pickPass(true);
+  if (picked.length < maxTotal) {
+    pickPass(false);
+  }
+  return picked;
 }
 function normalizeSearchText(value) {
   return String(value ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
@@ -3347,8 +3420,845 @@ function rankMarketplaceShops(input) {
   });
   return scored.map((x) => x.shop);
 }
+function computeWholesaleMetrics(prod) {
+  const saleMode = normalizeText(prod?.sale_mode);
+  const directWholesalePrice = parseNumericPrice(prod?.wholesale_price);
+  const rawParams = safeParseJson(prod?.wholesale_params_json, []);
+  const rawTiers = safeParseJson(prod?.tiered_pricing_json, []);
+  const paramsArr = Array.isArray(rawParams) ? rawParams : [];
+  const tiersArr = Array.isArray(rawTiers) ? rawTiers : [];
+  const tierPrices = [];
+  const tierMinQtys = [];
+  if (directWholesalePrice) {
+    tierPrices.push(directWholesalePrice);
+  }
+  const directMoq = Number(prod?.min_order_qty || 0);
+  if (Number.isFinite(directMoq) && directMoq > 0) {
+    tierMinQtys.push(directMoq);
+  }
+  for (const entry of [...paramsArr, ...tiersArr]) {
+    if (!entry || typeof entry !== "object") continue;
+    const p = parseNumericPrice(entry.price) || parseNumericPrice(entry.unitPrice) || parseNumericPrice(entry.unit_price) || parseNumericPrice(entry.wholesale_price) || parseNumericPrice(entry.wholesalePrice);
+    if (p) tierPrices.push(p);
+    const mq = Number(
+      entry.minQty ?? entry.min_qty ?? entry.minOrderQty ?? entry.min_order_qty ?? entry.min ?? entry.qty ?? 0
+    );
+    if (Number.isFinite(mq) && mq > 0) tierMinQtys.push(mq);
+  }
+  const isWholesale = saleMode === "wholesale_only" || saleMode === "normal_with_wholesale" || Boolean(directWholesalePrice) || paramsArr.length > 0 || tiersArr.length > 0;
+  const lowestWholesalePrice = tierPrices.length > 0 ? Math.min(...tierPrices) : null;
+  const minOrderQty = tierMinQtys.length > 0 ? Math.min(...tierMinQtys) : directMoq > 0 ? directMoq : 1;
+  const tiersCount = Math.max(paramsArr.length, tiersArr.length, directWholesalePrice ? 1 : 0);
+  const retailPrice = parseNumericPrice(prod?.price);
+  let savingsPct = 0;
+  if (retailPrice && lowestWholesalePrice && lowestWholesalePrice < retailPrice) {
+    savingsPct = Math.min(90, Math.round((retailPrice - lowestWholesalePrice) / retailPrice * 100));
+  }
+  return {
+    isWholesale,
+    lowestWholesalePrice,
+    savingsPct,
+    tiersCount,
+    minOrderQty
+  };
+}
+function isWholesaleProduct(prod) {
+  return computeWholesaleMetrics(prod).isWholesale;
+}
+function getEffectiveOfferPrice(prod, wholesale) {
+  const basePrice = parseNumericPrice(prod?.price);
+  const promoPrice = parseNumericPrice(prod?.promo_price);
+  if (basePrice && promoPrice && promoPrice < basePrice) return promoPrice;
+  if (basePrice) return basePrice;
+  if (promoPrice) return promoPrice;
+  if (wholesale.lowestWholesalePrice) return wholesale.lowestWholesalePrice;
+  return null;
+}
+function computeOfferFlashUrgency(prod, flashInfo, nowMs) {
+  const candidatesEndIso = [];
+  let isActiveFlash = false;
+  let flashDiscountPct = 0;
+  if (flashInfo?.isFlashCampaign) {
+    isActiveFlash = true;
+    flashDiscountPct = Math.max(flashDiscountPct, Number(flashInfo.discountPct || 0));
+    if (flashInfo.endAt) candidatesEndIso.push(flashInfo.endAt);
+  }
+  const promoEndRaw = String(prod?.promo_end || "").trim();
+  if (promoEndRaw) {
+    const endTs = Date.parse(promoEndRaw.length <= 10 ? `${promoEndRaw}T23:59:59Z` : promoEndRaw);
+    if (Number.isFinite(endTs) && endTs > nowMs) {
+      isActiveFlash = true;
+      candidatesEndIso.push(promoEndRaw);
+    }
+  }
+  if (!isActiveFlash) {
+    return { isActiveFlash: false, urgencyScore: 0, flashDiscountPct: 0 };
+  }
+  let minHoursLeft = Infinity;
+  for (const raw of candidatesEndIso) {
+    const ts = Date.parse(raw.length <= 10 ? `${raw}T23:59:59Z` : raw);
+    if (Number.isFinite(ts) && ts > nowMs) {
+      const h = (ts - nowMs) / (1e3 * 60 * 60);
+      if (h < minHoursLeft) minHoursLeft = h;
+    }
+  }
+  let urgencyScore = 8;
+  if (minHoursLeft <= 6) urgencyScore = 24;
+  else if (minHoursLeft <= 24) urgencyScore = 18;
+  else if (minHoursLeft <= 72) urgencyScore = 12;
+  return { isActiveFlash: true, urgencyScore, flashDiscountPct };
+}
+function applyOffersDiversity(ordered, maxSellerRun = 2, maxCatRun = 2) {
+  if (ordered.length <= 2) return ordered;
+  const remaining = [...ordered];
+  const result = [];
+  const recentSellers = [];
+  const recentCategories = [];
+  const canPlace = (item, sellerLimit, catLimit) => {
+    if (sellerLimit > 0 && item.sellerId) {
+      let run = 0;
+      for (let i = recentSellers.length - 1; i >= 0; i--) {
+        if (recentSellers[i] === item.sellerId) run++;
+        else break;
+      }
+      if (run >= sellerLimit) return false;
+    }
+    if (catLimit > 0 && item.primaryCategory) {
+      let run = 0;
+      for (let i = recentCategories.length - 1; i >= 0; i--) {
+        if (recentCategories[i] === item.primaryCategory) run++;
+        else break;
+      }
+      if (run >= catLimit) return false;
+    }
+    return true;
+  };
+  while (remaining.length > 0) {
+    const windowSize = Math.min(remaining.length, 30);
+    let pickIdx = -1;
+    for (let i = 0; i < windowSize; i++) {
+      if (canPlace(remaining[i], Math.min(1, maxSellerRun), maxCatRun)) {
+        pickIdx = i;
+        break;
+      }
+    }
+    if (pickIdx === -1) {
+      for (let i = 0; i < windowSize; i++) {
+        if (canPlace(remaining[i], maxSellerRun, maxCatRun)) {
+          pickIdx = i;
+          break;
+        }
+      }
+    }
+    if (pickIdx === -1) pickIdx = 0;
+    const [chosen] = remaining.splice(pickIdx, 1);
+    result.push(chosen);
+    recentSellers.push(chosen.sellerId);
+    recentCategories.push(chosen.primaryCategory);
+  }
+  return result;
+}
+function rankOffersProducts(input) {
+  const {
+    products,
+    offerMode = "all",
+    saleMode = "all",
+    sort = "recommended",
+    sponsoredCandidates = [],
+    userAdContext = {},
+    sessionSeed,
+    nowMs = Date.now(),
+    communitySignals = [],
+    userId = null,
+    sellerVideos = []
+  } = input;
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const effectiveSeed = sessionSeed && sessionSeed.trim() || "offers-default-seed";
+  let filteredPool = products;
+  if (offerMode === "wholesale" || saleMode === "wholesale") {
+    filteredPool = products.filter((p) => isWholesaleProduct(p));
+  } else if (saleMode === "retail") {
+    filteredPool = products.filter((p) => normalizeText(p?.sale_mode) !== "wholesale_only");
+  }
+  if (filteredPool.length === 0) return [];
+  const cleanSort = normalizeText(sort || "recommended");
+  if (cleanSort === "price_asc" || cleanSort === "price_desc" || cleanSort === "popular" || cleanSort === "rating_desc" || cleanSort === "recent") {
+    return sortProductsServerSide(filteredPool, cleanSort);
+  }
+  const organicRanked = rankMarketplaceProducts({
+    ...input,
+    products: filteredPool,
+    sessionSeed: effectiveSeed,
+    nowMs
+  });
+  const organicScoreById = /* @__PURE__ */ new Map();
+  const qualityScoreById = /* @__PURE__ */ new Map();
+  const shopScoreById = /* @__PURE__ */ new Map();
+  for (const p of organicRanked) {
+    const pid = String(p.id || "");
+    organicScoreById.set(pid, Number(p._relevance_score || 0));
+    qualityScoreById.set(pid, Number(p._quality_score || 0));
+    shopScoreById.set(pid, Number(p._shop_quality_score || 0));
+  }
+  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+  const videoProductIds = /* @__PURE__ */ new Set();
+  const videoSellerIds = /* @__PURE__ */ new Set();
+  for (const sv of sellerVideos) {
+    if (sv?.product_id) videoProductIds.add(String(sv.product_id));
+    if (sv?.seller_id) videoSellerIds.add(String(sv.seller_id));
+  }
+  const allowedIds = new Set(organicRanked.map((p) => String(p.id || "")));
+  const eligibleSponsoredForPool = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || "")));
+  const flashCampaignByProductId = /* @__PURE__ */ new Map();
+  for (const c of eligibleSponsoredForPool) {
+    if (c.adFormat === "flash_deal") {
+      const pid = String(c.product.id);
+      const prev = flashCampaignByProductId.get(pid);
+      const disc = Math.max(0, Number(c.flashDiscountPct || 0));
+      if (!prev || disc > Number(prev.discountPct || 0)) {
+        flashCampaignByProductId.set(pid, {
+          endAt: c.flashEndAt,
+          discountPct: disc,
+          isFlashCampaign: true
+        });
+      }
+    }
+  }
+  const wholesaleById = /* @__PURE__ */ new Map();
+  const effPriceById = /* @__PURE__ */ new Map();
+  const catPrices = /* @__PURE__ */ new Map();
+  const allValidPrices = [];
+  for (const p of organicRanked) {
+    const pid = String(p.id || "");
+    const ws = computeWholesaleMetrics(p);
+    wholesaleById.set(pid, ws);
+    const ep = getEffectiveOfferPrice(p, ws);
+    effPriceById.set(pid, ep);
+    if (ep && ep > 0) {
+      allValidPrices.push(ep);
+      const primaryCat = getProductCategories(p)[0] || "autres";
+      const arr = catPrices.get(primaryCat) || [];
+      arr.push(ep);
+      catPrices.set(primaryCat, arr);
+    }
+  }
+  allValidPrices.sort((a, b) => a - b);
+  const globalMedianPrice = allValidPrices.length > 0 ? allValidPrices[Math.floor(allValidPrices.length / 2)] : null;
+  const catMedianMap = /* @__PURE__ */ new Map();
+  for (const [cat, arr] of catPrices.entries()) {
+    arr.sort((a, b) => a - b);
+    if (arr.length >= 2) {
+      catMedianMap.set(cat, arr[Math.floor(arr.length / 2)]);
+    }
+  }
+  const priceSortedIds = organicRanked.map((p) => ({ id: String(p.id || ""), price: effPriceById.get(String(p.id || "")) })).filter((x) => Boolean(x.price && x.price > 0)).sort((a, b) => a.price - b.price);
+  const pricePercentileById = /* @__PURE__ */ new Map();
+  const denom = Math.max(1, priceSortedIds.length - 1);
+  priceSortedIds.forEach((entry, idx) => {
+    pricePercentileById.set(entry.id, priceSortedIds.length === 1 ? 0 : idx / denom);
+  });
+  const scoredItems = organicRanked.map((prod) => {
+    const pid = String(prod.id || "");
+    const sellerId = String(prod.seller_id || "");
+    const primaryCategory = getProductCategories(prod)[0] || "autres";
+    const ws = wholesaleById.get(pid) || computeWholesaleMetrics(prod);
+    const effPrice = effPriceById.get(pid);
+    const catMedian = catMedianMap.get(primaryCategory) ?? globalMedianPrice;
+    const organicScore = organicScoreById.get(pid) || 0;
+    const qualityScore = qualityScoreById.get(pid) || 0;
+    const shopScore = shopScoreById.get(pid) || 0;
+    const trendScore = collectiveTrendMap.get(pid)?.score || 0;
+    const flashMeta = computeOfferFlashUrgency(prod, flashCampaignByProductId.get(pid), nowMs);
+    const discountPct = Math.max(computeRealDiscountPercent(prod), flashMeta.flashDiscountPct);
+    const stockRaw = prod?.stock_qty;
+    const stockNum = stockRaw !== null && stockRaw !== void 0 && stockRaw !== "" ? Number(stockRaw) : null;
+    const isOutOfStock = stockNum !== null && Number.isFinite(stockNum) && stockNum <= 0;
+    const avgRating = Number(prod?.avg_rating || 0);
+    const reviewsCount = Number(prod?.reviews_count || 0);
+    const shopAvg = Number(prod?.shop_avg_rating || 0);
+    const shopReviews = Number(prod?.shop_reviews_count || 0);
+    const isVerified = Number(prod?.shop_is_verified || 0) === 1 || prod?.shop_is_verified === true;
+    const sales = Math.max(0, Number(prod?.sales || 0));
+    const favorites = Math.max(0, Number(prod?.favorites_count || 0));
+    const hasVideo = typeof prod?.video_url === "string" && prod.video_url.trim().length > 8 || videoProductIds.has(pid) || videoSellerIds.has(sellerId);
+    const images = safeParseJson(prod?.image_urls_json, []);
+    const hasImage = Array.isArray(images) && images.some((u) => typeof u === "string" && u.trim().length > 5);
+    const bayesianProdRating = reviewsCount > 0 ? (avgRating * reviewsCount + 3.6 * 2) / (reviewsCount + 2) : 0;
+    const isPoorlyRated = reviewsCount >= 2 && avgRating > 0 && avgRating < 2.8;
+    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
+    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
+    const ageHours = createdTs > 0 ? Math.max(0, (nowMs - createdTs) / (1e3 * 60 * 60)) : 24 * 90;
+    const ageDays = ageHours / 24;
+    let offerScore = 0;
+    if (offerMode === "all") {
+      if (flashMeta.isActiveFlash) {
+        offerScore += 58 + flashMeta.urgencyScore;
+      }
+      if (discountPct >= 40) offerScore += 56;
+      else if (discountPct >= 25) offerScore += 44;
+      else if (discountPct >= 15) offerScore += 34;
+      else if (discountPct >= 5) offerScore += 22;
+      else if (discountPct > 0) offerScore += 14;
+      if (ws.isWholesale) {
+        offerScore += ws.savingsPct >= 15 ? 24 : ws.savingsPct > 0 ? 16 : 10;
+      }
+      if (effPrice && catMedian && catMedian > 0) {
+        const ratio = effPrice / catMedian;
+        if (ratio <= 0.65) offerScore += 22;
+        else if (ratio <= 0.85) offerScore += 14;
+        else if (ratio <= 1) offerScore += 6;
+      }
+      offerScore += organicScore * 0.5;
+      if (isVerified) offerScore += 6;
+      if (isPoorlyRated) offerScore -= 22;
+      if (isOutOfStock) offerScore -= 65;
+    } else if (offerMode === "wholesale") {
+      offerScore += Math.min(38, ws.savingsPct * 1.15);
+      offerScore += Math.min(12, ws.tiersCount * 4);
+      if (ws.minOrderQty >= 2 && ws.minOrderQty <= 15) offerScore += 10;
+      else if (ws.minOrderQty <= 50) offerScore += 6;
+      else if (ws.minOrderQty <= 100) offerScore += 2;
+      if (discountPct > 0) offerScore += Math.min(20, discountPct * 0.6);
+      if (isVerified) offerScore += 10;
+      if (bayesianProdRating >= 4.2) offerScore += 16;
+      else if (bayesianProdRating >= 3.8) offerScore += 8;
+      if (shopReviews >= 2 && shopAvg >= 4.2) offerScore += 8;
+      offerScore += qualityScore * 0.35 + organicScore * 0.4 + trendScore * 0.4;
+      if (isPoorlyRated) offerScore -= 22;
+      if (isOutOfStock) {
+        offerScore -= 70;
+      } else if (stockNum !== null && ws.minOrderQty > 1 && stockNum < ws.minOrderQty) {
+        offerScore -= 35;
+      }
+    } else if (offerMode === "boosted") {
+      if (reviewsCount >= 1) {
+        const conf = Math.min(8, Math.log2(reviewsCount + 1) * 2.4);
+        if (bayesianProdRating >= 4.4) offerScore += 34 + conf;
+        else if (bayesianProdRating >= 4) offerScore += 22 + conf * 0.7;
+        else if (bayesianProdRating >= 3.6) offerScore += 10;
+        else if (isPoorlyRated) offerScore -= 30;
+      }
+      if (shopReviews >= 1 && shopAvg >= 4.2) {
+        offerScore += 12 + Math.min(6, Math.log2(shopReviews + 1) * 1.8);
+      }
+      if (isVerified) offerScore += 10;
+      offerScore += Math.min(34, Math.log1p(sales) * 12);
+      offerScore += Math.min(14, Math.log1p(favorites) * 5.2);
+      offerScore += trendScore * 0.85;
+      if (hasVideo) offerScore += 14;
+      if (discountPct >= 10) offerScore += 10;
+      offerScore += qualityScore * 0.35 + shopScore * 0.25 + organicScore * 0.3;
+      if (isOutOfStock) offerScore -= 75;
+    } else if (offerMode === "budget") {
+      if (!effPrice || effPrice <= 0) {
+        offerScore -= 120;
+      } else {
+        const pct = pricePercentileById.get(pid) ?? 0.5;
+        offerScore += (1 - pct) * 56;
+        offerScore += Math.max(0, 32 - Math.log10(Math.max(100, effPrice)) * 6.5);
+        if (catMedian && catMedian > 0) {
+          const ratio = effPrice / catMedian;
+          if (ratio <= 0.55) offerScore += 22;
+          else if (ratio <= 0.8) offerScore += 14;
+          else if (ratio <= 1) offerScore += 6;
+          else if (ratio >= 2.2) offerScore -= 10;
+        }
+      }
+      if (discountPct > 0) offerScore += Math.min(22, discountPct * 0.65);
+      if (hasImage) offerScore += 6;
+      if (bayesianProdRating >= 4) offerScore += 10;
+      else if (isPoorlyRated) offerScore -= 30;
+      if (isOutOfStock) offerScore -= 80;
+      offerScore += Math.max(-8, Math.min(16, organicScore * 0.14));
+      offerScore += (hashToUnit(`budget:${effectiveSeed}:${pid}`) - 0.5) * 6;
+    } else if (offerMode === "recent") {
+      if (ageHours < 6) offerScore += 115;
+      else if (ageHours < 24) offerScore += 102;
+      else if (ageHours < 72) offerScore += 86;
+      else if (ageDays < 7) offerScore += 68;
+      else if (ageDays < 14) offerScore += 48;
+      else if (ageDays < 30) offerScore += 28;
+      else offerScore += Math.max(0, 22 - Math.log1p(ageDays - 30) * 5);
+      offerScore -= Math.min(14, ageHours * 0.015);
+      offerScore += qualityScore * 0.28;
+      if (discountPct > 0) offerScore += 10;
+      offerScore += Math.max(-6, Math.min(18, organicScore * 0.15));
+      if (isPoorlyRated) offerScore -= 18;
+      if (isOutOfStock) offerScore -= 60;
+    }
+    return {
+      product: {
+        ...prod,
+        _offer_score: Math.round(offerScore),
+        _offer_mode: offerMode
+      },
+      offerScore,
+      sellerId,
+      primaryCategory,
+      createdTs,
+      effPrice: effPrice ?? 999999999,
+      isOutOfStock
+    };
+  });
+  scoredItems.sort((a, b) => {
+    if (a.isOutOfStock !== b.isOutOfStock) return a.isOutOfStock ? 1 : -1;
+    if (b.offerScore !== a.offerScore) return b.offerScore - a.offerScore;
+    if (offerMode === "recent" && b.createdTs !== a.createdTs) return b.createdTs - a.createdTs;
+    if (offerMode === "budget" && a.effPrice !== b.effPrice) return a.effPrice - b.effPrice;
+    return hashToUnit(`off:${effectiveSeed}:${b.product.id}`) - hashToUnit(`off:${effectiveSeed}:${a.product.id}`);
+  });
+  if (offerMode === "boosted") {
+    const scoredAdsByProd = /* @__PURE__ */ new Map();
+    for (const cand of eligibleSponsoredForPool) {
+      const pid = String(cand?.product?.id || "");
+      if (!pid) continue;
+      const evalRes = scoreSponsoredCandidate(cand, effectiveSeed, userAdContext);
+      if (!evalRes.eligible) continue;
+      const prev = scoredAdsByProd.get(pid);
+      if (!prev || evalRes.score > prev.score) {
+        scoredAdsByProd.set(pid, {
+          cand,
+          score: evalRes.score,
+          priorityRank: cand.isFreePrivileged || cand.priorityRank === 1 ? 1 : 0
+        });
+      }
+    }
+    const tier1AdsRaw = Array.from(scoredAdsByProd.values()).sort((a, b) => {
+      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+      return b.score - a.score;
+    }).map((entry) => {
+      const pid = String(entry.cand.product.id);
+      const enrichedProd = organicRanked.find((p) => String(p.id) === pid) || entry.cand.product;
+      return {
+        product: {
+          ...enrichedProd,
+          _offer_mode: "boosted",
+          _ad_is_sponsored: true,
+          _ad_campaign_id: entry.cand.campaignId,
+          _ad_badge: entry.cand.badge || "Sponsoris\xE9",
+          _ad_priority_rank: entry.priorityRank,
+          _ad_is_free_privileged: entry.priorityRank === 1,
+          _ad_format: entry.cand.adFormat
+        },
+        sellerId: String(entry.cand.sellerId || enrichedProd?.seller_id || ""),
+        primaryCategory: getProductCategories(enrichedProd)[0] || "autres",
+        priorityRank: entry.priorityRank
+      };
+    });
+    const paidTier1 = applyOffersDiversity(
+      tier1AdsRaw.filter((x) => x.priorityRank === 0),
+      2,
+      3
+    );
+    const freeTier1 = applyOffersDiversity(
+      tier1AdsRaw.filter((x) => x.priorityRank === 1),
+      2,
+      3
+    );
+    const tier1 = [...paidTier1, ...freeTier1];
+    const tier1Ids = new Set(tier1.map((x) => String(x.product.id)));
+    const tier2Pool = scoredItems.filter((x) => !tier1Ids.has(String(x.product.id)));
+    const tier2InStock = applyOffersDiversity(tier2Pool.filter((x) => !x.isOutOfStock), 2, 2);
+    const tier2Oos = applyOffersDiversity(tier2Pool.filter((x) => x.isOutOfStock), 2, 2);
+    const tier2 = [...tier2InStock, ...tier2Oos];
+    return [...tier1.map((x) => x.product), ...tier2.map((x) => x.product)];
+  }
+  const catDiversity = offerMode === "recent" ? 3 : 2;
+  const diversified = [
+    ...applyOffersDiversity(scoredItems.filter((x) => !x.isOutOfStock), 2, catDiversity),
+    ...applyOffersDiversity(scoredItems.filter((x) => x.isOutOfStock), 2, catDiversity)
+  ].map((x) => x.product);
+  if (eligibleSponsoredForPool.length > 0 && offerMode !== "budget") {
+    const slotPositions = offerMode === "recent" ? [2, 8, 14, 20, 26, 32, 38, 44] : DEFAULT_NATIVE_AD_SLOTS;
+    return interleaveSponsoredProducts(diversified, eligibleSponsoredForPool, {
+      sessionSeed: effectiveSeed,
+      userContext: userAdContext,
+      slotPositions
+    });
+  }
+  return diversified;
+}
+function isProductOutOfStock(prod) {
+  const raw = prod?.stock_qty;
+  if (raw === null || raw === void 0 || raw === "") return false;
+  const qty = Number(raw);
+  return Number.isFinite(qty) && qty <= 0;
+}
+function sortProductsServerSide(products, sortMode) {
+  if (!Array.isArray(products) || products.length <= 1) return products;
+  const withMeta = products.map((prod) => {
+    const ws = computeWholesaleMetrics(prod);
+    const effPrice = getEffectiveOfferPrice(prod, ws);
+    const isOos = isProductOutOfStock(prod);
+    const pop = Number(prod?.sales || 0) * 6 + Number(prod?.favorites_count || 0) * 3 + Number(prod?.reviews_count || 0) * 4 + Number(prod?.views || 0) * 0.25;
+    const prodAvg = Number(prod?.avg_rating || 0);
+    const prodRev = Number(prod?.reviews_count || 0);
+    const shopAvg = Number(prod?.shop_avg_rating || 0);
+    const shopRev = Number(prod?.shop_reviews_count || 0);
+    const bayesianRating = (prodAvg * prodRev + shopAvg * Math.min(5, shopRev) * 0.5 + 3.5 * 2) / (prodRev + Math.min(5, shopRev) * 0.5 + 2);
+    const createdTsRaw = prod?.created_at ? new Date(String(prod.created_at)).getTime() : NaN;
+    const createdTs = Number.isFinite(createdTsRaw) ? createdTsRaw : 0;
+    return {
+      prod,
+      effPrice,
+      isOos,
+      pop,
+      bayesianRating,
+      totalReviews: prodRev + shopRev,
+      createdTs
+    };
+  });
+  if (sortMode === "price_asc") {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999) || b.pop - a.pop;
+    });
+  } else if (sortMode === "price_desc") {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return (b.effPrice ?? -1) - (a.effPrice ?? -1) || b.pop - a.pop;
+    });
+  } else if (sortMode === "rating_desc") {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return b.bayesianRating - a.bayesianRating || b.totalReviews - a.totalReviews || b.pop - a.pop;
+    });
+  } else if (sortMode === "recent") {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return b.createdTs - a.createdTs || b.pop - a.pop;
+    });
+  } else {
+    withMeta.sort((a, b) => {
+      if (a.isOos !== b.isOos) return a.isOos ? 1 : -1;
+      return b.pop - a.pop || (a.effPrice ?? 999999999) - (b.effPrice ?? 999999999);
+    });
+  }
+  return withMeta.map((x) => x.prod);
+}
+function getNormalizedProductCategoryTokens(prod) {
+  const out = /* @__PURE__ */ new Set();
+  const addVal = (v) => {
+    const n = normalizeSearchText(v);
+    if (n) out.add(n);
+  };
+  addVal(prod?.category);
+  addVal(prod?.subcategory);
+  const rawArr = safeParseJson(prod?.categories_json, []);
+  if (Array.isArray(rawArr)) {
+    for (const item of rawArr) addVal(item);
+  }
+  if (Array.isArray(prod?.categories)) {
+    for (const item of prod.categories) addVal(item);
+  }
+  return Array.from(out);
+}
+function matchesOfficialCategory(prod, targetCategory, officialCategories = []) {
+  const targetNorm = normalizeSearchText(targetCategory);
+  if (!targetNorm || targetNorm === "tous" || targetNorm === "all") return true;
+  const prodTokens = getNormalizedProductCategoryTokens(prod);
+  if (prodTokens.length === 0) return false;
+  const matchedUniv = officialCategories.find(
+    (c) => normalizeSearchText(c.id) === targetNorm || normalizeSearchText(c.slug) === targetNorm || normalizeSearchText(c.name) === targetNorm || c.short_label && normalizeSearchText(c.short_label) === targetNorm
+  );
+  const acceptedSet = /* @__PURE__ */ new Set([targetNorm]);
+  if (matchedUniv) {
+    const addNorm = (v) => {
+      const n = normalizeSearchText(v);
+      if (n) acceptedSet.add(n);
+    };
+    addNorm(matchedUniv.id);
+    addNorm(matchedUniv.slug);
+    addNorm(matchedUniv.name);
+    addNorm(matchedUniv.short_label);
+    if (Array.isArray(matchedUniv.subcategories)) {
+      for (const sub of matchedUniv.subcategories) addNorm(sub);
+    }
+  }
+  for (const tok of prodTokens) {
+    if (acceptedSet.has(tok)) return true;
+  }
+  return false;
+}
+function rankCategoriesAndSubcategories(input) {
+  const {
+    categories,
+    products,
+    userId = null,
+    userProfile = null,
+    userMatiereNames = [],
+    interactions = [],
+    cartProductIds = [],
+    orders = [],
+    communitySignals = [],
+    communitySearches = [],
+    nowMs = Date.now()
+  } = input;
+  if (!Array.isArray(categories) || categories.length === 0) {
+    return { categories: [], recommendedCategoryIds: [] };
+  }
+  const productById = /* @__PURE__ */ new Map();
+  const productTokensById = /* @__PURE__ */ new Map();
+  for (const p of products || []) {
+    const pid = String(p?.id || "");
+    if (!pid) continue;
+    productById.set(pid, p);
+    productTokensById.set(pid, getNormalizedProductCategoryTokens(p));
+  }
+  const userTokenAffinity = /* @__PURE__ */ new Map();
+  const addUserProdAffinity = (pid, weight) => {
+    const toks = productTokensById.get(pid);
+    if (!toks) return;
+    for (const tk of toks) {
+      userTokenAffinity.set(tk, (userTokenAffinity.get(tk) || 0) + weight);
+    }
+  };
+  for (const inter of interactions) {
+    const pid = String(inter?.product_id || "");
+    if (!pid) continue;
+    const t = normalizeText(inter?.interaction_type || "view");
+    const baseW = INTERACTION_WEIGHTS[t] ?? 1;
+    const decay = Math.max(0.2, Math.exp(-getAgeDays(inter?.created_at, nowMs) / 14));
+    addUserProdAffinity(pid, baseW * decay);
+  }
+  for (const pid of cartProductIds) {
+    addUserProdAffinity(String(pid), 4.5);
+  }
+  for (const ord of orders) {
+    const pid = String(ord?.product_id || "");
+    if (!pid) continue;
+    const decay = Math.max(0.25, Math.exp(-getAgeDays(ord?.created_at, nowMs) / 30));
+    addUserProdAffinity(pid, 6 * decay);
+  }
+  const collectiveTrendMap = computeCollectiveTrendScores(communitySignals, nowMs, userId);
+  const collectiveTokenTrend = /* @__PURE__ */ new Map();
+  for (const [pid, trend] of collectiveTrendMap.entries()) {
+    const toks = productTokensById.get(pid);
+    if (!toks) continue;
+    for (const tk of toks) {
+      collectiveTokenTrend.set(tk, (collectiveTokenTrend.get(tk) || 0) + trend.score);
+    }
+  }
+  const searchBoostForLabel = (labelNorm) => {
+    if (!labelNorm || labelNorm.length < 2) return 0;
+    let best = 0;
+    for (const sRow of communitySearches) {
+      const qn = normalizeSearchText(sRow?.query_norm);
+      const cnt = Number(sRow?.search_count || 0);
+      if (qn.length < 2 || cnt <= 0) continue;
+      if (hasWordStartMatch(labelNorm, qn) || qn.length >= 3 && hasWordStartMatch(qn, labelNorm)) {
+        const ageDays = sRow?.last_searched_at ? getAgeDays(sRow.last_searched_at, nowMs) : 3;
+        const decay = Math.max(0.25, Math.exp(-ageDays / 10));
+        best = Math.max(best, Math.min(20, Math.log1p(cnt) * 6.5 * decay));
+      }
+    }
+    return best;
+  };
+  const userFiliereNorm = normalizeSearchText(userProfile?.filiere);
+  const userMatieresNorm = userMatiereNames.map(normalizeSearchText).filter((m) => m.length >= 3);
+  const enriched = categories.map((cat) => {
+    const subs = Array.isArray(cat.subcategories) ? cat.subcategories.map((s) => String(s || "").trim()).filter(Boolean) : [];
+    const catAccepted = /* @__PURE__ */ new Set();
+    const addNorm = (v) => {
+      const n = normalizeSearchText(v);
+      if (n) catAccepted.add(n);
+    };
+    addNorm(cat.id);
+    addNorm(cat.slug);
+    addNorm(cat.name);
+    addNorm(cat.short_label);
+    const subNormToOriginal = /* @__PURE__ */ new Map();
+    for (const sub of subs) {
+      const sn = normalizeSearchText(sub);
+      if (sn) {
+        catAccepted.add(sn);
+        if (!subNormToOriginal.has(sn)) subNormToOriginal.set(sn, sub);
+      }
+    }
+    let productCount = 0;
+    let inStockCount = 0;
+    const subCounts = {};
+    const subDemand = /* @__PURE__ */ new Map();
+    for (const p of products || []) {
+      const pid = String(p?.id || "");
+      const toks = productTokensById.get(pid) || getNormalizedProductCategoryTokens(p);
+      let matchedCat = false;
+      const matchedSubsForProd = /* @__PURE__ */ new Set();
+      for (const tk of toks) {
+        if (catAccepted.has(tk)) matchedCat = true;
+        const origSub = subNormToOriginal.get(tk);
+        if (origSub) matchedSubsForProd.add(origSub);
+      }
+      if (matchedCat) {
+        productCount++;
+        if (!isProductOutOfStock(p)) inStockCount++;
+      }
+      if (matchedSubsForProd.size > 0) {
+        const prodMomentum = Number(p?.sales || 0) * 2.5 + Number(p?.favorites_count || 0) * 1.2 + Number(p?.views || 0) * 0.1 + (collectiveTrendMap.get(pid)?.score || 0);
+        for (const origSub of matchedSubsForProd) {
+          subCounts[origSub] = (subCounts[origSub] || 0) + 1;
+          subDemand.set(origSub, (subDemand.get(origSub) || 0) + prodMomentum);
+        }
+      }
+    }
+    const rankedSubs = subs.map((sub, origIdx) => {
+      const sn = normalizeSearchText(sub);
+      const cnt = subCounts[sub] || 0;
+      const uAff = userTokenAffinity.get(sn) || 0;
+      const cTrend = collectiveTokenTrend.get(sn) || 0;
+      const sDemand = searchBoostForLabel(sn);
+      const pMomentum = subDemand.get(sub) || 0;
+      const score = (cnt > 0 ? 1e3 : 0) + Math.min(40, Math.log1p(cnt) * 16) + Math.min(35, uAff * 4.5) + Math.min(25, Math.log1p(pMomentum) * 6) + Math.min(20, cTrend * 0.5) + sDemand;
+      return { sub, cnt, score, origIdx };
+    }).sort((a, b) => {
+      if (a.cnt > 0 !== b.cnt > 0) return a.cnt > 0 ? -1 : 1;
+      if (b.score !== a.score) return b.score - a.score;
+      return a.origIdx - b.origIdx;
+    }).map((x) => x.sub);
+    const activeSubcategoriesCount = Object.values(subCounts).filter((n) => n > 0).length;
+    let catUserAff = 0;
+    let catCollective = 0;
+    for (const tk of catAccepted) {
+      catUserAff += userTokenAffinity.get(tk) || 0;
+      catCollective += collectiveTokenTrend.get(tk) || 0;
+    }
+    const catTextNorm = normalizeSearchText(`${cat.name} ${cat.short_label || ""} ${cat.description || ""} ${subs.slice(0, 15).join(" ")}`);
+    let profileMatchScore = 0;
+    if (userFiliereNorm && userFiliereNorm.length >= 3 && catTextNorm.includes(userFiliereNorm)) {
+      profileMatchScore += 22;
+    }
+    for (const m of userMatieresNorm) {
+      if (catTextNorm.includes(m)) {
+        profileMatchScore += 14;
+        break;
+      }
+    }
+    const searchDemand = Math.max(
+      searchBoostForLabel(normalizeSearchText(cat.name)),
+      searchBoostForLabel(normalizeSearchText(cat.short_label || ""))
+    );
+    const categoryScore = (inStockCount > 0 ? 40 : productCount > 0 ? 15 : 0) + Math.min(28, Math.log1p(inStockCount) * 12) + Math.min(55, Math.log1p(catUserAff) * 18) + Math.min(24, Math.log1p(catCollective) * 8) + searchDemand + profileMatchScore;
+    return {
+      ...cat,
+      subcategories: rankedSubs,
+      product_count: productCount,
+      subcategory_counts: subCounts,
+      active_subcategories_count: activeSubcategoriesCount,
+      _category_score: Math.round(categoryScore),
+      _has_signal: inStockCount > 0 || catUserAff > 0 || profileMatchScore > 0
+    };
+  });
+  const recommendedCategoryIds = [...enriched].filter((c) => c._has_signal && c._category_score >= 25).sort((a, b) => {
+    if (b._category_score !== a._category_score) return b._category_score - a._category_score;
+    return Number(a.display_order || 999) - Number(b.display_order || 999);
+  }).slice(0, 5).map((c) => c.id);
+  return {
+    categories: enriched.map(({ _has_signal, ...rest }) => rest),
+    recommendedCategoryIds
+  };
+}
+function rankCategoryProducts(input) {
+  const {
+    products,
+    search = "",
+    saleMode = "all",
+    sort = "recommended",
+    sponsoredCandidates = [],
+    userAdContext = {},
+    sessionSeed,
+    nowMs = Date.now()
+  } = input;
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const effectiveSeed = sessionSeed && sessionSeed.trim() || "cat-default-seed";
+  let pool = products;
+  if (saleMode === "wholesale") {
+    pool = products.filter((p) => isWholesaleProduct(p));
+  } else if (saleMode === "retail") {
+    pool = products.filter((p) => normalizeText(p?.sale_mode) !== "wholesale_only");
+  }
+  if (pool.length === 0) return [];
+  const cleanSearch = String(search || "").trim();
+  const cleanSort = normalizeText(sort || "recommended");
+  if (cleanSearch.length > 0) {
+    const searchSort = cleanSort === "recommended" ? "relevance" : cleanSort;
+    const searched = scoreMarketplaceSearchProducts(pool, cleanSearch, searchSort);
+    return [
+      ...searched.filter((p) => !isProductOutOfStock(p)),
+      ...searched.filter((p) => isProductOutOfStock(p))
+    ];
+  }
+  if (cleanSort === "price_asc" || cleanSort === "price_desc" || cleanSort === "popular" || cleanSort === "rating_desc" || cleanSort === "recent") {
+    return sortProductsServerSide(pool, cleanSort);
+  }
+  const organic = rankMarketplaceProducts({
+    ...input,
+    products: pool,
+    sessionSeed: effectiveSeed,
+    nowMs
+  });
+  const stockOrdered = [
+    ...organic.filter((p) => !isProductOutOfStock(p)),
+    ...organic.filter((p) => isProductOutOfStock(p))
+  ];
+  const allowedIds = new Set(stockOrdered.map((p) => String(p.id || "")));
+  const eligibleAds = sponsoredCandidates.filter((c) => allowedIds.has(String(c?.product?.id || "")));
+  if (eligibleAds.length > 0) {
+    return interleaveSponsoredProducts(stockOrdered, eligibleAds, {
+      sessionSeed: effectiveSeed,
+      userContext: userAdContext
+    });
+  }
+  return stockOrdered;
+}
+function buildCategoryFallbackSuggestions(allProducts, excludeProductIds, rankingInput, limit = 8) {
+  const candidates = (allProducts || []).filter(
+    (p) => p?.id && !excludeProductIds.has(String(p.id)) && !isProductOutOfStock(p)
+  );
+  if (candidates.length === 0) return [];
+  const ranked = rankMarketplaceProducts({
+    ...rankingInput,
+    products: candidates
+  });
+  return ranked.slice(0, Math.max(1, limit));
+}
 
 // worker/src/adEngine.ts
+var AD_EXTRA_PRODUCT_DAILY_RATES = {
+  sponsored_product: { tier1: 150, tier2: 100, tier3: 60 },
+  carousel_banner: { tier1: 250, tier2: 160, tier3: 90 },
+  flash_deal: { tier1: 250, tier2: 160, tier3: 90 },
+  global_campaign: { tier1: 350, tier2: 220, tier3: 120 },
+  featured_shop: { tier1: 0, tier2: 0, tier3: 0 }
+};
+function computeAdExtraProductSurcharge(adFormat, productCount, durationDays) {
+  const safeCount = Math.max(1, Math.min(500, Math.round(Number(productCount || 1) || 1)));
+  const safeDays = Math.max(1, Math.min(90, Math.round(Number(durationDays || 1) || 1)));
+  const rates = AD_EXTRA_PRODUCT_DAILY_RATES[adFormat] || AD_EXTRA_PRODUCT_DAILY_RATES.sponsored_product;
+  const extra = Math.max(0, safeCount - 1);
+  if (extra === 0 || rates.tier1 <= 0) {
+    return {
+      billedProductCount: safeCount,
+      extraProducts: 0,
+      perDaySurchargeFcfa: 0,
+      totalSurchargeFcfa: 0,
+      perProductTier1Daily: rates.tier1
+    };
+  }
+  const tier1Qty = Math.min(extra, 9);
+  const tier2Qty = Math.min(Math.max(0, extra - 9), 20);
+  const tier3Qty = Math.max(0, extra - 29);
+  const perDaySurchargeFcfa = Math.round(
+    tier1Qty * rates.tier1 + tier2Qty * rates.tier2 + tier3Qty * rates.tier3
+  );
+  const totalSurchargeFcfa = Math.round(perDaySurchargeFcfa * safeDays);
+  return {
+    billedProductCount: safeCount,
+    extraProducts: extra,
+    perDaySurchargeFcfa,
+    totalSurchargeFcfa,
+    perProductTier1Daily: rates.tier1
+  };
+}
 var AD_CURRENCY_RATES_FROM_XOF = {
   XOF: { code: "XOF", symbol: "FCFA", name: "Franc CFA (UEMOA)", rateFromXof: 1, decimals: 0 },
   XAF: { code: "XAF", symbol: "FCFA", name: "Franc CFA (CEMAC)", rateFromXof: 1, decimals: 0 },
@@ -3477,6 +4387,25 @@ var DEFAULT_STUDYMARKET_AD_PLANS = [
     ]
   },
   {
+    id: "sm_ad_global_7d",
+    name: "Campagne Globale Tout-en-un 7 Jours",
+    badge: "Complet",
+    description: "Combine Produit Sponsoris\xE9, Banni\xE8re Carrousel Accueil et Carte Chrono dans le menu Offres.",
+    price: 12e3,
+    duration_days: 7,
+    billing_mode: "manual",
+    sort_order: 7,
+    ad_format: "global_campaign",
+    ad_billing_model: "pack_duration",
+    target_impressions: 25e3,
+    features: [
+      { text: "Produit remont\xE9 en t\xEAte (Accueil, Recherche & Cat\xE9gories)", enabled: true },
+      { text: "Carte Carrousel personnalis\xE9e dans le d\xE9filement Accueil", enabled: true },
+      { text: "Carte Vente Flash avec compte \xE0 rebours dans le menu Offres", enabled: true },
+      { text: "Un seul budget centralis\xE9 et statistiques unifi\xE9es en direct", enabled: true }
+    ]
+  },
+  {
     id: "sm_ad_credit_10k",
     name: "Recharge Carte Pub \u2014 10 000 FCFA",
     badge: "",
@@ -3547,7 +4476,7 @@ function cleanAdText(val, maxLen = 200) {
 function sanitizeAdImageUrl(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
-  if (s.startsWith("/") || s.startsWith("https://") || s.startsWith("http://")) {
+  if (s.startsWith("/") && !s.startsWith("//") || s.startsWith("https://") || s.startsWith("http://")) {
     if (/javascript:|data:text\/html/i.test(s)) return "";
     return s.slice(0, 600);
   }
@@ -3561,6 +4490,175 @@ function parseJsonSafe(raw, fallback) {
   } catch {
     return fallback;
   }
+}
+var ALLOWED_AD_THEMES = [
+  "dark",
+  "orange",
+  "amber",
+  "flash",
+  "slate",
+  "xmas_countdown",
+  "xmas_emerald",
+  "xmas_midnight",
+  "flash_vip_black",
+  "flash_diagonal",
+  "flash_neon_pulse",
+  "minimal_white",
+  "promo_ticket"
+];
+function normalizeCreativeMode(raw, fallbackOverrides) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "per_product") return "per_product";
+  if (s === "global") return "global";
+  if (fallbackOverrides && typeof fallbackOverrides === "object" && Object.keys(fallbackOverrides).length > 0) {
+    return "per_product";
+  }
+  return "global";
+}
+function sanitizeAdOverrideEntry(rawVal) {
+  if (!rawVal || typeof rawVal !== "object" || Array.isArray(rawVal)) {
+    return { entry: null };
+  }
+  const v = rawVal;
+  const origP = Math.max(0, Math.min(5e7, Math.round(Number(v.flashOriginalPrice ?? v.flash_original_price ?? 0) || 0)));
+  const promoP = Math.max(0, Math.min(5e7, Math.round(Number(v.flashPromoPrice ?? v.flash_promo_price ?? 0) || 0)));
+  if (origP > 0 && promoP > 0 && promoP >= origP) {
+    return {
+      entry: null,
+      error: "Le prix r\xE9duit Flash d\u2019un produit doit \xEAtre strictement inf\xE9rieur \xE0 son prix normal."
+    };
+  }
+  let pct = Math.max(
+    0,
+    Math.min(95, Math.round(Number(v.flashDiscountPct ?? v.flash_discount_pct ?? 0) || 0))
+  );
+  if (origP > 0 && promoP > 0 && promoP < origP) {
+    pct = Math.max(1, Math.min(95, Math.round((origP - promoP) / origP * 100)));
+  }
+  const headline = cleanAdText(v.headline, 90);
+  const subtitle = cleanAdText(v.subtitle, 140);
+  const badge = cleanAdText(v.badge, 32);
+  const cta = cleanAdText(v.cta, 32);
+  const rawTheme = String(v.theme || "").trim();
+  const theme = ALLOWED_AD_THEMES.includes(rawTheme) ? rawTheme : "";
+  const rawFlashTheme = String(v.flashTheme ?? v.flash_theme ?? "").trim();
+  const flashTheme = ALLOWED_AD_THEMES.includes(rawFlashTheme) ? rawFlashTheme : "";
+  const imageUrl = sanitizeAdImageUrl(v.imageUrl ?? v.image_url);
+  const out = {};
+  if (headline) out.headline = headline;
+  if (subtitle) out.subtitle = subtitle;
+  if (badge) out.badge = badge;
+  if (cta) out.cta = cta;
+  if (theme) out.theme = theme;
+  if (flashTheme) out.flashTheme = flashTheme;
+  if (imageUrl) out.imageUrl = imageUrl;
+  if (origP > 0) out.flashOriginalPrice = origP;
+  if (promoP > 0) out.flashPromoPrice = promoP;
+  if (pct > 0) out.flashDiscountPct = pct;
+  return { entry: Object.keys(out).length > 0 ? out : null };
+}
+function sanitizePerProductOverridesMap(raw, allowedProductIds) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { map: {} };
+  }
+  const out = {};
+  const entries = Object.entries(raw).slice(0, 400);
+  for (const [pidRaw, val] of entries) {
+    const pid = cleanAdText(pidRaw, 80);
+    if (!pid || pid === "__proto__" || pid === "constructor" || pid === "prototype") continue;
+    if (allowedProductIds && !allowedProductIds.has(pid)) continue;
+    const { entry, error } = sanitizeAdOverrideEntry(val);
+    if (error) return { map: out, error };
+    if (entry) {
+      out[pid] = entry;
+    }
+  }
+  return { map: out };
+}
+function resolveProductAdCreative(params) {
+  const {
+    creativeMode,
+    adFormat,
+    targetScope,
+    productIdsCount,
+    shopName,
+    campaignName,
+    targetCategory,
+    creativeTheme,
+    creativeFlashTheme,
+    creativeHeadline,
+    creativeSubtitle,
+    creativeBadge,
+    creativeCta,
+    customCreativeImg,
+    shopFallbackImg,
+    flashOriginalPrice,
+    flashPromoPrice,
+    flashDiscountPct,
+    pr,
+    prodOv
+  } = params;
+  const isGlobal = adFormat === "global_campaign";
+  const isFlashCapable = adFormat === "flash_deal" || isGlobal;
+  const ov = creativeMode === "per_product" && prodOv && typeof prodOv === "object" ? prodOv : {};
+  const campCarouselTheme = ALLOWED_AD_THEMES.includes(String(creativeTheme || "")) ? String(creativeTheme) : adFormat === "flash_deal" ? "flash" : "dark";
+  const campFlashTheme = isGlobal ? ALLOWED_AD_THEMES.includes(String(creativeFlashTheme || "")) ? String(creativeFlashTheme) : "flash" : ALLOWED_AD_THEMES.includes(String(creativeTheme || "")) ? String(creativeTheme) : "flash";
+  const ovThemeRaw = String(ov.theme || "").trim();
+  const ovFlashThemeRaw = String(ov.flashTheme ?? ov.flash_theme ?? "").trim();
+  const resolvedCarouselTheme = ALLOWED_AD_THEMES.includes(ovThemeRaw) ? ovThemeRaw : campCarouselTheme;
+  const resolvedFlashTheme = ALLOWED_AD_THEMES.includes(ovFlashThemeRaw) ? ovFlashThemeRaw : !isGlobal && ALLOWED_AD_THEMES.includes(ovThemeRaw) ? ovThemeRaw : campFlashTheme;
+  const ovImg = sanitizeAdImageUrl(ov.imageUrl ?? ov.image_url);
+  const prodImg = pr?.image ? sanitizeAdImageUrl(pr.image) : "";
+  const bannerImage = creativeMode === "per_product" ? ovImg || prodImg || customCreativeImg || shopFallbackImg : customCreativeImg || prodImg || shopFallbackImg;
+  const productCardCustomImage = creativeMode === "per_product" ? ovImg || "" : customCreativeImg || "";
+  const ovHeadline = cleanAdText(ov.headline, 90);
+  const ovSubtitle = cleanAdText(ov.subtitle, 140);
+  const ovBadge = cleanAdText(ov.badge, 32);
+  const ovCta = cleanAdText(ov.cta, 32);
+  const campHeadline = cleanAdText(creativeHeadline, 90);
+  const campHeadlineIsCampName = Boolean(campHeadline && campaignName && campHeadline === cleanAdText(campaignName, 90));
+  const explicitCollectiveHeadline = campHeadline && !campHeadlineIsCampName ? campHeadline : "";
+  const campSubtitle = cleanAdText(creativeSubtitle, 140);
+  const campBadge = cleanAdText(creativeBadge, 32);
+  const campCta = cleanAdText(creativeCta, 32);
+  const prTitle = pr ? cleanAdText(pr.title, 90) : "";
+  const prodNumericPrice = Math.max(0, Math.round(Number(pr?.numericPrice || 0) || 0));
+  const ovOrigRaw = ov.flashOriginalPrice ?? ov.flash_original_price;
+  const ovPromoRaw = ov.flashPromoPrice ?? ov.flash_promo_price;
+  const ovPctRaw = ov.flashDiscountPct ?? ov.flash_discount_pct;
+  const resolvedOrig = Math.max(
+    0,
+    Math.round(Number(ovOrigRaw ?? flashOriginalPrice ?? prodNumericPrice ?? 0) || 0)
+  );
+  const resolvedPromo = Math.max(
+    0,
+    Math.round(Number(ovPromoRaw ?? flashPromoPrice ?? 0) || 0)
+  );
+  const pct = resolvedOrig > 0 && resolvedPromo > 0 && resolvedPromo < resolvedOrig ? Math.max(1, Math.min(95, Math.round((resolvedOrig - resolvedPromo) / resolvedOrig * 100))) : Math.max(0, Math.min(95, Math.round(Number(ovPctRaw ?? flashDiscountPct ?? 0) || 0)));
+  const cardTitle = ovHeadline || (creativeMode === "global" ? explicitCollectiveHeadline : "") || prTitle || campHeadline || cleanAdText(campaignName, 90);
+  const productGridHeadline = ovHeadline || (creativeMode === "global" && productIdsCount <= 1 ? explicitCollectiveHeadline : "");
+  const formattedPriceText = isFlashCapable && resolvedPromo > 0 ? `${resolvedPromo.toLocaleString("fr-FR")} FCFA` : prodNumericPrice > 0 ? `${prodNumericPrice.toLocaleString("fr-FR")} FCFA` : "";
+  const cardSub = ovSubtitle || campSubtitle || (isFlashCapable && resolvedPromo > 0 ? `Prix flash ${resolvedPromo.toLocaleString("fr-FR")} FCFA \u2022 ${shopName}` : [formattedPriceText, shopName || "Boutique", String(pr?.category || targetCategory || "")].filter(Boolean).join(" \u2022 "));
+  const productGridSubtitle = ovSubtitle || campSubtitle || (creativeMode === "global" && productIdsCount > 1 && explicitCollectiveHeadline ? explicitCollectiveHeadline : "");
+  const cardCta = ovCta || campCta || (pr ? "Voir le produit" : targetScope === "shop" ? "Voir la boutique" : "D\xE9couvrir");
+  const cardBadge = ovBadge || campBadge || (adFormat === "flash_deal" ? pct > 0 ? `FLASH -${pct}%` : "OFFRE FLASH" : "SPONSORIS\xC9");
+  return {
+    resolvedCarouselTheme,
+    resolvedFlashTheme,
+    bannerImage,
+    productCardCustomImage,
+    cardTitle,
+    productGridHeadline,
+    cardSub,
+    productGridSubtitle,
+    cardCta,
+    cardBadge,
+    flashBadge: ovBadge || campBadge || (pct > 0 ? `FLASH -${pct}%` : "VENTE FLASH"),
+    sponsoredBadge: ovBadge || campBadge || (adFormat === "flash_deal" ? "OFFRE FLASH" : isGlobal ? "SPONSORIS\xC9" : "Sponsoris\xE9"),
+    resolvedOrig,
+    resolvedPromo,
+    pct
+  };
 }
 function computeCardLast4ForUser(userId) {
   const src = String(userId || "studycloud");
@@ -3710,6 +4808,10 @@ async function ensureStudyMarketAdTables(db) {
     ["creative_cta", "TEXT DEFAULT ''"],
     ["creative_image_url", "TEXT DEFAULT ''"],
     ["creative_theme", "TEXT DEFAULT 'dark'"],
+    ["creative_flash_theme", "TEXT DEFAULT ''"],
+    ["creative_mode", "TEXT DEFAULT 'global'"],
+    ["excluded_ids_json", "TEXT DEFAULT '[]'"],
+    ["per_product_overrides_json", "TEXT DEFAULT '{}'"],
     ["flash_discount_pct", "REAL DEFAULT 0"],
     ["flash_original_price", "REAL DEFAULT 0"],
     ["flash_promo_price", "REAL DEFAULT 0"],
@@ -3761,35 +4863,34 @@ async function ensureStudyMarketAppSeeded(db) {
     db,
     `SELECT COUNT(*) AS cnt FROM app_subscription_plans WHERE app_key = 'studymarket'`
   );
-  if (Number(existingCount?.cnt || 0) === 0) {
-    for (const p of DEFAULT_STUDYMARKET_AD_PLANS) {
-      const conversions = {
-        XOF: p.price,
-        EUR: Math.round(p.price / 655.957 * 100) / 100,
-        USD: Math.round(p.price / 610 * 100) / 100
-      };
-      await safeExec(
-        db,
-        `INSERT OR IGNORE INTO app_subscription_plans (
-          id, app_key, name, badge, description, price, primary_currency,
-          currencies_enabled, currency_conversions, billing_mode, duration_days,
-          is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
-        ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
-        [
-          p.id,
-          p.name,
-          p.badge,
-          p.description,
-          p.price,
-          JSON.stringify(["XOF", "EUR", "USD"]),
-          JSON.stringify(conversions),
-          p.billing_mode,
-          p.duration_days,
-          JSON.stringify(p.features),
-          p.sort_order
-        ]
-      );
-    }
+  const plansToSeed = Number(existingCount?.cnt || 0) === 0 ? DEFAULT_STUDYMARKET_AD_PLANS : DEFAULT_STUDYMARKET_AD_PLANS.filter((p) => p.id === "sm_ad_global_7d");
+  for (const p of plansToSeed) {
+    const conversions = {
+      XOF: p.price,
+      EUR: Math.round(p.price / 655.957 * 100) / 100,
+      USD: Math.round(p.price / 610 * 100) / 100
+    };
+    await safeExec(
+      db,
+      `INSERT OR IGNORE INTO app_subscription_plans (
+        id, app_key, name, badge, description, price, primary_currency,
+        currencies_enabled, currency_conversions, billing_mode, duration_days,
+        is_auto_billing, allow_auto, allow_manual, is_infinite, features, is_active, sort_order
+      ) VALUES (?, 'studymarket', ?, ?, ?, ?, 'XOF', ?, ?, ?, ?, 0, 0, 1, 0, ?, 1, ?)`,
+      [
+        p.id,
+        p.name,
+        p.badge,
+        p.description,
+        p.price,
+        JSON.stringify(["XOF", "EUR", "USD"]),
+        JSON.stringify(conversions),
+        p.billing_mode,
+        p.duration_days,
+        JSON.stringify(p.features),
+        p.sort_order
+      ]
+    );
   }
 }
 async function readAdGlobalConfig(db) {
@@ -4106,10 +5207,13 @@ async function resolveCampaignProductIds(db, camp) {
   const scope = String(camp.target_scope || "selected_products");
   const sellerId = String(camp.seller_id || "");
   if (!sellerId) return [];
+  const excludedSet = new Set(
+    parseJsonSafe(camp.excluded_ids_json, []).map((x) => String(x || "").trim()).filter(Boolean)
+  );
+  let rawIds = [];
   if (scope === "selected_products") {
-    return parseJsonSafe(camp.target_ids_json, []).filter(Boolean);
-  }
-  if (scope === "all_shop_products") {
+    rawIds = parseJsonSafe(camp.target_ids_json, []).map((x) => String(x || "").trim()).filter(Boolean);
+  } else if (scope === "all_shop_products") {
     const rows = await safeAll(
       db,
       `SELECT id FROM products
@@ -4118,12 +5222,11 @@ async function resolveCampaignProductIds(db, camp) {
          AND COALESCE(visibility, 'public') = 'public'
          AND COALESCE(moderation_status, 'active') = 'active'
          AND COALESCE(stock_qty, 1) > 0
-       ORDER BY created_at DESC LIMIT 120`,
+       ORDER BY created_at DESC LIMIT 200`,
       [sellerId]
     );
-    return rows.map((r) => String(r.id));
-  }
-  if (scope === "category") {
+    rawIds = rows.map((r) => String(r.id));
+  } else if (scope === "category") {
     const cat = String(camp.target_category || "").trim().toLowerCase();
     if (!cat) return [];
     const rows = await safeAll(
@@ -4139,12 +5242,15 @@ async function resolveCampaignProductIds(db, camp) {
            OR LOWER(COALESCE(subcategory, '')) LIKE ?
            OR LOWER(COALESCE(categories_json, '')) LIKE ?
          )
-       ORDER BY created_at DESC LIMIT 120`,
+       ORDER BY created_at DESC LIMIT 200`,
       [sellerId, `%${cat}%`, `%${cat}%`, `%${cat}%`]
     );
-    return rows.map((r) => String(r.id));
+    rawIds = rows.map((r) => String(r.id));
+  } else {
+    return [];
   }
-  return [];
+  if (excludedSet.size === 0) return rawIds;
+  return rawIds.filter((id) => !excludedSet.has(id));
 }
 async function syncProductBoostFlagsForSeller(db, sellerId) {
   const sid = String(sellerId || "").trim();
@@ -4405,8 +5511,9 @@ async function loadAdPacingAndFrequencyMaps(db, userId) {
   const spentTodayByCampaign = /* @__PURE__ */ new Map();
   const userImpsByCampaign = /* @__PURE__ */ new Map();
   const userClickedCampaigns = /* @__PURE__ */ new Set();
+  const cardImpressions72h = /* @__PURE__ */ new Map();
   const hasRealUser = Boolean(userId && userId !== "default-user" && userId !== "anonymous");
-  const [dailyRows, userEventRows] = await Promise.all([
+  const [dailyRows, userEventRows, userCardRows] = await Promise.all([
     safeAll(
       db,
       `SELECT campaign_id, COALESCE(spent_fcfa, 0) AS spent_fcfa
@@ -4421,6 +5528,16 @@ async function loadAdPacingAndFrequencyMaps(db, userId) {
            WHERE (viewer_key = ? OR viewer_key = ?)
              AND datetime(created_at) >= datetime('now', '-24 hours')
            GROUP BY campaign_id, event_type`,
+      [String(userId), `u:${String(userId)}`]
+    ) : Promise.resolve([]),
+    hasRealUser ? safeAll(
+      db,
+      `SELECT campaign_id, COALESCE(product_id, '') AS product_id, event_type,
+                  COUNT(*) AS cnt, MAX(created_at) AS last_seen
+           FROM ad_tracking_events
+           WHERE (viewer_key = ? OR viewer_key = ?)
+             AND datetime(created_at) >= datetime('now', '-72 hours')
+           GROUP BY campaign_id, COALESCE(product_id, ''), event_type`,
       [String(userId), `u:${String(userId)}`]
     ) : Promise.resolve([])
   ]);
@@ -4439,7 +5556,24 @@ async function loadAdPacingAndFrequencyMaps(db, userId) {
       userClickedCampaigns.add(cid);
     }
   }
-  return { spentTodayByCampaign, userImpsByCampaign, userClickedCampaigns };
+  for (const cr of userCardRows) {
+    const cid = String(cr?.campaign_id || "");
+    const pid = String(cr?.product_id || "");
+    if (!cid) continue;
+    const key = `${cid}:${pid || cid}`;
+    const evType = String(cr?.event_type || "");
+    const cnt = Math.max(0, Number(cr?.cnt || 0));
+    const parsedMs = cr?.last_seen ? Date.parse(String(cr.last_seen).includes("T") ? String(cr.last_seen) : `${String(cr.last_seen)}Z`) : 0;
+    const prev = cardImpressions72h.get(key) || { count: 0, lastSeenMs: 0, clicked: false };
+    if (evType === "impression") {
+      prev.count += cnt;
+      if (Number.isFinite(parsedMs) && parsedMs > prev.lastSeenMs) prev.lastSeenMs = parsedMs;
+    } else if (evType === "click" || evType === "add_to_cart") {
+      prev.clicked = true;
+    }
+    cardImpressions72h.set(key, prev);
+  }
+  return { spentTodayByCampaign, userImpsByCampaign, userClickedCampaigns, cardImpressions72h };
 }
 async function getEligibleSponsoredProductCandidates(db, productById, userId) {
   if (productById.size === 0) return [];
@@ -4454,7 +5588,7 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
        WHERE c.status = 'active'
          AND COALESCE(c.approval_status, 'pending_review') = 'approved'
          AND COALESCE(c.payment_status, 'paid') = 'paid'
-         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal')
+         AND COALESCE(c.ad_format, 'sponsored_product') IN ('sponsored_product', 'flash_deal', 'global_campaign')
          AND COALESCE(sp.is_blocked, 0) = 0
          AND COALESCE(umr.shop_blocked, 0) = 0
        ORDER BY COALESCE(c.is_free_privileged_ad, 0) ASC, c.daily_budget DESC, c.created_at DESC
@@ -4469,7 +5603,7 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
     const adFormat = String(camp.ad_format || "sponsored_product");
     const isFreePriv = Number(camp.is_free_privileged_ad || 0) === 1;
     const priorityRank = isFreePriv ? 1 : 0;
-    const badge = cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? "OFFRE FLASH" : "Sponsoris\xE9");
+    const badge = cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? "OFFRE FLASH" : adFormat === "global_campaign" ? "\xC0 LA UNE" : "Sponsoris\xE9");
     const keywords = parseJsonSafe(camp.keywords_json, []);
     const targetCategory = String(camp.target_category || "");
     const productIds = await resolveCampaignProductIds(db, camp);
@@ -4496,7 +5630,9 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
         keywords,
         targetingJson: String(camp.targeting_json || "{}"),
         recentUserImpressions,
-        recentUserClicked
+        recentUserClicked,
+        flashEndAt: String(camp.flash_end_at || camp.end_date || ""),
+        flashDiscountPct: Math.max(0, Number(camp.flash_discount_pct || 0))
       });
     }
   }
@@ -4505,20 +5641,53 @@ async function getEligibleSponsoredProductCandidates(db, productById, userId) {
 async function getActiveStudyMarketAds(db, context = {}) {
   await reconcileAndSyncAdCampaigns(db);
   const hasRealUser = Boolean(context.userId && context.userId !== "default-user" && context.userId !== "anonymous");
-  const [pacing, userProfileRow, recentUserCatsRows] = await Promise.all([
+  const [pacing, userProfileRow, recentUserInterRows, userMatieresRows] = await Promise.all([
     loadAdPacingAndFrequencyMaps(db, context.userId),
     hasRealUser ? safeFirst(db, "SELECT school, filiere, country FROM users WHERE id = ? LIMIT 1", [String(context.userId)]) : Promise.resolve(null),
     hasRealUser ? safeAll(
       db,
-      `SELECT DISTINCT p.category
+      `SELECT upi.product_id, upi.interaction_type, p.category, p.title, p.brand
            FROM user_product_interactions upi
            JOIN products p ON p.id = upi.product_id
-           WHERE upi.user_id = ? AND COALESCE(p.category, '') != ''
+           WHERE upi.user_id = ?
            ORDER BY datetime(upi.created_at) DESC
-           LIMIT 8`,
+           LIMIT 45`,
+      [String(context.userId)]
+    ) : Promise.resolve([]),
+    hasRealUser ? safeAll(
+      db,
+      `SELECT name FROM matieres WHERE user_id = ? LIMIT 20`,
       [String(context.userId)]
     ) : Promise.resolve([])
   ]);
+  const preferredCategoriesSet = /* @__PURE__ */ new Set();
+  const preferredKeywordsSet = /* @__PURE__ */ new Set();
+  const likedProductIdsSet = /* @__PURE__ */ new Set();
+  for (const row of recentUserInterRows) {
+    const cat = String(row?.category || "").trim();
+    if (cat) preferredCategoriesSet.add(cat);
+    const interType = String(row?.interaction_type || "").toLowerCase();
+    if (interType === "favorite" || interType === "cart_add" || interType === "click" || interType === "purchase") {
+      if (row?.product_id) likedProductIdsSet.add(String(row.product_id));
+      const brand = String(row?.brand || "").trim();
+      if (brand.length >= 3) preferredKeywordsSet.add(brand);
+      for (const tok of String(row?.title || "").split(/[\s,.;:/\-_()+]+/)) {
+        const cleanTok = tok.trim();
+        if (cleanTok.length >= 4) preferredKeywordsSet.add(cleanTok);
+      }
+    }
+  }
+  const userDomainKeywordsSet = /* @__PURE__ */ new Set();
+  for (const rawDomain of [
+    String(userProfileRow?.filiere || ""),
+    String(userProfileRow?.school || ""),
+    ...userMatieresRows.map((m) => String(m?.name || ""))
+  ]) {
+    for (const tok of rawDomain.split(/[\s,.;:/\-_()+]+/)) {
+      const cleanTok = tok.trim();
+      if (cleanTok.length >= 3) userDomainKeywordsSet.add(cleanTok);
+    }
+  }
   const activeRows = await safeAll(
     db,
     `SELECT c.*,
@@ -4560,98 +5729,215 @@ async function getActiveStudyMarketAds(db, context = {}) {
     const productIds = await resolveCampaignProductIds(db, camp);
     const rawEndAt = String(camp.flash_end_at || camp.end_date || "").trim();
     const endAtIso = rawEndAt ? rawEndAt.length <= 10 ? `${rawEndAt}T23:59:59Z` : rawEndAt : "";
-    let fallbackImage = sanitizeAdImageUrl(camp.creative_image_url);
-    let primaryProduct = null;
+    const customCreativeImg = sanitizeAdImageUrl(camp.creative_image_url);
+    const shopFallbackImg = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
+    const campaignProductRows = [];
+    const productRowById = /* @__PURE__ */ new Map();
     if (productIds.length > 0) {
-      primaryProduct = await safeFirst(
+      const fetchIds = productIds.slice(0, 60);
+      const placeholders = fetchIds.map(() => "?").join(",");
+      const rows = await safeAll(
         db,
-        `SELECT id, title, price, image_urls_json FROM products WHERE id = ? LIMIT 1`,
-        [productIds[0]]
+        `SELECT id, title, description, category, subcategory, brand, price, promo_price, image_urls_json
+         FROM products
+         WHERE id IN (${placeholders})`,
+        fetchIds
       );
-      if (!fallbackImage && primaryProduct?.image_urls_json) {
-        const imgs = parseJsonSafe(primaryProduct.image_urls_json, []);
-        fallbackImage = sanitizeAdImageUrl(imgs[0] || "");
+      for (const r of rows) {
+        productRowById.set(String(r.id), r);
+      }
+      for (const pid of fetchIds) {
+        const pr = productRowById.get(String(pid));
+        if (pr) campaignProductRows.push(pr);
       }
     }
-    if (!fallbackImage) {
-      fallbackImage = sanitizeAdImageUrl(camp.shop_banner_url) || sanitizeAdImageUrl(camp.shop_avatar_url);
-    }
-    if (adFormat === "sponsored_product" || adFormat === "flash_deal") {
+    const extractFirstProductImage = (pr) => {
+      if (!pr?.image_urls_json) return "";
+      const imgs = parseJsonSafe(pr.image_urls_json, []);
+      for (const raw of imgs) {
+        const clean = sanitizeAdImageUrl(raw);
+        if (clean) return clean;
+      }
+      return "";
+    };
+    const parsePriceNumber2 = (raw) => {
+      if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+      const digits = String(raw || "").replace(/[^\d]/g, "");
+      return digits ? Math.max(0, parseInt(digits, 10) || 0) : 0;
+    };
+    const isGlobal = adFormat === "global_campaign";
+    const isFlashCapable = adFormat === "flash_deal" || isGlobal;
+    const perProductOverrides = parseJsonSafe(camp.per_product_overrides_json, {});
+    const creativeMode = normalizeCreativeMode(camp.creative_mode, perProductOverrides);
+    const endAtMs = endAtIso ? Date.parse(endAtIso) : NaN;
+    const isFlashExpired = Boolean(Number.isFinite(endAtMs) && Date.now() >= endAtMs);
+    if (adFormat === "sponsored_product" || isFlashCapable) {
       for (const pid of productIds) {
+        const pr = productRowById.get(String(pid)) || null;
+        const resolved = resolveProductAdCreative({
+          creativeMode,
+          adFormat,
+          targetScope: scope,
+          productIdsCount: productIds.length,
+          shopName: String(camp.shop_name || "Boutique"),
+          campaignName: String(camp.name || ""),
+          targetCategory,
+          creativeTheme: String(camp.creative_theme || ""),
+          creativeFlashTheme: String(camp.creative_flash_theme || ""),
+          creativeHeadline: String(camp.creative_headline || ""),
+          creativeSubtitle: String(camp.creative_subtitle || ""),
+          creativeBadge: String(camp.creative_badge || ""),
+          creativeCta: String(camp.creative_cta || ""),
+          customCreativeImg,
+          shopFallbackImg,
+          flashOriginalPrice: Number(camp.flash_original_price || 0),
+          flashPromoPrice: Number(camp.flash_promo_price || 0),
+          flashDiscountPct: Number(camp.flash_discount_pct || 0),
+          pr: pr ? {
+            id: String(pr.id),
+            title: String(pr.title || ""),
+            category: String(pr.category || ""),
+            numericPrice: parsePriceNumber2(pr.price),
+            image: extractFirstProductImage(pr)
+          } : null,
+          prodOv: perProductOverrides[pid] || null
+        });
         if (!sponsoredProducts[pid]) {
           sponsoredProducts[pid] = {
             campaignId: cid,
             sellerId: sid,
             adFormat,
-            badge: cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? "OFFRE FLASH" : "Sponsoris\xE9"),
+            badge: resolved.sponsoredBadge,
+            headline: resolved.productGridHeadline,
+            subtitle: resolved.productGridSubtitle,
+            cta: resolved.cardCta,
+            theme: resolved.resolvedCarouselTheme,
+            imageUrl: resolved.productCardCustomImage,
+            creativeMode,
             keywords,
             targetCategory,
             priorityRank,
             isFreePrivileged: isFreePriv
           };
         }
-        if (adFormat === "flash_deal" && !flashDealProductIds[pid]) {
+        if (isFlashCapable && !isFlashExpired && !flashDealProductIds[pid]) {
           flashDealProductIds[pid] = {
             campaignId: cid,
-            discountPct: Math.max(0, Number(camp.flash_discount_pct || 0)),
-            originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-            promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
+            discountPct: resolved.pct,
+            originalPrice: resolved.resolvedOrig,
+            promoPrice: resolved.resolvedPromo,
             endDate: String(camp.end_date || ""),
             endAt: endAtIso,
-            badge: cleanAdText(camp.creative_badge, 32) || "OFFRE FLASH"
+            badge: resolved.flashBadge,
+            headline: resolved.productGridHeadline,
+            subtitle: resolved.productGridSubtitle,
+            cta: resolved.cardCta
           };
         }
       }
     }
-    if (adFormat === "carousel_banner" || adFormat === "flash_deal") {
-      const pct = Math.max(0, Math.round(Number(camp.flash_discount_pct || 0)));
-      const bannerTitle = cleanAdText(camp.creative_headline, 90) || cleanAdText(primaryProduct?.title || camp.name, 90);
-      const bannerSub = cleanAdText(camp.creative_subtitle, 140) || (adFormat === "flash_deal" && Number(camp.flash_promo_price || 0) > 0 ? `Prix flash ${Math.round(Number(camp.flash_promo_price)).toLocaleString("fr-FR")} FCFA \u2022 ${camp.shop_name}` : `${camp.shop_name}${targetCategory ? ` \u2022 ${targetCategory}` : ""}`);
-      const bannerCta = cleanAdText(camp.creative_cta, 32) || (scope === "shop" ? "Voir la boutique" : scope === "category" ? "Voir le rayon" : "D\xE9couvrir");
-      const bannerBadge = cleanAdText(camp.creative_badge, 32) || (adFormat === "flash_deal" ? pct > 0 ? `FLASH -${pct}%` : "OFFRE FLASH" : "SPONSORIS\xC9");
-      carouselBanners.push({
-        campaignId: cid,
-        sellerId: sid,
-        shopName: String(camp.shop_name || "Boutique"),
-        adFormat: adFormat === "flash_deal" ? "flash_deal" : "carousel_banner",
-        targetScope: scope,
-        targetCategory,
-        productId: productIds[0] || "",
-        productIds,
-        badge: bannerBadge,
-        title: bannerTitle,
-        subtitle: bannerSub,
-        cta: bannerCta,
-        image: fallbackImage,
-        theme: String(camp.creative_theme || (adFormat === "flash_deal" ? "flash" : "dark")),
-        endDate: String(camp.end_date || ""),
-        endAt: endAtIso,
-        flashDiscountPct: pct,
-        flashOriginalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-        flashPromoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
-        isFreePrivileged: isFreePriv
-      });
-      if (adFormat === "flash_deal") {
-        flashDealsHero.push({
-          campaignId: cid,
-          sellerId: sid,
+    if (adFormat === "carousel_banner" || isFlashCapable) {
+      const isProductCards = scope !== "shop" && campaignProductRows.length > 0;
+      const cardUnits = isProductCards ? campaignProductRows.map((pr) => ({ prod: pr, pid: String(pr.id) })) : [{ prod: null, pid: "" }];
+      for (const unit of cardUnits) {
+        const pid = unit.pid;
+        const pr = unit.prod;
+        const prodImg = pr ? extractFirstProductImage(pr) : "";
+        const prodNumericPrice = pr ? parsePriceNumber2(pr.price) : 0;
+        const resolved = resolveProductAdCreative({
+          creativeMode,
+          adFormat,
+          targetScope: pr ? "selected_products" : scope,
+          productIdsCount: cardUnits.length,
           shopName: String(camp.shop_name || "Boutique"),
-          targetScope: scope,
+          campaignName: String(camp.name || ""),
           targetCategory,
-          productId: productIds[0] || "",
-          badge: bannerBadge,
-          title: bannerTitle,
-          subtitle: bannerSub,
-          cta: bannerCta,
-          image: fallbackImage,
-          endAt: endAtIso,
-          discountPct: pct,
-          originalPrice: Math.max(0, Number(camp.flash_original_price || 0)),
-          promoPrice: Math.max(0, Number(camp.flash_promo_price || 0)),
-          isFreePrivileged: isFreePriv
+          creativeTheme: String(camp.creative_theme || ""),
+          creativeFlashTheme: String(camp.creative_flash_theme || ""),
+          creativeHeadline: String(camp.creative_headline || ""),
+          creativeSubtitle: String(camp.creative_subtitle || ""),
+          creativeBadge: String(camp.creative_badge || ""),
+          creativeCta: String(camp.creative_cta || ""),
+          customCreativeImg,
+          shopFallbackImg,
+          flashOriginalPrice: Number(camp.flash_original_price || 0),
+          flashPromoPrice: Number(camp.flash_promo_price || 0),
+          flashDiscountPct: Number(camp.flash_discount_pct || 0),
+          pr: pr ? {
+            id: String(pr.id),
+            title: String(pr.title || ""),
+            category: String(pr.category || ""),
+            numericPrice: prodNumericPrice,
+            image: prodImg
+          } : null,
+          prodOv: pid ? perProductOverrides[pid] || null : null
         });
+        const cardCategory = String(pr?.category || targetCategory || "");
+        const cardKeywords = Array.from(
+          /* @__PURE__ */ new Set([
+            ...keywords,
+            ...pr?.category ? [String(pr.category)] : [],
+            ...pr?.subcategory ? [String(pr.subcategory)] : [],
+            ...pr?.brand ? [String(pr.brand)] : [],
+            ...String(pr?.title || "").split(/[\s,.;:/\-_()+]+/).map((w) => w.trim()).filter((w) => w.length >= 3).slice(0, 8)
+          ])
+        );
+        if (!(adFormat === "flash_deal" && isFlashExpired)) {
+          carouselBanners.push({
+            campaignId: cid,
+            sellerId: sid,
+            shopName: String(camp.shop_name || "Boutique"),
+            adFormat: adFormat === "flash_deal" ? "flash_deal" : "carousel_banner",
+            targetScope: pr ? "selected_products" : scope,
+            targetCategory: cardCategory,
+            productId: pid,
+            productIds: pid ? [pid] : [],
+            productCount: pid ? 1 : 0,
+            badge: resolved.cardBadge,
+            title: resolved.cardTitle,
+            subtitle: resolved.cardSub,
+            cta: resolved.cardCta,
+            image: resolved.bannerImage,
+            images: resolved.bannerImage ? [resolved.bannerImage] : [],
+            theme: resolved.resolvedCarouselTheme,
+            endDate: String(camp.end_date || ""),
+            endAt: endAtIso,
+            flashDiscountPct: resolved.pct,
+            flashOriginalPrice: resolved.resolvedOrig,
+            flashPromoPrice: resolved.resolvedPromo,
+            keywords: cardKeywords,
+            isFreePrivileged: isFreePriv
+          });
+        }
+        if (isFlashCapable && !isFlashExpired) {
+          flashDealsHero.push({
+            campaignId: cid,
+            sellerId: sid,
+            shopName: String(camp.shop_name || "Boutique"),
+            adFormat: isGlobal ? "global_campaign" : "flash_deal",
+            targetScope: pr ? "selected_products" : scope,
+            targetCategory: cardCategory,
+            productId: pid,
+            productIds: pid ? [pid] : [],
+            productCount: pid ? 1 : 0,
+            badge: resolved.flashBadge,
+            title: resolved.cardTitle,
+            subtitle: resolved.cardSub,
+            cta: resolved.cardCta,
+            image: resolved.bannerImage,
+            images: resolved.bannerImage ? [resolved.bannerImage] : [],
+            theme: resolved.resolvedFlashTheme,
+            endAt: endAtIso,
+            discountPct: resolved.pct,
+            originalPrice: resolved.resolvedOrig,
+            promoPrice: resolved.resolvedPromo,
+            keywords: cardKeywords,
+            isFreePrivileged: isFreePriv
+          });
+        }
       }
     }
+    const fallbackImage = customCreativeImg || shopFallbackImg || (campaignProductRows[0] ? extractFirstProductImage(campaignProductRows[0]) : "");
     if (adFormat === "featured_shop") {
       if (!featuredShopIds[sid]) {
         featuredShopIds[sid] = {
@@ -4735,20 +6021,34 @@ async function getActiveStudyMarketAds(db, context = {}) {
   }
   const effectiveAdSeed = context.seed && context.seed.trim() || `${context.userId || "guest"}:${Math.floor(Date.now() / (1e3 * 60 * 20))}`;
   const adUserContext = {
-    preferredCategories: recentUserCatsRows.map((r) => String(r?.category || "")).filter(Boolean),
+    userId: context.userId ? String(context.userId) : void 0,
+    preferredCategories: Array.from(preferredCategoriesSet),
+    preferredKeywords: Array.from(preferredKeywordsSet).slice(0, 30),
+    userDomainKeywords: Array.from(userDomainKeywordsSet).slice(0, 25),
+    likedProductIds: Array.from(likedProductIdsSet).slice(0, 30),
     userCountry: String(userProfileRow?.country || ""),
     userFiliere: String(userProfileRow?.filiere || ""),
     userSchool: String(userProfileRow?.school || ""),
     activeCategory: String(context.category || ""),
-    searchQuery: String(context.query || "")
+    searchQuery: String(context.query || ""),
+    cardImpressions72h: pacing.cardImpressions72h
   };
-  const rankedBanners = rankAdPlacements(carouselBanners, metaByCampaignId, effectiveAdSeed, adUserContext);
-  const rankedFlashHeroes = rankAdPlacements(flashDealsHero, metaByCampaignId, effectiveAdSeed, adUserContext);
+  const rankedBanners = rankAdPlacements(carouselBanners, metaByCampaignId, effectiveAdSeed, adUserContext, {
+    maxPerCampaign: 2,
+    maxPerSeller: 2,
+    maxTotal: 8
+  });
+  const rankedFlashHeroes = rankAdPlacements(flashDealsHero, metaByCampaignId, effectiveAdSeed, adUserContext, {
+    maxPerCampaign: 2,
+    maxPerSeller: 2,
+    maxTotal: 10
+  });
   const rankedFeaturedShops = rankAdPlacements(
     featuredShops.map((sh) => ({ ...sh, targetCategory: sh.shopCategory })),
     metaByCampaignId,
     effectiveAdSeed,
-    adUserContext
+    adUserContext,
+    { maxPerCampaign: 1, maxPerSeller: 1, maxTotal: 8 }
   );
   return {
     sponsoredProducts,
@@ -5011,6 +6311,12 @@ async function buildSellerAdsDashboardPayload(db, sellerId) {
       target_scope: String(c.target_scope || "selected_products"),
       target_category: String(c.target_category || ""),
       target_ids: parseJsonSafe(c.target_ids_json, []),
+      excluded_ids: parseJsonSafe(c.excluded_ids_json, []),
+      per_product_overrides: parseJsonSafe(c.per_product_overrides_json, {}),
+      creative_mode: normalizeCreativeMode(
+        c.creative_mode,
+        parseJsonSafe(c.per_product_overrides_json, {})
+      ),
       objective: String(c.objective || "sales"),
       billing_model: String(c.billing_model || "pack_duration"),
       plan_id: String(c.plan_id || ""),
@@ -5042,6 +6348,7 @@ async function buildSellerAdsDashboardPayload(db, sellerId) {
       creative_cta: String(c.creative_cta || ""),
       creative_image_url: String(c.creative_image_url || ""),
       creative_theme: String(c.creative_theme || "dark"),
+      creative_flash_theme: String(c.creative_flash_theme || ""),
       flash_discount_pct: Number(c.flash_discount_pct || 0),
       flash_original_price: Number(c.flash_original_price || 0),
       flash_promo_price: Number(c.flash_promo_price || 0),
@@ -19073,18 +20380,6 @@ async function extractSafeUser(request, url, ctx, bodyUserId) {
     } catch {
     }
   }
-  if (!uid) {
-    const claimed = String(bodyUserId || url.searchParams.get("userId") || request.headers.get("x-user-id") || "").trim();
-    if (claimed && claimed !== "default-user") {
-      if (ctx.db) {
-        const activeSess = await ctx.db.prepare("SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1").bind(claimed).first().catch(() => null);
-        if (activeSess) {
-          return null;
-        }
-      }
-      uid = claimed;
-    }
-  }
   if (!uid || uid === "default-user") return null;
   let userName = String(user?.name || "").trim();
   let userEmail = String(user?.email || "").trim();
@@ -21113,10 +22408,1042 @@ ${messageBody}` : messageBody;
   return null;
 }
 
+// worker/src/cliptokDelmasSearch.ts
+var ftsSchemaReady = false;
+var lastFtsCheckMs = 0;
+function safeJsonParse2(raw, fallback) {
+  if (raw === void 0 || raw === null || raw === "") return fallback;
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function sanitizeDelmasText(raw, maxLen = 400) {
+  return String(raw || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]*\]\]/gi, "").replace(/<<<\s*(?:DELMAS_TOOL|END_TOOL)\s*>>>/gi, "").replace(/<\/?(?:script|iframe|object|embed|style|system|assistant|user|catalog_data_read_only|tool_result_read_only)[^>]*>/gi, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+function normSearch(raw) {
+  return String(raw || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function parseNumericFcfa(val) {
+  if (typeof val === "number") return Number.isFinite(val) && val > 0 ? val : 0;
+  const s = String(val || "").trim();
+  if (!s) return 0;
+  const cleaned = s.replace(/\u00A0|\u202F/g, " ").replace(/(\d)\s+(?=\d)/g, "$1");
+  const m = cleaned.match(/\d+(?:[.,]\d+)?/);
+  if (!m) return 0;
+  const n = parseFloat(m[0].replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function resolveDelmasProductPricing(p) {
+  const retailRaw = parseNumericFcfa(p?.price);
+  const promoRaw = parseNumericFcfa(p?.promo_price);
+  const compareRaw = parseNumericFcfa(p?.compare_at_price);
+  const wsDirect = parseNumericFcfa(p?.wholesale_price);
+  const unitPricing = safeJsonParse2(p?.unit_pricing_json ?? p?.unit_pricing, []);
+  const tieredPricing = safeJsonParse2(p?.tiered_pricing_json ?? p?.tiered_pricing, []);
+  const wholesaleParams = safeJsonParse2(p?.wholesale_params_json ?? p?.wholesale_params, []);
+  const unitPrices = [];
+  if (Array.isArray(unitPricing)) {
+    for (const u of unitPricing) {
+      const up = parseNumericFcfa(u?.price ?? u?.unit_price ?? u?.retail_price);
+      if (up > 0) unitPrices.push(up);
+    }
+  }
+  const tierEntries = [];
+  const collectTiers = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const t of arr) {
+      const tp = parseNumericFcfa(t?.price ?? t?.unit_price ?? t?.unitPrice ?? t?.wholesale_price);
+      const minQ = Math.max(1, Number(t?.min_qty ?? t?.minQty ?? t?.min ?? 1));
+      const maxQ = t?.max_qty ?? t?.maxQty ?? t?.max;
+      if (tp > 0) {
+        tierEntries.push({ minQty: minQ, maxQty: maxQ ? Number(maxQ) : void 0, price: tp });
+      }
+      if (Array.isArray(t?.tiers)) collectTiers(t.tiers);
+    }
+  };
+  collectTiers(tieredPricing);
+  collectTiers(wholesaleParams);
+  const retailPrice = retailRaw > 0 ? retailRaw : unitPrices.length > 0 ? Math.min(...unitPrices) : 0;
+  const wsCandidates = [...tierEntries.map((t) => t.price), ...wsDirect > 0 ? [wsDirect] : []];
+  const wholesaleMinPrice = wsCandidates.length > 0 ? Math.min(...wsCandidates) : 0;
+  const activeRetail = promoRaw > 0 && (retailPrice === 0 || promoRaw < retailPrice) ? promoRaw : retailPrice;
+  const effectivePrice = p?.sale_mode === "wholesale_only" ? wholesaleMinPrice || activeRetail : activeRetail || wholesaleMinPrice;
+  let hasDiscount = false;
+  let discountPercent = 0;
+  if (promoRaw > 0 && retailPrice > promoRaw) {
+    hasDiscount = true;
+    discountPercent = Math.round((retailPrice - promoRaw) / retailPrice * 100);
+  } else if (compareRaw > 0 && effectivePrice > 0 && compareRaw > effectivePrice) {
+    hasDiscount = true;
+    discountPercent = Math.round((compareRaw - effectivePrice) / compareRaw * 100);
+  } else if (wholesaleMinPrice > 0 && retailPrice > wholesaleMinPrice) {
+    hasDiscount = true;
+    discountPercent = Math.round((retailPrice - wholesaleMinPrice) / retailPrice * 100);
+  } else if (tierEntries.length >= 2) {
+    const maxTier = Math.max(...tierEntries.map((t) => t.price));
+    const minTier = Math.min(...tierEntries.map((t) => t.price));
+    if (maxTier > minTier) {
+      hasDiscount = true;
+      discountPercent = Math.round((maxTier - minTier) / maxTier * 100);
+    }
+  }
+  const fmt = (n) => `${Math.round(n).toLocaleString("fr-FR").replace(/\u202F|\u00A0/g, " ")} FCFA`;
+  const displayPrice = effectivePrice > 0 ? p?.sale_mode === "wholesale_only" ? `D\xE8s ${fmt(effectivePrice)}` : fmt(effectivePrice) : "Prix sur demande";
+  let wholesaleSummary = "";
+  if (tierEntries.length > 0) {
+    const sorted = [...tierEntries].sort((a, b) => a.minQty - b.minQty);
+    wholesaleSummary = sorted.slice(0, 4).map((t) => `${t.minQty}${t.maxQty ? `-${t.maxQty}` : "+"} pcs : ${fmt(t.price)}/pcs`).join(" | ");
+  } else if (wholesaleMinPrice > 0) {
+    const minQ = Math.max(1, Number(p?.min_order_qty || 1));
+    wholesaleSummary = `Gros d\xE8s ${minQ} pcs : ${fmt(wholesaleMinPrice)}/pcs`;
+  }
+  return {
+    effectivePrice,
+    retailPrice,
+    promoPrice: promoRaw,
+    compareAtPrice: compareRaw,
+    wholesaleMinPrice,
+    hasDiscount,
+    discountPercent,
+    displayPrice,
+    wholesaleSummary
+  };
+}
+function flattenSpecsAndVariants(p) {
+  const parts = [];
+  const specs = safeJsonParse2(p?.custom_specs_json ?? p?.custom_specs, []);
+  if (Array.isArray(specs)) {
+    for (const s of specs) {
+      if (s && (s.label || s.key || s.name)) {
+        parts.push(`${s.label || s.key || s.name}: ${s.value || ""}`);
+      }
+    }
+  }
+  const variants = safeJsonParse2(p?.variants_json ?? p?.variants, []);
+  if (Array.isArray(variants)) {
+    for (const v of variants) {
+      if (!v) continue;
+      if (v.color) parts.push(String(v.color));
+      if (v.size) parts.push(String(v.size));
+      if (v.name) parts.push(String(v.name));
+      if (v.label) parts.push(String(v.label));
+    }
+  }
+  const cats = safeJsonParse2(p?.categories_json, []);
+  if (Array.isArray(cats)) parts.push(cats.map(String).join(" "));
+  const tags = safeJsonParse2(p?.tags_json, []);
+  if (Array.isArray(tags)) parts.push(tags.map(String).join(" "));
+  return parts.join(" ").slice(0, 800);
+}
+async function ensureDelmasFtsSynced(db, force = false) {
+  if (!db) return false;
+  const now = Date.now();
+  if (!force && ftsSchemaReady && now - lastFtsCheckMs < 15e3) return true;
+  try {
+    if (!ftsSchemaReady) {
+      await db.prepare(
+        `CREATE TABLE IF NOT EXISTS cliptok_fts_meta (
+            key TEXT PRIMARY KEY,
+            val TEXT DEFAULT '',
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`
+      ).run();
+      await db.prepare(
+        `CREATE VIRTUAL TABLE IF NOT EXISTS cliptok_products_fts USING fts5(
+            product_id UNINDEXED,
+            seller_id UNINDEXED,
+            title,
+            description,
+            category,
+            brand_keywords,
+            specs_variants,
+            shop_info,
+            tokenize='unicode61 remove_diacritics 2'
+          )`
+      ).run();
+      await db.prepare(
+        `CREATE VIRTUAL TABLE IF NOT EXISTS cliptok_shops_fts USING fts5(
+            shop_id UNINDEXED,
+            shop_name,
+            shop_category,
+            shop_description,
+            location,
+            tokenize='unicode61 remove_diacritics 2'
+          )`
+      ).run();
+      ftsSchemaReady = true;
+    }
+    lastFtsCheckMs = now;
+    const [prodSig, shopSig, metaRow] = await Promise.all([
+      db.prepare(
+        `SELECT COUNT(*) AS cnt, MAX(COALESCE(updated_at, created_at)) AS last_ts
+           FROM products
+           WHERE COALESCE(moderation_status, 'active') = 'active'
+             AND COALESCE(status, 'published') = 'published'
+             AND COALESCE(visibility, 'public') = 'public'`
+      ).first().catch(() => null),
+      db.prepare(
+        `SELECT COUNT(*) AS cnt, MAX(COALESCE(updated_at, created_at)) AS last_ts
+           FROM shop_profiles
+           WHERE COALESCE(is_blocked, 0) = 0 AND COALESCE(TRIM(shop_name), '') != ''`
+      ).first().catch(() => null),
+      db.prepare("SELECT val FROM cliptok_fts_meta WHERE key = 'catalog_sig' LIMIT 1").first().catch(() => null)
+    ]);
+    const currentSig = `p:${Number(prodSig?.cnt || 0)}:${String(prodSig?.last_ts || "")}|s:${Number(shopSig?.cnt || 0)}:${String(shopSig?.last_ts || "")}`;
+    if (!force && metaRow && String(metaRow.val || "") === currentSig) {
+      return true;
+    }
+    const [allProdsRes, allShopsRes] = await Promise.all([
+      db.prepare(
+        `SELECT p.*,
+                  COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS resolved_shop_name,
+                  COALESCE(sp.city, '') AS resolved_shop_city,
+                  COALESCE(sp.shop_category, '') AS resolved_shop_category
+           FROM products p
+           LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+           WHERE COALESCE(p.moderation_status, 'active') = 'active'
+             AND COALESCE(p.status, 'published') = 'published'
+             AND COALESCE(p.visibility, 'public') = 'public'
+             AND COALESCE(sp.is_blocked, 0) = 0
+             AND COALESCE(umr.shop_blocked, 0) = 0`
+      ).all().catch(() => ({ results: [] })),
+      db.prepare(
+        `SELECT sp.user_id, sp.shop_name, sp.shop_category, sp.shop_specialties_json, sp.shop_description, sp.city, sp.country
+           FROM shop_profiles sp
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+           WHERE COALESCE(sp.is_blocked, 0) = 0
+             AND COALESCE(umr.shop_blocked, 0) = 0
+             AND COALESCE(TRIM(sp.shop_name), '') != ''`
+      ).all().catch(() => ({ results: [] }))
+    ]);
+    await db.prepare("DELETE FROM cliptok_products_fts").run();
+    const prods = allProdsRes.results || [];
+    const prodStmts = [];
+    for (const p of prods) {
+      prodStmts.push(
+        db.prepare(
+          `INSERT INTO cliptok_products_fts
+             (product_id, seller_id, title, description, category, brand_keywords, specs_variants, shop_info)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          String(p.id),
+          String(p.seller_id || ""),
+          sanitizeDelmasText(p.title, 200),
+          sanitizeDelmasText(p.description, 1200),
+          sanitizeDelmasText(`${p.category || ""} ${p.subcategory || ""} ${p.shop_category_name || ""}`, 240),
+          sanitizeDelmasText(`${p.brand || ""} ${p.keywords || ""} ${p.sku || ""} ${p.product_label || ""}`, 300),
+          sanitizeDelmasText(flattenSpecsAndVariants(p), 600),
+          sanitizeDelmasText(`${p.resolved_shop_name || ""} ${p.resolved_shop_city || ""} ${p.resolved_shop_category || ""}`, 240)
+        )
+      );
+    }
+    for (let i = 0; i < prodStmts.length; i += 50) {
+      await db.batch(prodStmts.slice(i, i + 50)).catch(() => {
+      });
+    }
+    await db.prepare("DELETE FROM cliptok_shops_fts").run();
+    const shops = allShopsRes.results || [];
+    const shopStmts = [];
+    for (const s of shops) {
+      const specs = safeJsonParse2(s.shop_specialties_json, []);
+      shopStmts.push(
+        db.prepare(
+          `INSERT INTO cliptok_shops_fts (shop_id, shop_name, shop_category, shop_description, location)
+             VALUES (?, ?, ?, ?, ?)`
+        ).bind(
+          String(s.user_id),
+          sanitizeDelmasText(s.shop_name, 140),
+          sanitizeDelmasText(`${s.shop_category || ""} ${Array.isArray(specs) ? specs.join(" ") : ""}`, 240),
+          sanitizeDelmasText(s.shop_description, 600),
+          sanitizeDelmasText(`${s.city || ""} ${s.country || ""}`, 140)
+        )
+      );
+    }
+    for (let i = 0; i < shopStmts.length; i += 50) {
+      await db.batch(shopStmts.slice(i, i + 50)).catch(() => {
+      });
+    }
+    await db.prepare(
+      `INSERT INTO cliptok_fts_meta (key, val, updated_at)
+         VALUES ('catalog_sig', ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(key) DO UPDATE SET val = excluded.val, updated_at = CURRENT_TIMESTAMP`
+    ).bind(currentSig).run().catch(() => {
+    });
+    return true;
+  } catch (e) {
+    console.warn("[Delmas FTS5 Sync Warning]", e);
+    return false;
+  }
+}
+function buildFtsMatchQuery(rawQuery, mode = "and") {
+  const stopWords = /* @__PURE__ */ new Set([
+    "le",
+    "la",
+    "les",
+    "un",
+    "une",
+    "des",
+    "du",
+    "de",
+    "au",
+    "aux",
+    "et",
+    "ou",
+    "en",
+    "sur",
+    "pour",
+    "avec",
+    "sans",
+    "dans",
+    "par",
+    "est",
+    "sont",
+    "je",
+    "tu",
+    "il",
+    "elle",
+    "nous",
+    "vous",
+    "moi",
+    "mon",
+    "ma",
+    "mes",
+    "ce",
+    "cette",
+    "produit",
+    "produits",
+    "article",
+    "articles",
+    "boutique",
+    "boutiques",
+    "acheter",
+    "commander",
+    "prix",
+    "fcfa",
+    "moins",
+    "plus",
+    "cher",
+    "chers",
+    "pas",
+    "tres",
+    "bien",
+    "tout",
+    "tous",
+    "toutes",
+    "quel",
+    "quelle",
+    "quels",
+    "disponible",
+    "disponibles",
+    "studymarket",
+    "studycloud",
+    "cliptok",
+    "delmas"
+  ]);
+  const tokens = normSearch(rawQuery).split(/\s+/).filter((t) => t.length >= 2 && !stopWords.has(t)).slice(0, 7);
+  if (tokens.length === 0) return "";
+  const joiner = mode === "or" ? " OR " : " ";
+  return tokens.map((t) => `${t.replace(/[^a-z0-9]/g, "")}*`).filter((t) => t.length >= 3).join(joiner);
+}
+async function enrichProductsList(db, rows, userId) {
+  if (!rows || rows.length === 0) return [];
+  const ids = rows.map((r) => String(r.id)).filter(Boolean);
+  const ratingMap = /* @__PURE__ */ new Map();
+  try {
+    const ph = ids.map(() => "?").join(",");
+    const revRes = await db.prepare(
+      `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
+         FROM product_reviews pr
+         LEFT JOIN products p ON p.id = pr.product_id
+         WHERE pr.product_id IN (${ph}) AND COALESCE(pr.user_id, '') != ''
+         ORDER BY datetime(pr.created_at) DESC`
+    ).bind(...ids).all();
+    const seen = /* @__PURE__ */ new Set();
+    const acc = /* @__PURE__ */ new Map();
+    for (const r of revRes.results || []) {
+      const pid = String(r.product_id || "");
+      const uid = String(r.user_id || "").trim();
+      const sid = String(r.seller_id || "").trim();
+      if (!pid || !uid || sid && uid === sid) continue;
+      const pk = `${pid}::${uid}`;
+      if (seen.has(pk)) continue;
+      seen.add(pk);
+      const cur = acc.get(pid) || { sum: 0, count: 0 };
+      cur.sum += Math.max(1, Math.min(5, Number(r.rating) || 5));
+      cur.count += 1;
+      acc.set(pid, cur);
+    }
+    for (const [pid, v] of acc.entries()) {
+      ratingMap.set(pid, { avg: Number((v.sum / v.count).toFixed(1)), count: v.count });
+    }
+  } catch {
+  }
+  const prodById = /* @__PURE__ */ new Map();
+  for (const r of rows) prodById.set(String(r.id), r);
+  const sponsoredByProdId = /* @__PURE__ */ new Map();
+  try {
+    const candidates = await getEligibleSponsoredProductCandidates(db, prodById, userId || null);
+    for (const c of candidates || []) {
+      const pid = String(c?.product?.id || c?.productId || "");
+      if (pid) {
+        sponsoredByProdId.set(pid, {
+          campaignId: String(c?.campaign?.id || c?.campaignId || ""),
+          badge: String(c?.badge || "Sponsoris\xE9")
+        });
+      }
+    }
+  } catch {
+  }
+  return rows.map((r) => {
+    const pid = String(r.id);
+    const pricing = resolveDelmasProductPricing(r);
+    const rat = ratingMap.get(pid) || { avg: 0, count: 0 };
+    const adInfo = sponsoredByProdId.get(pid);
+    const isSponsored = Boolean(adInfo || Number(r.is_boosted || 0) === 1);
+    const shopName = sanitizeDelmasText(r.shop_name || r.seller_name || "Boutique", 90);
+    return {
+      ...r,
+      id: pid,
+      title: sanitizeDelmasText(r.title, 160),
+      description: sanitizeDelmasText(r.description, 1e3),
+      shop_name: shopName,
+      seller_name: shopName,
+      shop_city: sanitizeDelmasText(r.shop_city || "", 80),
+      avg_rating: rat.avg,
+      reviews_count: rat.count,
+      resolved_pricing: pricing,
+      _ad_is_sponsored: isSponsored,
+      _ad_badge: isSponsored ? adInfo?.badge || "Sponsoris\xE9" : void 0,
+      _ad_campaign_id: adInfo?.campaignId || void 0
+    };
+  });
+}
+var PRODUCT_BASE_SELECT = `
+  SELECT p.*,
+         COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
+         COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+         COALESCE(sp.is_verified, 0) AS shop_is_verified,
+         COALESCE(sp.city, '') AS shop_city,
+         COALESCE(sp.country, p.seller_country, '') AS shop_country,
+         COALESCE(sp.shop_category, '') AS shop_category
+  FROM products p
+  LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+  LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+  WHERE COALESCE(p.moderation_status, 'active') = 'active'
+    AND COALESCE(p.status, 'published') = 'published'
+    AND COALESCE(p.visibility, 'public') = 'public'
+    AND COALESCE(sp.is_blocked, 0) = 0
+    AND COALESCE(umr.shop_blocked, 0) = 0
+`;
+function formatProductLineForAi(p, includeFullDetails = false) {
+  const pr = p.resolved_pricing || resolveDelmasProductPricing(p);
+  const verified = Number(p.shop_is_verified || 0) === 1 ? "Certifi\xE9e" : "Standard";
+  const sponsored = p._ad_is_sponsored ? " | [SPONSORIS\xC9 / PUB ACTIVE]" : "";
+  const promo = pr.hasDiscount && pr.discountPercent > 0 ? ` | R\xE9duction -${pr.discountPercent}%` : "";
+  const ws = pr.wholesaleSummary ? ` | Paliers gros: ${pr.wholesaleSummary}` : "";
+  const rating = Number(p.reviews_count || 0) > 0 ? ` | Note: ${p.avg_rating}/5 (${p.reviews_count} avis)` : "";
+  const mode = p.sale_mode === "wholesale_only" ? "Gros uniquement" : p.sale_mode === "normal_with_wholesale" ? "Unit\xE9 & Gros" : "\xC0 l'unit\xE9";
+  const stock = p.stock_qty !== void 0 && p.stock_qty !== null ? `Stock: ${p.stock_qty}` : "";
+  const base = `- ID=${p.id} | Titre="${p.title}" | Prix exact=${pr.displayPrice}${promo}${ws}${sponsored} | Mode=${mode} | Cat\xE9gorie=${p.category || "Autre"}${p.subcategory ? ` > ${p.subcategory}` : ""} | ${stock}${rating} | Boutique="${p.shop_name}" (ID=${p.seller_id}, ${verified}${p.shop_city ? `, ${p.shop_city}` : ""})`;
+  if (!includeFullDetails) {
+    const shortDesc = sanitizeDelmasText(p.description, 180);
+    return shortDesc ? `${base}
+  Aper\xE7u: "${shortDesc}"` : base;
+  }
+  const specs = safeJsonParse2(p.custom_specs_json, []);
+  const specsTxt = Array.isArray(specs) && specs.length > 0 ? specs.map((s) => `${s.label || s.key || s.name}: ${s.value || ""}`).join(" ; ") : "";
+  const variants = safeJsonParse2(p.variants_json, []);
+  const variantsTxt = Array.isArray(variants) && variants.length > 0 ? variants.slice(0, 12).map((v) => [v.color, v.size, v.name, v.price ? `${v.price} FCFA` : ""].filter(Boolean).join(" / ")).filter(Boolean).join(" ; ") : "";
+  return [
+    base,
+    p.description ? `  Description compl\xE8te: "${sanitizeDelmasText(p.description, 850)}"` : "",
+    p.brand || p.condition_state || p.warranty || p.prep_delay ? `  Infos: Marque=${p.brand || "\u2014"} | \xC9tat=${p.condition_state || "Neuf"} | Garantie=${p.warranty || "\u2014"} | Pr\xE9paration=${p.prep_delay || "\u2014"}` : "",
+    specsTxt ? `  Caract\xE9ristiques: ${sanitizeDelmasText(specsTxt, 450)}` : "",
+    variantsTxt ? `  Variantes disponibles: ${sanitizeDelmasText(variantsTxt, 350)}` : ""
+  ].filter(Boolean).join("\n");
+}
+function formatShopLineForAi(s) {
+  const verified = Number(s.is_verified || 0) === 1 ? "Certifi\xE9e" : "Standard";
+  const specs = safeJsonParse2(s.shop_specialties_json, []);
+  const specsStr = Array.isArray(specs) && specs.length > 0 ? specs.join(", ") : s.shop_category || "G\xE9n\xE9ral";
+  return `- SHOP_ID=${s.id} | Nom="${sanitizeDelmasText(s.shop_name, 90)}" (${verified}) | ${Number(s.subscriber_count || 0)} abonn\xE9s | ${Number(s.product_count || 0)} produits | Sp\xE9cialit\xE9s: ${sanitizeDelmasText(specsStr, 120)} | Ville: ${sanitizeDelmasText(s.city || "Non pr\xE9cis\xE9e", 60)}${s.shop_description ? ` | Description: "${sanitizeDelmasText(s.shop_description, 180)}"` : ""}`;
+}
+async function executeDelmasShoppingTool(db, tool, rawArgs = {}, userId) {
+  const ftsReady = await ensureDelmasFtsSynced(db);
+  if (tool === "search_products") {
+    const query = sanitizeDelmasText(rawArgs.query || "", 200);
+    const category = sanitizeDelmasText(rawArgs.category || "", 100);
+    const saleMode = String(rawArgs.saleMode || rawArgs.sale_mode || "all").toLowerCase();
+    const promoOnly = Boolean(rawArgs.promoOnly || rawArgs.promo_only);
+    const verifiedOnly = Boolean(rawArgs.verifiedOnly || rawArgs.verified_only);
+    const city = sanitizeDelmasText(rawArgs.city || "", 80);
+    const sellerId = String(rawArgs.sellerId || rawArgs.seller_id || "").trim().slice(0, 100);
+    const minPrice = rawArgs.minPrice ? parseNumericFcfa(rawArgs.minPrice) : 0;
+    const maxPrice = rawArgs.maxPrice ? parseNumericFcfa(rawArgs.maxPrice) : 0;
+    const sort = String(rawArgs.sort || "relevance").toLowerCase();
+    const limit = Math.max(1, Math.min(12, Number(rawArgs.limit || 8)));
+    let candidateRows = [];
+    const ftsScores = /* @__PURE__ */ new Map();
+    if (query && ftsReady) {
+      const ftsAnd = buildFtsMatchQuery(query, "and");
+      if (ftsAnd) {
+        const ftsRes = await db.prepare(
+          `SELECT product_id, bm25(cliptok_products_fts, 10.0, 4.0, 5.0, 6.0, 4.0, 3.0) AS rank
+             FROM cliptok_products_fts
+             WHERE cliptok_products_fts MATCH ?
+             ORDER BY rank ASC
+             LIMIT 120`
+        ).bind(ftsAnd).all().catch(() => ({ results: [] }));
+        for (const r of ftsRes.results || []) {
+          ftsScores.set(String(r.product_id), -Number(r.rank || 0) + 20);
+        }
+      }
+      if (ftsScores.size < 3) {
+        const ftsOr = buildFtsMatchQuery(query, "or");
+        if (ftsOr && ftsOr !== ftsAnd) {
+          const ftsRes2 = await db.prepare(
+            `SELECT product_id, bm25(cliptok_products_fts, 10.0, 4.0, 5.0, 6.0, 4.0, 3.0) AS rank
+               FROM cliptok_products_fts
+               WHERE cliptok_products_fts MATCH ?
+               ORDER BY rank ASC
+               LIMIT 120`
+          ).bind(ftsOr).all().catch(() => ({ results: [] }));
+          for (const r of ftsRes2.results || []) {
+            const pid = String(r.product_id);
+            if (!ftsScores.has(pid)) ftsScores.set(pid, -Number(r.rank || 0) + 5);
+          }
+        }
+      }
+      if (ftsScores.size > 0) {
+        const matchedIds = Array.from(ftsScores.keys()).slice(0, 100);
+        const ph = matchedIds.map(() => "?").join(",");
+        const res = await db.prepare(`${PRODUCT_BASE_SELECT} AND p.id IN (${ph})`).bind(...matchedIds).all().catch(() => ({ results: [] }));
+        candidateRows = res.results || [];
+      }
+    }
+    if (candidateRows.length === 0) {
+      let sql = PRODUCT_BASE_SELECT;
+      const binds = [];
+      if (sellerId) {
+        sql += " AND p.seller_id = ?";
+        binds.push(sellerId);
+      }
+      if (verifiedOnly) {
+        sql += " AND COALESCE(sp.is_verified, 0) = 1";
+      }
+      if (city) {
+        sql += " AND LOWER(COALESCE(sp.city, '')) LIKE LOWER(?)";
+        binds.push(`%${city}%`);
+      }
+      if (query) {
+        const qTokens = normSearch(query).split(/\s+/).filter((t) => t.length >= 2).slice(0, 4);
+        if (qTokens.length > 0) {
+          const orClauses = qTokens.map(
+            () => `(LOWER(p.title) LIKE ? OR LOWER(COALESCE(p.description, '')) LIKE ? OR LOWER(COALESCE(p.category, '')) LIKE ? OR LOWER(COALESCE(p.brand, '')) LIKE ? OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?)`
+          );
+          sql += ` AND (${orClauses.join(" OR ")})`;
+          for (const tk of qTokens) {
+            const lk = `%${tk}%`;
+            binds.push(lk, lk, lk, lk, lk);
+          }
+        }
+      }
+      sql += " ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 150";
+      const res = await db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
+      candidateRows = res.results || [];
+    }
+    let enriched2 = await enrichProductsList(db, candidateRows, userId);
+    if (sellerId) enriched2 = enriched2.filter((p) => String(p.seller_id) === sellerId);
+    if (verifiedOnly) enriched2 = enriched2.filter((p) => Number(p.shop_is_verified || 0) === 1);
+    if (city) {
+      const cNorm = normSearch(city);
+      enriched2 = enriched2.filter((p) => normSearch(p.shop_city).includes(cNorm));
+    }
+    if (category) {
+      const catNorm = normSearch(category);
+      enriched2 = enriched2.filter(
+        (p) => normSearch(`${p.category} ${p.subcategory} ${p.categories_json || ""} ${p.shop_category || ""}`).includes(catNorm)
+      );
+    }
+    if (saleMode === "wholesale") {
+      enriched2 = enriched2.filter(
+        (p) => p.sale_mode === "wholesale_only" || p.sale_mode === "normal_with_wholesale" || p.resolved_pricing.wholesaleMinPrice > 0
+      );
+    } else if (saleMode === "retail") {
+      enriched2 = enriched2.filter((p) => p.sale_mode !== "wholesale_only");
+    }
+    if (promoOnly) {
+      enriched2 = enriched2.filter((p) => p.resolved_pricing.hasDiscount);
+    }
+    if (minPrice > 0) {
+      enriched2 = enriched2.filter((p) => p.resolved_pricing.effectivePrice >= minPrice);
+    }
+    if (maxPrice > 0) {
+      enriched2 = enriched2.filter(
+        (p) => p.resolved_pricing.effectivePrice > 0 && p.resolved_pricing.effectivePrice <= maxPrice
+      );
+    }
+    enriched2.sort((a, b) => {
+      if (sort === "price_asc") {
+        const pa = a.resolved_pricing.effectivePrice || 999999999;
+        const pb = b.resolved_pricing.effectivePrice || 999999999;
+        return pa - pb;
+      }
+      if (sort === "price_desc") {
+        return (b.resolved_pricing.effectivePrice || 0) - (a.resolved_pricing.effectivePrice || 0);
+      }
+      if (sort === "popular") {
+        return Number(b.sales || 0) - Number(a.sales || 0) || Number(b.views || 0) - Number(a.views || 0);
+      }
+      if (sort === "rating_desc") {
+        return Number(b.avg_rating || 0) - Number(a.avg_rating || 0) || Number(b.reviews_count || 0) - Number(a.reviews_count || 0);
+      }
+      if (sort === "recent") {
+        return new Date(String(b.created_at || 0)).getTime() - new Date(String(a.created_at || 0)).getTime();
+      }
+      const sa = (ftsScores.get(a.id) || 0) + (a._ad_is_sponsored ? 4 : 0) + (Number(a.shop_is_verified || 0) === 1 ? 2 : 0);
+      const sb = (ftsScores.get(b.id) || 0) + (b._ad_is_sponsored ? 4 : 0) + (Number(b.shop_is_verified || 0) === 1 ? 2 : 0);
+      return sb - sa || Number(b.sales || 0) - Number(a.sales || 0);
+    });
+    const selected = enriched2.slice(0, limit);
+    const summaryText2 = selected.length === 0 ? `Aucun produit trouv\xE9 pour ces crit\xE8res (query="${query}", category="${category}", maxPrice=${maxPrice || "aucun"}, saleMode=${saleMode}). Tu peux essayer d'autres mots-cl\xE9s/synonymes ou v\xE9rifier get_offers_and_categories.` : `Trouv\xE9 ${enriched2.length} produit(s) (affichage des ${selected.length} meilleurs) :
+` + selected.map((p) => formatProductLineForAi(p, false)).join("\n");
+    return {
+      tool,
+      summaryText: summaryText2,
+      products: selected,
+      shops: [],
+      meta: { totalFound: enriched2.length, shown: selected.length, ftsUsed: ftsScores.size > 0 }
+    };
+  }
+  if (tool === "get_product_details") {
+    const rawIds = Array.isArray(rawArgs.productIds) ? rawArgs.productIds.map(String) : rawArgs.productId || rawArgs.id ? [String(rawArgs.productId || rawArgs.id)] : [];
+    const ids = Array.from(new Set(rawIds.map((x) => x.trim()).filter(Boolean))).slice(0, 5);
+    if (ids.length === 0) {
+      return { tool, summaryText: "Aucun productId fourni.", products: [], shops: [] };
+    }
+    const ph = ids.map(() => "?").join(",");
+    const [prodRes, revRes] = await Promise.all([
+      db.prepare(`${PRODUCT_BASE_SELECT} AND p.id IN (${ph})`).bind(...ids).all().catch(() => ({ results: [] })),
+      db.prepare(
+        `SELECT product_id, user_name, rating, comment, created_at
+           FROM product_reviews
+           WHERE product_id IN (${ph}) AND COALESCE(TRIM(comment), '') != ''
+           ORDER BY datetime(created_at) DESC
+           LIMIT 15`
+      ).bind(...ids).all().catch(() => ({ results: [] }))
+    ]);
+    const enriched2 = await enrichProductsList(db, prodRes.results || [], userId);
+    const reviewsByProd = /* @__PURE__ */ new Map();
+    for (const r of revRes.results || []) {
+      const pid = String(r.product_id);
+      const list = reviewsByProd.get(pid) || [];
+      if (list.length < 4) list.push(r);
+      reviewsByProd.set(pid, list);
+    }
+    const lines = enriched2.map((p) => {
+      const revs = reviewsByProd.get(p.id) || [];
+      const revBlock = revs.length > 0 ? `
+  Avis acheteurs r\xE9cents:
+` + revs.map(
+        (r) => `    \u2022 ${sanitizeDelmasText(r.user_name || "Acheteur", 40)} (${r.rating}/5) : "${sanitizeDelmasText(r.comment, 180)}"`
+      ).join("\n") : "";
+      return formatProductLineForAi(p, true) + revBlock;
+    });
+    return {
+      tool,
+      summaryText: lines.length > 0 ? `Fiches d\xE9taill\xE9es compl\xE8tes (${lines.length}) :
+${lines.join("\n\n")}` : "Produit introuvable ou indisponible.",
+      products: enriched2,
+      shops: []
+    };
+  }
+  if (tool === "search_shops") {
+    const query = sanitizeDelmasText(rawArgs.query || "", 160);
+    const category = sanitizeDelmasText(rawArgs.category || "", 100);
+    const city = sanitizeDelmasText(rawArgs.city || "", 80);
+    const verifiedOnly = Boolean(rawArgs.verifiedOnly || rawArgs.verified_only);
+    const limit = Math.max(1, Math.min(8, Number(rawArgs.limit || 6)));
+    let matchedShopIds = [];
+    if (query && ftsReady) {
+      const ftsQ = buildFtsMatchQuery(query, "or");
+      if (ftsQ) {
+        const res = await db.prepare(
+          `SELECT shop_id, bm25(cliptok_shops_fts, 10.0, 5.0, 3.0, 4.0) AS rank
+             FROM cliptok_shops_fts
+             WHERE cliptok_shops_fts MATCH ?
+             ORDER BY rank ASC
+             LIMIT 40`
+        ).bind(ftsQ).all().catch(() => ({ results: [] }));
+        matchedShopIds = (res.results || []).map((r) => String(r.shop_id));
+      }
+    }
+    let sql = `
+      SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
+             sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
+             sp.return_policy, sp.terms_of_sale, sp.promo_banner_text, sp.theme_accent,
+             COALESCE(sp.is_verified, 0) AS is_verified,
+             (SELECT COUNT(*) FROM products p2
+              WHERE p2.seller_id = sp.user_id
+                AND COALESCE(p2.moderation_status, 'active') = 'active'
+                AND COALESCE(p2.status, 'published') = 'published'
+                AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
+             (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+      FROM shop_profiles sp
+      LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+      WHERE COALESCE(sp.is_blocked, 0) = 0
+        AND COALESCE(umr.shop_blocked, 0) = 0
+        AND COALESCE(TRIM(sp.shop_name), '') != ''
+    `;
+    const binds = [];
+    if (matchedShopIds.length > 0) {
+      sql += ` AND sp.user_id IN (${matchedShopIds.map(() => "?").join(",")})`;
+      binds.push(...matchedShopIds);
+    } else if (query) {
+      const lk = `%${query}%`;
+      sql += ` AND (LOWER(sp.shop_name) LIKE LOWER(?) OR LOWER(COALESCE(sp.shop_category, '')) LIKE LOWER(?) OR LOWER(COALESCE(sp.shop_description, '')) LIKE LOWER(?) OR LOWER(COALESCE(sp.city, '')) LIKE LOWER(?))`;
+      binds.push(lk, lk, lk, lk);
+    }
+    if (verifiedOnly) sql += " AND COALESCE(sp.is_verified, 0) = 1";
+    if (city) {
+      sql += " AND LOWER(COALESCE(sp.city, '')) LIKE LOWER(?)";
+      binds.push(`%${city}%`);
+    }
+    sql += " ORDER BY COALESCE(sp.is_verified, 0) DESC, subscriber_count DESC, product_count DESC LIMIT 30";
+    const shopsRes = await db.prepare(sql).bind(...binds).all().catch(() => ({ results: [] }));
+    let shops = shopsRes.results || [];
+    if (category) {
+      const cNorm = normSearch(category);
+      shops = shops.filter(
+        (s) => normSearch(`${s.shop_category} ${s.shop_specialties_json || ""} ${s.shop_description || ""}`).includes(cNorm)
+      );
+    }
+    shops = shops.slice(0, limit).map((s) => ({
+      ...s,
+      shop_name: sanitizeDelmasText(s.shop_name, 90),
+      shop_description: sanitizeDelmasText(s.shop_description, 260)
+    }));
+    const summaryText2 = shops.length === 0 ? `Aucune boutique trouv\xE9e pour "${query || category || city}".` : `Boutiques trouv\xE9es (${shops.length}) :
+` + shops.map(formatShopLineForAi).join("\n");
+    return { tool, summaryText: summaryText2, products: [], shops };
+  }
+  if (tool === "get_shop_catalog") {
+    const rawShopId = String(rawArgs.shopId || rawArgs.shop_id || "").trim();
+    const rawShopName = sanitizeDelmasText(rawArgs.shopName || rawArgs.shop_name || "", 120);
+    const prodQuery = sanitizeDelmasText(rawArgs.query || "", 140);
+    const saleMode = String(rawArgs.saleMode || rawArgs.sale_mode || "all").toLowerCase();
+    const sort = String(rawArgs.sort || "popular").toLowerCase();
+    const limit = Math.max(1, Math.min(12, Number(rawArgs.limit || 8)));
+    let shopRow = null;
+    if (rawShopId) {
+      shopRow = await db.prepare(
+        `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
+                  sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
+                  sp.return_policy, sp.terms_of_sale, sp.hours_json, sp.promo_banner_text,
+                  COALESCE(sp.is_verified, 0) AS is_verified,
+                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+           FROM shop_profiles sp
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+           WHERE sp.user_id = ? AND COALESCE(sp.is_blocked, 0) = 0 AND COALESCE(umr.shop_blocked, 0) = 0
+           LIMIT 1`
+      ).bind(rawShopId).first().catch(() => null);
+    } else if (rawShopName) {
+      shopRow = await db.prepare(
+        `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
+                  sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
+                  sp.return_policy, sp.terms_of_sale, sp.hours_json, sp.promo_banner_text,
+                  COALESCE(sp.is_verified, 0) AS is_verified,
+                  (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+           FROM shop_profiles sp
+           LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+           WHERE LOWER(sp.shop_name) LIKE LOWER(?) AND COALESCE(sp.is_blocked, 0) = 0 AND COALESCE(umr.shop_blocked, 0) = 0
+           LIMIT 1`
+      ).bind(`%${rawShopName}%`).first().catch(() => null);
+    }
+    if (!shopRow) {
+      return { tool, summaryText: `Boutique introuvable ("${rawShopName || rawShopId}").`, products: [], shops: [] };
+    }
+    const prodsRes = await db.prepare(`${PRODUCT_BASE_SELECT} AND p.seller_id = ? ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 80`).bind(String(shopRow.id)).all().catch(() => ({ results: [] }));
+    let enriched2 = await enrichProductsList(db, prodsRes.results || [], userId);
+    if (prodQuery) {
+      const pq = normSearch(prodQuery);
+      enriched2 = enriched2.filter(
+        (p) => normSearch(`${p.title} ${p.description} ${p.category} ${p.subcategory} ${p.brand || ""}`).includes(pq)
+      );
+    }
+    if (saleMode === "wholesale") {
+      enriched2 = enriched2.filter(
+        (p) => p.sale_mode === "wholesale_only" || p.sale_mode === "normal_with_wholesale" || p.resolved_pricing.wholesaleMinPrice > 0
+      );
+    } else if (saleMode === "retail") {
+      enriched2 = enriched2.filter((p) => p.sale_mode !== "wholesale_only");
+    }
+    if (sort === "price_asc") {
+      enriched2.sort((a, b) => (a.resolved_pricing.effectivePrice || 999999999) - (b.resolved_pricing.effectivePrice || 999999999));
+    } else if (sort === "price_desc") {
+      enriched2.sort((a, b) => (b.resolved_pricing.effectivePrice || 0) - (a.resolved_pricing.effectivePrice || 0));
+    }
+    const cleanShop = {
+      ...shopRow,
+      product_count: (prodsRes.results || []).length,
+      shop_name: sanitizeDelmasText(shopRow.shop_name, 90),
+      shop_description: sanitizeDelmasText(shopRow.shop_description, 320)
+    };
+    const shown = enriched2.slice(0, limit);
+    const hoursObj = safeJsonParse2(shopRow.hours_json, {});
+    const summaryText2 = [
+      `VITRINE DE LA BOUTIQUE :`,
+      formatShopLineForAi(cleanShop),
+      shopRow.return_policy ? `Politique retour: ${sanitizeDelmasText(shopRow.return_policy, 180)}` : "",
+      hoursObj?.text ? `Horaires: ${sanitizeDelmasText(hoursObj.text, 120)}` : "",
+      shopRow.promo_banner_text ? `Annonce promo boutique: ${sanitizeDelmasText(shopRow.promo_banner_text, 160)}` : "",
+      `
+PRODUITS DE CETTE BOUTIQUE (${shown.length} affich\xE9s sur ${enriched2.length} correspondants) :`,
+      shown.length > 0 ? shown.map((p) => formatProductLineForAi(p, false)).join("\n") : "Aucun produit trouv\xE9 dans cette boutique pour ce filtre."
+    ].filter(Boolean).join("\n");
+    return { tool, summaryText: summaryText2, products: shown, shops: [cleanShop] };
+  }
+  const [catsRes, allProdsRes, topShopsRes] = await Promise.all([
+    db.prepare(
+      `SELECT COALESCE(NULLIF(TRIM(p.category), ''), 'Autres') AS cat, COUNT(*) AS cnt
+         FROM products p
+         LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+         LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+         WHERE COALESCE(p.moderation_status, 'active') = 'active'
+           AND COALESCE(p.status, 'published') = 'published'
+           AND COALESCE(p.visibility, 'public') = 'public'
+           AND COALESCE(sp.is_blocked, 0) = 0
+           AND COALESCE(umr.shop_blocked, 0) = 0
+         GROUP BY cat
+         ORDER BY cnt DESC
+         LIMIT 30`
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(`${PRODUCT_BASE_SELECT} ORDER BY COALESCE(p.is_boosted, 0) DESC, COALESCE(p.sales, 0) DESC, datetime(p.created_at) DESC LIMIT 100`).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT sp.user_id AS id, sp.shop_name, sp.shop_category, sp.shop_specialties_json,
+                sp.shop_avatar_url, sp.shop_description, sp.shop_phone, sp.city, sp.country,
+                COALESCE(sp.is_verified, 0) AS is_verified,
+                (SELECT COUNT(*) FROM products p2
+                 WHERE p2.seller_id = sp.user_id
+                   AND COALESCE(p2.moderation_status, 'active') = 'active'
+                   AND COALESCE(p2.status, 'published') = 'published'
+                   AND COALESCE(p2.visibility, 'public') = 'public') AS product_count,
+                (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+         FROM shop_profiles sp
+         LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+         WHERE COALESCE(sp.is_blocked, 0) = 0
+           AND COALESCE(umr.shop_blocked, 0) = 0
+           AND COALESCE(TRIM(sp.shop_name), '') != ''
+         ORDER BY COALESCE(sp.is_verified, 0) DESC, subscriber_count DESC, product_count DESC
+         LIMIT 6`
+    ).all().catch(() => ({ results: [] }))
+  ]);
+  const enriched = await enrichProductsList(db, allProdsRes.results || [], userId);
+  const sponsoredProds = enriched.filter((p) => p._ad_is_sponsored).slice(0, 4);
+  const promoProds = enriched.filter((p) => p.resolved_pricing.hasDiscount).slice(0, 5);
+  const cheapestProds = [...enriched].filter((p) => p.resolved_pricing.effectivePrice > 0).sort((a, b) => a.resolved_pricing.effectivePrice - b.resolved_pricing.effectivePrice).slice(0, 4);
+  const combinedProdsMap = /* @__PURE__ */ new Map();
+  for (const p of [...sponsoredProds, ...promoProds, ...cheapestProds]) {
+    combinedProdsMap.set(p.id, p);
+  }
+  const combinedProds = Array.from(combinedProdsMap.values());
+  const topShops = (topShopsRes.results || []).filter((s) => Number(s.product_count || 0) > 0).map((s) => ({
+    ...s,
+    shop_name: sanitizeDelmasText(s.shop_name, 90),
+    shop_description: sanitizeDelmasText(s.shop_description, 220)
+  }));
+  const catsLine = (catsRes.results || []).map((c) => `${sanitizeDelmasText(c.cat, 60)} (${Number(c.cnt || 0)})`).join(", ");
+  const summaryText = [
+    `CAT\xC9GORIES ACTIVES SUR STUDYMARKET : ${catsLine || "Aucune"}`,
+    sponsoredProds.length > 0 ? `
+PRODUITS SPONSORIS\xC9S / PUBLICIT\xC9S ACTIVES (${sponsoredProds.length}) :
+${sponsoredProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
+    promoProds.length > 0 ? `
+OFFRES & R\xC9DUCTIONS ACTIVES (${promoProds.length}) :
+${promoProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
+    cheapestProds.length > 0 ? `
+PRODUITS LES PLUS ABORDABLES (${cheapestProds.length}) :
+${cheapestProds.map((p) => formatProductLineForAi(p, false)).join("\n")}` : "",
+    topShops.length > 0 ? `
+BOUTIQUES POPULAIRES (${topShops.length}) :
+${topShops.map(formatShopLineForAi).join("\n")}` : ""
+  ].filter(Boolean).join("\n");
+  return {
+    tool: "get_offers_and_categories",
+    summaryText,
+    products: combinedProds,
+    shops: topShops
+  };
+}
+
 // worker/src/cliptokChat.ts
 var WORKER_PUBLIC_BASE_URL2 = "https://api-worker.dkd-technologies.com";
-var MAX_CLIPTOK_IMAGE_BYTES = 5 * 1024 * 1024;
+var MAX_CLIPTOK_IMAGE_BYTES = 10 * 1024 * 1024;
+var MAX_CLIPTOK_VOICE_BYTES = 12 * 1024 * 1024;
+var MAX_CLIPTOK_VIDEO_BYTES = 28 * 1024 * 1024;
+var MAX_CLIPTOK_DOC_BYTES = 22 * 1024 * 1024;
+var MAX_CLIPTOK_VIDEO_DURATION_SEC = 60;
+var MAX_CLIPTOK_VOICE_DURATION_SEC = 360;
+var AUTO_DOWNLOAD_VOICE_LIMIT_SEC = 120;
+var ONLINE_WINDOW_MS = 35e3;
 var cliptokSchemaReady = false;
+var BLOCKED_DANGEROUS_EXTENSIONS = /* @__PURE__ */ new Set([
+  "exe",
+  "dll",
+  "sys",
+  "scr",
+  "com",
+  "pif",
+  "msi",
+  "msp",
+  "msu",
+  "cpl",
+  "bat",
+  "cmd",
+  "ps1",
+  "psm1",
+  "psd1",
+  "vbs",
+  "vbe",
+  "js",
+  "jse",
+  "mjs",
+  "cjs",
+  "wsf",
+  "wsh",
+  "apk",
+  "aab",
+  "xapk",
+  "apkm",
+  "ipa",
+  "dmg",
+  "pkg",
+  "app",
+  "deb",
+  "rpm",
+  "appimage",
+  "flatpak",
+  "snap",
+  "sh",
+  "bash",
+  "zsh",
+  "csh",
+  "ksh",
+  "fish",
+  "py",
+  "pyc",
+  "pyo",
+  "rb",
+  "pl",
+  "php",
+  "phtml",
+  "jsp",
+  "asp",
+  "aspx",
+  "cgi",
+  "jar",
+  "war",
+  "ear",
+  "class",
+  "hta",
+  "reg",
+  "lnk",
+  "url",
+  "inf",
+  "html",
+  "htm",
+  "xhtml",
+  "mhtml",
+  "svg",
+  "svgz",
+  "xml",
+  "xsl",
+  "swf",
+  "wasm",
+  "zip",
+  "rar",
+  "7z",
+  "tar",
+  "gz",
+  "tgz",
+  "bz2",
+  "xz",
+  "cab",
+  "iso",
+  "img",
+  "vmdk",
+  "vhd",
+  "torrent",
+  "bin",
+  "elf",
+  "so",
+  "dylib",
+  "o",
+  "ko",
+  "drv",
+  "ocx",
+  "crx",
+  "xpi"
+]);
+var ALLOWED_IMAGE_EXTENSIONS = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "webp", "gif"]);
+var ALLOWED_VIDEO_EXTENSIONS = /* @__PURE__ */ new Set(["mp4", "webm", "mov", "m4v"]);
+var ALLOWED_DOC_EXTENSIONS = /* @__PURE__ */ new Set([
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "ppt",
+  "pptx",
+  "odt",
+  "ods",
+  "odp",
+  "txt",
+  "csv",
+  "rtf",
+  "md"
+]);
+var OFFICE_ZIP_EXTENSIONS = /* @__PURE__ */ new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp"]);
+var LEGACY_OLE_EXTENSIONS = /* @__PURE__ */ new Set(["doc", "xls", "ppt"]);
+function sanitizeClipTokAvatarUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low.includes("wallpaper") || low.includes("fond-ecran") || low.includes("unsplash.com/photo-155768")) {
+    return "";
+  }
+  if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("data:image/") || s.startsWith("/")) {
+    return s;
+  }
+  return "";
+}
+function generateAes256KeyBase64() {
+  const raw = new Uint8Array(32);
+  crypto.getRandomValues(raw);
+  let bin = "";
+  for (let i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i]);
+  return btoa(bin);
+}
+function getFileExtension(fileName) {
+  const clean = String(fileName || "").trim().toLowerCase();
+  const idx = clean.lastIndexOf(".");
+  if (idx <= 0 || idx === clean.length - 1) return "";
+  return clean.slice(idx + 1).replace(/[^a-z0-9]/g, "");
+}
+function sanitizeAttachmentFileName(fileName, fallbackExt = "bin") {
+  const raw = String(fileName || "").trim().replace(/[\\/:"*?<>|\r\n]+/g, "_");
+  return raw.slice(0, 120) || `fichier.${fallbackExt}`;
+}
+function formatDurationLabel(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
 function decodeBase64DataUrl3(dataUrl) {
   const m = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
@@ -21132,29 +23459,211 @@ function decodeBase64DataUrl3(dataUrl) {
     return null;
   }
 }
+function hasDangerousMagicBytes(bytes) {
+  if (!bytes || bytes.length < 4) return null;
+  if (bytes[0] === 77 && bytes[1] === 90) return "Ex\xE9cutable Windows (.exe/.dll) bloqu\xE9 par s\xE9curit\xE9.";
+  if (bytes[0] === 127 && bytes[1] === 69 && bytes[2] === 76 && bytes[3] === 70) {
+    return "Binaire ex\xE9cutable Linux (ELF) bloqu\xE9 par s\xE9curit\xE9.";
+  }
+  if (bytes[0] === 254 && bytes[1] === 237 && bytes[2] === 250 && (bytes[3] === 206 || bytes[3] === 207) || (bytes[0] === 206 || bytes[0] === 207) && bytes[1] === 250 && bytes[2] === 237 && bytes[3] === 254 || bytes[0] === 202 && bytes[1] === 254 && bytes[2] === 186 && bytes[3] === 190) {
+    return "Application macOS / binaire Java bloqu\xE9 par s\xE9curit\xE9.";
+  }
+  if (bytes[0] === 100 && bytes[1] === 101 && bytes[2] === 120 && bytes[3] === 10) {
+    return "Application Android (.apk/.dex) bloqu\xE9e par s\xE9curit\xE9.";
+  }
+  if (bytes[0] === 35 && bytes[1] === 33) {
+    return "Script ex\xE9cutable bloqu\xE9 par s\xE9curit\xE9.";
+  }
+  if (bytes[0] === 82 && bytes[1] === 97 && bytes[2] === 114 && bytes[3] === 33) {
+    return "Archive compress\xE9e (.rar) bloqu\xE9e par s\xE9curit\xE9.";
+  }
+  if (bytes.length >= 6 && bytes[0] === 55 && bytes[1] === 122 && bytes[2] === 188 && bytes[3] === 175 && bytes[4] === 39 && bytes[5] === 28) {
+    return "Archive compress\xE9e (.7z) bloqu\xE9e par s\xE9curit\xE9.";
+  }
+  if (bytes[0] === 31 && bytes[1] === 139) {
+    return "Archive compress\xE9e (.gz) bloqu\xE9e par s\xE9curit\xE9.";
+  }
+  const headText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(256, bytes.length))).trimStart().toLowerCase();
+  if (headText.startsWith("<!doctype html") || headText.startsWith("<html") || headText.startsWith("<svg") || headText.startsWith("<script") || headText.startsWith("<?php")) {
+    return "Fichier HTML/SVG/script bloqu\xE9 par s\xE9curit\xE9.";
+  }
+  return null;
+}
 function validateClipTokImage(bytes, declaredMime, fileName) {
-  if (!bytes || bytes.byteLength === 0) {
-    return { valid: false, error: "Image vide ou invalide." };
-  }
-  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) {
-    return { valid: false, error: "Image trop volumineuse (5 Mo maximum)." };
-  }
+  if (!bytes || bytes.byteLength === 0) return { valid: false, error: "Image vide ou invalide." };
+  if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: "Image trop volumineuse (10 Mo maximum)." };
   const lowerMime = String(declaredMime || "").toLowerCase().trim();
   const lowerName = String(fileName || "").toLowerCase().trim();
   if (lowerMime.includes("svg") || lowerName.endsWith(".svg") || lowerMime.includes("html")) {
-    return { valid: false, error: "Seules les images JPG, PNG ou WEBP sont autoris\xE9es." };
+    return { valid: false, error: "Seules les images JPG, PNG, WEBP ou GIF sont autoris\xE9es." };
   }
   const isJpeg = bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-  const isPng = bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10;
+  const isPng = bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
   const isWebp = bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
+  const isGif = bytes.length >= 6 && bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 56;
   if (isJpeg) return { valid: true, mimeType: "image/jpeg", ext: "jpg" };
   if (isPng) return { valid: true, mimeType: "image/png", ext: "png" };
   if (isWebp) return { valid: true, mimeType: "image/webp", ext: "webp" };
-  return { valid: false, error: "Format refus\xE9 : seules les images JPG, PNG et WEBP sont autoris\xE9es." };
+  if (isGif) return { valid: true, mimeType: "image/gif", ext: "gif" };
+  return { valid: false, error: "Format refus\xE9 : seules les images JPG, PNG, WEBP ou GIF sont autoris\xE9es." };
+}
+function validateClipTokAttachment(params) {
+  const { bytes, kind, fileName, declaredMime, durationSec, isEncrypted, encryptionIv, originalMime } = params;
+  if (!bytes || bytes.byteLength === 0) return { valid: false, error: "Fichier vide ou invalide." };
+  const ext = getFileExtension(fileName);
+  const cleanOrigMime = String(originalMime || declaredMime || "application/octet-stream").toLowerCase().trim();
+  if (kind !== "voice" && ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext)) {
+    return {
+      valid: false,
+      error: `Type de fichier bloqu\xE9 (.${ext.toUpperCase()}) : les logiciels, applications, scripts et archives ne sont pas autoris\xE9s sur ClipTok.`
+    };
+  }
+  if (kind === "voice") {
+    if (bytes.byteLength > MAX_CLIPTOK_VOICE_BYTES) return { valid: false, error: "Message vocal trop volumineux (12 Mo maximum)." };
+    if (durationSec > MAX_CLIPTOK_VOICE_DURATION_SEC) return { valid: false, error: "Message vocal limit\xE9 \xE0 6 minutes maximum." };
+    const isSafeAudioMime = cleanOrigMime.startsWith("audio/webm") || cleanOrigMime.startsWith("audio/mp4") || cleanOrigMime.startsWith("audio/ogg") || cleanOrigMime.startsWith("audio/mpeg") || cleanOrigMime.startsWith("audio/wav") || cleanOrigMime.startsWith("audio/aac") || cleanOrigMime.startsWith("audio/x-m4a");
+    if (!isSafeAudioMime) return { valid: false, error: "Format audio vocal non support\xE9." };
+    if (isEncrypted) {
+      if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
+        return { valid: false, error: "Param\xE8tres de chiffrement vocal invalides." };
+      }
+      return { valid: true, resolvedKind: "voice", mimeType: cleanOrigMime, ext: "enc" };
+    }
+    const danger = hasDangerousMagicBytes(bytes);
+    if (danger) return { valid: false, error: danger };
+    return { valid: true, resolvedKind: "voice", mimeType: cleanOrigMime, ext: "webm" };
+  }
+  if (isEncrypted) {
+    if (!encryptionIv || encryptionIv.length < 12 || encryptionIv.length > 64) {
+      return { valid: false, error: "Param\xE8tres de chiffrement invalides." };
+    }
+    if (kind === "image" || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("image/")) {
+      if (cleanOrigMime.includes("svg") || ext === "svg") {
+        return { valid: false, error: "Images SVG bloqu\xE9es par s\xE9curit\xE9." };
+      }
+      if (bytes.byteLength > MAX_CLIPTOK_IMAGE_BYTES) return { valid: false, error: "Image trop volumineuse (10 Mo max)." };
+      return { valid: true, resolvedKind: "image", mimeType: cleanOrigMime.startsWith("image/") ? cleanOrigMime : "image/jpeg", ext: "enc" };
+    }
+    if (kind === "video" || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("video/")) {
+      if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"].includes(cleanOrigMime)) {
+        return { valid: false, error: "Format vid\xE9o refus\xE9. Utilisez MP4, MOV ou WebM (max 60 secondes)." };
+      }
+      if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: "Vid\xE9o trop lourde (25 Mo maximum sur ClipTok)." };
+      if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
+        return { valid: false, error: `Vid\xE9o trop longue (${Math.round(durationSec)}s) : maximum 60 secondes autoris\xE9es.` };
+      }
+      return { valid: true, resolvedKind: "video", mimeType: cleanOrigMime.startsWith("video/") ? cleanOrigMime : "video/mp4", ext: "enc" };
+    }
+    if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
+      if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: "Document trop lourd (20 Mo maximum sur ClipTok)." };
+      const mimeByExt = {
+        pdf: "application/pdf",
+        doc: "application/msword",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        xls: "application/vnd.ms-excel",
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ppt: "application/vnd.ms-powerpoint",
+        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        odt: "application/vnd.oasis.opendocument.text",
+        ods: "application/vnd.oasis.opendocument.spreadsheet",
+        odp: "application/vnd.oasis.opendocument.presentation",
+        txt: "text/plain; charset=utf-8",
+        csv: "text/csv; charset=utf-8",
+        rtf: "application/rtf",
+        md: "text/markdown; charset=utf-8"
+      };
+      return { valid: true, resolvedKind: "document", mimeType: mimeByExt[ext] || cleanOrigMime, ext: "enc" };
+    }
+    return {
+      valid: false,
+      error: "Format de fichier non autoris\xE9 sur ClipTok. Seuls les images, vid\xE9os (\u2264 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont accept\xE9s."
+    };
+  }
+  const magicDanger = hasDangerousMagicBytes(bytes);
+  if (magicDanger) return { valid: false, error: magicDanger };
+  const isPkZip = bytes.length >= 4 && bytes[0] === 80 && bytes[1] === 75 && bytes[2] === 3 && bytes[3] === 4;
+  if (isPkZip && !OFFICE_ZIP_EXTENSIONS.has(ext)) {
+    return {
+      valid: false,
+      error: "Les archives compress\xE9es (.zip, .apk, .jar...) sont bloqu\xE9es sur ClipTok. Seuls les documents Word, Excel, PowerPoint, PDF, images et vid\xE9os (\u2264 60s) sont autoris\xE9s."
+    };
+  }
+  if (kind === "image" || ALLOWED_IMAGE_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("image/")) {
+    const imgCheck = validateClipTokImage(bytes, cleanOrigMime, fileName);
+    if (!imgCheck.valid) return { valid: false, error: imgCheck.error };
+    return { valid: true, resolvedKind: "image", mimeType: imgCheck.mimeType, ext: imgCheck.ext };
+  }
+  if (kind === "video" || ALLOWED_VIDEO_EXTENSIONS.has(ext) || cleanOrigMime.startsWith("video/")) {
+    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext) && !["video/mp4", "video/webm", "video/quicktime", "video/x-m4v"].includes(cleanOrigMime)) {
+      return { valid: false, error: "Format vid\xE9o refus\xE9. Utilisez MP4, MOV ou WebM (max 60 secondes)." };
+    }
+    if (bytes.byteLength > MAX_CLIPTOK_VIDEO_BYTES) return { valid: false, error: "Vid\xE9o trop lourde (25 Mo maximum sur ClipTok)." };
+    if (durationSec > MAX_CLIPTOK_VIDEO_DURATION_SEC + 0.5) {
+      return { valid: false, error: `Vid\xE9o trop longue (${Math.round(durationSec)}s) : la dur\xE9e maximale autoris\xE9e sur ClipTok est de 60 secondes.` };
+    }
+    const isMp4Box = bytes.length >= 12 && bytes[4] === 102 && bytes[5] === 116 && bytes[6] === 121 && bytes[7] === 112;
+    const isWebm = bytes.length >= 4 && bytes[0] === 26 && bytes[1] === 69 && bytes[2] === 223 && bytes[3] === 163;
+    if (!isMp4Box && !isWebm) {
+      return { valid: false, error: "Signature vid\xE9o invalide : seules les vraies vid\xE9os MP4, MOV et WebM sont accept\xE9es." };
+    }
+    return {
+      valid: true,
+      resolvedKind: "video",
+      mimeType: isWebm ? "video/webm" : ext === "mov" ? "video/quicktime" : "video/mp4",
+      ext: isWebm ? "webm" : ext === "mov" ? "mov" : "mp4"
+    };
+  }
+  if (ALLOWED_DOC_EXTENSIONS.has(ext)) {
+    if (bytes.byteLength > MAX_CLIPTOK_DOC_BYTES) return { valid: false, error: "Document trop lourd (20 Mo maximum sur ClipTok)." };
+    if (ext === "pdf") {
+      const isPdf = bytes.length >= 5 && bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70 && bytes[4] === 45;
+      if (!isPdf) return { valid: false, error: "Fichier PDF corrompu ou falsifi\xE9 refus\xE9." };
+      return { valid: true, resolvedKind: "document", mimeType: "application/pdf", ext: "pdf" };
+    }
+    if (OFFICE_ZIP_EXTENSIONS.has(ext)) {
+      if (!isPkZip) return { valid: false, error: `Document .${ext.toUpperCase()} invalide ou falsifi\xE9 refus\xE9.` };
+      const mimeByOfficeExt = {
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        odt: "application/vnd.oasis.opendocument.text",
+        ods: "application/vnd.oasis.opendocument.spreadsheet",
+        odp: "application/vnd.oasis.opendocument.presentation"
+      };
+      return { valid: true, resolvedKind: "document", mimeType: mimeByOfficeExt[ext] || "application/octet-stream", ext };
+    }
+    if (LEGACY_OLE_EXTENSIONS.has(ext)) {
+      const isOle = bytes.length >= 8 && bytes[0] === 208 && bytes[1] === 207 && bytes[2] === 17 && bytes[3] === 224;
+      if (!isOle) return { valid: false, error: `Document .${ext.toUpperCase()} invalide refus\xE9.` };
+      const mimeByOle = {
+        doc: "application/msword",
+        xls: "application/vnd.ms-excel",
+        ppt: "application/vnd.ms-powerpoint"
+      };
+      return { valid: true, resolvedKind: "document", mimeType: mimeByOle[ext] || "application/octet-stream", ext };
+    }
+    const plainMimeMap = {
+      txt: "text/plain; charset=utf-8",
+      csv: "text/csv; charset=utf-8",
+      rtf: "application/rtf",
+      md: "text/markdown; charset=utf-8"
+    };
+    return { valid: true, resolvedKind: "document", mimeType: plainMimeMap[ext] || "text/plain; charset=utf-8", ext };
+  }
+  return {
+    valid: false,
+    error: "Format de fichier non autoris\xE9 sur ClipTok. Seuls les images, vid\xE9os (\u2264 60s), PDF et documents (Word, Excel, PowerPoint, texte) sont accept\xE9s."
+  };
 }
 function makeDeterministicConversationId(idA, idB) {
   const [first, second] = [idA.trim(), idB.trim()].sort();
   return `ct_${first}__${second}`;
+}
+async function safeAlter(db, sql) {
+  try {
+    await db.prepare(sql).run();
+  } catch {
+  }
 }
 async function ensureClipTokTables(db) {
   if (!db || cliptokSchemaReady) return;
@@ -21183,6 +23692,7 @@ async function ensureClipTokTables(db) {
         unread_b INTEGER DEFAULT 0,
         favorite_a INTEGER DEFAULT 0,
         favorite_b INTEGER DEFAULT 0,
+        encryption_key TEXT DEFAULT '',
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`
@@ -21198,59 +23708,339 @@ async function ensureClipTokTables(db) {
         message_type TEXT DEFAULT 'text',
         image_key TEXT DEFAULT '',
         image_url TEXT DEFAULT '',
+        attachment_key TEXT DEFAULT '',
+        attachment_url TEXT DEFAULT '',
+        attachment_name TEXT DEFAULT '',
+        attachment_mime TEXT DEFAULT '',
+        attachment_size INTEGER DEFAULT 0,
+        audio_duration_sec REAL DEFAULT 0,
+        audio_waveform TEXT DEFAULT '',
+        is_encrypted INTEGER DEFAULT 0,
+        encryption_iv TEXT DEFAULT '',
+        media_key TEXT DEFAULT '',
+        owner_user_id TEXT DEFAULT '',
+        preview_data_url TEXT DEFAULT '',
+        page_count INTEGER DEFAULT 0,
+        reply_to_id TEXT DEFAULT '',
+        reply_to_json TEXT DEFAULT '',
+        reactions_json TEXT DEFAULT '{}',
+        is_pinned INTEGER DEFAULT 0,
+        pinned_at TEXT DEFAULT '',
+        pinned_by TEXT DEFAULT '',
+        is_delivered INTEGER DEFAULT 0,
+        delivered_at TEXT DEFAULT '',
+        is_read INTEGER DEFAULT 0,
+        read_at TEXT DEFAULT '',
+        downloaded_by_receiver INTEGER DEFAULT 0,
+        deleted_for_all INTEGER DEFAULT 0,
+        deleted_for_a INTEGER DEFAULT 0,
+        deleted_for_b INTEGER DEFAULT 0,
+        forwarded_from_id TEXT DEFAULT '',
         product_id TEXT DEFAULT '',
         product_title TEXT DEFAULT '',
         product_price TEXT DEFAULT '',
         product_image TEXT DEFAULT '',
-        is_read INTEGER DEFAULT 0,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`
   ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS cliptok_presence (
+        user_id TEXT PRIMARY KEY,
+        last_seen_at TEXT NOT NULL,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS cliptok_user_storage_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        r2_key TEXT DEFAULT '',
+        r2_bytes INTEGER DEFAULT 0,
+        d1_bytes INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS cliptok_delmas_conversations (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT DEFAULT 'Nouvelle discussion',
+        language TEXT DEFAULT 'fr',
+        is_pinned INTEGER DEFAULT 0,
+        last_message_preview TEXT DEFAULT '',
+        message_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS cliptok_delmas_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT DEFAULT '',
+        sender TEXT NOT NULL,
+        content TEXT DEFAULT '',
+        attachments_json TEXT DEFAULT '[]',
+        products_json TEXT DEFAULT '[]',
+        shops_json TEXT DEFAULT '[]',
+        tokens INTEGER DEFAULT 0,
+        credits REAL DEFAULT 0,
+        model_used TEXT DEFAULT '',
+        language TEXT DEFAULT 'fr',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS cliptok_delmas_files (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT DEFAULT '',
+        file_name TEXT NOT NULL,
+        file_type TEXT DEFAULT 'document',
+        mime_type TEXT DEFAULT '',
+        size_bytes INTEGER DEFAULT 0,
+        r2_key TEXT DEFAULT '',
+        file_url TEXT DEFAULT '',
+        extracted_text TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+  ).run();
+  const msgAlters = [
+    "ALTER TABLE cliptok_conversations ADD COLUMN encryption_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_url TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_name TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_mime TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN attachment_size INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN audio_duration_sec REAL DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN audio_waveform TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN is_encrypted INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN encryption_iv TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN media_key TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN owner_user_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN preview_data_url TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN page_count INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN reply_to_json TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN reactions_json TEXT DEFAULT '{}'",
+    "ALTER TABLE cliptok_messages ADD COLUMN is_pinned INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN pinned_at TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN pinned_by TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN is_delivered INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN delivered_at TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN read_at TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_messages ADD COLUMN downloaded_by_receiver INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_all INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_a INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN deleted_for_b INTEGER DEFAULT 0",
+    "ALTER TABLE cliptok_messages ADD COLUMN forwarded_from_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_delmas_messages ADD COLUMN conversation_id TEXT DEFAULT ''",
+    "ALTER TABLE cliptok_delmas_files ADD COLUMN conversation_id TEXT DEFAULT ''"
+  ];
+  for (const sql of msgAlters) await safeAlter(db, sql);
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_conv_a ON cliptok_conversations(participant_a, last_message_at)").run().catch(() => {
   });
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_conv_b ON cliptok_conversations(participant_b, last_message_at)").run().catch(() => {
   });
   await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_msg_conv ON cliptok_messages(conversation_id, created_at)").run().catch(() => {
   });
+  await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_cliptok_storage_user_msg ON cliptok_user_storage_entries(user_id, message_id)").run().catch(() => {
+  });
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_storage_user ON cliptok_user_storage_entries(user_id)").run().catch(() => {
+  });
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_conv_user ON cliptok_delmas_conversations(user_id, is_pinned, updated_at)").run().catch(() => {
+  });
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_msg_conv ON cliptok_delmas_messages(user_id, conversation_id, created_at)").run().catch(() => {
+  });
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_cliptok_delmas_file_conv ON cliptok_delmas_files(user_id, conversation_id, created_at)").run().catch(() => {
+  });
   cliptokSchemaReady = true;
 }
-async function resolveClipTokActor(request, url, ctx, bodyUserId) {
+async function touchUserPresenceAndMarkDelivered(db, userId) {
+  if (!db || !userId) return;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  await Promise.all([
+    db.prepare(
+      `INSERT INTO cliptok_presence (user_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET last_seen_at = excluded.last_seen_at, updated_at = excluded.updated_at`
+    ).bind(userId, nowIso, nowIso).run().catch(() => {
+    }),
+    db.prepare(
+      `UPDATE cliptok_messages
+         SET is_delivered = 1, delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END
+         WHERE receiver_id = ? AND COALESCE(is_delivered, 0) = 0`
+    ).bind(nowIso, userId).run().catch(() => {
+    })
+  ]);
+}
+async function getOnlineUsersSet(db, userIds) {
+  const online = /* @__PURE__ */ new Set();
+  const uniq = Array.from(new Set(userIds.map((x) => String(x || "").trim()).filter(Boolean)));
+  if (!db || uniq.length === 0) return online;
+  const placeholders = uniq.map(() => "?").join(",");
+  const res = await db.prepare(`SELECT user_id, last_seen_at FROM cliptok_presence WHERE user_id IN (${placeholders})`).bind(...uniq).all().catch(() => ({ results: [] }));
+  const nowMs = Date.now();
+  for (const row of res.results || []) {
+    const ts = new Date(String(row.last_seen_at || "")).getTime();
+    if (!Number.isNaN(ts) && nowMs - ts <= ONLINE_WINDOW_MS) {
+      online.add(String(row.user_id));
+    }
+  }
+  return online;
+}
+async function recordUserStorageEntry(db, entry) {
+  if (!db || !entry.userId || !entry.messageId) return false;
+  const id = `cts_${entry.userId}_${entry.messageId}`;
+  const res = await db.prepare(
+    `INSERT OR IGNORE INTO cliptok_user_storage_entries
+       (id, user_id, message_id, conversation_id, role, r2_key, r2_bytes, d1_bytes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
+  ).bind(
+    id,
+    entry.userId,
+    entry.messageId,
+    entry.conversationId,
+    entry.role,
+    String(entry.r2Key || ""),
+    Math.max(0, Math.round(Number(entry.r2Bytes || 0))),
+    Math.max(160, Math.round(Number(entry.d1Bytes || 160)))
+  ).run().catch(() => null);
+  return Boolean(res?.meta?.changes && Number(res.meta.changes) > 0);
+}
+function isGenericPlaceholderName(name) {
+  const n = String(name || "").trim().toLowerCase();
+  return !n || n === "client studycloud" || n === "contact studycloud" || n === "utilisateur studycloud";
+}
+function emailToFallbackName(email) {
+  const raw = String(email || "").trim();
+  if (!raw || !raw.includes("@")) return "";
+  return raw.split("@")[0].replace(/[._-]+/g, " ").trim();
+}
+async function resolveBestIdentitiesMap(db, rawIds) {
+  const result = /* @__PURE__ */ new Map();
+  const uniqueIds = Array.from(new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean)));
+  if (!db || uniqueIds.length === 0) return result;
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const [usersRes, shopRes, storesRes] = await Promise.all([
+    db.prepare(`SELECT id, name, email, avatar_url, phone FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(
+      async () => db.prepare(`SELECT id, name, email, avatar_url FROM users WHERE id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] }))
+    ),
+    db.prepare(
+      `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp, active_store_id FROM shop_profiles WHERE user_id IN (${placeholders})`
+    ).bind(...uniqueIds).all().catch(
+      async () => db.prepare(
+        `SELECT user_id, shop_name, shop_avatar_url, shop_phone, shop_whatsapp FROM shop_profiles WHERE user_id IN (${placeholders})`
+      ).bind(...uniqueIds).all().catch(() => ({ results: [] }))
+    ),
+    db.prepare(`SELECT id, seller_id, name, logo_url, is_default FROM seller_stores WHERE seller_id IN (${placeholders})`).bind(...uniqueIds).all().catch(() => ({ results: [] }))
+  ]);
+  const userById = /* @__PURE__ */ new Map();
+  for (const r of usersRes.results || []) userById.set(String(r.id), r);
+  const shopById = /* @__PURE__ */ new Map();
+  for (const r of shopRes.results || []) shopById.set(String(r.user_id), r);
+  const storesBySeller = /* @__PURE__ */ new Map();
+  for (const r of storesRes.results || []) {
+    const sid = String(r.seller_id);
+    const list = storesBySeller.get(sid) || [];
+    list.push(r);
+    storesBySeller.set(sid, list);
+  }
+  for (const uid of uniqueIds) {
+    const u = userById.get(uid);
+    const sp = shopById.get(uid);
+    const stores = storesBySeller.get(uid) || [];
+    const activeStoreId = String(sp?.active_store_id || "").trim();
+    const activeStore = (activeStoreId ? stores.find((st) => String(st.id) === activeStoreId) : null) || stores.find((st) => Number(st.is_default || 0) === 1) || stores[0] || null;
+    const shopName = String(activeStore?.name || sp?.shop_name || "").trim();
+    const isShop = Boolean(shopName || sp || stores.length > 0);
+    const shopLogo = sanitizeClipTokAvatarUrl(activeStore?.logo_url) || sanitizeClipTokAvatarUrl(sp?.shop_avatar_url) || "";
+    const accountAvatar = sanitizeClipTokAvatarUrl(u?.avatar_url) || "";
+    const bestAvatar = isShop ? shopLogo || accountAvatar : accountAvatar;
+    const rawAccountName = String(u?.name || "").trim();
+    const accountName = !isGenericPlaceholderName(rawAccountName) ? rawAccountName : emailToFallbackName(u?.email);
+    const displayName = (!isGenericPlaceholderName(shopName) ? shopName : "") || accountName || "Utilisateur StudyCloud";
+    const phone = String(sp?.shop_phone || sp?.shop_whatsapp || u?.phone || "").trim();
+    result.set(uid, {
+      userId: uid,
+      displayName,
+      accountName,
+      shopName,
+      avatar: bestAvatar,
+      accountAvatar,
+      shopLogo,
+      phone,
+      isShop
+    });
+  }
+  return result;
+}
+async function ensureConversationEncryptionKey(db, conv) {
+  const existingKey = String(conv?.encryption_key || "").trim();
+  if (existingKey && existingKey.length >= 32) return existingKey;
+  const freshKey = generateAes256KeyBase64();
+  if (db && conv?.id) {
+    await db.prepare("UPDATE cliptok_conversations SET encryption_key = ? WHERE id = ?").bind(freshKey, conv.id).run().catch(() => {
+    });
+  }
+  return freshKey;
+}
+var CLIPTOK_RATE_STORE_KEY = "__cliptokRateLimitStore";
+function checkClipTokRateLimit(userId, scope, maxPerMinute) {
+  const g = globalThis[CLIPTOK_RATE_STORE_KEY] = globalThis[CLIPTOK_RATE_STORE_KEY] || {};
+  const now = Date.now();
+  const key = `${scope}:${userId}`;
+  const entry = g[key];
+  if (!entry || entry.resetAt <= now) {
+    g[key] = { count: 1, resetAt: now + 6e4 };
+    return true;
+  }
+  if (entry.count >= maxPerMinute) return false;
+  entry.count += 1;
+  return true;
+}
+function safeParseJsonField(raw, fallback) {
+  if (raw === void 0 || raw === null || raw === "") return fallback;
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function sanitizeDelmasCatalogText(raw, maxLen = 280) {
+  return String(raw || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]*\]\]/gi, "").replace(/<\/?(?:script|iframe|object|embed|style|system|assistant|user)[^>]*>/gi, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+async function resolveClipTokActor(request, _url, ctx, _bodyUserId) {
   let user = null;
   try {
     user = await ctx.getAuthUser(request);
   } catch {
   }
-  let uid = String(user?.id || "").trim();
-  if (!uid && ctx.extractUserId) {
-    try {
-      uid = String(await ctx.extractUserId() || "").trim();
-    } catch {
-    }
-  }
-  if (!uid) {
-    const claimed = String(bodyUserId || url.searchParams.get("userId") || request.headers.get("x-user-id") || "").trim();
-    if (claimed && claimed !== "default-user") {
-      if (ctx.db) {
-        const activeSess = await ctx.db.prepare("SELECT id FROM auth_sessions WHERE user_id = ? LIMIT 1").bind(claimed).first().catch(() => null);
-        if (activeSess) {
-          return null;
-        }
-      }
-      uid = claimed;
-    }
-  }
+  const uid = String(user?.userId || user?.id || "").trim();
   if (!uid || uid === "default-user") return null;
-  let userName = String(user?.name || "").trim();
   let userEmail = String(user?.email || "").trim();
-  let userAvatar = String(user?.avatar_url || "").trim();
+  let userName = String(user?.name || "").trim();
+  let userAvatar = sanitizeClipTokAvatarUrl(user?.avatar_url);
   let userPhone = String(user?.phone || "").trim();
-  if (ctx.db && (!userName || !userAvatar || !userPhone)) {
-    const row = await ctx.db.prepare("SELECT name, email, avatar_url, phone FROM users WHERE id = ? LIMIT 1").bind(uid).first().catch(() => null);
-    if (row) {
-      userName = userName || String(row.name || "").trim();
-      userEmail = userEmail || String(row.email || "").trim();
-      userAvatar = userAvatar || String(row.avatar_url || "").trim();
-      userPhone = userPhone || String(row.phone || "").trim();
+  let isShop = false;
+  let shopName = "";
+  if (ctx.db) {
+    const [identities, emailRow] = await Promise.all([
+      resolveBestIdentitiesMap(ctx.db, [uid]),
+      !userEmail ? ctx.db.prepare("SELECT email FROM users WHERE id = ? LIMIT 1").bind(uid).first().catch(() => null) : Promise.resolve(null)
+    ]);
+    if (emailRow?.email) userEmail = String(emailRow.email).trim();
+    const resolved = identities.get(uid);
+    if (resolved) {
+      isShop = resolved.isShop;
+      shopName = resolved.shopName;
+      userName = resolved.displayName || userName;
+      userAvatar = resolved.avatar || userAvatar;
+      userPhone = resolved.phone || userPhone;
     }
   }
   return {
@@ -21258,19 +24048,24 @@ async function resolveClipTokActor(request, url, ctx, bodyUserId) {
     userName: userName || "Client StudyCloud",
     userEmail,
     userAvatar,
-    userPhone
+    userPhone,
+    isShop,
+    shopName
   };
 }
-function formatConversationForActor(row, actorId) {
+function formatConversationForActor(row, actorId, identitiesMap, includeKey = false, onlineUsers) {
   const isA = String(row.participant_a) === actorId;
   const isSelf = String(row.participant_a) === String(row.participant_b);
   const peerId = isA ? String(row.participant_b) : String(row.participant_a);
-  const rawPeerName = isA ? String(row.participant_b_name || "") : String(row.participant_a_name || "");
-  const peerAvatar = isA ? String(row.participant_b_avatar || "") : String(row.participant_a_avatar || "");
-  const peerPhone = isA ? String(row.participant_b_phone || "") : String(row.participant_a_phone || "");
-  const peerRole = isA ? String(row.participant_b_role || "boutique") : String(row.participant_a_role || "client");
+  const livePeer = identitiesMap?.get(peerId);
+  const storedPeerName = isA ? String(row.participant_b_name || "") : String(row.participant_a_name || "");
+  const rawPeerName = (livePeer && !isGenericPlaceholderName(livePeer.displayName) ? livePeer.displayName : "") || (!isGenericPlaceholderName(storedPeerName) ? storedPeerName : "") || livePeer?.displayName || storedPeerName || "Utilisateur StudyCloud";
+  const peerAvatar = livePeer?.avatar || sanitizeClipTokAvatarUrl(isA ? row.participant_b_avatar : row.participant_a_avatar);
+  const peerPhone = livePeer?.phone || (isA ? String(row.participant_b_phone || "") : String(row.participant_a_phone || ""));
+  const peerRole = livePeer ? livePeer.isShop ? "boutique" : "client" : isA ? String(row.participant_b_role || "boutique") : String(row.participant_a_role || "client");
   const unreadCount = isA ? Number(row.unread_a || 0) : Number(row.unread_b || 0);
   const isFavorite = isA ? Number(row.favorite_a || 0) === 1 : Number(row.favorite_b || 0) === 1;
+  const peerOnline = isSelf ? true : Boolean(onlineUsers?.has(peerId));
   return {
     id: String(row.id),
     peerId,
@@ -21278,6 +24073,7 @@ function formatConversationForActor(row, actorId) {
     peerAvatar,
     peerPhone,
     peerRole: isSelf ? "vous" : peerRole,
+    peerOnline,
     isSelf,
     unreadCount,
     isFavorite,
@@ -21288,7 +24084,40 @@ function formatConversationForActor(row, actorId) {
     productId: String(row.product_id || ""),
     productTitle: String(row.product_title || ""),
     productPrice: String(row.product_price || ""),
-    productImage: String(row.product_image || "")
+    productImage: String(row.product_image || ""),
+    ...includeKey && row.encryption_key ? { encryptionKey: String(row.encryption_key) } : {}
+  };
+}
+function formatMessageForActor(m, actorId) {
+  const isMine = String(m.sender_id) === actorId;
+  const isSelf = String(m.sender_id) === String(m.receiver_id);
+  const deletedForAll = Number(m.deleted_for_all || 0) === 1;
+  const downloadedByMe = isMine || isSelf || Number(m.downloaded_by_receiver || 0) === 1;
+  if (deletedForAll) {
+    return {
+      ...m,
+      body: "",
+      image_key: "",
+      image_url: "",
+      attachment_key: "",
+      attachment_url: "",
+      attachment_name: "",
+      preview_data_url: "",
+      product_id: "",
+      product_title: "",
+      product_price: "",
+      product_image: "",
+      deleted_for_all: 1,
+      downloaded_by_me: true
+    };
+  }
+  return {
+    ...m,
+    is_delivered: Number(m.is_delivered || 0),
+    is_read: Number(m.is_read || 0),
+    is_pinned: Number(m.is_pinned || 0),
+    downloaded_by_receiver: Number(m.downloaded_by_receiver || 0),
+    downloaded_by_me: downloadedByMe
   };
 }
 async function handleClipTokRoutes(request, url, path, method, ctx) {
@@ -21305,33 +24134,165 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       return errorResponse2("M\xE9dia invalide", 400, origin);
     }
     if (!bucket) return errorResponse2("Stockage indisponible", 503, origin);
-    const obj = await bucket.get(key).catch(() => null);
-    if (!obj) return errorResponse2("Image introuvable", 404, origin);
-    const rawCt = String(obj.httpMetadata?.contentType || "image/jpeg").toLowerCase();
-    const safeCt = ["image/jpeg", "image/png", "image/webp"].includes(rawCt) ? rawCt : "image/jpeg";
+    const isEncryptedBlob = key.endsWith(".enc");
+    await ensureClipTokTables(db);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Authentification requise pour acc\xE9der \xE0 ce m\xE9dia.", 401, origin);
+    const parts = key.split("/");
+    const keyConvId = parts[1] || "";
+    const directConv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(keyConvId).first().catch(() => null);
+    let allowed = Boolean(
+      directConv && (String(directConv.participant_a) === actor.userId || String(directConv.participant_b) === actor.userId)
+    );
+    if (!allowed) {
+      const forwardedCheck = await db.prepare(
+        `SELECT 1 AS ok FROM cliptok_messages m
+           INNER JOIN cliptok_conversations c ON c.id = m.conversation_id
+           WHERE (m.attachment_key = ? OR m.image_key = ?)
+             AND (c.participant_a = ? OR c.participant_b = ?)
+           LIMIT 1`
+      ).bind(key, key, actor.userId, actor.userId).first().catch(() => null);
+      allowed = Boolean(forwardedCheck?.ok);
+    }
+    if (!allowed) {
+      return errorResponse2("Acc\xE8s refus\xE9 \xE0 ce m\xE9dia ClipTok.", 403, origin);
+    }
+    const rangeHeader = request.headers.get("range");
+    let obj = null;
+    if (rangeHeader && !isEncryptedBlob) {
+      const rangeMatch = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+      if (rangeMatch) {
+        const start = Number(rangeMatch[1]);
+        const endRaw = rangeMatch[2] ? Number(rangeMatch[2]) : void 0;
+        const headObj = await bucket.head(key).catch(() => null);
+        if (!headObj) return errorResponse2("M\xE9dia introuvable", 404, origin);
+        const total = Number(headObj.size || 0);
+        const end = endRaw !== void 0 ? Math.min(endRaw, total - 1) : total - 1;
+        if (start >= total || end < start) {
+          return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${total}` } });
+        }
+        const length = end - start + 1;
+        obj = await bucket.get(key, { range: { offset: start, length } }).catch(() => null);
+        if (!obj) return errorResponse2("M\xE9dia introuvable", 404, origin);
+        const rawCt2 = String(obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
+        const headers2 = new Headers();
+        headers2.set("Content-Type", rawCt2);
+        headers2.set("Accept-Ranges", "bytes");
+        headers2.set("Content-Range", `bytes ${start}-${end}/${total}`);
+        headers2.set("Content-Length", String(length));
+        headers2.set("X-Content-Type-Options", "nosniff");
+        headers2.set("Cross-Origin-Resource-Policy", "cross-origin");
+        headers2.set("Access-Control-Allow-Origin", origin || "*");
+        if (origin) headers2.set("Vary", "Origin");
+        return new Response(obj.body, { status: 206, headers: headers2 });
+      }
+    }
+    obj = await bucket.get(key).catch(() => null);
+    if (!obj) return errorResponse2("M\xE9dia introuvable", 404, origin);
+    const rawCt = String(obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
+    const isSafeInline = rawCt === "image/jpeg" || rawCt === "image/png" || rawCt === "image/webp" || rawCt === "image/gif" || rawCt === "video/mp4" || rawCt === "video/webm" || rawCt === "video/quicktime" || rawCt === "application/pdf";
+    const downloadRequested = url.searchParams.get("download") === "1";
+    const customName = sanitizeAttachmentFileName(obj.customMetadata?.originalName || key.split("/").pop() || "fichier");
     const headers = new Headers();
-    headers.set("Content-Type", safeCt);
-    headers.set("Content-Disposition", "inline");
+    headers.set("Content-Type", isEncryptedBlob ? "application/octet-stream" : rawCt);
+    headers.set(
+      "Content-Disposition",
+      isEncryptedBlob || downloadRequested || !isSafeInline ? `attachment; filename="${customName.replace(/"/g, "")}"` : "inline"
+    );
+    headers.set("Accept-Ranges", "bytes");
     headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    headers.set("Referrer-Policy", "no-referrer");
+    if (!isEncryptedBlob && !rawCt.startsWith("video/")) {
+      headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    }
     headers.set("Cross-Origin-Resource-Policy", "cross-origin");
-    headers.set("Cache-Control", "private, max-age=3600");
+    headers.set("Cache-Control", isEncryptedBlob ? "private, max-age=86400" : "private, max-age=3600");
+    headers.set("Access-Control-Allow-Origin", origin || "*");
+    if (origin) headers.set("Vary", "Origin");
     return new Response(obj.body, { status: 200, headers });
   }
   await ensureClipTokTables(db);
+  if (path === "/api/cliptok/presence" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    await touchUserPresenceAndMarkDelivered(db, actor.userId);
+    return jsonResponse2({ success: true, now: (/* @__PURE__ */ new Date()).toISOString() }, 200, origin);
+  }
   if (path === "/api/cliptok/conversations" && method === "GET") {
     const actor = await resolveClipTokActor(request, url, ctx);
     if (!actor) return errorResponse2("Connexion requise pour acc\xE9der \xE0 ClipTok.", 401, origin);
+    await touchUserPresenceAndMarkDelivered(db, actor.userId);
     const rowsRes = await db.prepare(
       `SELECT * FROM cliptok_conversations
          WHERE participant_a = ? OR participant_b = ?
          ORDER BY datetime(last_message_at) DESC, datetime(updated_at) DESC
          LIMIT 100`
     ).bind(actor.userId, actor.userId).all().catch(() => ({ results: [] }));
-    const conversations = (rowsRes.results || []).map(
-      (row) => formatConversationForActor(row, actor.userId)
+    const rows = rowsRes.results || [];
+    const peerIds = rows.map(
+      (row) => String(row.participant_a) === actor.userId ? String(row.participant_b) : String(row.participant_a)
+    );
+    const [identitiesMap, onlineSet] = await Promise.all([
+      resolveBestIdentitiesMap(db, peerIds),
+      getOnlineUsersSet(db, peerIds)
+    ]);
+    const conversations = await Promise.all(
+      rows.map(async (row) => {
+        const encKey = await ensureConversationEncryptionKey(db, row);
+        const formatted = formatConversationForActor({ ...row, encryption_key: encKey }, actor.userId, identitiesMap, true, onlineSet);
+        if (formatted.unreadCount > 0 && !formatted.isSelf) {
+          const unreadRows = await db.prepare(
+            `SELECT body, message_type, attachment_name, product_title
+               FROM cliptok_messages
+               WHERE conversation_id = ?
+                 AND sender_id != ?
+                 AND COALESCE(is_read, 0) = 0
+                 AND COALESCE(deleted_for_all, 0) = 0
+               ORDER BY datetime(created_at) DESC
+               LIMIT 5`
+          ).bind(String(row.id), actor.userId).all().catch(() => ({ results: [] }));
+          const rawList = (unreadRows.results || []).reverse();
+          formatted.recentUnreadMessages = rawList.map((m) => {
+            const b = String(m.body || "").trim();
+            if (b) return b;
+            const t = String(m.message_type || "text");
+            if (t === "voice" || t === "audio") return "\u{1F3A4} Message vocal";
+            if (t === "image") return "\u{1F4F7} Photo";
+            if (t === "video") return "\u{1F3AC} Vid\xE9o";
+            if (t === "document") return `\u{1F4C4} ${String(m.attachment_name || "Document").trim() || "Document"}`;
+            if (t === "product") return `\u{1F6CD}\uFE0F ${String(m.product_title || "Produit").trim() || "Produit"}`;
+            return "Nouveau message";
+          }).filter(Boolean).slice(-5);
+        } else {
+          formatted.recentUnreadMessages = [];
+        }
+        return formatted;
+      })
     );
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+    const [delmasConvRow, delmasLastAiRow] = await Promise.all([
+      db.prepare(
+        `SELECT updated_at, last_message_preview
+           FROM cliptok_delmas_conversations
+           WHERE user_id = ?
+           ORDER BY datetime(updated_at) DESC
+           LIMIT 1`
+      ).bind(actor.userId).first().catch(() => null),
+      db.prepare(
+        `SELECT id, content, created_at
+           FROM cliptok_delmas_messages
+           WHERE user_id = ? AND sender = 'ai'
+           ORDER BY datetime(created_at) DESC
+           LIMIT 1`
+      ).bind(actor.userId).first().catch(() => null)
+    ]);
+    const delmasMeta = {
+      lastMessageAt: String(delmasConvRow?.updated_at || delmasLastAiRow?.created_at || ""),
+      lastMessagePreview: String(delmasConvRow?.last_message_preview || delmasLastAiRow?.content || "").trim().slice(0, 180),
+      lastAiMessageId: String(delmasLastAiRow?.id || ""),
+      lastAiMessageAt: String(delmasLastAiRow?.created_at || ""),
+      lastAiMessageText: String(delmasLastAiRow?.content || "").trim().slice(0, 260)
+    };
     return jsonResponse2(
       {
         success: true,
@@ -21339,10 +24300,13 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
           id: actor.userId,
           name: actor.userName,
           avatar: actor.userAvatar,
-          phone: actor.userPhone
+          phone: actor.userPhone,
+          isShop: actor.isShop,
+          shopName: actor.shopName
         },
         totalUnread,
-        conversations
+        conversations,
+        delmasMeta
       },
       200,
       origin
@@ -21354,30 +24318,59 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
     const likePattern = `%${q}%`;
     const usersRes = q ? await db.prepare(
-      `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
-             FROM users
-             WHERE id != 'default-user'
-               AND (LOWER(COALESCE(name, '')) LIKE ? OR LOWER(COALESCE(shop_name, '')) LIKE ? OR LOWER(COALESCE(phone, '')) LIKE ? OR LOWER(COALESCE(email, '')) LIKE ?)
-             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 35`
-    ).bind(likePattern, likePattern, likePattern, likePattern).all().catch(() => ({ results: [] })) : await db.prepare(
-      `SELECT id, name, avatar_url, phone, school, filiere, is_seller, shop_name
-             FROM users
-             WHERE id != 'default-user'
-             ORDER BY COALESCE(is_seller, 0) DESC, name ASC
-             LIMIT 30`
-    ).all().catch(() => ({ results: [] }));
-    const contacts = (usersRes.results || []).map((u) => ({
-      id: String(u.id),
-      name: String(u.shop_name || u.name || "Utilisateur StudyCloud").trim(),
-      ownerName: String(u.name || "").trim(),
-      avatar: String(u.avatar_url || "").trim(),
-      phone: String(u.phone || "").trim(),
-      school: String(u.school || "").trim(),
-      filiere: String(u.filiere || "").trim(),
-      role: Number(u.is_seller || 0) === 1 || u.shop_name ? "boutique" : "client",
-      isSelf: String(u.id) === actor.userId
-    }));
+      `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
+                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
+             FROM users u
+             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
+             WHERE u.id != 'default-user'
+               AND EXISTS (
+                 SELECT 1 FROM cliptok_conversations c
+                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
+                    OR (c.participant_b = ? AND c.participant_a = u.id)
+               )
+               AND (
+                 LOWER(COALESCE(u.name, '')) LIKE ?
+                 OR LOWER(COALESCE(sp.shop_name, '')) LIKE ?
+                 OR LOWER(COALESCE(u.phone, '')) LIKE ?
+                 OR LOWER(COALESCE(sp.shop_phone, '')) LIKE ?
+               )
+             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
+             LIMIT 60`
+    ).bind(actor.userId, actor.userId, likePattern, likePattern, likePattern, likePattern).all().catch(() => ({ results: [] })) : await db.prepare(
+      `SELECT u.id, u.name, u.email, u.avatar_url, u.phone, u.school, u.filiere,
+                    sp.shop_name, sp.shop_avatar_url, sp.shop_phone
+             FROM users u
+             LEFT JOIN shop_profiles sp ON sp.user_id = u.id
+             WHERE u.id != 'default-user'
+               AND EXISTS (
+                 SELECT 1 FROM cliptok_conversations c
+                 WHERE (c.participant_a = ? AND c.participant_b = u.id)
+                    OR (c.participant_b = ? AND c.participant_a = u.id)
+               )
+             ORDER BY CASE WHEN COALESCE(TRIM(sp.shop_name), '') != '' THEN 0 ELSE 1 END, LOWER(COALESCE(sp.shop_name, u.name, '')) ASC
+             LIMIT 60`
+    ).bind(actor.userId, actor.userId).all().catch(() => ({ results: [] }));
+    const userRows = usersRes.results || [];
+    const identitiesMap = await resolveBestIdentitiesMap(
+      db,
+      userRows.map((u) => String(u.id))
+    );
+    const contacts = userRows.map((u) => {
+      const uid = String(u.id);
+      const resolved = identitiesMap.get(uid);
+      const fallbackName = String(u.shop_name || u.name || emailToFallbackName(u.email) || "Utilisateur StudyCloud").trim();
+      return {
+        id: uid,
+        name: resolved?.displayName || fallbackName,
+        ownerName: String(u.name || "").trim(),
+        avatar: resolved?.avatar || sanitizeClipTokAvatarUrl(u.shop_avatar_url) || sanitizeClipTokAvatarUrl(u.avatar_url),
+        phone: resolved?.phone || String(u.shop_phone || u.phone || "").trim(),
+        school: String(u.school || "").trim(),
+        filiere: String(u.filiere || "").trim(),
+        role: resolved?.isShop || Boolean(String(u.shop_name || "").trim()) ? "boutique" : "client",
+        isSelf: uid === actor.userId
+      };
+    });
     return jsonResponse2({ success: true, contacts }, 200, origin);
   }
   if (path === "/api/cliptok/conversations/open" && method === "POST") {
@@ -21390,33 +24383,27 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
     if (!actor) return errorResponse2("Connexion requise pour d\xE9marrer une discussion ClipTok.", 401, origin);
     const targetUserId = String(body?.targetUserId || "").trim();
-    if (!targetUserId) {
-      return errorResponse2("Destinataire manquant.", 400, origin);
-    }
-    let targetName = String(body?.targetName || "").trim();
-    let targetAvatar = String(body?.targetAvatar || "").trim();
-    let targetPhone = String(body?.targetPhone || "").trim();
-    let targetRole = String(body?.targetRole || "boutique").trim();
-    const targetRow = await db.prepare("SELECT id, name, shop_name, avatar_url, phone, is_seller FROM users WHERE id = ? LIMIT 1").bind(targetUserId).first().catch(() => null);
-    if (targetRow) {
-      targetName = targetName || String(targetRow.shop_name || targetRow.name || "Contact StudyCloud").trim();
-      targetAvatar = targetAvatar || String(targetRow.avatar_url || "").trim();
-      targetPhone = targetPhone || String(targetRow.phone || "").trim();
-      if (!body?.targetRole) {
-        targetRole = Number(targetRow.is_seller || 0) === 1 || targetRow.shop_name ? "boutique" : "client";
-      }
-    }
+    if (!targetUserId) return errorResponse2("Destinataire manquant.", 400, origin);
+    const [identitiesMap, onlineSet] = await Promise.all([
+      resolveBestIdentitiesMap(db, [actor.userId, targetUserId]),
+      getOnlineUsersSet(db, [targetUserId])
+    ]);
+    const targetResolved = identitiesMap.get(targetUserId);
+    const targetName = targetResolved?.displayName || String(body?.targetName || "Contact StudyCloud").trim();
+    const targetAvatar = targetResolved?.avatar || sanitizeClipTokAvatarUrl(body?.targetAvatar);
+    const targetPhone = targetResolved?.phone || String(body?.targetPhone || "").trim();
+    const targetRole = targetResolved ? targetResolved.isShop ? "boutique" : "client" : String(body?.targetRole || "boutique").trim();
     const convId = makeDeterministicConversationId(actor.userId, targetUserId);
     const [pA, pB] = [actor.userId, targetUserId].sort();
     const actorIsA = pA === actor.userId;
-    const pAName = actorIsA ? actor.userName : targetName || "Contact StudyCloud";
-    const pBName = actorIsA ? targetName || "Contact StudyCloud" : actor.userName;
+    const pAName = actorIsA ? actor.userName : targetName;
+    const pBName = actorIsA ? targetName : actor.userName;
     const pAAvatar = actorIsA ? actor.userAvatar : targetAvatar;
     const pBAvatar = actorIsA ? targetAvatar : actor.userAvatar;
     const pAPhone = actorIsA ? actor.userPhone : targetPhone;
     const pBPhone = actorIsA ? targetPhone : actor.userPhone;
-    const pARole = actorIsA ? "client" : targetRole;
-    const pBRole = actorIsA ? targetRole : "client";
+    const pARole = actorIsA ? actor.isShop ? "boutique" : "client" : targetRole;
+    const pBRole = actorIsA ? targetRole : actor.isShop ? "boutique" : "client";
     const productId = String(body?.productId || "").trim();
     const productTitle = String(body?.productTitle || "").trim().slice(0, 180);
     const productPrice = String(body?.productPrice || "").trim().slice(0, 60);
@@ -21424,6 +24411,7 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     const existing = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
     if (!existing) {
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const encKey = generateAes256KeyBase64();
       await db.prepare(
         `INSERT INTO cliptok_conversations (
             id, participant_a, participant_b,
@@ -21433,8 +24421,8 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
             participant_a_role, participant_b_role,
             product_id, product_title, product_price, product_image,
             last_message_text, last_message_type, last_message_sender_id, last_message_at,
-            unread_a, unread_b, favorite_a, favorite_b, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?)`
+            unread_a, unread_b, favorite_a, favorite_b, encryption_key, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
       ).bind(
         convId,
         pA,
@@ -21452,10 +24440,12 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         productPrice,
         productImage,
         nowIso,
+        encKey,
         nowIso,
         nowIso
       ).run();
     } else {
+      await ensureConversationEncryptionKey(db, existing);
       await db.prepare(
         `UPDATE cliptok_conversations
            SET participant_a_name = CASE WHEN ? != '' THEN ? ELSE participant_a_name END,
@@ -21498,11 +24488,215 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     return jsonResponse2(
       {
         success: true,
-        conversation: formatConversationForActor(fresh, actor.userId)
+        conversation: formatConversationForActor(fresh, actor.userId, identitiesMap, true, onlineSet)
       },
       200,
       origin
     );
+  }
+  const uploadMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/upload$/);
+  if (uploadMatch && method === "POST") {
+    const convId = decodeURIComponent(uploadMatch[1]);
+    if (!bucket) return errorResponse2("Stockage de fichiers indisponible.", 503, origin);
+    let formData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return errorResponse2("Formulaire multipart invalide.", 400, origin);
+    }
+    const bodyUserId = String(formData.get("userId") || "").trim();
+    const actor = await resolveClipTokActor(request, url, ctx, bodyUserId);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
+    if (!conv) return errorResponse2("Conversation introuvable.", 404, origin);
+    if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
+      return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
+    }
+    const fileEntry = formData.get("file");
+    if (!fileEntry || typeof fileEntry === "string") return errorResponse2("Aucun fichier re\xE7u.", 400, origin);
+    const fileBlob = fileEntry;
+    const rawBytes = new Uint8Array(await fileBlob.arrayBuffer());
+    const kind = String(formData.get("kind") || "document").trim().toLowerCase();
+    const textBody = String(formData.get("body") || "").trim().slice(0, 8e3);
+    const originalName = sanitizeAttachmentFileName(String(formData.get("originalName") || fileBlob.name || "fichier"));
+    const declaredMime = String(fileBlob.type || formData.get("originalMime") || "application/octet-stream");
+    const originalMime = String(formData.get("originalMime") || declaredMime);
+    const durationSec = Math.max(0, Number(formData.get("durationSec") || 0));
+    const isEncrypted = String(formData.get("isEncrypted") || "0") === "1";
+    const encryptionIv = String(formData.get("encryptionIv") || "").trim().slice(0, 64);
+    const mediaKey = String(formData.get("mediaKey") || "").trim().slice(0, 96);
+    const rawWaveform = String(formData.get("waveform") || "").trim().slice(0, 600);
+    const previewDataUrl = String(formData.get("previewDataUrl") || "").trim().slice(0, 9e4);
+    const pageCount = Math.max(0, Math.round(Number(formData.get("pageCount") || 0)));
+    const replyToId = String(formData.get("replyToId") || "").trim().slice(0, 120);
+    const replyToJson = String(formData.get("replyToJson") || "").trim().slice(0, 1500);
+    const validation = validateClipTokAttachment({
+      bytes: rawBytes,
+      kind,
+      fileName: originalName,
+      declaredMime,
+      durationSec,
+      isEncrypted,
+      encryptionIv,
+      originalMime
+    });
+    if (!validation.valid || !validation.resolvedKind) {
+      return errorResponse2(validation.error || "Fichier bloqu\xE9 par s\xE9curit\xE9.", 400, origin);
+    }
+    const d1EstimateBytes = new TextEncoder().encode(textBody + originalName + rawWaveform + previewDataUrl + replyToJson).byteLength + 256;
+    const totalIncomingBytes = rawBytes.byteLength + d1EstimateBytes;
+    if (ctx.checkStorageQuota) {
+      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
+      if (!quota.allowed) {
+        return jsonResponse2(
+          {
+            success: false,
+            code: "STORAGE_LIMIT_EXCEEDED",
+            isStorageLimitExceeded: true,
+            error: quota.error || "Votre espace de stockage StudyCloud est plein. Lib\xE9rez de l'espace ou augmentez votre forfait."
+          },
+          413,
+          origin
+        );
+      }
+    }
+    const msgId = `ctm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const resolvedKind = validation.resolvedKind;
+    const safeExt = validation.ext || "bin";
+    const storedKey = resolvedKind === "voice" ? `cliptok-media/${convId}/voice_${actor.userId}_${msgId}.${safeExt}` : `cliptok-media/${convId}/${resolvedKind}_${actor.userId}_${msgId}.${safeExt}`;
+    await bucket.put(storedKey, rawBytes, {
+      httpMetadata: {
+        contentType: isEncrypted ? "application/octet-stream" : validation.mimeType || "application/octet-stream"
+      },
+      customMetadata: {
+        ownerUserId: actor.userId,
+        conversationId: convId,
+        originalName,
+        originalMime: validation.mimeType || originalMime,
+        encrypted: isEncrypted ? "1" : "0",
+        iv: isEncrypted ? encryptionIv : ""
+      }
+    });
+    const mediaUrl = `${WORKER_PUBLIC_BASE_URL2}/api/cliptok/media/${encodeURIComponent(storedKey)}`;
+    const isImage = resolvedKind === "image";
+    const isA = String(conv.participant_a) === actor.userId;
+    const isSelf = String(conv.participant_a) === String(conv.participant_b);
+    const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const onlineSet = isSelf ? /* @__PURE__ */ new Set([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
+    const receiverOnline = isSelf || onlineSet.has(receiverId);
+    const convEncKey = await ensureConversationEncryptionKey(db, conv);
+    const resolvedMediaKey = mediaKey || convEncKey;
+    await db.prepare(
+      `INSERT INTO cliptok_messages (
+          id, conversation_id, sender_id, sender_name, receiver_id,
+          body, message_type, image_key, image_url,
+          attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
+          audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
+          preview_data_url, page_count, reply_to_id, reply_to_json,
+          is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
+          product_id, product_title, product_price, product_image,
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', ?)`
+    ).bind(
+      msgId,
+      convId,
+      actor.userId,
+      actor.userName,
+      receiverId,
+      textBody,
+      resolvedKind,
+      isImage ? storedKey : "",
+      isImage ? mediaUrl : "",
+      storedKey,
+      mediaUrl,
+      originalName,
+      validation.mimeType || originalMime,
+      rawBytes.byteLength,
+      durationSec,
+      rawWaveform,
+      isEncrypted ? 1 : 0,
+      isEncrypted ? encryptionIv : "",
+      isEncrypted ? resolvedMediaKey : "",
+      actor.userId,
+      previewDataUrl,
+      pageCount,
+      replyToId,
+      replyToJson,
+      receiverOnline ? 1 : 0,
+      receiverOnline ? nowIso : "",
+      isSelf ? 1 : 0,
+      isSelf ? nowIso : "",
+      isSelf ? 1 : 0,
+      nowIso
+    ).run();
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: msgId,
+      conversationId: convId,
+      role: "sender",
+      r2Key: storedKey,
+      r2Bytes: rawBytes.byteLength,
+      d1Bytes: d1EstimateBytes
+    });
+    const preview = resolvedKind === "voice" ? `\u{1F3A4} Message vocal (${formatDurationLabel(durationSec)})` : resolvedKind === "video" ? `\u{1F3AC} Vid\xE9o (${formatDurationLabel(durationSec)})` : resolvedKind === "document" ? `\u{1F4C4} ${originalName.slice(0, 60)}` : "\u{1F4F7} Photo";
+    const unreadUpdateSql = isSelf ? "unread_a = 0, unread_b = 0" : isA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
+    await db.prepare(
+      `UPDATE cliptok_conversations
+         SET last_message_text = ?,
+             last_message_type = ?,
+             last_message_sender_id = ?,
+             last_message_at = ?,
+             ${unreadUpdateSql},
+             updated_at = ?
+         WHERE id = ?`
+    ).bind(preview, resolvedKind, actor.userId, nowIso, nowIso, convId).run();
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    const msgObj = {
+      id: msgId,
+      conversation_id: convId,
+      sender_id: actor.userId,
+      sender_name: actor.userName,
+      receiver_id: receiverId,
+      body: textBody,
+      message_type: resolvedKind,
+      image_key: isImage ? storedKey : "",
+      image_url: isImage ? mediaUrl : "",
+      attachment_key: storedKey,
+      attachment_url: mediaUrl,
+      attachment_name: originalName,
+      attachment_mime: validation.mimeType || originalMime,
+      attachment_size: rawBytes.byteLength,
+      audio_duration_sec: durationSec,
+      audio_waveform: rawWaveform,
+      is_encrypted: isEncrypted ? 1 : 0,
+      encryption_iv: isEncrypted ? encryptionIv : "",
+      media_key: isEncrypted ? resolvedMediaKey : "",
+      owner_user_id: actor.userId,
+      preview_data_url: previewDataUrl,
+      page_count: pageCount,
+      reply_to_id: replyToId,
+      reply_to_json: replyToJson,
+      reactions_json: "{}",
+      is_pinned: 0,
+      is_delivered: receiverOnline ? 1 : 0,
+      delivered_at: receiverOnline ? nowIso : "",
+      is_read: isSelf ? 1 : 0,
+      read_at: isSelf ? nowIso : "",
+      downloaded_by_receiver: isSelf ? 1 : 0,
+      downloaded_by_me: true,
+      deleted_for_all: 0,
+      product_id: "",
+      product_title: "",
+      product_price: "",
+      product_image: "",
+      created_at: nowIso
+    };
+    return jsonResponse2({ success: true, message: msgObj }, 200, origin);
   }
   const msgMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/messages$/);
   if (msgMatch) {
@@ -21515,24 +24709,83 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
       }
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const isA = String(conv.participant_a) === actor.userId;
-      await db.prepare("UPDATE cliptok_messages SET is_read = 1 WHERE conversation_id = ? AND receiver_id = ? AND is_read = 0").bind(convId, actor.userId).run().catch(() => {
-      });
+      const peerId = isA ? String(conv.participant_b) : String(conv.participant_a);
+      await touchUserPresenceAndMarkDelivered(db, actor.userId);
+      const [encKey, identitiesMap, onlineSet] = await Promise.all([
+        ensureConversationEncryptionKey(db, conv),
+        resolveBestIdentitiesMap(db, [peerId]),
+        getOnlineUsersSet(db, [peerId])
+      ]);
       await db.prepare(
-        isA ? "UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?" : "UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?"
-      ).bind(convId).run().catch(() => {
+        `UPDATE cliptok_messages
+           SET is_delivered = 1,
+               delivered_at = CASE WHEN COALESCE(delivered_at, '') = '' THEN ? ELSE delivered_at END,
+               is_read = 1,
+               read_at = CASE WHEN COALESCE(read_at, '') = '' THEN ? ELSE read_at END
+           WHERE conversation_id = ? AND receiver_id = ? AND (COALESCE(is_read, 0) = 0 OR COALESCE(is_delivered, 0) = 0)`
+      ).bind(nowIso, nowIso, convId, actor.userId).run().catch(() => {
       });
+      await db.prepare(isA ? "UPDATE cliptok_conversations SET unread_a = 0 WHERE id = ?" : "UPDATE cliptok_conversations SET unread_b = 0 WHERE id = ?").bind(convId).run().catch(() => {
+      });
+      const deleteFilterSql = isA ? "COALESCE(deleted_for_a, 0) = 0" : "COALESCE(deleted_for_b, 0) = 0";
       const msgsRes = await db.prepare(
         `SELECT * FROM cliptok_messages
-           WHERE conversation_id = ?
+           WHERE conversation_id = ? AND ${deleteFilterSql}
            ORDER BY datetime(created_at) ASC, rowid ASC
-           LIMIT 250`
+           LIMIT 300`
       ).bind(convId).all().catch(() => ({ results: [] }));
+      const rawRows = msgsRes.results || [];
+      let newlyClaimedForReceiver = false;
+      const autoClaimIds = [];
+      for (const m of rawRows) {
+        if (String(m.receiver_id) !== actor.userId || String(m.sender_id) === actor.userId) continue;
+        if (Number(m.deleted_for_all || 0) === 1) continue;
+        if (Number(m.downloaded_by_receiver || 0) === 1) continue;
+        const mType = String(m.message_type || "text");
+        const isAutoText = mType === "text" || mType === "product";
+        const isAutoShortVoice = mType === "voice" && Number(m.audio_duration_sec || 0) < AUTO_DOWNLOAD_VOICE_LIMIT_SEC;
+        if (isAutoText || isAutoShortVoice) {
+          const d1Bytes = new TextEncoder().encode(String(m.body || "") + String(m.audio_waveform || "") + String(m.reply_to_json || "")).byteLength + 160;
+          const r2Bytes = isAutoShortVoice ? Math.max(0, Number(m.attachment_size || 0)) : 0;
+          const r2Key = isAutoShortVoice ? String(m.attachment_key || "") : "";
+          const inserted = await recordUserStorageEntry(db, {
+            userId: actor.userId,
+            messageId: String(m.id),
+            conversationId: convId,
+            role: "receiver",
+            r2Key,
+            r2Bytes,
+            d1Bytes
+          });
+          if (inserted) newlyClaimedForReceiver = true;
+          autoClaimIds.push(String(m.id));
+          m.downloaded_by_receiver = 1;
+        }
+      }
+      if (autoClaimIds.length > 0) {
+        const ph = autoClaimIds.map(() => "?").join(",");
+        await db.prepare(`UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id IN (${ph})`).bind(...autoClaimIds).run().catch(() => {
+        });
+      }
+      if (newlyClaimedForReceiver && ctx.recalculateUserStorage) {
+        const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+        });
+        if (ctx.waitUntil) ctx.waitUntil(p);
+      }
+      const formattedMessages = rawRows.map((m) => formatMessageForActor(m, actor.userId));
       return jsonResponse2(
         {
           success: true,
-          conversation: formatConversationForActor({ ...conv, ...isA ? { unread_a: 0 } : { unread_b: 0 } }, actor.userId),
-          messages: msgsRes.results || []
+          conversation: formatConversationForActor(
+            { ...conv, encryption_key: encKey, ...isA ? { unread_a: 0 } : { unread_b: 0 } },
+            actor.userId,
+            identitiesMap,
+            true,
+            onlineSet
+          ),
+          messages: formattedMessages
         },
         200,
         origin
@@ -21552,13 +24805,18 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       if (String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
         return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette discussion.", 403, origin);
       }
-      const textBody = String(body?.body || "").trim().slice(0, 4e3);
+      const textBody = String(body?.body || "").trim().slice(0, 8e3);
+      const isEncrypted = Boolean(body?.isEncrypted);
+      const encryptionIv = String(body?.encryptionIv || "").trim().slice(0, 64);
+      const previewCipher = String(body?.previewText || "").trim().slice(0, 320);
       const imageBase64 = String(body?.imageBase64 || "").trim();
       const imageName = String(body?.imageName || "").trim();
       const productId = String(body?.productId || "").trim();
       const productTitle = String(body?.productTitle || "").trim().slice(0, 180);
       const productPrice = String(body?.productPrice || "").trim().slice(0, 60);
       const productImage = String(body?.productImage || "").trim().slice(0, 500);
+      const replyToId = String(body?.replyToId || "").trim().slice(0, 120);
+      const replyToJson = String(body?.replyToJson || "").trim().slice(0, 1500);
       if (!textBody && !imageBase64 && !productTitle) {
         return errorResponse2("Votre message ne peut pas \xEAtre vide.", 400, origin);
       }
@@ -21572,15 +24830,13 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         const decoded = decodeBase64DataUrl3(imageBase64);
         if (!decoded) return errorResponse2("Format image invalide.", 400, origin);
         const validation = validateClipTokImage(decoded.bytes, decoded.mimeType, imageName);
-        if (!validation.valid) {
-          return errorResponse2(validation.error || "Image refus\xE9e.", 400, origin);
-        }
+        if (!validation.valid) return errorResponse2(validation.error || "Image refus\xE9e.", 400, origin);
         decodedImage = { bytes: decoded.bytes, mimeType: validation.mimeType || "image/jpeg", ext: validation.ext };
       }
+      const d1Bytes = new TextEncoder().encode(textBody + productTitle + productImage + replyToJson).byteLength + 160;
+      const r2Bytes = decodedImage ? decodedImage.bytes.byteLength : 0;
       if (ctx.checkStorageQuota) {
-        const textBytes = new TextEncoder().encode(textBody + productTitle + productImage).byteLength;
-        const incomingBytes = textBytes + (decodedImage ? decodedImage.bytes.byteLength : 0) + 160;
-        const quota = await ctx.checkStorageQuota(actor.userId, incomingBytes);
+        const quota = await ctx.checkStorageQuota(actor.userId, d1Bytes + r2Bytes);
         if (!quota.allowed) {
           return jsonResponse2(
             {
@@ -21596,9 +24852,7 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       }
       if (decodedImage) {
         imageKey = `cliptok-media/${convId}/${msgId}.${decodedImage.ext || "jpg"}`;
-        await bucket.put(imageKey, decodedImage.bytes, {
-          httpMetadata: { contentType: decodedImage.mimeType }
-        });
+        await bucket.put(imageKey, decodedImage.bytes, { httpMetadata: { contentType: decodedImage.mimeType } });
         imageUrl = `${WORKER_PUBLIC_BASE_URL2}/api/cliptok/media/${encodeURIComponent(imageKey)}`;
         messageType = "image";
       } else if (productTitle) {
@@ -21608,13 +24862,19 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
       const isSelf = String(conv.participant_a) === String(conv.participant_b);
       const receiverId = isA ? String(conv.participant_b) : String(conv.participant_a);
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const onlineSet = isSelf ? /* @__PURE__ */ new Set([receiverId]) : await getOnlineUsersSet(db, [receiverId]);
+      const receiverOnline = isSelf || onlineSet.has(receiverId);
       await db.prepare(
         `INSERT INTO cliptok_messages (
             id, conversation_id, sender_id, sender_name, receiver_id,
             body, message_type, image_key, image_url,
+            attachment_key, attachment_url, attachment_size,
+            is_encrypted, encryption_iv, owner_user_id,
+            reply_to_id, reply_to_json,
+            is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
             product_id, product_title, product_price, product_image,
-            is_read, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         msgId,
         convId,
@@ -21625,14 +24885,35 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         messageType,
         imageKey,
         imageUrl,
+        imageKey,
+        imageUrl,
+        r2Bytes,
+        isEncrypted ? 1 : 0,
+        isEncrypted ? encryptionIv : "",
+        actor.userId,
+        replyToId,
+        replyToJson,
+        receiverOnline ? 1 : 0,
+        receiverOnline ? nowIso : "",
+        isSelf ? 1 : 0,
+        isSelf ? nowIso : "",
+        isSelf ? 1 : 0,
         productId,
         productTitle,
         productPrice,
         productImage,
-        isSelf ? 1 : 0,
         nowIso
       ).run();
-      const preview = textBody ? textBody.slice(0, 140) : messageType === "image" ? "\u{1F4F7} Photo" : `\u{1F6CD}\uFE0F ${productTitle}`;
+      await recordUserStorageEntry(db, {
+        userId: actor.userId,
+        messageId: msgId,
+        conversationId: convId,
+        role: "sender",
+        r2Key: imageKey,
+        r2Bytes,
+        d1Bytes
+      });
+      const preview = messageType === "image" ? "\u{1F4F7} Photo" : messageType === "product" ? `\u{1F6CD}\uFE0F ${productTitle}` : previewCipher || (isEncrypted ? textBody : textBody.slice(0, 140));
       const unreadUpdateSql = isSelf ? "unread_a = 0, unread_b = 0" : isA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
       await db.prepare(
         `UPDATE cliptok_conversations
@@ -21662,11 +24943,27 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
             message_type: messageType,
             image_key: imageKey,
             image_url: imageUrl,
+            attachment_key: imageKey,
+            attachment_url: imageUrl,
+            attachment_size: r2Bytes,
+            is_encrypted: isEncrypted ? 1 : 0,
+            encryption_iv: isEncrypted ? encryptionIv : "",
+            owner_user_id: actor.userId,
+            reply_to_id: replyToId,
+            reply_to_json: replyToJson,
+            reactions_json: "{}",
+            is_pinned: 0,
+            is_delivered: receiverOnline ? 1 : 0,
+            delivered_at: receiverOnline ? nowIso : "",
+            is_read: isSelf ? 1 : 0,
+            read_at: isSelf ? nowIso : "",
+            downloaded_by_receiver: isSelf ? 1 : 0,
+            downloaded_by_me: true,
+            deleted_for_all: 0,
             product_id: productId,
             product_title: productTitle,
             product_price: productPrice,
             product_image: productImage,
-            is_read: isSelf ? 1 : 0,
             created_at: nowIso
           }
         },
@@ -21674,6 +24971,302 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
         origin
       );
     }
+  }
+  const claimMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/download-claim$/);
+  if (claimMatch && method === "POST") {
+    const msgId = decodeURIComponent(claimMatch[1]);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
+    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
+      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
+    }
+    if (String(msg.sender_id) === actor.userId) {
+      return jsonResponse2({ success: true, downloaded: true, alreadyOwned: true }, 200, origin);
+    }
+    const r2Key = String(msg.attachment_key || msg.image_key || "");
+    const r2Bytes = Math.max(0, Number(msg.attachment_size || 0));
+    const d1Bytes = new TextEncoder().encode(String(msg.body || "") + String(msg.attachment_name || "") + String(msg.preview_data_url || "")).byteLength + 160;
+    if (Number(msg.downloaded_by_receiver || 0) !== 1 && ctx.checkStorageQuota && r2Bytes > 0) {
+      const quota = await ctx.checkStorageQuota(actor.userId, r2Bytes + d1Bytes);
+      if (!quota.allowed) {
+        return jsonResponse2(
+          {
+            success: false,
+            code: "STORAGE_LIMIT_EXCEEDED",
+            isStorageLimitExceeded: true,
+            error: quota.error || "Votre espace de stockage StudyCloud est plein. Augmentez votre forfait pour t\xE9l\xE9charger ce fichier."
+          },
+          413,
+          origin
+        );
+      }
+    }
+    const inserted = await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: msgId,
+      conversationId: String(msg.conversation_id),
+      role: "receiver",
+      r2Key,
+      r2Bytes,
+      d1Bytes
+    });
+    await db.prepare("UPDATE cliptok_messages SET downloaded_by_receiver = 1 WHERE id = ?").bind(msgId).run().catch(() => {
+    });
+    if (inserted && ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true, downloaded: true, billedBytes: r2Bytes + d1Bytes }, 200, origin);
+  }
+  const reactMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/react$/);
+  if (reactMatch && method === "POST") {
+    const msgId = decodeURIComponent(reactMatch[1]);
+    const body = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const emoji = String(body?.emoji || "").replace(/[<>"'`\u0000-\u001F\u007F]/g, "").trim().slice(0, 12);
+    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
+    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
+      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
+    }
+    let map = {};
+    try {
+      const parsed = JSON.parse(String(msg.reactions_json || "{}"));
+      if (parsed && typeof parsed === "object") map = parsed;
+    } catch {
+    }
+    if (!emoji || map[actor.userId] === emoji) {
+      delete map[actor.userId];
+    } else {
+      map[actor.userId] = emoji;
+    }
+    const nextJson = JSON.stringify(map);
+    await db.prepare("UPDATE cliptok_messages SET reactions_json = ? WHERE id = ?").bind(nextJson, msgId).run();
+    return jsonResponse2({ success: true, reactions: map, reactions_json: nextJson }, 200, origin);
+  }
+  const pinMatch = path.match(/^\/api\/cliptok\/messages\/([^/]+)\/pin$/);
+  if (pinMatch && method === "POST") {
+    const msgId = decodeURIComponent(pinMatch[1]);
+    const body = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
+    if (!msg) return errorResponse2("Message introuvable.", 404, origin);
+    const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
+    if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) {
+      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
+    }
+    const nextPinned = Number(msg.is_pinned || 0) === 1 ? 0 : 1;
+    const nowIso = nextPinned ? (/* @__PURE__ */ new Date()).toISOString() : "";
+    await db.prepare("UPDATE cliptok_messages SET is_pinned = ?, pinned_at = ?, pinned_by = ? WHERE id = ?").bind(nextPinned, nowIso, nextPinned ? actor.userId : "", msgId).run();
+    return jsonResponse2({ success: true, is_pinned: nextPinned }, 200, origin);
+  }
+  if (path === "/api/cliptok/messages/delete" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const messageIds = Array.isArray(body?.messageIds) ? body.messageIds.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 50) : [];
+    const scope = body?.scope === "everyone" ? "everyone" : "me";
+    if (messageIds.length === 0) return errorResponse2("Aucun message s\xE9lectionn\xE9.", 400, origin);
+    const affectedUsers = /* @__PURE__ */ new Set([actor.userId]);
+    const deletedIds = [];
+    for (const msgId of messageIds) {
+      const msg = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(msgId).first().catch(() => null);
+      if (!msg) continue;
+      const conv = await db.prepare("SELECT participant_a, participant_b FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(msg.conversation_id).first().catch(() => null);
+      if (!conv || String(conv.participant_a) !== actor.userId && String(conv.participant_b) !== actor.userId) continue;
+      const isA = String(conv.participant_a) === actor.userId;
+      if (scope === "everyone" && String(msg.sender_id) === actor.userId) {
+        const oldKey = String(msg.attachment_key || msg.image_key || "");
+        await db.prepare(
+          `UPDATE cliptok_messages
+             SET deleted_for_all = 1,
+                 body = '',
+                 image_key = '',
+                 image_url = '',
+                 attachment_key = '',
+                 attachment_url = '',
+                 attachment_name = '',
+                 attachment_size = 0,
+                 preview_data_url = '',
+                 is_pinned = 0
+             WHERE id = ?`
+        ).bind(msgId).run();
+        await db.prepare("DELETE FROM cliptok_user_storage_entries WHERE message_id = ?").bind(msgId).run().catch(() => {
+        });
+        affectedUsers.add(String(msg.receiver_id));
+        if (oldKey && bucket) {
+          const refRow = await db.prepare("SELECT 1 AS ok FROM cliptok_messages WHERE (attachment_key = ? OR image_key = ?) AND id != ? LIMIT 1").bind(oldKey, oldKey, msgId).first().catch(() => null);
+          if (!refRow?.ok) {
+            await bucket.delete(oldKey).catch(() => {
+            });
+          }
+        }
+        deletedIds.push(msgId);
+      } else {
+        await db.prepare(isA ? "UPDATE cliptok_messages SET deleted_for_a = 1 WHERE id = ?" : "UPDATE cliptok_messages SET deleted_for_b = 1 WHERE id = ?").bind(msgId).run();
+        await db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?").bind(actor.userId, msgId).run().catch(() => {
+        });
+        deletedIds.push(msgId);
+      }
+    }
+    if (ctx.recalculateUserStorage) {
+      for (const uid of affectedUsers) {
+        const p = ctx.recalculateUserStorage(uid).catch(() => {
+        });
+        if (ctx.waitUntil) ctx.waitUntil(p);
+      }
+    }
+    return jsonResponse2({ success: true, deletedIds, scope }, 200, origin);
+  }
+  if (path === "/api/cliptok/messages/forward" && method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const actor = await resolveClipTokActor(request, url, ctx, body?.userId);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const items = Array.isArray(body?.items) ? body.items.slice(0, 25) : Array.isArray(body?.messageIds) ? body.messageIds.slice(0, 25).map((id) => ({ messageId: String(id || "") })) : [];
+    const targetUserIds = Array.isArray(body?.targetUserIds) ? Array.from(new Set(body.targetUserIds.map((x) => String(x || "").trim()).filter(Boolean))).slice(0, 25) : [];
+    if (items.length === 0 || targetUserIds.length === 0) {
+      return errorResponse2("S\xE9lectionnez au moins un message et un contact StudyCloud.", 400, origin);
+    }
+    const identitiesMap = await resolveBestIdentitiesMap(db, [actor.userId, ...targetUserIds]);
+    const onlineSet = await getOnlineUsersSet(db, targetUserIds);
+    let forwardedCount = 0;
+    for (const targetUid of targetUserIds) {
+      const convId = makeDeterministicConversationId(actor.userId, targetUid);
+      const [pA, pB] = [actor.userId, targetUid].sort();
+      const actorIsA = pA === actor.userId;
+      const tInfo = identitiesMap.get(targetUid);
+      const tName = tInfo?.displayName || "Contact StudyCloud";
+      const tAvatar = tInfo?.avatar || "";
+      const tPhone = tInfo?.phone || "";
+      const tRole = tInfo?.isShop ? "boutique" : "client";
+      const isSelf = actor.userId === targetUid;
+      const receiverOnline = isSelf || onlineSet.has(targetUid);
+      let conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
+      if (!conv) {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const freshKey = generateAes256KeyBase64();
+        await db.prepare(
+          `INSERT INTO cliptok_conversations (
+              id, participant_a, participant_b,
+              participant_a_name, participant_b_name,
+              participant_a_avatar, participant_b_avatar,
+              participant_a_phone, participant_b_phone,
+              participant_a_role, participant_b_role,
+              last_message_text, last_message_type, last_message_sender_id, last_message_at,
+              unread_a, unread_b, favorite_a, favorite_b, encryption_key, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'text', '', ?, 0, 0, 0, 0, ?, ?, ?)`
+        ).bind(
+          convId,
+          pA,
+          pB,
+          actorIsA ? actor.userName : tName,
+          actorIsA ? tName : actor.userName,
+          actorIsA ? actor.userAvatar : tAvatar,
+          actorIsA ? tAvatar : actor.userAvatar,
+          actorIsA ? actor.userPhone : tPhone,
+          actorIsA ? tPhone : actor.userPhone,
+          actorIsA ? actor.isShop ? "boutique" : "client" : tRole,
+          actorIsA ? tRole : actor.isShop ? "boutique" : "client",
+          nowIso,
+          freshKey,
+          nowIso,
+          nowIso
+        ).run();
+        conv = await db.prepare("SELECT * FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(convId).first();
+      }
+      const targetConvKey = await ensureConversationEncryptionKey(db, conv);
+      for (const item of items) {
+        const src = await db.prepare("SELECT * FROM cliptok_messages WHERE id = ? LIMIT 1").bind(item.messageId).first().catch(() => null);
+        if (!src || Number(src.deleted_for_all || 0) === 1) continue;
+        const srcConv = await db.prepare("SELECT participant_a, participant_b, encryption_key FROM cliptok_conversations WHERE id = ? LIMIT 1").bind(src.conversation_id).first().catch(() => null);
+        if (!srcConv || String(srcConv.participant_a) !== actor.userId && String(srcConv.participant_b) !== actor.userId) continue;
+        const newMsgId = `ctm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        const mType = String(src.message_type || "text");
+        const hasMedia = Boolean(src.attachment_key || src.image_key);
+        const mediaKeyToKeep = hasMedia ? String(src.media_key || srcConv.encryption_key || targetConvKey) : "";
+        const forwardBody = typeof item.decryptedBody === "string" && item.decryptedBody.trim() ? item.decryptedBody.trim().slice(0, 4e3) : String(src.body || "");
+        const keepEncryptedFlag = hasMedia ? Number(src.is_encrypted || 0) : 0;
+        const keepIv = hasMedia ? String(src.encryption_iv || "") : "";
+        await db.prepare(
+          `INSERT INTO cliptok_messages (
+              id, conversation_id, sender_id, sender_name, receiver_id,
+              body, message_type, image_key, image_url,
+              attachment_key, attachment_url, attachment_name, attachment_mime, attachment_size,
+              audio_duration_sec, audio_waveform, is_encrypted, encryption_iv, media_key, owner_user_id,
+              preview_data_url, page_count,
+              is_delivered, delivered_at, is_read, read_at, downloaded_by_receiver,
+              forwarded_from_id,
+              product_id, product_title, product_price, product_image,
+              created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          newMsgId,
+          convId,
+          actor.userId,
+          actor.userName,
+          targetUid,
+          forwardBody,
+          mType,
+          String(src.image_key || ""),
+          String(src.image_url || ""),
+          String(src.attachment_key || ""),
+          String(src.attachment_url || ""),
+          String(src.attachment_name || ""),
+          String(src.attachment_mime || ""),
+          Number(src.attachment_size || 0),
+          Number(src.audio_duration_sec || 0),
+          String(src.audio_waveform || ""),
+          keepEncryptedFlag,
+          keepIv,
+          mediaKeyToKeep,
+          actor.userId,
+          String(src.preview_data_url || ""),
+          Number(src.page_count || 0),
+          receiverOnline ? 1 : 0,
+          receiverOnline ? nowIso : "",
+          isSelf ? 1 : 0,
+          isSelf ? nowIso : "",
+          isSelf ? 1 : 0,
+          String(src.id),
+          String(src.product_id || ""),
+          String(src.product_title || ""),
+          String(src.product_price || ""),
+          String(src.product_image || ""),
+          nowIso
+        ).run();
+        await recordUserStorageEntry(db, {
+          userId: actor.userId,
+          messageId: newMsgId,
+          conversationId: convId,
+          role: "sender",
+          r2Key: String(src.attachment_key || src.image_key || ""),
+          r2Bytes: Number(src.attachment_size || 0),
+          d1Bytes: new TextEncoder().encode(forwardBody + String(src.attachment_name || "")).byteLength + 160
+        });
+        const preview = mType === "voice" ? `\u{1F3A4} Message vocal (${formatDurationLabel(Number(src.audio_duration_sec || 0))})` : mType === "video" ? "\u{1F3AC} Vid\xE9o" : mType === "document" ? `\u{1F4C4} ${String(src.attachment_name || "Document").slice(0, 60)}` : mType === "image" ? "\u{1F4F7} Photo" : forwardBody.slice(0, 140) || "Message transf\xE9r\xE9";
+        const unreadSql = isSelf ? "unread_a = 0, unread_b = 0" : actorIsA ? "unread_b = COALESCE(unread_b, 0) + 1" : "unread_a = COALESCE(unread_a, 0) + 1";
+        await db.prepare(
+          `UPDATE cliptok_conversations
+             SET last_message_text = ?, last_message_type = ?, last_message_sender_id = ?, last_message_at = ?, ${unreadSql}, updated_at = ?
+             WHERE id = ?`
+        ).bind(preview, mType, actor.userId, nowIso, nowIso, convId).run();
+        forwardedCount++;
+      }
+    }
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true, forwardedCount, targetsCount: targetUserIds.length }, 200, origin);
   }
   const favMatch = path.match(/^\/api\/cliptok\/conversations\/([^/]+)\/favorite$/);
   if (favMatch && method === "POST") {
@@ -21687,10 +25280,800 @@ async function handleClipTokRoutes(request, url, path, method, ctx) {
     }
     const isA = String(conv.participant_a) === actor.userId;
     const nextFav = (isA ? Number(conv.favorite_a || 0) : Number(conv.favorite_b || 0)) === 1 ? 0 : 1;
-    await db.prepare(
-      isA ? "UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?" : "UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?"
-    ).bind(nextFav, convId).run();
+    await db.prepare(isA ? "UPDATE cliptok_conversations SET favorite_a = ? WHERE id = ?" : "UPDATE cliptok_conversations SET favorite_b = ? WHERE id = ?").bind(nextFav, convId).run();
     return jsonResponse2({ success: true, isFavorite: nextFav === 1 }, 200, origin);
+  }
+  const formatDelmasMsgRow = (r) => ({
+    id: String(r.id),
+    conversationId: String(r.conversation_id || ""),
+    sender: r.sender === "user" ? "user" : "ai",
+    content: String(r.content || ""),
+    attachments: safeParseJsonField(r.attachments_json, []),
+    products: safeParseJsonField(r.products_json, []),
+    shops: safeParseJsonField(r.shops_json, []),
+    tokens: Number(r.tokens || 0) || void 0,
+    credits: Number(r.credits || 0) || void 0,
+    credits_deducted: Number(r.credits || 0) || void 0,
+    modelUsed: String(r.model_used || ""),
+    language: String(r.language || "fr"),
+    createdAt: r.created_at ? new Date(String(r.created_at)).getTime() || Date.now() : Date.now(),
+    createdAtIso: String(r.created_at || "")
+  });
+  const formatDelmasFileRow = (f) => ({
+    id: String(f.id),
+    conversationId: String(f.conversation_id || ""),
+    fileName: String(f.file_name || "Fichier"),
+    fileType: String(f.file_type || "document"),
+    mimeType: String(f.mime_type || ""),
+    sizeBytes: Number(f.size_bytes || 0),
+    r2Key: String(f.r2_key || ""),
+    url: String(f.file_url || ""),
+    extractedText: String(f.extracted_text || ""),
+    createdAt: String(f.created_at || "")
+  });
+  if (path === "/api/cliptok/delmas/conversations" && method === "GET") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const orphanCountRow = await db.prepare("SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(actor.userId).first().catch(() => null);
+    if (Number(orphanCountRow?.cnt || 0) > 0) {
+      const legacyConvId = `dconv_legacy_${actor.userId.slice(0, 12)}`;
+      const lastLegacy = await db.prepare("SELECT content, created_at FROM cliptok_delmas_messages WHERE user_id = ? AND COALESCE(conversation_id, '') = '' ORDER BY datetime(created_at) DESC LIMIT 1").bind(actor.userId).first().catch(() => null);
+      const preview = String(lastLegacy?.content || "").replace(/\[\[(?:PRODUCT|SHOP):[^\]]+\]\]/g, "").trim().slice(0, 90);
+      const ts = String(lastLegacy?.created_at || (/* @__PURE__ */ new Date()).toISOString());
+      await db.prepare(
+        `INSERT OR IGNORE INTO cliptok_delmas_conversations
+           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+           VALUES (?, ?, 'Discussion pr\xE9c\xE9dente', 'fr', 0, ?, ?, ?, ?)`
+      ).bind(legacyConvId, actor.userId, preview, Number(orphanCountRow.cnt || 0), ts, ts).run().catch(() => {
+      });
+      await db.prepare("UPDATE cliptok_delmas_messages SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(legacyConvId, actor.userId).run().catch(() => {
+      });
+      await db.prepare("UPDATE cliptok_delmas_files SET conversation_id = ? WHERE user_id = ? AND COALESCE(conversation_id, '') = ''").bind(legacyConvId, actor.userId).run().catch(() => {
+      });
+    }
+    const res = await db.prepare(
+      `SELECT id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at
+         FROM cliptok_delmas_conversations
+         WHERE user_id = ?
+         ORDER BY COALESCE(is_pinned, 0) DESC, datetime(updated_at) DESC
+         LIMIT 80`
+    ).bind(actor.userId).all().catch(() => ({ results: [] }));
+    const conversations = (res.results || []).map((c) => ({
+      id: String(c.id),
+      title: String(c.title || "Nouvelle discussion"),
+      language: String(c.language || "fr"),
+      isPinned: Number(c.is_pinned || 0) === 1,
+      lastMessagePreview: String(c.last_message_preview || ""),
+      messageCount: Number(c.message_count || 0),
+      createdAt: c.created_at ? new Date(String(c.created_at)).getTime() || Date.now() : Date.now(),
+      updatedAt: c.updated_at ? new Date(String(c.updated_at)).getTime() || Date.now() : Date.now()
+    }));
+    return jsonResponse2({ success: true, conversations }, 200, origin);
+  }
+  if (path === "/api/cliptok/delmas/conversations" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_conv", 40)) {
+      return errorResponse2("Trop de requ\xEAtes. Veuillez patienter un instant.", 429, origin);
+    }
+    const body = await request.json().catch(() => ({}));
+    const id = `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const title = sanitizeDelmasCatalogText(body?.title || "Nouvelle discussion", 90) || "Nouvelle discussion";
+    const language = String(body?.language || "fr").replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr";
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    await db.prepare(
+      `INSERT INTO cliptok_delmas_conversations
+         (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
+    ).bind(id, actor.userId, title, language, nowIso, nowIso).run();
+    return jsonResponse2(
+      {
+        success: true,
+        conversation: {
+          id,
+          title,
+          language,
+          isPinned: false,
+          lastMessagePreview: "",
+          messageCount: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        }
+      },
+      200,
+      origin
+    );
+  }
+  const delmasConvSingleMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)$/);
+  if (delmasConvSingleMatch && method === "PATCH") {
+    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const existing = await db.prepare("SELECT id, title, language, is_pinned FROM cliptok_delmas_conversations WHERE id = ? AND user_id = ? LIMIT 1").bind(convId, actor.userId).first().catch(() => null);
+    if (!existing) return errorResponse2("Conversation introuvable.", 404, origin);
+    const body = await request.json().catch(() => ({}));
+    const nextTitle = body?.title !== void 0 ? sanitizeDelmasCatalogText(body.title, 90) || String(existing.title || "Discussion") : String(existing.title || "Discussion");
+    const nextPinned = body?.isPinned !== void 0 ? body.isPinned ? 1 : 0 : Number(existing.is_pinned || 0);
+    const nextLang = body?.language !== void 0 ? String(body.language).replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr" : String(existing.language || "fr");
+    await db.prepare(
+      `UPDATE cliptok_delmas_conversations
+         SET title = ?, is_pinned = ?, language = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+    ).bind(nextTitle, nextPinned, nextLang, (/* @__PURE__ */ new Date()).toISOString(), convId, actor.userId).run();
+    return jsonResponse2({ success: true, id: convId, title: nextTitle, isPinned: nextPinned === 1, language: nextLang }, 200, origin);
+  }
+  if (delmasConvSingleMatch && method === "DELETE") {
+    const convId = decodeURIComponent(delmasConvSingleMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const filesRes = await db.prepare("SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).all().catch(() => ({ results: [] }));
+    const bucket2 = ctx.bucket;
+    if (bucket2) {
+      for (const f of filesRes.results || []) {
+        const k = String(f?.r2_key || "").trim();
+        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+          await bucket2.delete(k).catch(() => {
+          });
+        }
+      }
+    }
+    await Promise.all([
+      db.prepare("DELETE FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_delmas_files WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_delmas_conversations WHERE user_id = ? AND id = ?").bind(actor.userId, convId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, `delmas_${convId}`).run().catch(() => {
+      })
+    ]);
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true }, 200, origin);
+  }
+  const delmasConvMsgsMatch = path.match(/^\/api\/cliptok\/delmas\/conversations\/([^/]+)\/messages$/);
+  if ((delmasConvMsgsMatch || path === "/api/cliptok/delmas/messages") && method === "GET") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const convId = delmasConvMsgsMatch ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120) : String(url.searchParams.get("conversationId") || "").trim().slice(0, 120);
+    const [msgsRes, filesRes] = await Promise.all([
+      convId ? db.prepare(
+        `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
+                      tokens, credits, model_used, language, created_at
+               FROM cliptok_delmas_messages
+               WHERE user_id = ? AND conversation_id = ?
+               ORDER BY datetime(created_at) ASC, rowid ASC
+               LIMIT 250`
+      ).bind(actor.userId, convId).all().catch(() => ({ results: [] })) : db.prepare(
+        `SELECT id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json,
+                      tokens, credits, model_used, language, created_at
+               FROM cliptok_delmas_messages
+               WHERE user_id = ?
+               ORDER BY datetime(created_at) ASC, rowid ASC
+               LIMIT 250`
+      ).bind(actor.userId).all().catch(() => ({ results: [] })),
+      convId ? db.prepare(
+        `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
+               FROM cliptok_delmas_files
+               WHERE user_id = ? AND conversation_id = ?
+               ORDER BY datetime(created_at) DESC
+               LIMIT 100`
+      ).bind(actor.userId, convId).all().catch(() => ({ results: [] })) : db.prepare(
+        `SELECT id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at
+               FROM cliptok_delmas_files
+               WHERE user_id = ?
+               ORDER BY datetime(created_at) DESC
+               LIMIT 100`
+      ).bind(actor.userId).all().catch(() => ({ results: [] }))
+    ]);
+    return jsonResponse2(
+      {
+        success: true,
+        messages: (msgsRes.results || []).map(formatDelmasMsgRow),
+        files: (filesRes.results || []).map(formatDelmasFileRow)
+      },
+      200,
+      origin
+    );
+  }
+  if ((delmasConvMsgsMatch || path === "/api/cliptok/delmas/messages") && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_save", 60)) {
+      return errorResponse2("Trop de requ\xEAtes. Veuillez patienter un instant.", 429, origin);
+    }
+    const body = await request.json().catch(() => ({}));
+    const rawConvId = delmasConvMsgsMatch ? decodeURIComponent(delmasConvMsgsMatch[1]).slice(0, 120) : String(body?.conversationId || "").trim().slice(0, 120);
+    const convId = rawConvId || `dconv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const list = Array.isArray(body?.messages) ? body.messages.slice(0, 12) : [];
+    if (list.length === 0) return jsonResponse2({ success: true, saved: 0, conversationId: convId }, 200, origin);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const existingConv = await db.prepare("SELECT id, user_id, title, message_count FROM cliptok_delmas_conversations WHERE id = ? LIMIT 1").bind(convId).first().catch(() => null);
+    if (existingConv && String(existingConv.user_id) !== actor.userId) {
+      return errorResponse2("Acc\xE8s refus\xE9 \xE0 cette conversation.", 403, origin);
+    }
+    let totalIncomingBytes = 0;
+    const preparedRows = [];
+    for (const m of list) {
+      const rawId = String(m?.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+      const id = rawId ? `${actor.userId.slice(0, 8)}_${rawId}` : `dm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+      const sender = m?.sender === "ai" ? "ai" : "user";
+      const content = String(m?.content || "").slice(0, 45e3);
+      const attachmentsJson = JSON.stringify(Array.isArray(m?.attachments) ? m.attachments.slice(0, 10) : []);
+      const productsJson = JSON.stringify(Array.isArray(m?.products) ? m.products.slice(0, 12) : []);
+      const shopsJson = JSON.stringify(Array.isArray(m?.shops) ? m.shops.slice(0, 8) : []);
+      const tokens = Math.max(0, Math.round(Number(m?.tokens || 0)));
+      const credits = Math.max(0, Number(m?.credits || m?.credits_deducted || 0));
+      const modelUsed = String(m?.modelUsed || m?.model_used || "").slice(0, 120);
+      const language = String(m?.language || "fr").replace(/[^a-zA-Z-]/g, "").slice(0, 12) || "fr";
+      const createdAt = typeof m?.createdAt === "number" && Number.isFinite(m.createdAt) ? new Date(m.createdAt).toISOString() : String(m?.createdAtIso || nowIso);
+      const d1Bytes = new TextEncoder().encode(content + attachmentsJson + productsJson + shopsJson + modelUsed).byteLength + 160;
+      totalIncomingBytes += d1Bytes;
+      preparedRows.push({
+        id,
+        sender,
+        content,
+        attachmentsJson,
+        productsJson,
+        shopsJson,
+        tokens,
+        credits,
+        modelUsed,
+        language,
+        createdAt,
+        d1Bytes
+      });
+    }
+    if (ctx.checkStorageQuota && totalIncomingBytes > 0) {
+      const quota = await ctx.checkStorageQuota(actor.userId, totalIncomingBytes);
+      if (!quota.allowed) {
+        return jsonResponse2(
+          {
+            success: false,
+            error: quota.error || "Espace de stockage StudyCloud satur\xE9. Lib\xE9rez de l\u2019espace ou augmentez votre stockage pour enregistrer vos discussions.",
+            quotaExceeded: true
+          },
+          403,
+          origin
+        );
+      }
+    }
+    if (!existingConv) {
+      const autoTitle = sanitizeDelmasCatalogText(body?.conversationTitle || preparedRows[0]?.content || "Nouvelle discussion", 72) || "Nouvelle discussion";
+      const lang = preparedRows[0]?.language || "fr";
+      await db.prepare(
+        `INSERT INTO cliptok_delmas_conversations
+           (id, user_id, title, language, is_pinned, last_message_preview, message_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 0, '', 0, ?, ?)`
+      ).bind(convId, actor.userId, autoTitle, lang, nowIso, nowIso).run();
+    }
+    let saved = 0;
+    for (const r of preparedRows) {
+      await db.prepare(
+        `INSERT INTO cliptok_delmas_messages
+           (id, user_id, conversation_id, sender, content, attachments_json, products_json, shops_json, tokens, credits, model_used, language, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             content = excluded.content,
+             attachments_json = excluded.attachments_json,
+             products_json = excluded.products_json,
+             shops_json = excluded.shops_json,
+             tokens = excluded.tokens,
+             credits = excluded.credits,
+             model_used = excluded.model_used
+           WHERE cliptok_delmas_messages.user_id = excluded.user_id`
+      ).bind(
+        r.id,
+        actor.userId,
+        convId,
+        r.sender,
+        r.content,
+        r.attachmentsJson,
+        r.productsJson,
+        r.shopsJson,
+        r.tokens,
+        r.credits,
+        r.modelUsed,
+        r.language,
+        r.createdAt
+      ).run();
+      await recordUserStorageEntry(db, {
+        userId: actor.userId,
+        messageId: r.id,
+        conversationId: `delmas_${convId}`,
+        role: "sender",
+        r2Key: "",
+        r2Bytes: 0,
+        d1Bytes: r.d1Bytes
+      });
+      saved++;
+    }
+    const lastMsg = preparedRows[preparedRows.length - 1];
+    const cleanPreview = String(lastMsg?.content || "").replace(/\[\[\s*(?:PRODUCT|SHOP)\s*:[^\]]+\]\]/gi, "").replace(/\s+/g, " ").trim().slice(0, 110);
+    const countRow = await db.prepare("SELECT COUNT(*) AS cnt FROM cliptok_delmas_messages WHERE user_id = ? AND conversation_id = ?").bind(actor.userId, convId).first().catch(() => null);
+    const desiredTitle = body?.conversationTitle ? sanitizeDelmasCatalogText(body.conversationTitle, 72) : void 0;
+    await db.prepare(
+      `UPDATE cliptok_delmas_conversations
+         SET title = COALESCE(NULLIF(?, ''), title),
+             last_message_preview = ?,
+             message_count = ?,
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`
+    ).bind(desiredTitle || "", cleanPreview, Number(countRow?.cnt || saved), nowIso, convId, actor.userId).run().catch(() => {
+    });
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true, saved, conversationId: convId }, 200, origin);
+  }
+  if (path === "/api/cliptok/delmas/messages" && method === "DELETE") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const filesRes = await db.prepare("SELECT r2_key FROM cliptok_delmas_files WHERE user_id = ?").bind(actor.userId).all().catch(() => ({ results: [] }));
+    const bucket2 = ctx.bucket;
+    if (bucket2) {
+      for (const f of filesRes.results || []) {
+        const k = String(f?.r2_key || "").trim();
+        if (k && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+          await bucket2.delete(k).catch(() => {
+          });
+        }
+      }
+    }
+    await Promise.all([
+      db.prepare("DELETE FROM cliptok_delmas_messages WHERE user_id = ?").bind(actor.userId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_delmas_files WHERE user_id = ?").bind(actor.userId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_delmas_conversations WHERE user_id = ?").bind(actor.userId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND conversation_id LIKE 'delmas_%'").bind(actor.userId).run().catch(() => {
+      })
+    ]);
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true }, 200, origin);
+  }
+  const delmasDeleteFileMatch = path.match(/^\/api\/cliptok\/delmas\/files\/([^/]+)$/);
+  if (delmasDeleteFileMatch && method === "DELETE") {
+    const fileId = decodeURIComponent(delmasDeleteFileMatch[1]).slice(0, 120);
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    const row = await db.prepare("SELECT id, r2_key FROM cliptok_delmas_files WHERE id = ? AND user_id = ? LIMIT 1").bind(fileId, actor.userId).first().catch(() => null);
+    if (!row) return errorResponse2("Fichier introuvable.", 404, origin);
+    const k = String(row.r2_key || "").trim();
+    if (k && ctx.bucket && k.startsWith(`cliptok-delmas/${actor.userId}/`)) {
+      await ctx.bucket.delete(k).catch(() => {
+      });
+    }
+    await Promise.all([
+      db.prepare("DELETE FROM cliptok_delmas_files WHERE id = ? AND user_id = ?").bind(fileId, actor.userId).run().catch(() => {
+      }),
+      db.prepare("DELETE FROM cliptok_user_storage_entries WHERE user_id = ? AND message_id = ?").bind(actor.userId, fileId).run().catch(() => {
+      })
+    ]);
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2({ success: true }, 200, origin);
+  }
+  if (path === "/api/cliptok/delmas/upload" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_upload", 30)) {
+      return errorResponse2("Trop de t\xE9l\xE9versements. Veuillez patienter une minute.", 429, origin);
+    }
+    const formData = await request.formData().catch(() => null);
+    if (!formData) return errorResponse2("Fichier invalide.", 400, origin);
+    const file = formData.get("file");
+    if (!file || typeof file.arrayBuffer !== "function") {
+      return errorResponse2("Aucun fichier re\xE7u.", 400, origin);
+    }
+    const fileName = sanitizeAttachmentFileName(String(formData.get("fileName") || file.name || "fichier"), "bin");
+    const ext = getFileExtension(fileName);
+    const ALLOWED_DELMAS_AUDIO_EXT = /* @__PURE__ */ new Set(["mp3", "wav", "ogg", "m4a", "webm", "aac", "opus", "flac"]);
+    const isAllowedExt = ALLOWED_IMAGE_EXTENSIONS.has(ext) || ALLOWED_DOC_EXTENSIONS.has(ext) || ALLOWED_DELMAS_AUDIO_EXT.has(ext);
+    if (ext && BLOCKED_DANGEROUS_EXTENSIONS.has(ext) || !isAllowedExt) {
+      return errorResponse2(
+        `Type de fichier bloqu\xE9 (.${(ext || "inconnu").toUpperCase()}) par s\xE9curit\xE9. Seuls les images, audio, PDF, Word, Excel, PowerPoint et texte sont autoris\xE9s.`,
+        400,
+        origin
+      );
+    }
+    const rawBuf = await file.arrayBuffer();
+    const bytes = new Uint8Array(rawBuf);
+    const sizeBytes = bytes.byteLength;
+    if (sizeBytes <= 0 || sizeBytes > 15 * 1024 * 1024) {
+      return errorResponse2("Fichier vide ou sup\xE9rieur \xE0 15 Mo.", 400, origin);
+    }
+    const magicDanger = hasDangerousMagicBytes(bytes);
+    if (magicDanger) {
+      return errorResponse2(magicDanger, 400, origin);
+    }
+    if (ctx.checkStorageQuota) {
+      const quota = await ctx.checkStorageQuota(actor.userId, sizeBytes);
+      if (!quota.allowed) {
+        return jsonResponse2(
+          {
+            success: false,
+            error: quota.error || "Espace de stockage StudyCloud insuffisant pour enregistrer ce fichier.",
+            quotaExceeded: true
+          },
+          403,
+          origin
+        );
+      }
+    }
+    const convId = String(formData.get("conversationId") || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
+    const rawMime = String(formData.get("mimeType") || file.type || "application/octet-stream").toLowerCase().trim().slice(0, 120);
+    const mimeType = rawMime.includes("html") || rawMime.includes("svg") || rawMime.includes("javascript") ? "application/octet-stream" : rawMime;
+    const fileType = String(
+      formData.get("fileType") || (ALLOWED_IMAGE_EXTENSIONS.has(ext) ? "image" : ALLOWED_DELMAS_AUDIO_EXT.has(ext) ? "audio" : ext === "pdf" ? "pdf" : "document")
+    ).slice(0, 30);
+    const extractedText = String(formData.get("extractedText") || "").slice(0, 3e4);
+    const fileId = `df_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
+    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${safeName}`;
+    const bucket2 = ctx.bucket;
+    if (!bucket2) return errorResponse2("Stockage R2 indisponible.", 503, origin);
+    await bucket2.put(r2Key, rawBuf, {
+      httpMetadata: { contentType: mimeType || "application/octet-stream" }
+    });
+    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    await db.prepare(
+      `INSERT INTO cliptok_delmas_files
+         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(fileId, actor.userId, convId, fileName, fileType, mimeType, sizeBytes, r2Key, fileUrl, extractedText, nowIso).run();
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: fileId,
+      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
+      role: "sender",
+      r2Key,
+      r2Bytes: sizeBytes,
+      d1Bytes: new TextEncoder().encode(fileName + extractedText).byteLength + 180
+    });
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2(
+      {
+        success: true,
+        file: {
+          id: fileId,
+          conversationId: convId,
+          fileName,
+          fileType,
+          mimeType,
+          sizeBytes,
+          r2Key,
+          url: fileUrl,
+          extractedText,
+          createdAt: nowIso
+        }
+      },
+      200,
+      origin
+    );
+  }
+  const delmasFileMatch = path.match(/^\/api\/cliptok\/delmas\/file\/(.+)$/);
+  if (delmasFileMatch && method === "GET") {
+    let r2Key = "";
+    try {
+      r2Key = decodeURIComponent(delmasFileMatch[1]);
+    } catch {
+      return errorResponse2("Fichier invalide.", 400, origin);
+    }
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!r2Key || !r2Key.startsWith(`cliptok-delmas/${actor.userId}/`) || r2Key.includes("..") || r2Key.includes("\\")) {
+      return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
+    }
+    const row = await db.prepare("SELECT user_id, mime_type, file_name FROM cliptok_delmas_files WHERE r2_key = ? AND user_id = ? LIMIT 1").bind(r2Key, actor.userId).first().catch(() => null);
+    if (!row) return errorResponse2("Acc\xE8s refus\xE9.", 403, origin);
+    const obj = ctx.bucket ? await ctx.bucket.get(r2Key) : null;
+    if (!obj) return errorResponse2("Fichier introuvable.", 404, origin);
+    const rawCt = String(row.mime_type || obj.httpMetadata?.contentType || "application/octet-stream").toLowerCase();
+    const safeInline = rawCt === "image/jpeg" || rawCt === "image/png" || rawCt === "image/webp" || rawCt === "image/gif" || rawCt.startsWith("audio/");
+    const safeFileName = sanitizeAttachmentFileName(row.file_name || "fichier").replace(/"/g, "");
+    const headers = new Headers();
+    headers.set("Content-Type", safeInline ? rawCt : "application/octet-stream");
+    headers.set("Content-Disposition", safeInline ? "inline" : `attachment; filename="${safeFileName}"`);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("Cache-Control", "private, max-age=3600");
+    if (origin) {
+      headers.set("Access-Control-Allow-Origin", origin);
+      headers.set("Access-Control-Allow-Credentials", "true");
+      headers.set("Vary", "Origin");
+    }
+    return new Response(obj.body, { status: 200, headers });
+  }
+  if (path === "/api/cliptok/delmas/tool" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_tool", 60)) {
+      return errorResponse2("Trop de recherches simultan\xE9es. Veuillez patienter un instant.", 429, origin);
+    }
+    const body = await request.json().catch(() => ({}));
+    const ALLOWED_TOOLS = /* @__PURE__ */ new Set([
+      "search_products",
+      "get_product_details",
+      "search_shops",
+      "get_shop_catalog",
+      "get_offers_and_categories"
+    ]);
+    const rawCalls = Array.isArray(body?.calls) ? body.calls.slice(0, 3) : body?.tool ? [{ tool: String(body.tool), args: body.args || {} }] : [];
+    const validCalls = rawCalls.filter((c) => ALLOWED_TOOLS.has(String(c?.tool)));
+    if (validCalls.length === 0) {
+      return errorResponse2("Outil de recherche non reconnu.", 400, origin);
+    }
+    const results = await Promise.all(
+      validCalls.map(
+        (c) => executeDelmasShoppingTool(db, c.tool, c.args || {}, actor.userId).catch((err) => ({
+          tool: c.tool,
+          summaryText: `Erreur temporaire sur ${c.tool}: ${String(err?.message || "indisponible")}`,
+          products: [],
+          shops: []
+        }))
+      )
+    );
+    const mergedProductsMap = /* @__PURE__ */ new Map();
+    const mergedShopsMap = /* @__PURE__ */ new Map();
+    for (const r of results) {
+      for (const p of r.products || []) mergedProductsMap.set(String(p.id), p);
+      for (const s of r.shops || []) mergedShopsMap.set(String(s.id || s.user_id), s);
+    }
+    return jsonResponse2(
+      {
+        success: true,
+        results,
+        products: Array.from(mergedProductsMap.values()),
+        shops: Array.from(mergedShopsMap.values())
+      },
+      200,
+      origin
+    );
+  }
+  if (path === "/api/cliptok/delmas/catalog-match" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_catalog", 45)) {
+      return errorResponse2("Trop de recherches simultan\xE9es. Veuillez patienter un instant.", 429, origin);
+    }
+    const body = await request.json().catch(() => ({}));
+    const rawQuery = sanitizeDelmasCatalogText(body?.query || "", 300);
+    const limit = Math.max(1, Math.min(10, Number(body?.limit || 8)));
+    const [prodRes, shopRes] = await Promise.all([
+      executeDelmasShoppingTool(db, "search_products", { query: rawQuery, limit }, actor.userId),
+      executeDelmasShoppingTool(db, "search_shops", { query: rawQuery, limit: 4 }, actor.userId)
+    ]);
+    return jsonResponse2(
+      {
+        success: true,
+        isShoppingIntent: prodRes.products.length > 0 || shopRes.shops.length > 0,
+        noExactMatch: prodRes.products.length === 0,
+        products: prodRes.products,
+        shops: shopRes.shops
+      },
+      200,
+      origin
+    );
+  }
+  if (path === "/api/cliptok/delmas/generate-image" && method === "POST") {
+    const actor = await resolveClipTokActor(request, url, ctx);
+    if (!actor) return errorResponse2("Connexion requise.", 401, origin);
+    if (!checkClipTokRateLimit(actor.userId, "delmas_gen_image", 12)) {
+      return errorResponse2("Trop de g\xE9n\xE9rations d\u2019images en peu de temps. Veuillez patienter une minute.", 429, origin);
+    }
+    const aiBinding = ctx.rawEnv?.AI;
+    if (!aiBinding || typeof aiBinding.run !== "function") {
+      return errorResponse2("Le moteur de g\xE9n\xE9ration d\u2019images IA est temporairement indisponible.", 503, origin);
+    }
+    if (!ctx.bucket) {
+      return errorResponse2("Stockage R2 indisponible.", 503, origin);
+    }
+    const body = await request.json().catch(() => ({}));
+    const rawPrompt = sanitizeDelmasCatalogText(body?.prompt || "", 900);
+    if (!rawPrompt || rawPrompt.length < 3) {
+      return errorResponse2("Veuillez d\xE9crire l\u2019image que vous souhaitez g\xE9n\xE9rer.", 400, origin);
+    }
+    const mode = body?.mode === "enhance" ? "enhance" : "generate";
+    const convId = String(body?.conversationId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
+    const refImgRaw = String(body?.referenceImageBase64 || "").trim();
+    const IMAGE_GEN_CREDIT_COST = 0.5;
+    try {
+      const creditRow = await db.prepare("SELECT credits_balance, gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ? LIMIT 1").bind(actor.userId).first().catch(() => null);
+      if (creditRow) {
+        const avail = Math.max(
+          Number(creditRow.credits_balance || 0),
+          Math.max(0, Number(creditRow.gift_remaining || 0)) + Math.max(0, Number(creditRow.purchased_remaining || 0))
+        );
+        if (avail < IMAGE_GEN_CREDIT_COST) {
+          return jsonResponse2(
+            {
+              success: false,
+              code: "INSUFFICIENT_CREDITS",
+              error: "Solde de cr\xE9dits IA insuffisant pour g\xE9n\xE9rer une image (0,5 cr\xE9dit requis)."
+            },
+            402,
+            origin
+          );
+        }
+      }
+    } catch {
+    }
+    if (ctx.checkStorageQuota) {
+      const quota = await ctx.checkStorageQuota(actor.userId, 512 * 1024);
+      if (!quota.allowed) {
+        return jsonResponse2(
+          {
+            success: false,
+            quotaExceeded: true,
+            error: quota.error || "Votre espace de stockage StudyCloud est plein. Lib\xE9rez de l'espace pour g\xE9n\xE9rer une image."
+          },
+          403,
+          origin
+        );
+      }
+    }
+    let imageBytes = null;
+    let outMime = "image/jpeg";
+    let outExt = "jpg";
+    if (mode === "enhance" && refImgRaw) {
+      try {
+        const decodedRef = decodeBase64DataUrl3(refImgRaw);
+        if (decodedRef && decodedRef.bytes.byteLength > 0 && decodedRef.bytes.byteLength <= 4 * 1024 * 1024) {
+          const img2imgRes = await aiBinding.run("@cf/runwayml/stable-diffusion-v1-5-img2img", {
+            prompt: `${rawPrompt}, high resolution, crisp details, professional lighting, clean composition`,
+            image: Array.from(decodedRef.bytes),
+            strength: 0.42,
+            guidance: 7.5,
+            num_steps: 20
+          });
+          if (img2imgRes instanceof ReadableStream) {
+            const arrBuf = await new Response(img2imgRes).arrayBuffer();
+            if (arrBuf.byteLength > 500) {
+              imageBytes = new Uint8Array(arrBuf);
+              outMime = "image/png";
+              outExt = "png";
+            }
+          } else if (img2imgRes instanceof Uint8Array && img2imgRes.byteLength > 500) {
+            imageBytes = img2imgRes;
+            outMime = "image/png";
+            outExt = "png";
+          }
+        }
+      } catch {
+      }
+    }
+    if (!imageBytes) {
+      try {
+        const fluxRes = await aiBinding.run("@cf/black-forest-labs/flux-1-schnell", {
+          prompt: rawPrompt,
+          steps: 6
+        });
+        const b64Str = typeof fluxRes?.image === "string" ? fluxRes.image : "";
+        if (b64Str) {
+          const bin = atob(b64Str);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          if (arr.byteLength > 500) {
+            imageBytes = arr;
+            outMime = arr[0] === 137 && arr[1] === 80 ? "image/png" : "image/jpeg";
+            outExt = outMime === "image/png" ? "png" : "jpg";
+          }
+        } else if (fluxRes instanceof ReadableStream) {
+          const arrBuf = await new Response(fluxRes).arrayBuffer();
+          if (arrBuf.byteLength > 500) {
+            imageBytes = new Uint8Array(arrBuf);
+            outMime = imageBytes[0] === 137 && imageBytes[1] === 80 ? "image/png" : "image/jpeg";
+            outExt = outMime === "image/png" ? "png" : "jpg";
+          }
+        }
+      } catch (err) {
+        return errorResponse2(
+          `Impossible de g\xE9n\xE9rer l\u2019image pour le moment : ${String(err?.message || "erreur moteur IA")}`,
+          502,
+          origin
+        );
+      }
+    }
+    if (!imageBytes || imageBytes.byteLength < 500) {
+      return errorResponse2("La g\xE9n\xE9ration d\u2019image n\u2019a retourn\xE9 aucun visuel exploitable. R\xE9essayez avec une description plus pr\xE9cise.", 502, origin);
+    }
+    const fileId = `dimg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const fileName = `Delmas_Image_${Date.now()}.${outExt}`;
+    const r2Key = `cliptok-delmas/${actor.userId}/${fileId}_${fileName}`;
+    await ctx.bucket.put(r2Key, imageBytes, {
+      httpMetadata: { contentType: outMime }
+    });
+    const fileUrl = `${url.origin}/api/cliptok/delmas/file/${encodeURIComponent(r2Key)}`;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const sizeBytes = imageBytes.byteLength;
+    await db.prepare(
+      `INSERT INTO cliptok_delmas_files
+         (id, user_id, conversation_id, file_name, file_type, mime_type, size_bytes, r2_key, file_url, extracted_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(fileId, actor.userId, convId, fileName, "generated_image", outMime, sizeBytes, r2Key, fileUrl, rawPrompt.slice(0, 1e3), nowIso).run();
+    await recordUserStorageEntry(db, {
+      userId: actor.userId,
+      messageId: fileId,
+      conversationId: convId ? `delmas_${convId}` : `delmas_${actor.userId}`,
+      role: "sender",
+      r2Key,
+      r2Bytes: sizeBytes,
+      d1Bytes: 280
+    });
+    try {
+      await db.prepare(
+        `UPDATE user_ai_credits
+           SET
+             gift_remaining = CASE
+               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN ROUND(MAX(0, COALESCE(gift_remaining, 0)) - ?, 2)
+               ELSE 0
+             END,
+             purchased_remaining = CASE
+               WHEN MAX(0, COALESCE(gift_remaining, 0)) >= ? THEN MAX(0, COALESCE(purchased_remaining, 0))
+               ELSE MAX(0, ROUND(MAX(0, COALESCE(purchased_remaining, 0)) - (? - MAX(0, COALESCE(gift_remaining, 0))), 2))
+             END,
+             credits_balance = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+             remaining_credits = MAX(0, ROUND(MAX(0, COALESCE(gift_remaining, 0)) + MAX(0, COALESCE(purchased_remaining, 0)) - ?, 2)),
+             total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+             last_usage_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = ?`
+      ).bind(
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        IMAGE_GEN_CREDIT_COST,
+        actor.userId
+      ).run();
+    } catch {
+    }
+    if (ctx.recalculateUserStorage) {
+      const p = ctx.recalculateUserStorage(actor.userId).catch(() => {
+      });
+      if (ctx.waitUntil) ctx.waitUntil(p);
+    }
+    return jsonResponse2(
+      {
+        success: true,
+        creditsDeducted: IMAGE_GEN_CREDIT_COST,
+        file: {
+          id: fileId,
+          conversationId: convId,
+          fileName,
+          fileType: "generated_image",
+          mimeType: outMime,
+          sizeBytes,
+          url: fileUrl,
+          extractedText: rawPrompt.slice(0, 500),
+          createdAt: nowIso
+        }
+      },
+      200,
+      origin
+    );
   }
   return null;
 }
@@ -22109,6 +26492,9 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
         "creative_cta",
         "creative_image_url",
         "creative_theme",
+        "creative_flash_theme",
+        "creative_mode",
+        "per_product_overrides_json",
         "keywords",
         "flash_end_at"
       ],
@@ -22424,12 +26810,45 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
         "message_type",
         "image_key",
         "image_url",
+        "attachment_key",
+        "attachment_url",
+        "attachment_name",
+        "attachment_mime",
+        "audio_waveform",
+        "encryption_iv",
+        "preview_data_url",
+        "reply_to_json",
+        "reactions_json",
         "product_id",
         "product_title",
         "product_price",
         "product_image"
       ],
-      where: "sender_id = ?",
+      where: "sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)",
+      params: [userId, userId]
+    },
+    {
+      name: "cliptok_user_storage_entries",
+      cols: ["id", "user_id", "message_id", "conversation_id", "role", "r2_key"],
+      where: "user_id = ?",
+      params: [userId]
+    },
+    {
+      name: "cliptok_delmas_conversations",
+      cols: ["id", "user_id", "title", "last_message_preview", "language"],
+      where: "user_id = ?",
+      params: [userId]
+    },
+    {
+      name: "cliptok_delmas_messages",
+      cols: ["id", "user_id", "conversation_id", "sender", "content", "attachments_json", "products_json", "shops_json", "model_used"],
+      where: "user_id = ?",
+      params: [userId]
+    },
+    {
+      name: "cliptok_delmas_files",
+      cols: ["id", "user_id", "conversation_id", "file_name", "file_type", "mime_type", "r2_key", "file_url", "extracted_text"],
+      where: "user_id = ?",
       params: [userId]
     }
   ];
@@ -22516,7 +26935,8 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     aiFileRows,
     orderProofRows,
     reviewMediaRows,
-    cliptokMediaRows
+    cliptokMediaRows,
+    cliptokLedgerRows
   ] = await Promise.all([
     db.prepare("SELECT image_urls_json, video_url FROM products WHERE seller_id = ?").bind(userId).all().catch(
       () => db.prepare("SELECT image_urls_json FROM products WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] }))
@@ -22527,11 +26947,14 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     db.prepare("SELECT logo_url, banner_url FROM seller_stores WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT video_url, thumbnail_url FROM seller_videos WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT cover_url FROM seller_collections WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT creative_image_url, per_product_overrides_json FROM seller_ad_campaigns WHERE seller_id = ?").bind(userId).all().catch(
+      () => db.prepare("SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] }))
+    ),
     db.prepare("SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?").bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
-    db.prepare("SELECT image_key, image_url FROM cliptok_messages WHERE sender_id = ? AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '')").bind(userId).all().catch(() => ({ results: [] }))
+    db.prepare("SELECT image_key, image_url, attachment_key, attachment_url, attachment_size FROM cliptok_messages WHERE (sender_id = ? OR (receiver_id = ? AND COALESCE(downloaded_by_receiver, 0) = 1)) AND COALESCE(deleted_for_all, 0) = 0 AND (COALESCE(image_key, '') != '' OR COALESCE(image_url, '') != '' OR COALESCE(attachment_key, '') != '' OR COALESCE(attachment_url, '') != '')").bind(userId, userId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT r2_key, r2_bytes FROM cliptok_user_storage_entries WHERE user_id = ? AND COALESCE(r2_key, '') != ''").bind(userId).all().catch(() => ({ results: [] }))
   ]);
   const missingKeysWithFallbackSize = /* @__PURE__ */ new Map();
   const registerUrlOrKey = (rawVal, fallbackBytes = 0) => {
@@ -22569,6 +26992,18 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
   }
   for (const a of adMediaRows?.results || []) {
     registerUrlOrKey(a.creative_image_url, 0);
+    if (a.per_product_overrides_json) {
+      try {
+        const ovMap = JSON.parse(String(a.per_product_overrides_json || "{}"));
+        if (ovMap && typeof ovMap === "object") {
+          for (const ov of Object.values(ovMap)) {
+            const img = ov?.imageUrl ?? ov?.image_url;
+            if (img) registerUrlOrKey(img, 0);
+          }
+        }
+      } catch {
+      }
+    }
   }
   for (const f of aiFileRows?.results || []) {
     const sz = Math.max(0, Number(f.size_bytes || 0));
@@ -22592,8 +27027,15 @@ async function computeStudyMarketStorageUsage(db, userId, rawEnv) {
     }
   }
   for (const m of cliptokMediaRows?.results || []) {
-    if (m.image_key) registerUrlOrKey(m.image_key, 0);
-    else if (m.image_url) registerUrlOrKey(m.image_url, 0);
+    const sz = Math.max(0, Number(m.attachment_size || 0));
+    if (m.attachment_key) registerUrlOrKey(m.attachment_key, sz);
+    else if (m.attachment_url) registerUrlOrKey(m.attachment_url, sz);
+    if (m.image_key) registerUrlOrKey(m.image_key, sz);
+    else if (m.image_url) registerUrlOrKey(m.image_url, sz);
+  }
+  for (const e of cliptokLedgerRows?.results || []) {
+    const sz = Math.max(0, Number(e.r2_bytes || 0));
+    if (e.r2_key) registerUrlOrKey(e.r2_key, sz);
   }
   const pendingEntries = Array.from(missingKeysWithFallbackSize.entries()).slice(0, 120);
   if (pendingEntries.length > 0) {
@@ -27606,17 +32048,21 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
         return errorResponse2("Votre boutique est actuellement suspendue. Impossible de cr\xE9er une publicit\xE9.", 403, origin);
       }
       const cfg = await readAdGlobalConfig(db);
-      const adFormat = ["sponsored_product", "carousel_banner", "featured_shop", "flash_deal"].includes(
+      const adFormat = ["sponsored_product", "carousel_banner", "featured_shop", "flash_deal", "global_campaign"].includes(
         String(body.ad_format || "")
       ) ? String(body.ad_format) : "sponsored_product";
       const targetScope = ["selected_products", "all_shop_products", "category", "shop"].includes(
         String(body.target_scope || "")
       ) ? String(body.target_scope) : adFormat === "featured_shop" ? "shop" : "selected_products";
       const objective = ["views", "clicks", "sales", "messages", "followers"].includes(String(body.objective || "")) ? String(body.objective) : "sales";
+      const rawExcludedIds = Array.isArray(body.excluded_ids) ? body.excluded_ids.map((x) => cleanAdText(x, 80)).filter(Boolean).slice(0, 500) : [];
+      const excludedIds = Array.from(new Set(rawExcludedIds));
+      const excludedSet = new Set(excludedIds);
       let verifiedProductIds = [];
       let targetCategory = cleanAdText(body.target_category, 120);
+      let effectiveProductCount = 1;
       if (targetScope === "selected_products") {
-        const rawIds = Array.isArray(body.target_ids) ? body.target_ids.map((x) => cleanAdText(x, 80)).filter(Boolean).slice(0, 40) : [];
+        const rawIds = Array.isArray(body.target_ids) ? body.target_ids.map((x) => cleanAdText(x, 80)).filter(Boolean).slice(0, 200) : [];
         if (rawIds.length === 0) {
           return errorResponse2("S\xE9lectionnez au moins un produit de votre boutique pour cette campagne.", 400, origin);
         }
@@ -27626,29 +32072,46 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           `SELECT id FROM products WHERE seller_id = ? AND id IN (${placeholders})`,
           [sellerId, ...rawIds]
         );
-        verifiedProductIds = ownedRows.map((r) => String(r.id));
+        verifiedProductIds = ownedRows.map((r) => String(r.id)).filter((id) => !excludedSet.has(id));
         if (verifiedProductIds.length === 0) {
           return errorResponse2("Aucun des produits s\xE9lectionn\xE9s n\u2019appartient \xE0 votre boutique.", 403, origin);
         }
+        effectiveProductCount = verifiedProductIds.length;
       } else if (targetScope === "category") {
         if (!targetCategory) {
           return errorResponse2("Choisissez une cat\xE9gorie \xE0 promouvoir.", 400, origin);
         }
-      } else if (targetScope === "all_shop_products") {
-        const cntRow = await safeFirst2(
+        const catRows = await safeAll2(
           db,
-          `SELECT COUNT(*) AS cnt FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published'`,
+          `SELECT id FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' AND LOWER(TRIM(COALESCE(category, ''))) = LOWER(TRIM(?)) LIMIT 500`,
+          [sellerId, targetCategory]
+        );
+        const activeCatIds = catRows.map((r) => String(r.id)).filter((id) => !excludedSet.has(id));
+        if (activeCatIds.length === 0) {
+          return errorResponse2("Publiez au moins un produit dans cette cat\xE9gorie avant de lancer cette campagne.", 400, origin);
+        }
+        effectiveProductCount = activeCatIds.length;
+      } else if (targetScope === "all_shop_products") {
+        const allRows = await safeAll2(
+          db,
+          `SELECT id FROM products WHERE seller_id = ? AND COALESCE(status, 'published') = 'published' LIMIT 500`,
           [sellerId]
         );
-        if (Number(cntRow?.cnt || 0) === 0) {
+        const activeAllIds = allRows.map((r) => String(r.id)).filter((id) => !excludedSet.has(id));
+        if (activeAllIds.length === 0) {
           return errorResponse2("Publiez au moins un produit avant de promouvoir tous les produits de la boutique.", 400, origin);
         }
+        effectiveProductCount = activeAllIds.length;
+      } else {
+        effectiveProductCount = 1;
       }
       const rawBillingModel = String(body.billing_model || "pack_duration").trim();
       const billingModel = ["pack_duration", "pack_views", "cpc", "cpm"].includes(rawBillingModel) ? rawBillingModel : "pack_duration";
       const planId = cleanAdText(body.plan_id, 80);
       let durationDays = Math.max(1, Math.min(90, Math.round(Number(body.duration_days || 7) || 7)));
       let dailyBudget = Math.max(cfg.min_daily_budget_fcfa, Math.round(Number(body.daily_budget || 1e3) || 1e3));
+      let baseBudgetFcfa = 0;
+      let productSurchargeFcfa = 0;
       let totalBudget = 0;
       let targetImpressions = 0;
       if ((billingModel === "pack_duration" || billingModel === "pack_views") && planId) {
@@ -27660,38 +32123,55 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
         if (!planRow) {
           return errorResponse2("Le pack publicitaire s\xE9lectionn\xE9 n\u2019est plus disponible.", 404, origin);
         }
-        totalBudget = Math.max(500, Math.round(Number(planRow.price || 0)));
         durationDays = Math.max(1, Math.min(365, Number(planRow.duration_days || 7)));
+        baseBudgetFcfa = Math.max(500, Math.round(Number(planRow.price || 0)));
+        const vol = computeAdExtraProductSurcharge(adFormat, targetScope === "shop" ? 1 : effectiveProductCount, durationDays);
+        productSurchargeFcfa = vol.totalSurchargeFcfa;
+        totalBudget = Math.min(5e6, baseBudgetFcfa + productSurchargeFcfa);
         dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
         targetImpressions = billingModel === "pack_views" ? Math.max(500, Math.round(totalBudget * 1.5)) : 0;
       } else if (billingModel === "pack_views") {
         targetImpressions = Math.max(1e3, Math.min(5e5, Math.round(Number(body.target_impressions || 2e3) || 2e3)));
-        totalBudget = Math.max(500, Math.round(targetImpressions / 1e3 * cfg.default_cpm_fcfa));
+        baseBudgetFcfa = Math.max(500, Math.round(targetImpressions / 1e3 * cfg.default_cpm_fcfa));
+        const vol = computeAdExtraProductSurcharge(adFormat, targetScope === "shop" ? 1 : effectiveProductCount, 1);
+        productSurchargeFcfa = Math.round(vol.perDaySurchargeFcfa * 2);
+        totalBudget = Math.min(5e6, baseBudgetFcfa + productSurchargeFcfa);
         dailyBudget = Math.max(100, Math.round(totalBudget / durationDays));
       } else if (billingModel === "pack_duration") {
         const baseRateByFormat = {
           sponsored_product: 800,
           flash_deal: 1500,
           featured_shop: 1200,
-          carousel_banner: 1500
+          carousel_banner: 1500,
+          global_campaign: 2200
         };
         const perDay = baseRateByFormat[adFormat] || 800;
-        totalBudget = Math.max(500, Math.round(perDay * durationDays));
-        dailyBudget = perDay;
+        baseBudgetFcfa = Math.max(500, Math.round(perDay * durationDays));
+        const vol = computeAdExtraProductSurcharge(adFormat, targetScope === "shop" ? 1 : effectiveProductCount, durationDays);
+        productSurchargeFcfa = vol.totalSurchargeFcfa;
+        totalBudget = Math.min(5e6, baseBudgetFcfa + productSurchargeFcfa);
+        dailyBudget = Math.max(perDay, Math.round(totalBudget / durationDays));
       } else {
-        if (dailyBudget < cfg.min_daily_budget_fcfa || dailyBudget > cfg.max_daily_budget_fcfa) {
+        const vol = computeAdExtraProductSurcharge(adFormat, targetScope === "shop" ? 1 : effectiveProductCount, durationDays);
+        const effectiveMinDaily = cfg.min_daily_budget_fcfa + vol.perDaySurchargeFcfa;
+        if (dailyBudget < effectiveMinDaily) {
+          dailyBudget = effectiveMinDaily;
+        }
+        if (dailyBudget > cfg.max_daily_budget_fcfa) {
           return errorResponse2(
-            `Le budget journalier doit \xEAtre compris entre ${cfg.min_daily_budget_fcfa.toLocaleString("fr-FR")} FCFA et ${cfg.max_daily_budget_fcfa.toLocaleString("fr-FR")} FCFA.`,
+            `Le budget journalier d\xE9passe la limite autoris\xE9e (${cfg.max_daily_budget_fcfa.toLocaleString("fr-FR")} FCFA). R\xE9duisez le nombre de produits ou ajustez votre dur\xE9e.`,
             400,
             origin
           );
         }
+        baseBudgetFcfa = Math.round(Math.max(cfg.min_daily_budget_fcfa, Number(body.daily_budget || cfg.min_daily_budget_fcfa)) * durationDays);
+        productSurchargeFcfa = Math.max(0, Math.round(dailyBudget * durationDays) - baseBudgetFcfa);
         totalBudget = Math.round(dailyBudget * durationDays);
         if (totalBudget < 500 || totalBudget > 5e6) {
           return errorResponse2("Budget total de campagne hors limites autoris\xE9es (500 \xE0 5 000 000 FCFA).", 400, origin);
         }
       }
-      const name = cleanAdText(body.name, 100) || `${adFormat === "carousel_banner" ? "Banni\xE8re" : adFormat === "featured_shop" ? "Boutique \xE0 la Une" : adFormat === "flash_deal" ? "Vente Flash" : "Boost Produit"} \u2014 ${String(shopRow.shop_name || "Campagne")}`;
+      const name = cleanAdText(body.name, 100) || `${adFormat === "carousel_banner" ? "Banni\xE8re" : adFormat === "featured_shop" ? "Boutique \xE0 la Une" : adFormat === "flash_deal" ? "Vente Flash" : adFormat === "global_campaign" ? "Campagne Globale" : "Boost Produit"} \u2014 ${String(shopRow.shop_name || "Campagne")}`;
       const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.start_date || "")) ? String(body.start_date) : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
       const startMs = Date.parse(`${startDate}T00:00:00Z`) || Date.now();
       const endDate = new Date(startMs + durationDays * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
@@ -27703,15 +32183,55 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
         category: targetCategory || cleanAdText(body.targeting?.category || "", 80),
         audienceSegment: ["all", "new", "returning"].includes(String(body.targeting?.audienceSegment || "")) ? String(body.targeting.audienceSegment) : "all"
       };
-      const creativeHeadline = cleanAdText(body.creative_headline || name, 90);
+      const creativeHeadline = cleanAdText(body.creative_headline || "", 90);
       const creativeSubtitle = cleanAdText(body.creative_subtitle || "", 150);
       const creativeBadge = cleanAdText(body.creative_badge || "", 32);
       const creativeCta = cleanAdText(body.creative_cta || "", 32);
       const creativeImageUrl = sanitizeAdImageUrl(body.creative_image_url);
-      const creativeTheme = ["dark", "orange", "amber", "flash", "slate"].includes(String(body.creative_theme || "")) ? String(body.creative_theme) : adFormat === "flash_deal" ? "flash" : "dark";
-      const flashDiscountPct = Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
+      const creativeTheme = ALLOWED_AD_THEMES.includes(String(body.creative_theme || "")) ? String(body.creative_theme) : adFormat === "flash_deal" ? "flash" : "dark";
+      const creativeFlashTheme = adFormat === "global_campaign" ? ALLOWED_AD_THEMES.includes(String(body.creative_flash_theme || "")) ? String(body.creative_flash_theme) : "flash" : "";
+      const creativeMode = targetScope === "shop" ? "global" : normalizeCreativeMode(body.creative_mode);
+      let perProductOverrides = {};
+      if (creativeMode === "per_product" && targetScope !== "shop" && body.per_product_overrides && typeof body.per_product_overrides === "object" && !Array.isArray(body.per_product_overrides)) {
+        let allowedOverrideIds;
+        if (targetScope === "selected_products") {
+          allowedOverrideIds = new Set(verifiedProductIds);
+        } else {
+          const candidatePids = Object.keys(body.per_product_overrides).map((k) => cleanAdText(k, 80)).filter((k) => k && !excludedSet.has(k)).slice(0, 400);
+          allowedOverrideIds = /* @__PURE__ */ new Set();
+          for (let i = 0; i < candidatePids.length; i += 100) {
+            const chunk = candidatePids.slice(i, i + 100);
+            if (chunk.length === 0) continue;
+            const ph = chunk.map(() => "?").join(",");
+            const ownedChunk = await safeAll2(
+              db,
+              `SELECT id FROM products WHERE seller_id = ? AND id IN (${ph})`,
+              [sellerId, ...chunk]
+            );
+            for (const r of ownedChunk) {
+              if (r?.id) allowedOverrideIds.add(String(r.id));
+            }
+          }
+        }
+        const sanitizedOverrides = sanitizePerProductOverridesMap(
+          body.per_product_overrides,
+          allowedOverrideIds
+        );
+        if (sanitizedOverrides.error) {
+          return errorResponse2(sanitizedOverrides.error, 400, origin);
+        }
+        perProductOverrides = sanitizedOverrides.map;
+      }
       const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
       const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
+      if (flashPromoPrice > 0 && flashOriginalPrice > 0 && flashPromoPrice >= flashOriginalPrice) {
+        return errorResponse2(
+          "Le prix Flash r\xE9duit doit \xEAtre strictement inf\xE9rieur au prix normal du produit.",
+          400,
+          origin
+        );
+      }
+      const flashDiscountPct = flashOriginalPrice > 0 && flashPromoPrice > 0 && flashPromoPrice < flashOriginalPrice ? Math.max(1, Math.min(95, Math.round((flashOriginalPrice - flashPromoPrice) / flashOriginalPrice * 100))) : Math.max(0, Math.min(95, Math.round(Number(body.flash_discount_pct || 0) || 0)));
       const rawFlashEnd = String(body.flash_end_at || "").trim();
       let flashEndAt = "";
       if (rawFlashEnd && Number.isFinite(Date.parse(rawFlashEnd))) {
@@ -27720,20 +32240,49 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           flashEndAt = parsedEnd.toISOString();
         }
       }
-      if (!flashEndAt && adFormat === "flash_deal") {
+      if (!flashEndAt && (adFormat === "flash_deal" || adFormat === "global_campaign")) {
         flashEndAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1e3).toISOString();
       }
       const campaignId = `ad_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const wallet = await ensureSellerAdWallet(db, sellerId, { grantWelcomeIfEligible: true });
       const isFreePrivilegedAccount = Number(wallet?.is_free_ads_enabled || 0) === 1;
       const availableWallet = Math.max(0, Number(wallet?.gift_balance_fcfa || 0) + Number(wallet?.paid_balance_fcfa || 0));
-      const requestedPaymentMode = String(body.payment_mode || "auto").trim().toLowerCase();
-      const shouldPayFromWallet = !isFreePrivilegedAccount && (requestedPaymentMode === "wallet" || requestedPaymentMode === "auto" && availableWallet >= totalBudget);
-      let paymentStatus = "pending_payment";
+      if (!isFreePrivilegedAccount) {
+        if (availableWallet <= 0) {
+          return jsonResponse2(
+            {
+              success: false,
+              error: "Votre Carte Pub Visa est vide (0 FCFA). Rechargez d\u2019abord votre carte publicitaire avant de lancer une campagne.",
+              code: "AD_CARD_EMPTY",
+              walletBalanceFcfa: 0,
+              totalBudgetFcfa: totalBudget,
+              missingFcfa: totalBudget
+            },
+            402,
+            origin
+          );
+        }
+        if (availableWallet < totalBudget) {
+          const missingFcfa = Math.ceil(totalBudget - availableWallet);
+          return jsonResponse2(
+            {
+              success: false,
+              error: `Solde insuffisant sur votre Carte Pub Visa (${Math.round(availableWallet).toLocaleString("fr-FR")} FCFA disponibles pour ${totalBudget.toLocaleString("fr-FR")} FCFA requis). Rechargez d\u2019abord votre carte d\u2019au moins ${missingFcfa.toLocaleString("fr-FR")} FCFA.`,
+              code: "AD_CARD_INSUFFICIENT",
+              walletBalanceFcfa: Math.round(availableWallet),
+              totalBudgetFcfa: totalBudget,
+              missingFcfa
+            },
+            402,
+            origin
+          );
+        }
+      }
+      let paymentStatus = "paid";
       let giftUsed = 0;
       let paidUsed = 0;
       let approvalStatus = "pending_review";
-      let initialStatus = "paused";
+      let initialStatus = "active";
       let finalDailyBudget = dailyBudget;
       let finalTotalBudget = totalBudget;
       const isFreePrivilegedFlag = isFreePrivilegedAccount ? 1 : 0;
@@ -27756,7 +32305,7 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
             cleanAdText(`Campagne privil\xE8ge gratuite (priorit\xE9 basse) \xAB ${name} \xBB`, 260)
           ]
         );
-      } else if (shouldPayFromWallet) {
+      } else {
         const debit = await debitSellerAdWalletForCampaign(db, {
           userId: sellerId,
           amountFcfa: totalBudget,
@@ -27764,7 +32313,18 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           note: `Campagne \xAB ${name} \xBB (${totalBudget.toLocaleString("fr-FR")} FCFA)`
         });
         if (!debit.ok) {
-          return errorResponse2(debit.error || "Solde insuffisant sur la Carte Pub.", 402, origin);
+          return jsonResponse2(
+            {
+              success: false,
+              error: debit.error || "Solde insuffisant sur votre Carte Pub Visa. Rechargez d\u2019abord votre carte.",
+              code: "AD_CARD_INSUFFICIENT",
+              walletBalanceFcfa: Math.round(availableWallet),
+              totalBudgetFcfa: totalBudget,
+              missingFcfa: Math.max(0, Math.ceil(totalBudget - availableWallet))
+            },
+            402,
+            origin
+          );
         }
         paymentStatus = "paid";
         giftUsed = debit.giftUsed;
@@ -27777,20 +32337,23 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
       await safeExec2(
         db,
         `INSERT INTO seller_ad_campaigns (
-        id, seller_id, name, promote_type, target_ids_json, objective, targeting_json,
-        daily_budget, total_budget, duration_days, start_date, end_date, status,
+        id, seller_id, name, promote_type, target_ids_json, excluded_ids_json, per_product_overrides_json, creative_mode,
+        objective, targeting_json, daily_budget, total_budget, duration_days, start_date, end_date, status,
         ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
-        creative_cta, creative_image_url, creative_theme, flash_discount_pct, flash_original_price,
-        flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        creative_cta, creative_image_url, creative_theme, creative_flash_theme, flash_discount_pct,
+        flash_original_price, flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [
           campaignId,
           sellerId,
           name,
           promoteTypeLegacy,
           JSON.stringify(verifiedProductIds),
+          JSON.stringify(excludedIds),
+          JSON.stringify(perProductOverrides),
+          creativeMode,
           objective,
           JSON.stringify(targetingObj),
           finalDailyBudget,
@@ -27818,6 +32381,7 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           creativeCta,
           creativeImageUrl,
           creativeTheme,
+          creativeFlashTheme,
           flashDiscountPct,
           flashOriginalPrice,
           flashPromoPrice,
@@ -27826,22 +32390,19 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           JSON.stringify(keywordsArr)
         ]
       );
-      if (paymentStatus === "paid") {
-        await syncWalletReservedBalance(db, sellerId);
-        if (approvalStatus === "approved") {
-          await syncProductBoostFlagsForSeller(db, sellerId);
-        }
+      await syncWalletReservedBalance(db, sellerId);
+      if (approvalStatus === "approved") {
+        await syncProductBoostFlagsForSeller(db, sellerId);
       }
       await logSellerAction(
         db,
         sellerId,
         actorLabel,
-        isFreePrivilegedAccount ? `Campagne pub gratuite (priorit\xE9 basse) lanc\xE9e en direct` : paymentStatus === "paid" ? `Campagne pub cr\xE9\xE9e et soumise \xE0 validation (${finalTotalBudget.toLocaleString("fr-FR")} FCFA)` : `Brouillon campagne pub en attente de paiement (${finalTotalBudget.toLocaleString("fr-FR")} FCFA)`,
+        isFreePrivilegedAccount ? `Campagne pub gratuite (priorit\xE9 basse) lanc\xE9e en direct` : `Campagne pub financ\xE9e via Carte Pub Visa et soumise \xE0 validation (${finalTotalBudget.toLocaleString("fr-FR")} FCFA)`,
         campaignId,
         actorUserId,
         "ads"
       );
-      const amountDueFcfa = paymentStatus === "paid" ? 0 : requestedPaymentMode === "paystack_full" ? finalTotalBudget : Math.max(100, Math.round(finalTotalBudget - availableWallet));
       return jsonResponse2(
         {
           success: true,
@@ -27849,11 +32410,14 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
           payment_status: paymentStatus,
           approval_status: approvalStatus,
           is_free_privileged_ad: isFreePrivilegedAccount,
-          requiresPayment: paymentStatus === "pending_payment",
+          requiresPayment: false,
+          billedProductCount: targetScope === "shop" ? 1 : effectiveProductCount,
+          baseBudgetFcfa,
+          productSurchargeFcfa,
           totalBudgetFcfa: finalTotalBudget,
-          walletBalanceFcfa: Math.round(availableWallet),
-          amountDueFcfa,
-          useWalletBalance: requestedPaymentMode !== "paystack_full"
+          walletBalanceFcfa: Math.max(0, Math.round(availableWallet - finalTotalBudget)),
+          amountDueFcfa: 0,
+          useWalletBalance: true
         },
         200,
         origin
@@ -27914,18 +32478,163 @@ async function handleSellerCenterRoutes(request, url, path, method, ctx) {
       );
       return jsonResponse2({ success: true, id, status: reqStatus, refunded_fcfa: refunded }, 200, origin);
     }
-    if (path === "/api/seller/ads/delete-draft" && method === "POST") {
+    if ((path === "/api/seller/ads/delete-draft" || path === "/api/seller/ads/delete-campaign") && method === "POST") {
       const id = cleanPlainText(body.id, 80);
-      const draft = await safeFirst2(
+      if (!id) {
+        return errorResponse2("Identifiant de campagne manquant.", 400, origin);
+      }
+      const camp = await safeFirst2(
         db,
-        `SELECT id FROM seller_ad_campaigns WHERE id = ? AND seller_id = ? AND payment_status = 'pending_payment' LIMIT 1`,
+        `SELECT id, name, status, approval_status, payment_status
+       FROM seller_ad_campaigns
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
         [id, sellerId]
       );
-      if (!draft) {
-        return errorResponse2("Seul un brouillon non pay\xE9 peut \xEAtre supprim\xE9.", 400, origin);
+      if (!camp) {
+        return errorResponse2("Campagne introuvable.", 404, origin);
       }
+      const st = String(camp.status || "");
+      const appr = String(camp.approval_status || "");
+      const pay = String(camp.payment_status || "");
+      const isDeletable = pay === "pending_payment" || st === "stopped" || st === "completed" || appr === "rejected" || appr === "suspended";
+      if (!isDeletable) {
+        return errorResponse2(
+          "Arr\xEAtez d\u2019abord cette campagne avant de la supprimer d\xE9finitivement de votre historique.",
+          400,
+          origin
+        );
+      }
+      await safeExec2(db, `DELETE FROM ad_tracking_events WHERE campaign_id = ?`, [id]);
+      await safeExec2(db, `DELETE FROM ad_daily_stats WHERE campaign_id = ?`, [id]);
       await safeExec2(db, `DELETE FROM seller_ad_campaigns WHERE id = ? AND seller_id = ?`, [id, sellerId]);
-      return jsonResponse2({ success: true, id }, 200, origin);
+      await syncWalletReservedBalance(db, sellerId);
+      await syncProductBoostFlagsForSeller(db, sellerId);
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        `Campagne pub supprim\xE9e d\xE9finitivement (${camp.name || id})`,
+        id,
+        actorUserId,
+        "ads"
+      );
+      return jsonResponse2({ success: true, id, deleted: true }, 200, origin);
+    }
+    if (path === "/api/seller/ads/update-products" && method === "POST") {
+      await ensureStudyMarketAdTables(db);
+      const id = cleanPlainText(body.id, 80);
+      if (!id) {
+        return errorResponse2("Identifiant de campagne manquant.", 400, origin);
+      }
+      const camp = await safeFirst2(
+        db,
+        `SELECT id, seller_id, name, target_scope, target_ids_json, excluded_ids_json, per_product_overrides_json, creative_mode
+       FROM seller_ad_campaigns
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
+        [id, sellerId]
+      );
+      if (!camp) {
+        return errorResponse2("Campagne introuvable.", 404, origin);
+      }
+      const parseJsonSafe3 = (raw, fb) => {
+        try {
+          return raw ? JSON.parse(String(raw)) : fb;
+        } catch {
+          return fb;
+        }
+      };
+      const targetIds = Array.isArray(parseJsonSafe3(camp.target_ids_json, [])) ? parseJsonSafe3(camp.target_ids_json, []).map((x) => String(x || "").trim()).filter(Boolean) : [];
+      const excludedSet = new Set(
+        Array.isArray(parseJsonSafe3(camp.excluded_ids_json, [])) ? parseJsonSafe3(camp.excluded_ids_json, []).map((x) => String(x || "").trim()).filter(Boolean) : []
+      );
+      const rawStoredOverrides = parseJsonSafe3(camp.per_product_overrides_json, {});
+      let overridesMap = rawStoredOverrides && typeof rawStoredOverrides === "object" && !Array.isArray(rawStoredOverrides) ? { ...rawStoredOverrides } : {};
+      let nextCreativeMode = String(camp.target_scope || "") === "shop" ? "global" : body.creative_mode !== void 0 ? normalizeCreativeMode(body.creative_mode) : normalizeCreativeMode(camp.creative_mode, overridesMap);
+      const excludeId = cleanPlainText(body.exclude_product_id, 80);
+      const restoreId = cleanPlainText(body.restore_product_id, 80);
+      if (excludeId) {
+        const ownExcl = await safeFirst2(db, "SELECT id FROM products WHERE seller_id = ? AND id = ? LIMIT 1", [sellerId, excludeId]);
+        if (ownExcl) excludedSet.add(excludeId);
+      }
+      if (restoreId) {
+        excludedSet.delete(restoreId);
+      }
+      if (body.per_product_overrides && typeof body.per_product_overrides === "object" && !Array.isArray(body.per_product_overrides)) {
+        const candidatePids = Object.keys(body.per_product_overrides).map((k) => cleanPlainText(k, 80)).filter((k) => k && k !== "__proto__" && k !== "constructor" && k !== "prototype").slice(0, 400);
+        const ownedSet = /* @__PURE__ */ new Set();
+        for (let i = 0; i < candidatePids.length; i += 100) {
+          const chunk = candidatePids.slice(i, i + 100);
+          if (chunk.length === 0) continue;
+          const ph = chunk.map(() => "?").join(",");
+          const ownedRows = await safeAll2(
+            db,
+            `SELECT id FROM products WHERE seller_id = ? AND id IN (${ph})`,
+            [sellerId, ...chunk]
+          );
+          for (const r of ownedRows) {
+            if (r?.id) ownedSet.add(String(r.id));
+          }
+        }
+        const nextOverrides = { ...overridesMap };
+        for (const [rawPid, rawVal] of Object.entries(body.per_product_overrides)) {
+          const pid = cleanPlainText(rawPid, 80);
+          if (!pid || !ownedSet.has(pid)) continue;
+          if (rawVal === null) {
+            delete nextOverrides[pid];
+            continue;
+          }
+          const { entry, error } = sanitizeAdOverrideEntry(rawVal);
+          if (error) {
+            return errorResponse2(error, 400, origin);
+          }
+          if (entry) {
+            nextOverrides[pid] = entry;
+            if (body.creative_mode === void 0 && String(camp.target_scope || "") !== "shop") {
+              nextCreativeMode = "per_product";
+            }
+          } else {
+            delete nextOverrides[pid];
+          }
+        }
+        const capped = {};
+        for (const [k, v] of Object.entries(nextOverrides).slice(0, 400)) {
+          capped[k] = v;
+        }
+        overridesMap = capped;
+      }
+      const finalExcluded = Array.from(excludedSet).slice(0, 5e3);
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      await safeExec2(
+        db,
+        `UPDATE seller_ad_campaigns
+       SET creative_mode = ?, excluded_ids_json = ?, per_product_overrides_json = ?, updated_at = ?
+       WHERE id = ? AND seller_id = ?`,
+        [nextCreativeMode, JSON.stringify(finalExcluded), JSON.stringify(overridesMap), nowIso, id, sellerId]
+      );
+      await syncProductBoostFlagsForSeller(db, sellerId);
+      await logSellerAction(
+        db,
+        sellerId,
+        actorLabel,
+        excludeId ? `Produit retir\xE9 de la campagne \xAB ${camp.name || id} \xBB` : restoreId ? `Produit r\xE9int\xE9gr\xE9 dans la campagne \xAB ${camp.name || id} \xBB` : `Personnalisation des cartes mise \xE0 jour sur \xAB ${camp.name || id} \xBB`,
+        id,
+        actorUserId,
+        "ads"
+      );
+      return jsonResponse2(
+        {
+          success: true,
+          id,
+          creative_mode: nextCreativeMode,
+          excluded_ids: finalExcluded,
+          per_product_overrides: overridesMap,
+          target_ids: targetIds
+        },
+        200,
+        origin
+      );
     }
     if (path === "/api/seller/promotions" && method === "POST") {
       const id = cleanPlainText(body.id, 80) || `prm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -29125,24 +33834,71 @@ var DNA_LOGO_SVG = `<svg width="48" height="48" viewBox="0 0 24 24" fill="none" 
     <line x1="10" y1="18" x2="14" y2="18" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>
   </g>
 </svg>`;
-function corsHeaders(origin = "*") {
+var ALLOWED_CORS_ORIGIN_PATTERNS = [
+  /^https:\/\/([a-z0-9-]+\.)?dkd-technologies\.com$/i,
+  /^https:\/\/([a-z0-9-]+\.)?delmaskouassidibi\.workers\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?studycloud\.workers\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?pages\.dev$/i,
+  /^https:\/\/([a-z0-9-]+\.)?run\.app$/i,
+  /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$/i,
+  /^https?:\/\/localhost(:\d+)?$/i,
+  /^https?:\/\/127\.0\.0\.1(:\d+)?$/i
+];
+function isTrustedOrigin(origin) {
+  if (!origin || origin === "*") return false;
+  return ALLOWED_CORS_ORIGIN_PATTERNS.some((re) => re.test(origin.trim()));
+}
+function securityHeaders() {
   return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id, X-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, Cache-Control, Pragma, *"
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "geolocation=(), payment=(), usb=()"
   };
 }
-function jsonResponse(data, status = 200, origin = "*") {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-      "Pragma": "no-cache",
-      "Expires": "0",
-      ...corsHeaders(origin)
-    }
-  });
+function corsHeaders(origin = "*") {
+  const base = {
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id, X-Admin-Key, X-StudyCloud-Admin-Key, X-Seller-Shop-Id, X-Collab-Session-Token, x-secure-token, x-original-size-bytes, x-original-size, x-file-id, x-thumbnail-data, x-upload-source, Cache-Control, Pragma",
+    "Vary": "Origin",
+    ...securityHeaders()
+  };
+  if (origin && isTrustedOrigin(origin)) {
+    base["Access-Control-Allow-Origin"] = origin;
+    base["Access-Control-Allow-Credentials"] = "true";
+  }
+  return base;
+}
+function buildSessionCookie(token, maxAgeSec = 30 * 24 * 3600) {
+  return `sc_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`;
+}
+function buildClearSessionCookie() {
+  return "sc_session=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0";
+}
+function parseSessionCookie(req) {
+  const cookieHeader = req.headers.get("Cookie") || "";
+  if (!cookieHeader) return null;
+  const match = cookieHeader.match(/(?:^|;\s*)sc_session=([^;]+)/);
+  if (!match || !match[1]) return null;
+  try {
+    const val = decodeURIComponent(match[1]).trim();
+    return val || null;
+  } catch {
+    return null;
+  }
+}
+function jsonResponse(data, status = 200, origin = "*", setCookie) {
+  const headers = {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+    ...corsHeaders(origin)
+  };
+  if (setCookie) {
+    headers["Set-Cookie"] = setCookie;
+  }
+  return new Response(JSON.stringify(data), { status, headers });
 }
 function errorResponse(error, status = 400, origin = "*") {
   return jsonResponse({ success: false, error }, status, origin);
@@ -31108,6 +35864,7 @@ async function createNotification(db, userId, title, description, itemRef, type 
   }
 }
 var isCloudMediaTablesInitialized = false;
+var SERVER_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 var SERVER_FORBIDDEN_UPLOAD_EXTS = /* @__PURE__ */ new Set([
   "apk",
   "xapk",
@@ -31186,7 +35943,25 @@ var SERVER_FORBIDDEN_UPLOAD_EXTS = /* @__PURE__ */ new Set([
   "vdi",
   "vhd",
   "vhdx",
-  "qcow2"
+  "qcow2",
+  // Scripts web / serveur dangereux (anti-XSS stocké et exécution de code)
+  "html",
+  "htm",
+  "xhtml",
+  "shtml",
+  "js",
+  "mjs",
+  "cjs",
+  "php",
+  "phtml",
+  "asp",
+  "aspx",
+  "jsp",
+  "py",
+  "rb",
+  "pl",
+  "cgi",
+  "svgz"
 ]);
 var SERVER_SAFE_ZIP_DOC_EXTS = /* @__PURE__ */ new Set([
   "docx",
@@ -31207,23 +35982,44 @@ function detectForbiddenUploadServer(fileName, contentType, fileBuffer) {
   const lowerName = String(fileName || "").toLowerCase().trim();
   const normMime = String(contentType || "").toLowerCase().trim();
   const ext = lowerName.includes(".") ? (lowerName.split(".").pop() || "").trim() : "";
+  if (fileBuffer && fileBuffer.byteLength > SERVER_MAX_UPLOAD_BYTES) {
+    return {
+      blocked: true,
+      label: "Fichier trop volumineux",
+      reason: "La taille maximale autoris\xE9e par fichier est de 100 Mo."
+    };
+  }
   if (SERVER_SAFE_ZIP_DOC_EXTS.has(ext)) {
     return { blocked: false, label: "", reason: "" };
   }
   if (SERVER_FORBIDDEN_UPLOAD_EXTS.has(ext)) {
     const isArchive = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "cab", "z", "lz", "lzma", "ar", "cpio", "torrent", "ova", "ovf", "vmdk", "vdi", "vhd", "vhdx", "qcow2"].includes(ext);
+    const isWebScript = ["html", "htm", "xhtml", "shtml", "js", "mjs", "cjs", "php", "phtml", "asp", "aspx", "jsp", "py", "rb", "pl", "cgi", "svgz"].includes(ext);
     return {
       blocked: true,
-      label: isArchive ? "Archive / Dossier compress\xE9 bloqu\xE9" : "Application (APK / Logiciel)",
-      reason: isArchive ? "Les archives, dossiers compress\xE9s et fichiers lourds (.zip, .rar, .7z, .tar...) ne sont pas autoris\xE9s. Seuls les images, vid\xE9os, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont accept\xE9s." : "Les logiciels (.exe), applications (.apk) et fichiers ex\xE9cutables ou dangereux ne sont pas autoris\xE9s. Seuls les images, vid\xE9os, musiques/audio et documents sont accept\xE9s."
+      label: isArchive ? "Archive / Dossier compress\xE9 bloqu\xE9" : isWebScript ? "Fichier script ou page web bloqu\xE9" : "Application (APK / Logiciel)",
+      reason: isArchive ? "Les archives, dossiers compress\xE9s et fichiers lourds (.zip, .rar, .7z, .tar...) ne sont pas autoris\xE9s. Seuls les images, vid\xE9os, musiques/audio et documents (PDF, Word, Excel, PowerPoint, texte...) sont accept\xE9s." : isWebScript ? "Les fichiers HTML, scripts et code ex\xE9cutable (.html, .js, .php...) sont bloqu\xE9s par s\xE9curit\xE9." : "Les logiciels (.exe), applications (.apk) et fichiers ex\xE9cutables ou dangereux ne sont pas autoris\xE9s. Seuls les images, vid\xE9os, musiques/audio et documents sont accept\xE9s."
     };
   }
-  if (normMime.includes("android.package-archive") || normMime.includes("application/x-msdownload") || normMime.includes("application/x-msdos-program") || normMime.includes("application/x-executable") || normMime.includes("application/x-elf") || normMime.includes("application/x-apple-diskimage") || normMime.includes("application/x-debian-package") || normMime.includes("application/java-archive") || normMime.includes("application/x-dosexec") || normMime.includes("application/zip") || normMime.includes("application/x-zip") || normMime.includes("application/x-rar") || normMime.includes("application/vnd.rar") || normMime.includes("application/x-7z-compressed") || normMime.includes("application/x-tar") || normMime.includes("application/gzip") || normMime.includes("application/x-iso9660-image") || normMime.includes("application/x-bittorrent")) {
+  if (normMime.includes("text/html") || normMime.includes("application/xhtml") || normMime.includes("text/javascript") || normMime.includes("application/javascript") || normMime.includes("application/x-javascript") || normMime.includes("application/x-httpd-php") || normMime.includes("android.package-archive") || normMime.includes("application/x-msdownload") || normMime.includes("application/x-msdos-program") || normMime.includes("application/x-executable") || normMime.includes("application/x-elf") || normMime.includes("application/x-apple-diskimage") || normMime.includes("application/x-debian-package") || normMime.includes("application/java-archive") || normMime.includes("application/x-dosexec") || normMime.includes("application/zip") || normMime.includes("application/x-zip") || normMime.includes("application/x-rar") || normMime.includes("application/vnd.rar") || normMime.includes("application/x-7z-compressed") || normMime.includes("application/x-tar") || normMime.includes("application/gzip") || normMime.includes("application/x-iso9660-image") || normMime.includes("application/x-bittorrent")) {
     return {
       blocked: true,
-      label: "Format logiciel / archive non autoris\xE9",
-      reason: "Ce format de fichier (logiciel, APK, archive ou fichier syst\xE8me) n'est pas autoris\xE9 sur StudyCloud."
+      label: "Format logiciel / script / archive non autoris\xE9",
+      reason: "Ce format de fichier (logiciel, script, APK, archive ou fichier syst\xE8me) n'est pas autoris\xE9 sur StudyCloud."
     };
+  }
+  if (ext === "svg" || normMime.includes("image/svg")) {
+    try {
+      const sample = new TextDecoder("utf-8", { fatal: false }).decode(fileBuffer.slice(0, 32768)).toLowerCase();
+      if (/<script[\s>]/.test(sample) || /\bon[a-z]+\s*=/.test(sample) || /javascript\s*:/.test(sample) || /<foreignobject[\s>]/.test(sample) || /data:text\/html/.test(sample)) {
+        return {
+          blocked: true,
+          label: "Fichier SVG contenant du code dangereux",
+          reason: "Les fichiers SVG contenant des scripts ou \xE9v\xE9nements actifs sont bloqu\xE9s par s\xE9curit\xE9."
+        };
+      }
+    } catch {
+    }
   }
   try {
     const bytes = new Uint8Array(fileBuffer.slice(0, 16));
@@ -33352,7 +38148,11 @@ var index_default = {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-    const origin = request.headers.get("Origin") || "*";
+    const origin = request.headers.get("Origin") || "";
+    const isLocalOrInternal = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "internal.studycloud.local";
+    if (!isLocalOrInternal && url.protocol === "http:") {
+      return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    }
     const dbInstance = rawEnv["MON_D1-STUDYCLOUD"] || rawEnv.MON_D1_STUDYCLOUD || rawEnv.DB;
     const bucketInstance = rawEnv["MON_R2-STUDYCLOUD"] || rawEnv.MON_R2_STUDYCLOUD || rawEnv.BUCKET;
     const env = {
@@ -33361,10 +38161,34 @@ var index_default = {
       BUCKET: bucketInstance
     };
     if (method === "OPTIONS") {
+      if (origin && !isTrustedOrigin(origin)) {
+        return new Response(null, { status: 403, headers: securityHeaders() });
+      }
       return new Response(null, {
         status: 204,
         headers: corsHeaders(origin)
       });
+    }
+    const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+    const isSignedWebhook = path === "/api/paystack/webhook" || path === "/api/resend/webhook" || path === "/api/billing/webhook" || path.startsWith("/api/billing/paystack/webhook");
+    if (isMutating && path.startsWith("/api/") && !isSignedWebhook && !isLocalOrInternal) {
+      if (origin) {
+        if (!isTrustedOrigin(origin)) {
+          return errorResponse("Origine de requ\xEAte non autoris\xE9e (protection CSRF).", 403, "");
+        }
+      } else {
+        const referer = request.headers.get("Referer") || "";
+        if (referer) {
+          try {
+            const refOrigin = new URL(referer).origin;
+            if (!isTrustedOrigin(refOrigin)) {
+              return errorResponse("Origine Referer non autoris\xE9e (protection CSRF).", 403, "");
+            }
+          } catch {
+            return errorResponse("En-t\xEAte Referer invalide.", 403, "");
+          }
+        }
+      }
     }
     try {
       let isPollutedWallpaperAvatar = function(val) {
@@ -33697,19 +38521,19 @@ a:hover{transform:translateY(-2px)}
       }
       if (path.startsWith("/api/") && !path.startsWith("/api/storage/") && !env.DB) {
         return errorResponse(
-          "Base de donn\xE9es D1 non accessible. Veuillez lier votre base 'd1-studycloud' avec le nom de variable 'MON_D1_STUDYCLOUD' (ou 'MON_D1-STUDYCLOUD') dans Cloudflare Workers > Settings > Variables and Bindings > D1 Database Bindings.",
+          "Service de base de donn\xE9es temporairement indisponible. Veuillez r\xE9essayer.",
           503,
           origin
         );
       }
       if (path.startsWith("/api/storage/") && !env.BUCKET) {
         return errorResponse(
-          "Stockage R2 non accessible. Veuillez lier votre bucket 'r2-studycloud' avec le nom de variable 'MON_R2_STUDYCLOUD' (ou 'MON_R2-STUDYCLOUD') dans Cloudflare Workers > Settings > Variables and Bindings > R2 Bucket Bindings.",
+          "Service de stockage temporairement indisponible. Veuillez r\xE9essayer.",
           503,
           origin
         );
       }
-      const JWT_SECRET = rawEnv.JWT_SECRET || "studycloud-jwt-secret-key";
+      const JWT_SECRET = String(rawEnv.JWT_SECRET || "").trim();
       const GOOGLE_CLIENT_ID = rawEnv.GOOGLE_CLIENT_ID || "";
       const GOOGLE_CLIENT_SECRET = rawEnv.GOOGLE_CLIENT_SECRET || "";
       const RESEND_API_KEY = rawEnv.RESEND_API_KEY || "";
@@ -33745,6 +38569,9 @@ a:hover{transform:translateY(-2px)}
         }
       }
       async function createJWT(payload, expiresInHours = 720) {
+        if (!JWT_SECRET || JWT_SECRET.length < 16) {
+          throw new Error("Configuration JWT manquante sur le serveur.");
+        }
         const encoder = new TextEncoder();
         const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
         const exp = Math.floor(Date.now() / 1e3) + Math.round(expiresInHours * 3600);
@@ -33756,25 +38583,20 @@ a:hover{transform:translateY(-2px)}
       }
       async function verifyJWT(token) {
         try {
+          if (!JWT_SECRET || JWT_SECRET.length < 16) return null;
           const encoder = new TextEncoder();
-          const [header, body, sig] = token.split(".");
+          const parts = token.split(".");
+          if (parts.length !== 3) return null;
+          const [header, body, sig] = parts;
           if (!header || !body || !sig) return null;
+          const parsedHeader = JSON.parse(atob(header));
+          if (!parsedHeader || parsedHeader.alg !== "HS256") return null;
           const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-          const candidateSecrets = [JWT_SECRET];
-          if (rawEnv.JWT_SECRET && rawEnv.JWT_SECRET !== "studycloud-jwt-secret-key") {
-            candidateSecrets.push("studycloud-jwt-secret-key");
-          }
-          let valid = false;
-          for (const sec of candidateSecrets) {
-            const key = await crypto.subtle.importKey("raw", encoder.encode(sec), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-            if (await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(`${header}.${body}`))) {
-              valid = true;
-              break;
-            }
-          }
+          const key = await crypto.subtle.importKey("raw", encoder.encode(JWT_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+          const valid = await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(`${header}.${body}`));
           if (!valid) return null;
           const payload = JSON.parse(atob(body));
-          if (payload.exp < Math.floor(Date.now() / 1e3)) return null;
+          if (typeof payload?.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1e3)) return null;
           return payload;
         } catch {
           return null;
@@ -33787,7 +38609,8 @@ a:hover{transform:translateY(-2px)}
       }
       async function getAuthUser(req) {
         const authHeader = req.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+        const token = bearerToken || parseSessionCookie(req);
         if (!token) return null;
         const payload = await verifyJWT(token);
         if (!payload?.userId) return null;
@@ -33826,6 +38649,65 @@ a:hover{transform:translateY(-2px)}
           }
         }
         return payload;
+      }
+      let authRateLimitTableReady = false;
+      async function ensureAuthRateLimitTable(db) {
+        if (authRateLimitTableReady) return;
+        await db.prepare(`
+          CREATE TABLE IF NOT EXISTS auth_rate_limits (
+            rate_key TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            reset_at INTEGER NOT NULL
+          )
+        `).run();
+        authRateLimitTableReady = true;
+      }
+      async function isRateLimitedD1(db, rawKey, maxAttempts) {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          const nowMs = Date.now();
+          const row = await db.prepare(
+            "SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1"
+          ).bind(keyHash).first();
+          if (!row) return false;
+          if (Number(row.reset_at || 0) <= nowMs) {
+            await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key = ?").bind(keyHash).run();
+            return false;
+          }
+          return Number(row.attempts || 0) >= maxAttempts;
+        } catch {
+          return false;
+        }
+      }
+      async function recordRateLimitHitD1(db, rawKey, windowMs) {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          const nowMs = Date.now();
+          const resetAt = nowMs + windowMs;
+          const row = await db.prepare(
+            "SELECT attempts, reset_at FROM auth_rate_limits WHERE rate_key = ? LIMIT 1"
+          ).bind(keyHash).first();
+          if (!row || Number(row.reset_at || 0) <= nowMs) {
+            await db.prepare(
+              "INSERT OR REPLACE INTO auth_rate_limits (rate_key, attempts, reset_at) VALUES (?, 1, ?)"
+            ).bind(keyHash, resetAt).run();
+          } else {
+            await db.prepare(
+              "UPDATE auth_rate_limits SET attempts = attempts + 1 WHERE rate_key = ?"
+            ).bind(keyHash).run();
+          }
+        } catch {
+        }
+      }
+      async function clearRateLimitD1(db, rawKey) {
+        try {
+          await ensureAuthRateLimitTable(db);
+          const keyHash = await hashToken(rawKey);
+          await db.prepare("DELETE FROM auth_rate_limits WHERE rate_key = ?").bind(keyHash).run();
+        } catch {
+        }
       }
       async function ensureEmailVerificationsTable(_db, _force = false) {
         return;
@@ -34553,7 +39435,7 @@ a:hover{transform:translateY(-2px)}
           console.error("[StudyCloud Auto-Purge Error]", e);
         }
       }
-      if (path.startsWith("/api/") && env.DB && path !== "/api/auth/register" && path !== "/api/auth/login" && path !== "/api/auth/google" && path !== "/api/auth/logout" && path !== "/api/auth/cancel-unfinalized-account" && path !== "/api/health") {
+      if (path.startsWith("/api/") && env.DB && path !== "/api/auth/register" && path !== "/api/auth/login" && path !== "/api/auth/google" && path !== "/api/auth/sso-exchange" && path !== "/api/auth/logout" && path !== "/api/auth/cancel-unfinalized-account" && path !== "/api/health") {
         const authHeader = request.headers.get("Authorization") || "";
         const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
         if (bearerToken) {
@@ -35171,6 +40053,108 @@ a:hover{transform:translateY(-2px)}
           return htmlResponse("Erreur serveur", "Une erreur technique est survenue lors de la validation.", false);
         }
       }
+      if (path === "/api/auth/sso-ticket" && method === "POST") {
+        const authUser = await getAuthUser(request);
+        const uid = String(authUser?.userId || authUser?.id || "").trim();
+        if (!uid || uid === "default-user") {
+          return errorResponse("Authentification StudyCloud requise.", 401, origin);
+        }
+        const body = await request.json().catch(() => ({}));
+        const targetApp = String(body?.targetApp || "cliptok").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "cliptok";
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+            ticket_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            target_app TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`
+        ).run();
+        const randBytes = new Uint8Array(32);
+        crypto.getRandomValues(randBytes);
+        const rawTicket = "sc_sso_" + Array.from(randBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const ticketHash = await hashToken(rawTicket);
+        const nowMs = Date.now();
+        const expiresAt = nowMs + 6e4;
+        await env.DB.prepare("DELETE FROM sso_exchange_tickets WHERE expires_at < ? OR used = 1").bind(nowMs).run().catch(() => {
+        });
+        await env.DB.prepare(
+          `INSERT INTO sso_exchange_tickets (ticket_hash, user_id, target_app, expires_at, used, created_at)
+           VALUES (?, ?, ?, ?, 0, ?)`
+        ).bind(ticketHash, uid, targetApp, expiresAt, new Date(nowMs).toISOString()).run();
+        return jsonResponse(
+          { success: true, ticket: rawTicket, targetApp, expiresInSec: 60 },
+          200,
+          origin
+        );
+      }
+      if (path === "/api/auth/sso-exchange" && method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const rawTicket = String(body?.ticket || "").trim();
+        const targetApp = String(body?.targetApp || "cliptok").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "cliptok";
+        if (!rawTicket || !rawTicket.startsWith("sc_sso_") || rawTicket.length < 24) {
+          return errorResponse("Ticket SSO invalide ou expir\xE9.", 401, origin);
+        }
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS sso_exchange_tickets (
+            ticket_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            target_app TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`
+        ).run();
+        const ticketHash = await hashToken(rawTicket);
+        const nowMs = Date.now();
+        const consumed = await env.DB.prepare(
+          `UPDATE sso_exchange_tickets
+           SET used = 1
+           WHERE ticket_hash = ? AND target_app = ? AND used = 0 AND expires_at > ?
+           RETURNING user_id`
+        ).bind(ticketHash, targetApp, nowMs).first().catch(() => null);
+        if (!consumed?.user_id) {
+          return errorResponse("Ticket SSO expir\xE9 ou d\xE9j\xE0 utilis\xE9.", 401, origin);
+        }
+        const userRow = await env.DB.prepare(
+          "SELECT id, name, email, avatar_url, phone, role, is_blocked FROM users WHERE id = ? LIMIT 1"
+        ).bind(String(consumed.user_id)).first().catch(() => null);
+        if (!userRow || Number(userRow.is_blocked || 0) === 1) {
+          return errorResponse("Compte StudyCloud introuvable ou suspendu.", 403, origin);
+        }
+        const token = await createJWT(
+          {
+            userId: String(userRow.id),
+            email: String(userRow.email || ""),
+            name: String(userRow.name || "")
+          },
+          720
+        );
+        const tokenHash = await hashToken(token);
+        const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
+        await env.DB.prepare(
+          "INSERT OR REPLACE INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)"
+        ).bind(generateId(), String(userRow.id), tokenHash, sessionExpiresAt).run().catch(() => {
+        });
+        return jsonResponse(
+          {
+            success: true,
+            token,
+            user: {
+              id: String(userRow.id),
+              name: String(userRow.name || ""),
+              email: String(userRow.email || ""),
+              avatar_url: String(userRow.avatar_url || ""),
+              phone: String(userRow.phone || ""),
+              role: String(userRow.role || "student")
+            }
+          },
+          200,
+          origin,
+          buildSessionCookie(token)
+        );
+      }
       if (path === "/api/auth/login" && method === "POST") {
         await ensureUsersTableUniqueIndex(env.DB);
         await cleanupExpiredUnfinishedAccounts(env.DB);
@@ -35189,14 +40173,13 @@ a:hover{transform:translateY(-2px)}
         }
         const loginIp = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
         const loginLockKey = `login_fail_${cleanEmail}_${loginIp}`;
-        const gLogin = globalThis;
-        if (!gLogin.__scLoginLockMap) gLogin.__scLoginLockMap = /* @__PURE__ */ new Map();
-        const loginAttempt = gLogin.__scLoginLockMap.get(loginLockKey);
-        if (loginAttempt && loginAttempt.resetAt > Date.now() && loginAttempt.count >= 8) {
-          return errorResponse("Trop de tentatives de connexion \xE9chou\xE9es. Veuillez patienter 5 minutes ou r\xE9initialiser votre mot de passe.", 429, origin);
+        const loginIpKey = `login_ip_${loginIp}`;
+        if (await isRateLimitedD1(env.DB, loginLockKey, 8) || await isRateLimitedD1(env.DB, loginIpKey, 25)) {
+          return errorResponse("Trop de tentatives de connexion \xE9chou\xE9es. Veuillez patienter 10 minutes ou r\xE9initialiser votre mot de passe.", 429, origin);
         }
         const existingUser = await env.DB.prepare("SELECT * FROM users WHERE LOWER(TRIM(email)) = ?").bind(cleanEmail).first();
         if (!existingUser) {
+          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1e3);
           return jsonResponse({
             success: false,
             userNotFound: true,
@@ -35217,11 +40200,11 @@ a:hover{transform:translateY(-2px)}
         }
         const valid = await verifyPassword(password, existingUser.password_hash);
         if (!valid) {
-          const prevCount = loginAttempt && loginAttempt.resetAt > Date.now() ? loginAttempt.count : 0;
-          gLogin.__scLoginLockMap.set(loginLockKey, { count: prevCount + 1, resetAt: Date.now() + 5 * 60 * 1e3 });
+          await recordRateLimitHitD1(env.DB, loginLockKey, 10 * 60 * 1e3);
+          await recordRateLimitHitD1(env.DB, loginIpKey, 10 * 60 * 1e3);
           return errorResponse("Mot de passe incorrect. Veuillez v\xE9rifier votre saisie ou r\xE9initialiser votre mot de passe.", 401, origin);
         }
-        gLogin.__scLoginLockMap.delete(loginLockKey);
+        await clearRateLimitD1(env.DB, loginLockKey);
         const user = existingUser;
         const verificationToken = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
         const expiresAt = new Date(Date.now() + 70 * 1e3).toISOString();
@@ -35294,8 +40277,16 @@ a:hover{transform:translateY(-2px)}
         const { email, answer1, answer2 } = body;
         if (!email || !answer1) return errorResponse("Email et r\xE9ponse(s) de s\xE9curit\xE9 requis", 400, origin);
         const cleanEmail = email.toLowerCase().trim();
+        const secIp = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+        const secRateKey = `sec_answers_${cleanEmail}_${secIp}`;
+        if (await isRateLimitedD1(env.DB, secRateKey, 6)) {
+          return errorResponse("Trop de tentatives sur les questions de s\xE9curit\xE9. Veuillez patienter 15 minutes.", 429, origin);
+        }
         const user = await env.DB.prepare("SELECT id, name, email, security_answer_1_hash, security_answer_2_hash FROM users WHERE email = ?").bind(cleanEmail).first();
-        if (!user) return errorResponse("Utilisateur introuvable", 404, origin);
+        if (!user) {
+          await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1e3);
+          return errorResponse("Utilisateur introuvable", 404, origin);
+        }
         if (user.security_answer_1_hash) {
           const hash1 = await hashToken(answer1.slice(0, 30).toLowerCase().trim());
           const match1 = hash1 === user.security_answer_1_hash;
@@ -35308,9 +40299,11 @@ a:hover{transform:translateY(-2px)}
             match2 = hash2 === user.security_answer_2_hash;
           }
           if (!match1 || !match2) {
+            await recordRateLimitHitD1(env.DB, secRateKey, 15 * 60 * 1e3);
             return errorResponse("R\xE9ponse(s) de s\xE9curit\xE9 incorrecte(s). Veuillez v\xE9rifier vos informations.", 400, origin);
           }
         }
+        await clearRateLimitD1(env.DB, secRateKey);
         const resetSessionToken = await createJWT({ purpose: "pwd_reset", email: user.email, userId: user.id }, 0.25);
         return jsonResponse({
           success: true,
@@ -35362,7 +40355,10 @@ a:hover{transform:translateY(-2px)}
         const randArr = new Uint32Array(1);
         crypto.getRandomValues(randArr);
         const resetCode = (1e5 + randArr[0] % 9e5).toString();
-        const expiresAt = new Date(now + 3600 * 1e3).toISOString();
+        const expiresAt = new Date(now + 15 * 60 * 1e3).toISOString();
+        await env.DB.prepare(
+          "UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0"
+        ).bind(user.id).run();
         await env.DB.prepare(`
           INSERT INTO password_resets (id, user_id, target_email, reset_code, attempts_today, last_requested_at, expires_at, used)
           VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, 0)
@@ -35527,23 +40523,23 @@ a:hover{transform:translateY(-2px)}
           token,
           user: safeUser,
           requiresOnboarding: !isUserFullyRegisteredInDb(user)
-        }, 200, origin);
+        }, 200, origin, buildSessionCookie(token));
       }
       if (path === "/api/auth/logout" && method === "POST") {
         const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+        const token = (authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
         if (token) {
           const tokenHash = await hashToken(token);
           await env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").bind(tokenHash).run();
         }
-        return jsonResponse({ success: true, message: "D\xE9connect\xE9" }, 200, origin);
+        return jsonResponse({ success: true, message: "D\xE9connect\xE9" }, 200, origin, buildClearSessionCookie());
       }
       if (path === "/api/auth/me" && method === "GET") {
         const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+        const token = (authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null) || parseSessionCookie(request);
         if (!token) return errorResponse("Token requis", 401, origin);
-        const payload = await verifyJWT(token);
-        if (!payload?.userId) return errorResponse("Token invalide ou expir\xE9", 401, origin);
+        const payload = await getAuthUser(request);
+        if (!payload?.userId) return errorResponse("Session invalide, r\xE9voqu\xE9e ou expir\xE9e", 401, origin);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.userId).first();
         if (!user) {
@@ -35566,7 +40562,7 @@ a:hover{transform:translateY(-2px)}
               success: false,
               error: "Session expir\xE9e apr\xE8s 1 mois d'inactivit\xE9. Veuillez vous reconnecter.",
               code: "SESSION_EXPIRED_INACTIVE"
-            }, 401, origin);
+            }, 401, origin, buildClearSessionCookie());
           }
         }
         await env.DB.prepare("UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?").bind(user.id).run();
@@ -35581,7 +40577,7 @@ a:hover{transform:translateY(-2px)}
           });
         }
         const safeUser = sanitizeUser(user);
-        return jsonResponse({ success: true, data: safeUser }, 200, origin);
+        return jsonResponse({ success: true, data: safeUser }, 200, origin, buildSessionCookie(token));
       }
       if ((path === "/api/auth/heartbeat" || path === "/api/users/heartbeat") && (method === "POST" || method === "GET")) {
         const authHeader = request.headers.get("Authorization") || "";
@@ -35879,17 +40875,19 @@ a:hover{transform:translateY(-2px)}
         await ensureRegistrationColumns(env.DB);
         await cleanupExpiredUnfinishedAccounts(env.DB, env.BUCKET);
         const body = await request.json().catch(() => ({}));
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        let targetUserId = body.userId;
-        let targetEmail = body.email ? String(body.email).toLowerCase().trim() : null;
-        if (token) {
-          try {
-            const payload = await verifyJWT(token);
-            if (payload?.userId) targetUserId = payload.userId;
-            if (payload?.email && !targetEmail) targetEmail = String(payload.email).toLowerCase().trim();
-          } catch (e) {
+        const isInternalCron = url.hostname === "internal.studycloud.local";
+        const authUser = isInternalCron ? null : await getAuthUser(request);
+        let targetUserId = null;
+        let targetEmail = null;
+        if (isInternalCron) {
+          targetUserId = body.userId || null;
+          targetEmail = body.email ? String(body.email).toLowerCase().trim() : null;
+        } else {
+          if (!authUser?.userId) {
+            return errorResponse("Authentification requise pour annuler une inscription.", 401, origin);
           }
+          targetUserId = String(authUser.userId);
+          targetEmail = authUser.email ? String(authUser.email).toLowerCase().trim() : null;
         }
         if (targetEmail) {
           try {
@@ -35901,7 +40899,7 @@ a:hover{transform:translateY(-2px)}
         if (targetUserId) {
           user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(targetUserId).first();
         }
-        if (!user && targetEmail) {
+        if (!user && targetEmail && isInternalCron) {
           user = await env.DB.prepare("SELECT * FROM users WHERE LOWER(TRIM(email)) = ?").bind(targetEmail).first();
         }
         if (user) {
@@ -35912,7 +40910,6 @@ a:hover{transform:translateY(-2px)}
             }, 200, origin);
           }
           await deleteUserCompletely(env.DB, user.id, user.email, env.BUCKET);
-          console.log(`[StudyCloud Expiration] Compte non finalis\xE9 supprim\xE9 avec son email et ses donn\xE9es : ${user.email} (${user.id})`);
           return jsonResponse({
             success: true,
             accountDeleted: true,
@@ -35960,27 +40957,27 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
       if (path === "/api/users/sync" && method === "POST") {
-        const body = await request.json();
-        const { id, name, email, school, filiere, country, avatarUrl } = body;
-        if (!id || !email) return errorResponse("ID et email requis", 400, origin);
         const authUser = await getAuthUser(request);
-        const cleanEmail = email.toLowerCase().trim();
+        if (!authUser?.userId) {
+          return errorResponse("Authentification requise pour synchroniser le profil.", 401, origin);
+        }
+        const body = await request.json().catch(() => ({}));
+        const { id, name, email, school, filiere, country, avatarUrl } = body;
+        const targetId = String(authUser.userId);
+        if (id && String(id) !== targetId) {
+          return errorResponse("Non autoris\xE9 : discordance d'identit\xE9 utilisateur", 403, origin);
+        }
+        const cleanEmail = String(email || authUser.email || "").toLowerCase().trim();
         const isPollutedAvatar = isPollutedWallpaperAvatar(avatarUrl);
         const hasAvatar = avatarUrl !== void 0 && !isPollutedAvatar;
         const avatarVal = isPollutedAvatar ? null : avatarUrl ? String(avatarUrl) : null;
-        const targetId = authUser?.userId ? String(authUser.userId) : String(id);
-        if (authUser?.userId && String(authUser.userId) !== String(id)) {
-          return errorResponse("Non autoris\xE9 : discordance d'identit\xE9 utilisateur", 403, origin);
-        }
         const existing = await env.DB.prepare(
-          "SELECT id, email, password_hash, email_verified FROM users WHERE id = ?"
+          "SELECT id, email FROM users WHERE id = ?"
         ).bind(targetId).first();
         if (existing) {
-          const safeEmail = authUser?.userId === existing.id ? existing.email || cleanEmail : existing.email || cleanEmail;
           await env.DB.prepare(`
             UPDATE users SET
               name = COALESCE(?, name),
-              email = COALESCE(users.email, ?),
               school = COALESCE(?, school),
               filiere = COALESCE(?, filiere),
               country = COALESCE(?, country),
@@ -35989,7 +40986,6 @@ a:hover{transform:translateY(-2px)}
             WHERE id = ?
           `).bind(
             name || null,
-            safeEmail,
             school || null,
             filiere || null,
             country || null,
@@ -35997,7 +40993,7 @@ a:hover{transform:translateY(-2px)}
             avatarVal,
             existing.id
           ).run();
-        } else {
+        } else if (cleanEmail) {
           const emailOwner = await env.DB.prepare(
             "SELECT id FROM users WHERE LOWER(TRIM(email)) = ?"
           ).bind(cleanEmail).first();
@@ -36023,8 +41019,11 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, message: "Utilisateur synchronis\xE9" }, 200, origin);
       }
       if (path.startsWith("/api/users/") && !path.includes("/preferences") && method === "GET") {
-        const userId = path.split("/")[3];
-        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
+        const userId = decodeURIComponent(path.split("/")[3] || "");
+        if (userId !== reqUserId) return errorResponse("Acc\xE8s interdit au profil d'un autre utilisateur", 403, origin);
+        const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(reqUserId).first();
         if (!user) return errorResponse("Utilisateur introuvable", 404, origin);
         if (isPollutedWallpaperAvatar(user.avatar_url)) {
           env.DB.prepare("UPDATE users SET avatar_url = NULL WHERE id = ?").bind(user.id).run().catch(() => {
@@ -36033,13 +41032,16 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, data: sanitizeUser(user) }, 200, origin);
       }
       if (path.startsWith("/api/users/") && path.endsWith("/preferences")) {
-        const userId = path.split("/")[3];
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
+        const userId = decodeURIComponent(path.split("/")[3] || "");
+        if (userId !== reqUserId) return errorResponse("Acc\xE8s interdit aux pr\xE9f\xE9rences d'un autre utilisateur", 403, origin);
         if (method === "GET") {
-          const prefs = await env.DB.prepare("SELECT * FROM user_preferences WHERE user_id = ?").bind(userId).first();
+          const prefs = await env.DB.prepare("SELECT * FROM user_preferences WHERE user_id = ?").bind(reqUserId).first();
           return jsonResponse({ success: true, data: prefs || { view_mode: "grid", is_dark_mode: 0, current_tab: "folders" } }, 200, origin);
         }
         if (method === "PUT") {
-          const body = await request.json();
+          const body = await request.json().catch(() => ({}));
           await env.DB.prepare(`
             INSERT INTO user_preferences (user_id, view_mode, is_dark_mode, current_tab, updated_at)
             VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -36048,19 +41050,19 @@ a:hover{transform:translateY(-2px)}
               is_dark_mode = COALESCE(excluded.is_dark_mode, user_preferences.is_dark_mode),
               current_tab = COALESCE(excluded.current_tab, user_preferences.current_tab),
               updated_at = CURRENT_TIMESTAMP
-          `).bind(userId, body.view_mode || "grid", body.is_dark_mode ?? 0, body.current_tab || "folders").run();
+          `).bind(reqUserId, body.view_mode || "grid", body.is_dark_mode ?? 0, body.current_tab || "folders").run();
           return jsonResponse({ success: true, message: "Pr\xE9f\xE9rences enregistr\xE9es" }, 200, origin);
         }
       }
       if (path === "/api/matieres") {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare(`
             SELECT m.*, 
-              (SELECT COUNT(*) FROM files f WHERE f.matiere_id = m.id OR f.matiere_id = m.name) AS files_count,
-              (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.matiere_id = m.id OR f.matiere_id = m.name) AS total_size
+              (SELECT COUNT(*) FROM files f WHERE f.user_id = m.user_id AND (f.matiere_id = m.id OR f.matiere_id = m.name)) AS files_count,
+              (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.user_id = m.user_id AND (f.matiere_id = m.id OR f.matiere_id = m.name)) AS total_size
             FROM matieres m
             WHERE m.user_id = ?
             ORDER BY m.display_order ASC, m.name ASC
@@ -36068,9 +41070,9 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId, name, coefficient, color, category, displayOrder, oldName } = body;
-          if (!id || !userId || !name || userId === "default-user") return errorResponse("id, userId et name requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, name, coefficient, color, category, displayOrder, oldName } = body;
+          if (!id || !name) return errorResponse("id et name requis", 400, origin);
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
             if (!quotaCheck.allowed) {
@@ -36094,6 +41096,7 @@ a:hover{transform:translateY(-2px)}
               color = excluded.color,
               category = excluded.category,
               display_order = excluded.display_order
+            WHERE matieres.user_id = excluded.user_id
           `).bind(id, userId, name, coefficient ?? 1, color || "#EA580C", category || "G\xE9n\xE9ral", displayOrder ?? 0).run();
           if (oldName && oldName !== name) {
             await env.DB.prepare(`
@@ -36115,11 +41118,12 @@ a:hover{transform:translateY(-2px)}
       }
       if (path.startsWith("/api/matieres") && method === "PUT") {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         const parts = path.split("/");
         const pathId = parts.length > 3 ? decodeURIComponent(parts[3]) : "";
         const body = await request.json().catch(() => ({}));
         const targetId = pathId || body.id;
-        const reqUserId = await extractRequestUserId() || body.userId;
         if (!targetId) return errorResponse("id requis", 400, origin);
         const updates = [];
         const params = [];
@@ -36144,15 +41148,10 @@ a:hover{transform:translateY(-2px)}
           params.push(body.displayOrder);
         }
         if (updates.length > 0) {
-          if (reqUserId) {
-            params.push(targetId, reqUserId);
-            await env.DB.prepare(`UPDATE matieres SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`).bind(...params).run();
-          } else {
-            params.push(targetId);
-            await env.DB.prepare(`UPDATE matieres SET ${updates.join(", ")} WHERE id = ?`).bind(...params).run();
-          }
+          params.push(targetId, reqUserId);
+          await env.DB.prepare(`UPDATE matieres SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`).bind(...params).run();
         }
-        if (body.oldName && reqUserId) {
+        if (body.oldName) {
           await env.DB.prepare(`
             UPDATE files SET matiere_id = ? WHERE user_id = ? AND (matiere_id = ? OR matiere_id = ?)
           `).bind(targetId, reqUserId, body.oldName, targetId).run().catch(() => {
@@ -36174,12 +41173,12 @@ a:hover{transform:translateY(-2px)}
       }
       if (path === "/api/files") {
         if (env.DB) await ensureCloudMediaTables(env.DB);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
           const matiereId = url.searchParams.get("matiereId");
           const isStudySession = url.searchParams.get("isStudySession");
           const isFavorite = url.searchParams.get("isFavorite");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           await env.DB.prepare(`
             DELETE FROM files WHERE user_id = ? AND matiere_id IN ('menu-documents', 'menu-images', 'menu-videos', 'menu-audio')
           `).bind(userId).run().catch(() => {
@@ -36244,9 +41243,9 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, data: formatted }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId, matiereId, name, size, type, extension, r2Key, fileUrl, thumbnailUrl, isFavorite, isImported, isStudySession, lastImported } = body;
-          if (!id || !userId || !name || userId === "default-user") return errorResponse("id, userId et name requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, matiereId, name, size, type, extension, r2Key, fileUrl, thumbnailUrl, isFavorite, isImported, isStudySession, lastImported } = body;
+          if (!id || !name) return errorResponse("id et name requis", 400, origin);
           await env.DB.prepare(`
             INSERT INTO files (id, user_id, matiere_id, name, size, type, extension, r2_key, file_url, thumbnail_url, is_favorite, is_imported, is_study_session, last_imported, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -36272,6 +41271,7 @@ a:hover{transform:translateY(-2px)}
               is_study_session = excluded.is_study_session,
               last_imported = excluded.last_imported,
               updated_at = CURRENT_TIMESTAMP
+            WHERE files.user_id = excluded.user_id
           `).bind(
             id,
             userId,
@@ -36297,37 +41297,35 @@ a:hover{transform:translateY(-2px)}
         if (env.DB) await ensureCloudMediaTables(env.DB);
         const id = path.split("/")[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         const body = await request.json().catch(() => ({}));
         const isFavoriteVal = body.isFavorite === true || body.isFavorite === 1 ? 1 : 0;
-        if (reqUserId) {
-          await env.DB.prepare("UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").bind(isFavoriteVal, id, reqUserId).run();
-        } else {
-          await env.DB.prepare("UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(isFavoriteVal, id).run();
-        }
+        await env.DB.prepare("UPDATE files SET is_favorite = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").bind(isFavoriteVal, id, reqUserId).run();
         return jsonResponse({ success: true, message: "Favori mis \xE0 jour", isFavorite: isFavoriteVal }, 200, origin);
       }
       if (path.startsWith("/api/files/") && method === "DELETE") {
         if (env.DB) await ensureCloudMediaTables(env.DB);
         const id = path.split("/")[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         const fileRow = await env.DB.prepare("SELECT r2_key, file_url, user_id FROM files WHERE id = ?").bind(id).first().catch(() => null);
-        if (fileRow && fileRow.user_id && reqUserId && fileRow.user_id !== reqUserId) {
+        if (fileRow && fileRow.user_id && fileRow.user_id !== reqUserId) {
           return errorResponse("Non autoris\xE9 : ce fichier appartient \xE0 un autre utilisateur", 403, origin);
         }
-        const targetUser = fileRow?.user_id || reqUserId;
+        const targetUser = reqUserId;
         const targetR2Key = fileRow?.r2_key;
         const targetUrl = fileRow?.file_url;
         const targetCategory = "mes-fichiers";
-        await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
-        await env.DB.prepare("DELETE FROM files WHERE id = ?").bind(id).run();
-        await env.DB.prepare("DELETE FROM media_thumbnails WHERE file_id = ?").bind(id).run().catch(() => {
-        });
-        if (targetUser && targetUser !== "default-user") {
-          await cleanUserFavoriteOnDelete(env.DB, targetUser, id);
-          await recordSyncItem(env.DB, targetUser, id, "files", { id }, 1);
-          recalculateAndSaveUserStorage(env.DB, targetUser).catch(() => {
-          });
+        if (fileRow) {
+          await deleteR2ObjectAndThumbnails(rawEnv, targetUser, id, targetR2Key, targetUrl, targetCategory);
         }
+        await env.DB.prepare("DELETE FROM files WHERE id = ? AND user_id = ?").bind(id, reqUserId).run();
+        await env.DB.prepare("DELETE FROM media_thumbnails WHERE file_id = ? AND user_id = ?").bind(id, reqUserId).run().catch(() => {
+        });
+        await cleanUserFavoriteOnDelete(env.DB, targetUser, id);
+        await recordSyncItem(env.DB, targetUser, id, "files", { id }, 1);
+        recalculateAndSaveUserStorage(env.DB, targetUser).catch(() => {
+        });
         return jsonResponse({ success: true, message: "Fichier supprim\xE9 d\xE9finitivement de Cloudflare R2 et D1" }, 200, origin);
       }
       if (path === "/api/study-files") {
@@ -36352,9 +41350,9 @@ a:hover{transform:translateY(-2px)}
           await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_study_imported_files_user ON study_imported_files(user_id)`).run().catch(() => {
           });
         }
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const reqUserId = url.searchParams.get("userId") || await extractRequestUserId();
-          if (!reqUserId || reqUserId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results: rawStudyRows } = await env.DB.prepare(`
             SELECT * FROM study_imported_files 
             WHERE user_id = ?
@@ -36399,10 +41397,9 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === "POST") {
           const body = await request.json().catch(() => ({}));
-          const { id, userId, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
-          const reqUserId = userId || await extractRequestUserId();
-          if (!id || !reqUserId || !name || reqUserId === "default-user") {
-            return errorResponse("id, userId et name requis", 400, origin);
+          const { id, name, size, type, extension, r2Key, fileUrl, isFavorite, importedAt } = body;
+          if (!id || !name) {
+            return errorResponse("id et name requis", 400, origin);
           }
           if (env.DB && size && Number(size) > 0) {
             const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size));
@@ -36436,6 +41433,7 @@ a:hover{transform:translateY(-2px)}
               is_favorite = excluded.is_favorite,
               imported_at = excluded.imported_at,
               updated_at = CURRENT_TIMESTAMP
+            WHERE study_imported_files.user_id = excluded.user_id
           `).bind(
             id,
             reqUserId,
@@ -36454,8 +41452,9 @@ a:hover{transform:translateY(-2px)}
       if (path.startsWith("/api/study-files/") && method === "DELETE") {
         const id = path.split("/")[3];
         const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
         const row = await env.DB.prepare("SELECT r2_key, user_id FROM study_imported_files WHERE id = ?").bind(id).first().catch(() => null);
-        if (row && row.user_id && reqUserId && row.user_id !== reqUserId) {
+        if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse("Non autoris\xE9", 403, origin);
         }
         if (row && row.r2_key && env.BUCKET) {
@@ -36464,18 +41463,19 @@ a:hover{transform:translateY(-2px)}
           } catch (e) {
           }
         }
-        await env.DB.prepare("DELETE FROM study_imported_files WHERE id = ?").bind(id).run().catch(() => {
+        await env.DB.prepare("DELETE FROM study_imported_files WHERE id = ? AND user_id = ?").bind(id, reqUserId).run().catch(() => {
         });
-        if (row && row.user_id) {
-          recalculateAndSaveUserStorage(env.DB, row.user_id).catch(() => {
-          });
-        }
+        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {
+        });
         return jsonResponse({ success: true, message: "Fichier d'\xE9tude supprim\xE9" }, 200, origin);
       }
       if (path === "/api/storage/upload" && method === "PUT") {
         const key = url.searchParams.get("key");
-        if (!key || key.includes("..") || key.startsWith("/")) {
+        if (!key || key.includes("..") || key.includes("\\") || key.includes("\0") || key.startsWith("/")) {
           return errorResponse("Cl\xE9 de stockage invalide ou manquante", 400, origin);
+        }
+        if (key.startsWith("payment-methods/")) {
+          return errorResponse("Emplacement de stockage r\xE9serv\xE9 \xE0 l'administration.", 403, origin);
         }
         const reqUserId = await extractRequestUserId();
         if (!reqUserId || reqUserId === "default-user") {
@@ -36485,33 +41485,42 @@ a:hover{transform:translateY(-2px)}
         const fileBuffer = await request.arrayBuffer();
         const rawSize = fileBuffer.byteLength;
         const headerSize = Number(request.headers.get("x-original-size-bytes") || request.headers.get("content-length") || 0);
-        const effectiveSize = headerSize > 0 ? headerSize : rawSize;
-        const isInternalSystemAsset = key.startsWith("avatars/") || key.startsWith("receipts/") || key.startsWith("support/") || key.startsWith("wallpapers/") || key.startsWith("marketplace/") || key.endsWith("_thumb.png");
-        if (!isInternalSystemAsset) {
-          const baseFileName = key.split("/").pop() || key;
-          const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
-          if (forbiddenCheck.blocked) {
-            return new Response(JSON.stringify({
-              success: false,
-              error: "FORBIDDEN_FILE_TYPE",
-              detectedLabel: forbiddenCheck.label,
-              message: forbiddenCheck.reason
-            }), {
-              status: 400,
-              headers: { "Content-Type": "application/json", ...corsHeaders(origin) }
-            });
+        const effectiveSize = headerSize > 0 ? Math.max(headerSize, rawSize) : rawSize;
+        const baseFileName = key.split("/").pop() || key;
+        const forbiddenCheck = detectForbiddenUploadServer(baseFileName, contentType, fileBuffer);
+        if (forbiddenCheck.blocked) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: "FORBIDDEN_FILE_TYPE",
+            detectedLabel: forbiddenCheck.label,
+            message: forbiddenCheck.reason
+          }), {
+            status: 400,
+            headers: { "Content-Type": "application/json", ...corsHeaders(origin) }
+          });
+        }
+        if (key.startsWith("avatars/") || key.startsWith("wallpapers/")) {
+          if (rawSize > 15 * 1024 * 1024) {
+            return errorResponse("Image trop volumineuse (maximum 15 Mo).", 413, origin);
+          }
+          const parts = key.split("/");
+          if (parts.length >= 3 && parts[1] && parts[1] !== reqUserId) {
+            return errorResponse("Non autoris\xE9 : vous ne pouvez pas \xE9craser le m\xE9dia d'un autre utilisateur.", 403, origin);
           }
         }
         let storageOwnerId = reqUserId;
         if (key.startsWith("marketplace/seller/") && env.DB) {
           const seg = key.split("/")[2] || "";
           if (seg && seg !== reqUserId) {
-            const ownerRow = await env.DB.prepare(
-              "SELECT user_id FROM shop_profiles WHERE user_id = ? LIMIT 1"
-            ).bind(seg).first().catch(() => null);
-            if (ownerRow?.user_id) {
-              storageOwnerId = String(ownerRow.user_id);
+            const memberRow = await env.DB.prepare(
+              `SELECT id FROM seller_team_members
+               WHERE shop_owner_id = ? AND member_user_id = ? AND LOWER(COALESCE(status, '')) = 'active'
+               LIMIT 1`
+            ).bind(seg, reqUserId).first().catch(() => null);
+            if (!memberRow) {
+              return errorResponse("Non autoris\xE9 : vous n'\xEAtes pas membre actif de cette boutique.", 403, origin);
             }
+            storageOwnerId = seg;
           }
         }
         if (storageOwnerId && env.DB && !key.startsWith("published/files/")) {
@@ -36723,14 +41732,6 @@ a:hover{transform:translateY(-2px)}
         const authUser = await getAuthUser(request);
         if (authUser?.userId && authUser.userId !== "default-user") {
           return String(authUser.userId).trim();
-        }
-        const xUserId = request.headers.get("x-user-id");
-        if (xUserId && xUserId.trim() && xUserId !== "null" && xUserId !== "undefined" && xUserId !== "default-user") {
-          return xUserId.trim();
-        }
-        const queryUserId = url.searchParams.get("userId");
-        if (queryUserId && queryUserId.trim() && queryUserId !== "null" && queryUserId !== "undefined" && queryUserId !== "default-user") {
-          return queryUserId.trim();
         }
         return "";
       }
@@ -42384,17 +47385,10 @@ a:hover{transform:translateY(-2px)}
         await ensureDatabaseSchema(env.DB);
       }
       if (path === "/api/shares/staging") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const userId = url.searchParams.get("userId") || request.headers.get("x-user-id");
-          if (!userId || !env.DB) return jsonResponse({ success: true, files: [] }, 200, origin);
-          if (userId !== "default-user" && userId !== "user_anonymous") {
-            await env.DB.prepare(`
-              UPDATE shared_folder_files
-              SET shared_folder_id = ?
-              WHERE shared_folder_id = 'staging_default-user'
-            `).bind(`staging_${userId}`).run().catch(() => {
-            });
-          }
+          if (!env.DB) return jsonResponse({ success: true, files: [] }, 200, origin);
           const { results: rawStagingFiles } = await env.DB.prepare(
             "SELECT * FROM shared_folder_files WHERE shared_folder_id = ? ORDER BY created_at ASC"
           ).bind(`staging_${userId}`).all().catch(() => ({ results: [] }));
@@ -42423,8 +47417,8 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === "POST") {
           const body = await request.json().catch(() => ({}));
-          const { userId, id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
-          if (!userId || !name || !env.DB) return errorResponse("userId et name requis", 400, origin);
+          const { id, name, size, type, r2Key, r2_key, url: fileUrl, file_url } = body;
+          if (!name || !env.DB) return errorResponse("name requis", 400, origin);
           const finalKey = r2Key || r2_key || null;
           const finalUrl = fileUrl || file_url || (finalKey ? `${url.origin}/api/storage/file/${encodeURIComponent(finalKey)}` : "");
           await env.DB.prepare(`
@@ -42450,6 +47444,7 @@ a:hover{transform:translateY(-2px)}
                 type = excluded.type,
                 r2_key = excluded.r2_key,
                 file_url = excluded.file_url
+              WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
             `).bind(
               id || crypto.randomUUID(),
               `staging_${userId}`,
@@ -42471,6 +47466,7 @@ a:hover{transform:translateY(-2px)}
                   type = excluded.type,
                   r2_key = excluded.r2_key,
                   file_url = excluded.file_url
+                WHERE shared_folder_files.shared_folder_id = excluded.shared_folder_id
               `).bind(
                 id || crypto.randomUUID(),
                 `staging_${userId}`,
@@ -42488,8 +47484,7 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: stagingInsertSuccess, r2Key: finalKey, url: finalUrl }, 200, origin);
         }
         if (method === "DELETE") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || !env.DB) return jsonResponse({ success: true }, 200, origin);
+          if (!env.DB) return jsonResponse({ success: true }, 200, origin);
           const stagingId = `staging_${userId}`;
           let body = {};
           try {
@@ -42527,9 +47522,6 @@ a:hover{transform:translateY(-2px)}
                 });
                 if (!stillUsed && !r2Key.startsWith("published/")) {
                   await env.BUCKET.delete(r2Key).catch((err) => console.warn("Erreur suppression R2 staging:", err));
-                  console.log(`[Staging] Fichier orphelin purg\xE9 de R2 : ${r2Key}`);
-                } else {
-                  console.log(`[Staging] Fichier conserv\xE9 sur R2 (${r2Key}) car encore r\xE9f\xE9renc\xE9.`);
                 }
               }
             }
@@ -42556,7 +47548,7 @@ a:hover{transform:translateY(-2px)}
       if (path === "/api/shares") {
         if (method === "GET") {
           const reqUserId = await extractRequestUserId();
-          const userId = reqUserId || url.searchParams.get("userId") || request.headers.get("x-user-id");
+          const userId = reqUserId;
           const isPublicOnly = url.searchParams.get("publicOnly") === "true" || url.searchParams.get("isPublic") === "1";
           let query = "SELECT * FROM shared_folders WHERE id NOT LIKE 'staging_%'";
           const params = [];
@@ -42588,10 +47580,11 @@ a:hover{transform:translateY(-2px)}
           return jsonResponse({ success: true, data: foldersWithFiles }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise pour cr\xE9er un partage", 401, origin);
+          const body = await request.json().catch(() => ({}));
           const {
             id,
-            userId,
             title,
             description,
             category,
@@ -42608,7 +47601,7 @@ a:hover{transform:translateY(-2px)}
             totalSize,
             files
           } = body;
-          if (!id || !userId || !title) return errorResponse("id, userId et title requis", 400, origin);
+          if (!id || !title) return errorResponse("id et title requis", 400, origin);
           const candidateShareFiles = Array.isArray(files) ? files.filter((f) => f && (f.r2Key || f.r2_key || typeof (f.url || f.file_url) === "string" && String(f.url || f.file_url).startsWith("http"))) : [];
           if (candidateShareFiles.length === 0) {
             return jsonResponse({
@@ -42673,6 +47666,7 @@ a:hover{transform:translateY(-2px)}
               allow_download = excluded.allow_download,
               total_size = excluded.total_size,
               updated_at = CURRENT_TIMESTAMP
+            WHERE shared_folders.user_id = excluded.user_id
           `).bind(
             id,
             userId,
@@ -42911,10 +47905,9 @@ a:hover{transform:translateY(-2px)}
         return jsonResponse({ success: true, data: { ...safeFolder, files } }, 200, origin);
       }
       if (path === "/api/shares/check-user" && method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        const { userId } = body;
-        if (!userId || !env.DB) return jsonResponse({ success: true, exists: false }, 200, origin);
-        const user = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(userId).first();
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId || !env.DB) return jsonResponse({ success: true, exists: false, user: null }, 200, origin);
+        const user = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(reqUserId).first();
         return jsonResponse({
           success: true,
           exists: !!user,
@@ -42925,12 +47918,35 @@ a:hover{transform:translateY(-2px)}
         const body = await request.json().catch(() => ({}));
         const { mode, email, password, name, school, country } = body;
         if (!email || !password) return errorResponse("Email et mot de passe requis", 400, origin);
+        if (!isValidEmail(email)) return errorResponse("Format d'adresse email invalide", 400, origin);
         const cleanEmail = email.toLowerCase().trim();
+        if (await isEmailOrUserBlocked(env.DB, cleanEmail)) {
+          return jsonResponse({
+            success: false,
+            accountBlocked: true,
+            code: "ACCOUNT_BLOCKED",
+            error: BLOCKED_ACCOUNT_MESSAGE
+          }, 403, origin);
+        }
+        const qaIp = request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+        const qaKey = `quick_auth_${cleanEmail}_${qaIp}`;
+        const qaIpKey = `quick_auth_ip_${qaIp}`;
+        if (await isRateLimitedD1(env.DB, qaKey, 8) || await isRateLimitedD1(env.DB, qaIpKey, 25)) {
+          return errorResponse("Trop de tentatives. Veuillez patienter 10 minutes.", 429, origin);
+        }
         if (mode === "login") {
           const user = await env.DB.prepare("SELECT * FROM users WHERE LOWER(TRIM(email)) = ?").bind(cleanEmail).first();
-          if (!user) return errorResponse("Aucun compte associ\xE9 \xE0 cet email", 404, origin);
+          if (!user) {
+            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1e3);
+            return errorResponse("Aucun compte associ\xE9 \xE0 cet email", 404, origin);
+          }
           const valid = user.password_hash ? await verifyPassword(password, user.password_hash) : false;
-          if (!valid) return errorResponse("Mot de passe incorrect", 401, origin);
+          if (!valid) {
+            await recordRateLimitHitD1(env.DB, qaKey, 10 * 60 * 1e3);
+            await recordRateLimitHitD1(env.DB, qaIpKey, 10 * 60 * 1e3);
+            return errorResponse("Mot de passe incorrect", 401, origin);
+          }
+          await clearRateLimitD1(env.DB, qaKey);
           const jwtToken = await createJWT({ userId: user.id, email: user.email, name: user.name });
           const tokenHash = await hashToken(jwtToken);
           const sessionExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1e3).toISOString();
@@ -42943,7 +47959,7 @@ a:hover{transform:translateY(-2px)}
             name: user.name,
             email: user.email,
             token: jwtToken
-          }, 200, origin);
+          }, 200, origin, buildSessionCookie(jwtToken));
         } else {
           const existing = await env.DB.prepare("SELECT id FROM users WHERE LOWER(TRIM(email)) = ?").bind(cleanEmail).first();
           if (existing) return errorResponse("Un compte existe d\xE9j\xE0 avec cet email. Veuillez vous connecter.", 409, origin);
@@ -42971,13 +47987,12 @@ a:hover{transform:translateY(-2px)}
             name: cleanName,
             email: cleanEmail,
             token: jwtToken
-          }, 201, origin);
+          }, 201, origin, buildSessionCookie(jwtToken));
         }
       }
       if (path.startsWith("/api/shares/") && path.endsWith("/save-to-cloud") && method === "POST") {
         const shareId = path.split("/")[3];
-        const body = await request.json().catch(() => ({}));
-        const userId = await extractRequestUserId() || body.userId;
+        const userId = await extractRequestUserId();
         if (!userId || userId === "default-user") return errorResponse("Authentification requise", 401, origin);
         const folder = await env.DB.prepare("SELECT * FROM shared_folders WHERE id = ?").bind(shareId).first();
         if (!folder) return errorResponse("Dossier partag\xE9 introuvable", 404, origin);
@@ -43046,16 +48061,14 @@ a:hover{transform:translateY(-2px)}
         }, 200, origin);
       }
       if (path === "/api/schedule/config") {
-        const userId = url.searchParams.get("userId");
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: null }, 200, origin);
           const config = await env.DB.prepare("SELECT * FROM schedule_config WHERE user_id = ?").bind(userId).first();
           return jsonResponse({ success: true, data: config }, 200, origin);
         }
         if (method === "PUT") {
-          const body = await request.json();
-          const uid = body.userId;
-          if (!uid || uid === "default-user") return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
           const daysJson = typeof body.daysJson === "string" ? body.daysJson : JSON.stringify(body.daysJson || body.days || []);
           const hoursJson = typeof body.hoursJson === "string" ? body.hoursJson : JSON.stringify(body.hoursJson || body.hours || []);
           const zoomLevel = Number(body.zoomLevel) || 100;
@@ -43067,23 +48080,23 @@ a:hover{transform:translateY(-2px)}
               hours_json = excluded.hours_json,
               zoom_level = excluded.zoom_level,
               updated_at = CURRENT_TIMESTAMP
-          `).bind(uid, daysJson, hoursJson, zoomLevel).run();
+          `).bind(userId, daysJson, hoursJson, zoomLevel).run();
           return jsonResponse({ success: true, message: "Configuration mise \xE0 jour" }, 200, origin);
         }
       }
       if (path === "/api/schedule/slots") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare("SELECT * FROM schedule_slots WHERE user_id = ? ORDER BY day, hour_slot").bind(userId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
+          const body = await request.json().catch(() => ({}));
           const slotsToProcess = Array.isArray(body) ? body : Array.isArray(body?.slots) ? body.slots : [body];
           for (const s of slotsToProcess) {
-            const { id, userId, day, hourSlot, subject, room, noteOrTeacher, color } = s;
-            if (!userId || userId === "default-user" || !day || !hourSlot) continue;
+            const { id, day, hourSlot, subject, room, noteOrTeacher, color } = s || {};
+            if (!day || !hourSlot) continue;
             const slotId = id || `${userId}-${day}-${hourSlot}`;
             await env.DB.prepare("DELETE FROM schedule_slots WHERE user_id = ? AND day = ? AND hour_slot = ? AND id != ?").bind(userId, day, hourSlot, slotId).run().catch(() => {
             });
@@ -43097,30 +48110,32 @@ a:hover{transform:translateY(-2px)}
                 room = excluded.room,
                 note_or_teacher = excluded.note_or_teacher,
                 color = excluded.color
+              WHERE schedule_slots.user_id = excluded.user_id
             `).bind(slotId, userId, day, hourSlot, subject || "", room || "", noteOrTeacher || "", color || "#EA580C").run();
           }
           return jsonResponse({ success: true, message: "Cr\xE9neau(x) enregistr\xE9(s) avec succ\xE8s" }, 201, origin);
         }
         if (method === "DELETE") {
           const id = url.searchParams.get("id");
-          const userId = url.searchParams.get("userId");
           const day = url.searchParams.get("day");
           const hourSlot = url.searchParams.get("hourSlot");
-          if (id && userId && day && hourSlot) {
-            await env.DB.prepare("DELETE FROM schedule_slots WHERE id = ? OR (user_id = ? AND day = ? AND hour_slot = ?)").bind(id, userId, day, hourSlot).run();
-          } else if (userId && day && hourSlot) {
+          if (id && day && hourSlot) {
+            await env.DB.prepare("DELETE FROM schedule_slots WHERE user_id = ? AND (id = ? OR (day = ? AND hour_slot = ?))").bind(userId, id, day, hourSlot).run();
+          } else if (day && hourSlot) {
             await env.DB.prepare("DELETE FROM schedule_slots WHERE user_id = ? AND day = ? AND hour_slot = ?").bind(userId, day, hourSlot).run();
           } else if (id) {
-            await env.DB.prepare("DELETE FROM schedule_slots WHERE id = ?").bind(id).run();
-          } else if (userId && hourSlot) {
+            await env.DB.prepare("DELETE FROM schedule_slots WHERE id = ? AND user_id = ?").bind(id, userId).run();
+          } else if (hourSlot) {
             await env.DB.prepare("DELETE FROM schedule_slots WHERE user_id = ? AND hour_slot = ?").bind(userId, hourSlot).run();
-          } else if (userId && day) {
+          } else if (day) {
             await env.DB.prepare("DELETE FROM schedule_slots WHERE user_id = ? AND day = ?").bind(userId, day).run();
           }
           return jsonResponse({ success: true, message: "Cr\xE9neau supprim\xE9" }, 200, origin);
         }
       }
       if (path === "/api/grades") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS grades (
@@ -43138,8 +48153,6 @@ a:hover{transform:translateY(-2px)}
         } catch (e) {
         }
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare("SELECT * FROM grades WHERE user_id = ?").bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -43148,9 +48161,8 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId, trimester, subjectName, coefficient, subGradesJson, average } = body;
-          if (!userId || userId === "default-user") return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, trimester, subjectName, coefficient, subGradesJson, average } = body;
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
             if (!quotaCheck.allowed) {
@@ -43175,6 +48187,7 @@ a:hover{transform:translateY(-2px)}
               sub_grades_json = excluded.sub_grades_json,
               average = excluded.average,
               updated_at = CURRENT_TIMESTAMP
+            WHERE grades.user_id = excluded.user_id
           `).bind(
             gradeId,
             userId,
@@ -43188,26 +48201,27 @@ a:hover{transform:translateY(-2px)}
         }
         if (method === "DELETE") {
           const id = url.searchParams.get("id");
-          if (id) await env.DB.prepare("DELETE FROM grades WHERE id = ?").bind(id).run();
+          if (id) await env.DB.prepare("DELETE FROM grades WHERE id = ? AND user_id = ?").bind(id, userId).run();
           return jsonResponse({ success: true, message: "Note supprim\xE9e" }, 200, origin);
         }
       }
       if (path.startsWith("/api/grades/") && method === "DELETE") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         const id = path.split("/")[3];
-        if (id) await env.DB.prepare("DELETE FROM grades WHERE id = ?").bind(id).run();
+        if (id) await env.DB.prepare("DELETE FROM grades WHERE id = ? AND user_id = ?").bind(id, userId).run();
         return jsonResponse({ success: true, message: "Note supprim\xE9e" }, 200, origin);
       }
       if (path === "/api/notes") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           const { results } = await env.DB.prepare("SELECT * FROM notes WHERE user_id = ? ORDER BY is_pinned DESC, updated_at DESC").bind(userId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId, title, content, color, isPinned, imageUrl } = body;
-          if (!userId || userId === "default-user") return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, title, content, color, isPinned, imageUrl } = body;
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
             if (!quotaCheck.allowed) {
@@ -43233,18 +48247,23 @@ a:hover{transform:translateY(-2px)}
               is_pinned = excluded.is_pinned,
               image_url = excluded.image_url,
               updated_at = CURRENT_TIMESTAMP
+            WHERE notes.user_id = excluded.user_id
           `).bind(noteId, userId, title || "", content || "", color || "#25272C", isPinned ? 1 : 0, imageUrl || null).run();
           return jsonResponse({ success: true, id: noteId }, 200, origin);
         }
       }
       if (path.startsWith("/api/notes/") && method === "DELETE") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         const id = path.split("/")[3];
         if (id) {
-          await env.DB.prepare("DELETE FROM notes WHERE id = ?").bind(id).run();
+          await env.DB.prepare("DELETE FROM notes WHERE id = ? AND user_id = ?").bind(id, userId).run();
         }
         return jsonResponse({ success: true, message: "Note supprim\xE9e" }, 200, origin);
       }
       if (path === "/api/calendar") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS calendar_events (
@@ -43263,8 +48282,6 @@ a:hover{transform:translateY(-2px)}
         } catch (e) {
         }
         if (method === "GET") {
-          const userId = url.searchParams.get("userId");
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare("SELECT * FROM calendar_events WHERE user_id = ? ORDER BY start_date ASC").bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -43273,9 +48290,9 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId, title, startDate, endDate, allDay, color, description, location } = body;
-          if (!userId || userId === "default-user") return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, title, startDate, endDate, allDay, color, description, location } = body;
+          if (!title || !startDate) return errorResponse("title et startDate requis", 400, origin);
           if (env.DB) {
             const quotaCheck = await checkUserStorageQuota(env.DB, userId, 0);
             if (!quotaCheck.allowed) {
@@ -43302,6 +48319,7 @@ a:hover{transform:translateY(-2px)}
               color = excluded.color,
               description = excluded.description,
               location = excluded.location
+            WHERE calendar_events.user_id = excluded.user_id
           `).bind(eventId, userId, title, startDate, endDate || null, allDay ? 1 : 0, color || "#EA580C", description || "", location || "").run();
           return jsonResponse({ success: true, id: eventId }, 201, origin);
         }
@@ -43309,7 +48327,7 @@ a:hover{transform:translateY(-2px)}
           const id = url.searchParams.get("id");
           if (id) {
             try {
-              await env.DB.prepare("DELETE FROM calendar_events WHERE id = ?").bind(id).run();
+              await env.DB.prepare("DELETE FROM calendar_events WHERE id = ? AND user_id = ?").bind(id, userId).run();
             } catch (e) {
             }
           }
@@ -43317,14 +48335,18 @@ a:hover{transform:translateY(-2px)}
         }
       }
       if (path.startsWith("/api/calendar/") && method === "DELETE") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         const id = path.split("/")[3];
         try {
-          await env.DB.prepare("DELETE FROM calendar_events WHERE id = ?").bind(id).run();
+          await env.DB.prepare("DELETE FROM calendar_events WHERE id = ? AND user_id = ?").bind(id, userId).run();
         } catch (e) {
         }
         return jsonResponse({ success: true, message: "\xC9v\xE9nement supprim\xE9" }, 200, origin);
       }
       if (path === "/api/alarms") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS alarms (
@@ -43339,9 +48361,7 @@ a:hover{transform:translateY(-2px)}
           `).run();
         } catch (e) {
         }
-        const userId = url.searchParams.get("userId");
         if (method === "GET") {
-          if (!userId || userId === "default-user") return jsonResponse({ success: true, data: [] }, 200, origin);
           try {
             const { results } = await env.DB.prepare("SELECT * FROM alarms WHERE user_id = ? ORDER BY time ASC").bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -43350,9 +48370,8 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId: userId2, time, label, isActive, daysJson } = body;
-          if (!userId2 || userId2 === "default-user") return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, time, label, isActive, daysJson } = body;
           const alarmId = id || "alarm-" + crypto.randomUUID();
           await env.DB.prepare(`
             INSERT INTO alarms (id, user_id, time, label, is_active, days_json)
@@ -43362,9 +48381,10 @@ a:hover{transform:translateY(-2px)}
               label = excluded.label,
               is_active = excluded.is_active,
               days_json = excluded.days_json
+            WHERE alarms.user_id = excluded.user_id
           `).bind(
             alarmId,
-            userId2,
+            userId,
             time || "08:00",
             label || "R\xE9veil \xE9tude",
             isActive ? 1 : 0,
@@ -43376,7 +48396,7 @@ a:hover{transform:translateY(-2px)}
           const id = url.searchParams.get("id");
           if (id) {
             try {
-              await env.DB.prepare("DELETE FROM alarms WHERE id = ?").bind(id).run();
+              await env.DB.prepare("DELETE FROM alarms WHERE id = ? AND user_id = ?").bind(id, userId).run();
             } catch (e) {
             }
           }
@@ -43384,14 +48404,18 @@ a:hover{transform:translateY(-2px)}
         }
       }
       if (path.startsWith("/api/alarms/") && method === "DELETE") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         const id = path.split("/")[3];
         try {
-          await env.DB.prepare("DELETE FROM alarms WHERE id = ?").bind(id).run();
+          await env.DB.prepare("DELETE FROM alarms WHERE id = ? AND user_id = ?").bind(id, userId).run();
         } catch (e) {
         }
         return jsonResponse({ success: true, message: "Alarme supprim\xE9e" }, 200, origin);
       }
       if (path === "/api/study-sessions") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise", 401, origin);
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS study_sessions (
@@ -43404,9 +48428,7 @@ a:hover{transform:translateY(-2px)}
           `).run();
         } catch (e) {
         }
-        const userId = url.searchParams.get("userId");
         if (method === "GET") {
-          if (!userId) return errorResponse("userId requis", 400, origin);
           try {
             const { results } = await env.DB.prepare("SELECT * FROM study_sessions WHERE user_id = ? ORDER BY completed_at DESC").bind(userId).all();
             return jsonResponse({ success: true, data: results || [] }, 200, origin);
@@ -43415,14 +48437,13 @@ a:hover{transform:translateY(-2px)}
           }
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId: userId2, durationSeconds, matiereName } = body;
-          if (!userId2) return errorResponse("userId requis", 400, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, durationSeconds, matiereName } = body;
           const sessionId = id || "session-" + crypto.randomUUID();
           await env.DB.prepare(`
             INSERT INTO study_sessions (id, user_id, duration_seconds, matiere_name)
             VALUES (?, ?, ?, ?)
-          `).bind(sessionId, userId2, Number(durationSeconds) || 0, matiereName || "").run();
+          `).bind(sessionId, userId, Math.max(0, Math.min(86400, Number(durationSeconds) || 0)), String(matiereName || "").slice(0, 120)).run();
           return jsonResponse({ success: true, id: sessionId }, 201, origin);
         }
       }
@@ -43528,60 +48549,36 @@ a:hover{transform:translateY(-2px)}
       }
       if ((path === "/api/shop/delete" || path === "/api/shop/profile" && method === "DELETE") && (method === "POST" || method === "DELETE")) {
         await ensureShopAndProductTables(env.DB);
-        const body = await request.json().catch(() => ({}));
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        let userId = null;
-        if (token) {
-          try {
-            const payload = await verifyJWT(token);
-            userId = payload?.userId;
-          } catch (e) {
-          }
-        }
+        const userId = await extractRequestUserId();
         if (!userId) {
-          userId = body.userId || url.searchParams.get("userId");
+          return errorResponse("Authentification requise pour supprimer votre boutique.", 401, origin);
         }
-        const shopName = (body.shopName || "").trim();
-        let shop = null;
-        if (userId) {
-          shop = await env.DB.prepare("SELECT * FROM shop_profiles WHERE user_id = ?").bind(userId).first();
+        const shopBlock = await isUserShopBlocked(env.DB, String(userId));
+        if (shopBlock.blocked) {
+          return jsonResponse({
+            success: false,
+            shopBlocked: true,
+            blockReason: shopBlock.reason,
+            error: "Impossible de supprimer ou recr\xE9er une boutique actuellement bloqu\xE9e par la mod\xE9ration. Contactez le service client."
+          }, 403, origin);
         }
-        if (!shop && shopName) {
-          shop = await env.DB.prepare("SELECT * FROM shop_profiles WHERE LOWER(shop_name) = LOWER(?)").bind(shopName).first();
-          if (shop && !userId) userId = shop.user_id;
-        }
-        if (userId) {
-          const shopBlock = await isUserShopBlocked(env.DB, String(userId));
-          if (shopBlock.blocked) {
-            return jsonResponse({
-              success: false,
-              shopBlocked: true,
-              blockReason: shopBlock.reason,
-              error: "Impossible de supprimer ou recr\xE9er une boutique actuellement bloqu\xE9e par la mod\xE9ration. Contactez le service client."
-            }, 403, origin);
-          }
-          await env.DB.prepare(`
-            DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
-          `).bind(userId).run().catch(() => {
-          });
-          await env.DB.prepare(`
-            DELETE FROM cart_items WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
-          `).bind(userId).run().catch(() => {
-          });
-          await env.DB.prepare("DELETE FROM products WHERE seller_id = ?").bind(userId).run().catch(() => {
-          });
-          await env.DB.prepare("DELETE FROM seller_follows WHERE seller_id = ? OR user_id = ?").bind(userId, userId).run().catch(() => {
-          });
-          await env.DB.prepare("DELETE FROM shop_profiles WHERE user_id = ?").bind(userId).run().catch(() => {
-          });
-          const delShopRecalc = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {
-          });
-          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(delShopRecalc);
-        } else if (shopName) {
-          await env.DB.prepare("DELETE FROM shop_profiles WHERE LOWER(shop_name) = LOWER(?)").bind(shopName).run().catch(() => {
-          });
-        }
+        await env.DB.prepare(`
+          DELETE FROM user_product_interactions WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
+        `).bind(userId).run().catch(() => {
+        });
+        await env.DB.prepare(`
+          DELETE FROM cart_items WHERE product_id IN (SELECT id FROM products WHERE seller_id = ?)
+        `).bind(userId).run().catch(() => {
+        });
+        await env.DB.prepare("DELETE FROM products WHERE seller_id = ?").bind(userId).run().catch(() => {
+        });
+        await env.DB.prepare("DELETE FROM seller_follows WHERE seller_id = ? OR user_id = ?").bind(userId, userId).run().catch(() => {
+        });
+        await env.DB.prepare("DELETE FROM shop_profiles WHERE user_id = ?").bind(userId).run().catch(() => {
+        });
+        const delShopRecalc = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {
+        });
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(delShopRecalc);
         return jsonResponse({
           success: true,
           message: "La boutique et toutes ses donn\xE9es associ\xE9es ont \xE9t\xE9 supprim\xE9es d\xE9finitivement."
@@ -43589,8 +48586,21 @@ a:hover{transform:translateY(-2px)}
       }
       if (path === "/api/shop/analytics" && method === "GET") {
         await ensureShopAndProductTables(env.DB);
-        const userId = url.searchParams.get("userId");
-        if (!userId) return errorResponse("userId requis", 400, origin);
+        const reqUserId = await extractRequestUserId();
+        if (!reqUserId) return errorResponse("Authentification requise", 401, origin);
+        const requestedShopId = url.searchParams.get("userId") || reqUserId;
+        let userId = reqUserId;
+        if (requestedShopId !== reqUserId) {
+          const memberRow = await env.DB.prepare(
+            `SELECT id FROM seller_team_members
+             WHERE shop_owner_id = ? AND member_user_id = ? AND LOWER(COALESCE(status, '')) = 'active'
+             LIMIT 1`
+          ).bind(requestedShopId, reqUserId).first().catch(() => null);
+          if (!memberRow) {
+            return errorResponse("Acc\xE8s refus\xE9 aux statistiques d'une autre boutique.", 403, origin);
+          }
+          userId = requestedShopId;
+        }
         const totalsRes = await env.DB.prepare(
           "SELECT COALESCE(SUM(views), 0) as total_views, COALESCE(SUM(sales), 0) as total_sales FROM products WHERE seller_id = ?"
         ).bind(userId).first().catch(() => ({ total_views: 0, total_sales: 0 }));
@@ -43837,11 +48847,73 @@ a:hover{transform:translateY(-2px)}
       }
       if (path === "/api/marketplace/categories" && method === "GET") {
         await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
         await ensureSellerCenterTables(env.DB);
-        const categories = await ensureMarketplaceCategoriesSeeded(env.DB);
+        const rawCategories = await ensureMarketplaceCategoriesSeeded(env.DB);
         const sellerIdParam = url.searchParams.get("sellerId");
+        const reqUserId = (url.searchParams.get("userId") || "").trim();
+        const hasRealUser = Boolean(reqUserId && reqUserId !== "default-user");
         let shopCategories = [];
         let recentSellerCategories = [];
+        let enrichedCategories = rawCategories;
+        let recommendedCategoryIds = [];
+        try {
+          const [
+            activeProdsRes,
+            communityRes,
+            userRes,
+            matieresRes,
+            interactionsRes,
+            cartRes,
+            ordersRes
+          ] = await Promise.all([
+            env.DB.prepare(
+              `SELECT p.id, p.category, p.subcategory, p.categories_json, p.sales, p.views, p.favorites_count, p.stock_qty, p.created_at
+               FROM products p
+               LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+               LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+               WHERE COALESCE(p.moderation_status, 'active') = 'active'
+                 AND COALESCE(p.status, 'published') = 'published'
+                 AND COALESCE(p.visibility, 'public') = 'public'
+                 AND COALESCE(sp.is_blocked, 0) = 0
+                 AND COALESCE(umr.shop_blocked, 0) = 0`
+            ).all().catch(() => ({ results: [] })),
+            !sellerIdParam ? loadMarketplaceCommunitySignals(env.DB) : Promise.resolve({ communitySignals: [], communitySearches: [] }),
+            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT school, filiere, country FROM users WHERE id = ?").bind(reqUserId).first().catch(() => null) : Promise.resolve(null),
+            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT name FROM matieres WHERE user_id = ?").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser ? env.DB.prepare(
+              `SELECT product_id, interaction_type, created_at
+                   FROM user_product_interactions
+                   WHERE user_id = ?
+                   ORDER BY datetime(created_at) DESC
+                   LIMIT 120`
+            ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser ? env.DB.prepare("SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+            !sellerIdParam && hasRealUser ? env.DB.prepare(
+              `SELECT product_id, seller_id, created_at
+                   FROM marketplace_orders
+                   WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                   ORDER BY datetime(created_at) DESC
+                   LIMIT 40`
+            ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] })
+          ]);
+          const rankedResult = rankCategoriesAndSubcategories({
+            categories: rawCategories,
+            products: activeProdsRes?.results || [],
+            userId: hasRealUser ? reqUserId : null,
+            userProfile: userRes || null,
+            userMatiereNames: (matieresRes?.results || []).map((m) => String(m.name || "").trim()).filter(Boolean),
+            interactions: interactionsRes?.results || [],
+            cartProductIds: (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
+            orders: ordersRes?.results || [],
+            communitySignals: communityRes.communitySignals,
+            communitySearches: communityRes.communitySearches
+          });
+          enrichedCategories = rankedResult.categories;
+          recommendedCategoryIds = rankedResult.recommendedCategoryIds;
+        } catch (catRankErr) {
+          console.warn("[Categories Phase 8 Intelligence Warning]", catRankErr);
+        }
         try {
           if (sellerIdParam) {
             const [scRes, prodCatsRes] = await Promise.all([
@@ -43886,7 +48958,19 @@ a:hover{transform:translateY(-2px)}
           }
         } catch {
         }
-        return jsonResponse({ success: true, categories, shopCategories, recentSellerCategories }, 200, origin);
+        const resp = jsonResponse(
+          {
+            success: true,
+            categories: enrichedCategories,
+            recommendedCategoryIds,
+            shopCategories,
+            recentSellerCategories
+          },
+          200,
+          origin
+        );
+        resp.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+        return resp;
       }
       if (path === "/api/marketplace/shop-specialties" && method === "GET") {
         await ensureShopAndProductTables(env.DB);
@@ -44203,6 +49287,437 @@ a:hover{transform:translateY(-2px)}
           {
             success: true,
             shops: enriched,
+            pagination: { page, limit, total, hasMore: offset + limit < total }
+          },
+          200,
+          origin
+        );
+      }
+      if (path === "/api/marketplace/video-feed" && method === "GET") {
+        await ensureShopAndProductTables(env.DB);
+        await ensureModerationAndSupportTables(env.DB);
+        await ensureSellerCenterTables(env.DB);
+        const sellerIdFilter = (url.searchParams.get("sellerId") || "").trim().slice(0, 120);
+        const search = (url.searchParams.get("search") || "").trim().slice(0, 80);
+        const reqUserId = (url.searchParams.get("userId") || "").trim().slice(0, 120);
+        const sessionSeed = (url.searchParams.get("seed") || "").trim().slice(0, 80);
+        const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
+        const limit = Math.max(1, Math.min(40, parseInt(url.searchParams.get("limit") || "20", 10) || 20));
+        const hasRealUser = Boolean(reqUserId && reqUserId !== "default-user");
+        const [
+          videoProductsRes,
+          sellerVideosRes,
+          shopsRes,
+          revRowsRes,
+          communityRes,
+          activeAdsRes,
+          userProfileRes,
+          userFollowsRes,
+          userInteractionsRes,
+          userCartRes,
+          userOrdersRes
+        ] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+              p.id, p.seller_id, p.seller_name, p.seller_school, p.seller_filiere,
+              p.seller_country, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
+              p.title, p.description, p.price, p.currency, p.category, p.subcategory,
+              p.categories_json, p.shop_category_id, p.shop_category_name,
+              p.image_urls_json, p.views, p.sales, p.is_boosted,
+              p.boost_formula, p.boost_views_target, p.boost_end_date,
+              p.created_at, p.updated_at, p.sku, p.brand,
+              p.origin_country, p.condition_state, p.warranty, p.prep_delay, p.origin_type,
+              p.promo_price, p.promo_start, p.promo_end,
+              p.compare_at_price, p.original_price, p.wholesale_price, p.min_order_qty,
+              p.stock_qty, p.low_stock_threshold, p.video_url, p.favorites_count,
+              p.variants_json, p.tiered_pricing_json, p.dimensions_json, p.custom_specs_json,
+              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
+              p.product_label, p.diff_prices,
+              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name) AS shop_name,
+              COALESCE(sp.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(sp.shop_description, '') AS shop_description,
+              COALESCE(sp.city, '') AS shop_city,
+              COALESCE(sp.country, '') AS shop_country,
+              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(sp.is_verified, 0) AS shop_is_verified,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = p.seller_id) AS shop_subscriber_count
+            FROM products p
+            LEFT JOIN shop_profiles sp ON sp.user_id = p.seller_id
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = p.seller_id
+            WHERE COALESCE(p.moderation_status, 'active') = 'active'
+              AND COALESCE(p.status, 'published') = 'published'
+              AND COALESCE(p.visibility, 'public') = 'public'
+              AND COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND COALESCE(TRIM(p.video_url), '') != ''
+            ORDER BY COALESCE(p.is_boosted, 0) DESC, datetime(p.created_at) DESC
+            LIMIT 400`
+          ).all().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT
+              sv.id AS video_id, sv.seller_id, sv.title AS video_title, sv.description AS video_description,
+              sv.video_url, sv.thumbnail_url, sv.duration_sec, sv.product_id, sv.product_title,
+              COALESCE(sv.views, 0) AS video_views, sv.created_at AS video_created_at,
+              p.id AS linked_prod_id, p.seller_name, p.seller_phone, p.seller_whatsapp, p.seller_avatar_url,
+              p.title AS prod_title, p.description AS prod_description, p.price, p.currency, p.category,
+              p.subcategory, p.categories_json, p.image_urls_json, p.views AS prod_views, p.sales,
+              p.is_boosted, p.promo_price, p.compare_at_price, p.original_price, p.wholesale_price,
+              p.min_order_qty, p.stock_qty, p.favorites_count, p.variants_json, p.tiered_pricing_json,
+              p.sale_mode, p.unit, p.units_json, p.unit_pricing_json, p.wholesale_params_json,
+              p.product_label, p.diff_prices, p.created_at AS prod_created_at,
+              COALESCE(NULLIF(sp.shop_name, ''), p.seller_name, 'Boutique') AS shop_name,
+              COALESCE(sp.shop_category, '') AS shop_category,
+              COALESCE(NULLIF(sp.shop_avatar_url, ''), p.seller_avatar_url, '') AS shop_avatar_url,
+              COALESCE(sp.shop_banner_url, '') AS shop_banner_url,
+              COALESCE(sp.shop_description, '') AS shop_description,
+              COALESCE(sp.city, '') AS shop_city,
+              COALESCE(sp.country, '') AS shop_country,
+              COALESCE(sp.theme_accent, '#f97316') AS shop_theme_accent,
+              COALESCE(sp.is_verified, 0) AS shop_is_verified,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sv.seller_id) AS shop_subscriber_count
+            FROM seller_videos sv
+            LEFT JOIN products p ON p.id = sv.product_id
+              AND COALESCE(p.moderation_status, 'active') = 'active'
+              AND COALESCE(p.status, 'published') = 'published'
+              AND COALESCE(p.visibility, 'public') = 'public'
+            LEFT JOIN shop_profiles sp ON sp.user_id = sv.seller_id
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sv.seller_id
+            WHERE sv.status = 'published'
+              AND COALESCE(TRIM(sv.video_url), '') != ''
+              AND COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+            ORDER BY datetime(sv.created_at) DESC
+            LIMIT 400`
+          ).all().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT
+              sp.user_id AS id, sp.shop_name, sp.shop_category,
+              COALESCE(sp.shop_specialties_json, '[]') AS shop_specialties_json,
+              sp.shop_avatar_url, sp.shop_banner_url, sp.shop_description,
+              sp.shop_phone, sp.shop_whatsapp, sp.city, sp.country,
+              sp.theme_accent, sp.updated_at, COALESCE(sp.is_verified, 0) AS is_verified,
+              (SELECT COUNT(*) FROM products p
+               WHERE p.seller_id = sp.user_id
+                 AND COALESCE(p.moderation_status, 'active') = 'active'
+                 AND COALESCE(p.status, 'published') = 'published'
+                 AND COALESCE(p.visibility, 'public') = 'public') AS product_count,
+              (SELECT COUNT(*) FROM seller_follows sf WHERE sf.seller_id = sp.user_id) AS subscriber_count
+            FROM shop_profiles sp
+            LEFT JOIN user_moderation_restrictions umr ON umr.user_id = sp.user_id
+            WHERE COALESCE(sp.is_blocked, 0) = 0
+              AND COALESCE(umr.shop_blocked, 0) = 0
+              AND COALESCE(TRIM(sp.shop_name), '') != ''`
+          ).all().catch(() => ({ results: [] })),
+          env.DB.prepare(
+            `SELECT pr.product_id, pr.user_id, pr.rating, p.seller_id
+             FROM product_reviews pr
+             LEFT JOIN products p ON p.id = pr.product_id
+             WHERE COALESCE(pr.user_id, '') != ''`
+          ).all().catch(() => ({ results: [] })),
+          loadMarketplaceCommunitySignals(env.DB),
+          getActiveStudyMarketAds(env.DB, {
+            userId: hasRealUser ? reqUserId : null
+          }).catch(() => null),
+          hasRealUser ? env.DB.prepare("SELECT country, filiere, school FROM users WHERE id = ?").bind(reqUserId).first().catch(() => null) : Promise.resolve(null),
+          hasRealUser ? env.DB.prepare("SELECT seller_id FROM seller_follows WHERE user_id = ?").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+          hasRealUser ? env.DB.prepare(
+            `SELECT product_id, interaction_type, created_at
+                 FROM user_product_interactions
+                 WHERE user_id = ?
+                 ORDER BY datetime(created_at) DESC
+                 LIMIT 120`
+          ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+          hasRealUser ? env.DB.prepare("SELECT product_id FROM cart_items WHERE user_id = ? LIMIT 50").bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+          hasRealUser ? env.DB.prepare(
+            `SELECT product_id, seller_id, created_at
+                 FROM marketplace_orders
+                 WHERE buyer_id = ? AND COALESCE(status, '') != 'cancelled'
+                 ORDER BY datetime(created_at) DESC
+                 LIMIT 40`
+          ).bind(reqUserId).all().catch(() => ({ results: [] })) : Promise.resolve({ results: [] })
+        ]);
+        const seenPairs = /* @__PURE__ */ new Set();
+        const prodRatings = /* @__PURE__ */ new Map();
+        const shopRatings = /* @__PURE__ */ new Map();
+        for (const r of revRowsRes?.results || []) {
+          const pid = String(r.product_id || "");
+          const uid = String(r.user_id || "").trim();
+          const sid = String(r.seller_id || "").trim();
+          if (!pid || !uid || sid && uid === sid) continue;
+          const pairKey = `${pid}::${uid}`;
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+          const rating = Math.max(1, Math.min(5, Number(r.rating) || 5));
+          const pCur = prodRatings.get(pid) || { sum: 0, count: 0 };
+          pCur.sum += rating;
+          pCur.count += 1;
+          prodRatings.set(pid, pCur);
+          if (sid) {
+            const sCur = shopRatings.get(sid) || { sum: 0, count: 0 };
+            sCur.sum += rating;
+            sCur.count += 1;
+            shopRatings.set(sid, sCur);
+          }
+        }
+        const sellerVideoByProdUrl = /* @__PURE__ */ new Map();
+        for (const sv of sellerVideosRes?.results || []) {
+          const k = `${String(sv.seller_id || "")}::${String(sv.video_url || "").trim()}`;
+          sellerVideoByProdUrl.set(k, sv);
+        }
+        const dedupedKeys = /* @__PURE__ */ new Set();
+        const combinedVideos = [];
+        for (const p of videoProductsRes?.results || []) {
+          const sid = String(p.seller_id || "").trim();
+          const vUrl = String(p.video_url || "").trim();
+          if (!sid || !vUrl) continue;
+          const dedupKey = `${sid}::${vUrl}`;
+          if (dedupedKeys.has(dedupKey)) continue;
+          dedupedKeys.add(dedupKey);
+          const svMatch = sellerVideoByProdUrl.get(dedupKey);
+          const pStat = prodRatings.get(String(p.id));
+          combinedVideos.push({
+            ...p,
+            video_entry_id: svMatch?.video_id || `prod_vid_${p.id}`,
+            seller_video_id: svMatch?.video_id || "",
+            video_title: svMatch?.video_title || p.title,
+            video_description: svMatch?.video_description || p.description || "",
+            thumbnail_url: svMatch?.thumbnail_url || "",
+            video_duration_sec: Number(svMatch?.duration_sec || 0),
+            video_views: Number(svMatch?.video_views || p.views || 0),
+            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
+            reviews_count: pStat ? pStat.count : 0
+          });
+        }
+        for (const sv of sellerVideosRes?.results || []) {
+          const sid = String(sv.seller_id || "").trim();
+          const vUrl = String(sv.video_url || "").trim();
+          if (!sid || !vUrl) continue;
+          const dedupKey = `${sid}::${vUrl}`;
+          if (dedupedKeys.has(dedupKey)) continue;
+          dedupedKeys.add(dedupKey);
+          const prodId = String(sv.linked_prod_id || sv.product_id || "").trim();
+          const pStat = prodId ? prodRatings.get(prodId) : null;
+          combinedVideos.push({
+            id: prodId || `sv_${sv.video_id}`,
+            has_linked_product: Boolean(sv.linked_prod_id),
+            seller_id: sid,
+            seller_name: sv.shop_name || sv.seller_name || "Boutique",
+            seller_phone: sv.seller_phone || "",
+            seller_whatsapp: sv.seller_whatsapp || "",
+            seller_avatar_url: sv.shop_avatar_url || sv.seller_avatar_url || "",
+            title: sv.prod_title || sv.product_title || sv.video_title || "Pr\xE9sentation boutique",
+            description: sv.prod_description || sv.video_description || "",
+            price: sv.price || "",
+            currency: sv.currency || "FCFA",
+            category: sv.category || sv.shop_category || "",
+            subcategory: sv.subcategory || "",
+            categories_json: sv.categories_json || "[]",
+            image_urls_json: sv.image_urls_json || "[]",
+            views: Number(sv.prod_views || sv.video_views || 0),
+            sales: Number(sv.sales || 0),
+            is_boosted: Number(sv.is_boosted || 0),
+            promo_price: sv.promo_price,
+            compare_at_price: sv.compare_at_price,
+            original_price: sv.original_price,
+            wholesale_price: sv.wholesale_price,
+            min_order_qty: sv.min_order_qty,
+            stock_qty: sv.stock_qty,
+            favorites_count: Number(sv.favorites_count || 0),
+            variants_json: sv.variants_json,
+            tiered_pricing_json: sv.tiered_pricing_json,
+            sale_mode: sv.sale_mode,
+            unit: sv.unit,
+            units_json: sv.units_json,
+            unit_pricing_json: sv.unit_pricing_json,
+            wholesale_params_json: sv.wholesale_params_json,
+            product_label: sv.product_label,
+            diff_prices: sv.diff_prices,
+            video_url: vUrl,
+            created_at: sv.video_created_at || sv.prod_created_at || (/* @__PURE__ */ new Date()).toISOString(),
+            shop_name: sv.shop_name || "Boutique",
+            shop_category: sv.shop_category || "",
+            shop_avatar_url: sv.shop_avatar_url || "",
+            shop_banner_url: sv.shop_banner_url || "",
+            shop_description: sv.shop_description || "",
+            shop_city: sv.shop_city || "",
+            shop_country: sv.shop_country || "",
+            shop_theme_accent: sv.shop_theme_accent || "#f97316",
+            shop_is_verified: Number(sv.shop_is_verified || 0),
+            shop_subscriber_count: Number(sv.shop_subscriber_count || 0),
+            video_entry_id: sv.video_id,
+            seller_video_id: sv.video_id,
+            video_title: sv.video_title || sv.prod_title || "Vid\xE9o produit",
+            video_description: sv.video_description || sv.prod_description || "",
+            thumbnail_url: sv.thumbnail_url || "",
+            video_duration_sec: Number(sv.duration_sec || 0),
+            video_views: Number(sv.video_views || 0),
+            avg_rating: pStat && pStat.count > 0 ? Number((pStat.sum / pStat.count).toFixed(1)) : 0,
+            reviews_count: pStat ? pStat.count : 0
+          });
+        }
+        const videosBySeller = /* @__PURE__ */ new Map();
+        for (const v of combinedVideos) {
+          const sid = String(v.seller_id || "").trim();
+          if (!sid) continue;
+          const list = videosBySeller.get(sid) || [];
+          list.push(v);
+          videosBySeller.set(sid, list);
+        }
+        const followedIds = (userFollowsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean);
+        const featuredAdRankBySeller = /* @__PURE__ */ new Map();
+        for (const fShop of activeAdsRes?.featuredShops || []) {
+          const fSid = String(fShop?.sellerId || fShop?.seller_id || "").trim();
+          if (!fSid) continue;
+          const rank = fShop?.isFreePrivileged || Number(fShop?.priorityRank) === 1 ? 1 : 0;
+          const prev = featuredAdRankBySeller.get(fSid);
+          if (prev === void 0 || rank < prev) featuredAdRankBySeller.set(fSid, rank);
+        }
+        const shopsById = /* @__PURE__ */ new Map();
+        for (const sh of shopsRes?.results || []) {
+          shopsById.set(String(sh.id), sh);
+        }
+        let rawVideoShops = [];
+        for (const [sid, vList] of videosBySeller.entries()) {
+          const sh = shopsById.get(sid);
+          const sample = vList[0];
+          const sStat = shopRatings.get(sid);
+          const firstThumb = (() => {
+            if (sample?.thumbnail_url) return sample.thumbnail_url;
+            try {
+              const arr = typeof sample?.image_urls_json === "string" ? JSON.parse(sample.image_urls_json || "[]") : [];
+              if (Array.isArray(arr) && arr[0]) return String(arr[0]);
+            } catch {
+            }
+            return "";
+          })();
+          rawVideoShops.push({
+            id: sid,
+            shop_name: sh?.shop_name || sample?.shop_name || sample?.seller_name || "Boutique StudyMarket",
+            shop_category: sh?.shop_category || sample?.shop_category || "",
+            shop_specialties: normalizeShopSpecialtiesInput(sh?.shop_specialties_json, sh?.shop_category),
+            shop_avatar_url: sh?.shop_avatar_url || sample?.shop_avatar_url || "",
+            shop_banner_url: sh?.shop_banner_url || sample?.shop_banner_url || "",
+            shop_description: sh?.shop_description || sample?.shop_description || "",
+            shop_phone: sh?.shop_phone || sample?.seller_phone || "",
+            city: sh?.city || sample?.shop_city || "",
+            country: sh?.country || sample?.shop_country || "",
+            theme_accent: sh?.theme_accent || sample?.shop_theme_accent || "#f97316",
+            is_verified: Number(sh?.is_verified ?? sample?.shop_is_verified ?? 0),
+            product_count: Number(sh?.product_count || vList.length),
+            subscriber_count: Number(sh?.subscriber_count ?? sample?.shop_subscriber_count ?? 0),
+            video_count: vList.length,
+            latest_thumbnail: firstThumb,
+            has_active_ad: featuredAdRankBySeller.has(sid) || vList.some((x) => Number(x.is_boosted || 0) === 1),
+            avg_rating: sStat && sStat.count > 0 ? Number((sStat.sum / sStat.count).toFixed(1)) : 0,
+            reviews_count: sStat ? sStat.count : 0,
+            updated_at: sh?.updated_at || sample?.created_at || (/* @__PURE__ */ new Date()).toISOString()
+          });
+        }
+        if (search) {
+          const ql = search.toLowerCase();
+          rawVideoShops = rawVideoShops.filter(
+            (sh) => String(sh.shop_name || "").toLowerCase().includes(ql) || String(sh.shop_category || "").toLowerCase().includes(ql) || String(sh.city || "").toLowerCase().includes(ql) || (videosBySeller.get(sh.id) || []).some(
+              (v) => `${v.title || ""} ${v.video_title || ""}`.toLowerCase().includes(ql)
+            )
+          );
+        }
+        let rankedVideoShops = rawVideoShops;
+        if (rankedVideoShops.length > 0) {
+          try {
+            rankedVideoShops = rankMarketplaceShops({
+              shops: rankedVideoShops,
+              productsBySeller: videosBySeller,
+              userId: hasRealUser ? reqUserId : null,
+              sessionSeed,
+              userProfile: userProfileRes || null,
+              followedSellerIds: followedIds,
+              userInteractions: userInteractionsRes?.results || [],
+              userCartProductIds: (userCartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
+              userOrders: userOrdersRes?.results || [],
+              communitySignals: communityRes.communitySignals,
+              communitySearches: communityRes.communitySearches,
+              videoSellerIds: new Set(rankedVideoShops.map((s) => String(s.id))),
+              featuredAdRankBySeller
+            });
+          } catch {
+          }
+        }
+        let candidateVideos = sellerIdFilter ? combinedVideos.filter((v) => String(v.seller_id) === sellerIdFilter) : [...combinedVideos];
+        if (search) {
+          const ql = search.toLowerCase();
+          candidateVideos = candidateVideos.filter(
+            (v) => `${v.title || ""} ${v.video_title || ""} ${v.shop_name || ""} ${v.category || ""}`.toLowerCase().includes(ql)
+          );
+        }
+        let rankedVideos = candidateVideos;
+        if (rankedVideos.length > 0) {
+          try {
+            const baseUserAdCtx = {
+              country: userProfileRes?.country || "",
+              filiere: userProfileRes?.filiere || "",
+              school: userProfileRes?.school || "",
+              followedSellerIds: followedIds,
+              preferredCategories: [],
+              preferredSellerIds: []
+            };
+            rankedVideos = rankMarketplaceProducts({
+              products: rankedVideos,
+              userId: hasRealUser ? reqUserId : null,
+              sessionSeed,
+              userProfile: userProfileRes || null,
+              followedSellerIds: followedIds,
+              interactions: userInteractionsRes?.results || [],
+              cartProductIds: (userCartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
+              orders: userOrdersRes?.results || [],
+              communitySignals: communityRes.communitySignals,
+              communitySearches: communityRes.communitySearches
+            });
+            const videoByIdMap = /* @__PURE__ */ new Map();
+            for (const v of rankedVideos) videoByIdMap.set(String(v.id), v);
+            const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+              env.DB,
+              videoByIdMap,
+              hasRealUser ? reqUserId : null
+            ).catch(() => []);
+            if (sponsoredCandidates.length > 0) {
+              rankedVideos = interleaveSponsoredProducts(rankedVideos, sponsoredCandidates, {
+                sessionSeed,
+                userContext: baseUserAdCtx
+              });
+            }
+            if (!sellerIdFilter && sponsoredCandidates.length === 0) {
+              const boosted = rankedVideos.filter((v) => Number(v.is_boosted || 0) === 1);
+              const organic = rankedVideos.filter((v) => Number(v.is_boosted || 0) !== 1);
+              if (boosted.length > 0 && organic.length > 0) {
+                const mixed = [];
+                let bIdx = 0;
+                let oIdx = 0;
+                while (bIdx < boosted.length || oIdx < organic.length) {
+                  if (bIdx < boosted.length && (mixed.length === 0 || mixed.length % 3 === 0)) {
+                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
+                  } else if (oIdx < organic.length) {
+                    mixed.push(organic[oIdx++]);
+                  } else if (bIdx < boosted.length) {
+                    mixed.push({ ...boosted[bIdx++], _ad_is_sponsored: true });
+                  }
+                }
+                rankedVideos = mixed;
+              }
+            }
+          } catch (vidRankErr) {
+            console.warn("[Video Feed Ranking Warning]", vidRankErr);
+          }
+        }
+        const total = rankedVideos.length;
+        const offset = (page - 1) * limit;
+        const pageVideos = rankedVideos.slice(offset, offset + limit);
+        return jsonResponse(
+          {
+            success: true,
+            videoShops: rankedVideoShops,
+            videos: pageVideos,
             pagination: { page, limit, total, hasMore: offset + limit < total }
           },
           200,
@@ -44868,6 +50383,7 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
+              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -44933,6 +50449,13 @@ a:hover{transform:translateY(-2px)}
           const userId = url.searchParams.get("userId");
           const sellerId = url.searchParams.get("sellerId");
           const onlyOffers = url.searchParams.get("onlyOffers") === "1" || url.searchParams.get("onlyOffers") === "true";
+          const rawOfferMode = (url.searchParams.get("offerMode") || "").trim().toLowerCase();
+          const offerMode = rawOfferMode === "all" || rawOfferMode === "wholesale" || rawOfferMode === "boosted" || rawOfferMode === "budget" || rawOfferMode === "recent" ? rawOfferMode : null;
+          const rawSaleMode = (url.searchParams.get("saleMode") || "all").trim().toLowerCase();
+          const saleMode = rawSaleMode === "wholesale" || rawSaleMode === "retail" ? rawSaleMode : "all";
+          const rawSortMode = (url.searchParams.get("sort") || "recommended").trim().toLowerCase();
+          const sortMode = rawSortMode === "price_asc" || rawSortMode === "price_desc" || rawSortMode === "popular" || rawSortMode === "rating_desc" || rawSortMode === "recent" ? rawSortMode : "recommended";
+          const surface = (url.searchParams.get("surface") || "").trim().toLowerCase();
           const excludeId = (url.searchParams.get("excludeId") || "").trim();
           const idsParam = (url.searchParams.get("ids") || "").trim();
           const sessionSeed = (url.searchParams.get("seed") || "").trim().slice(0, 80);
@@ -44966,6 +50489,7 @@ a:hover{transform:translateY(-2px)}
               products.created_at, products.updated_at, products.sku, products.brand,
               products.origin_country, products.condition_state, products.warranty,
               products.prep_delay, products.origin_type, products.promo_price,
+              products.promo_start, products.promo_end,
               products.compare_at_price, products.original_price, products.was_published,
               products.wholesale_price, products.min_order_qty, products.stock_qty,
               products.low_stock_threshold, products.video_url, products.favorites_count,
@@ -45000,31 +50524,8 @@ a:hover{transform:translateY(-2px)}
               AND COALESCE(shop_profiles.is_blocked, 0) = 0
               AND COALESCE(user_moderation_restrictions.shop_blocked, 0) = 0`;
           const params = [];
-          if (category && category !== "Tous") {
-            const cleanCat = category.trim();
-            let matchedUniverseSubs = [];
-            try {
-              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
-              const matchedUniv = allOfficial.find(
-                (c) => String(c.name || "").toLowerCase() === cleanCat.toLowerCase() || String(c.slug || "").toLowerCase() === cleanCat.toLowerCase() || String(c.short_label || "").toLowerCase() === cleanCat.toLowerCase()
-              );
-              if (matchedUniv && Array.isArray(matchedUniv.subcategories)) {
-                matchedUniverseSubs = matchedUniv.subcategories.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 60);
-              }
-            } catch {
-            }
-            const catConds = [
-              "LOWER(products.category) = LOWER(?)",
-              "LOWER(COALESCE(products.subcategory, '')) = LOWER(?)",
-              "LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)"
-            ];
-            params.push(cleanCat, cleanCat, `%"${cleanCat}"%`);
-            for (const sub of matchedUniverseSubs) {
-              catConds.push("LOWER(COALESCE(products.categories_json, '')) LIKE LOWER(?)");
-              params.push(`%"${sub}"%`);
-            }
-            query += ` AND (${catConds.join(" OR ")})`;
-          }
+          const hasCategoryFilter = Boolean(category && category.trim() && category.trim() !== "Tous" && category.trim().toLowerCase() !== "all");
+          const isCategorySurface = hasCategoryFilter || surface === "categories";
           if (sellerId) {
             query += " AND products.seller_id = ?";
             params.push(sellerId);
@@ -45033,7 +50534,7 @@ a:hover{transform:translateY(-2px)}
             query += " AND products.id != ?";
             params.push(excludeId);
           }
-          if (onlyOffers) {
+          if (onlyOffers && !offerMode) {
             query += " AND (COALESCE(products.compare_at_price, 0) > 0 OR COALESCE(products.promo_price, 0) > 0)";
           }
           if (idsParam) {
@@ -45045,7 +50546,7 @@ a:hover{transform:translateY(-2px)}
               return jsonResponse({ success: true, data: [], pagination: { page: page || 1, limit, total: 0, hasMore: false } }, 200, origin);
             }
           }
-          if (search) {
+          if (search && !(isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId)) {
             query += ` AND (
               products.title LIKE ? OR products.description LIKE ? OR products.category LIKE ?
               OR COALESCE(products.subcategory, '') LIKE ? OR COALESCE(products.categories_json, '') LIKE ?
@@ -45118,17 +50619,32 @@ a:hover{transform:translateY(-2px)}
               }));
             }
           }
+          const fullCatalogWithRatings = productsList;
+          if (hasCategoryFilter && category) {
+            try {
+              const allOfficial = await ensureMarketplaceCategoriesSeeded(env.DB);
+              productsList = productsList.filter((p) => matchesOfficialCategory(p, category, allOfficial));
+            } catch {
+              const cleanLow = category.trim().toLowerCase();
+              productsList = productsList.filter(
+                (p) => String(p.category || "").toLowerCase() === cleanLow || String(p.subcategory || "").toLowerCase() === cleanLow || String(p.categories_json || "").toLowerCase().includes(`"${cleanLow}"`)
+              );
+            }
+          }
           if (search && search.trim().length >= 2 && (!page || page === 1)) {
             const logPromise = recordMarketplaceSearchDemand(env.DB, search, productsList.length);
             if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(logPromise);
             else logPromise.catch(() => {
             });
           }
-          const shouldApplyOrganicRanking = productsList.length > 0 && !sellerId && !idsParam && !search;
+          const shouldApplyOfferRanking = productsList.length > 0 && Boolean(offerMode) && !sellerId && !idsParam && !contextProductId;
+          const shouldApplyCategoryRanking = isCategorySurface && !offerMode && !sellerId && !idsParam && !contextProductId;
+          const shouldApplyOrganicRanking = productsList.length > 0 && !offerMode && !shouldApplyCategoryRanking && !sellerId && !idsParam && !search;
           const shouldApplyContextRanking = productsList.length > 0 && Boolean(contextProductId) && !idsParam && !search;
           const hasRealUser = Boolean(userId && userId !== "default-user");
+          let relatedSuggestions = [];
           let sharedCommunityData = { communitySignals: [], communitySearches: [] };
-          if (shouldApplyOrganicRanking) {
+          if (shouldApplyOrganicRanking || shouldApplyOfferRanking || shouldApplyCategoryRanking) {
             try {
               const [
                 sellerVideosRes,
@@ -45175,56 +50691,115 @@ a:hover{transform:translateY(-2px)}
                 const words = combined.replace(/[^a-z0-9à-ÿ]/gi, " ").split(/\s+/).filter((w) => w.length >= 3);
                 userFileKeywords.push(...words);
               });
-              productsList = rankMarketplaceProducts({
-                products: productsList,
+              const followedSellerIds = (followsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean);
+              const cartProductIds = (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean);
+              const prodByIdMap = /* @__PURE__ */ new Map();
+              for (const p of productsList) {
+                prodByIdMap.set(String(p.id), p);
+              }
+              const interactedCats = [];
+              for (const inter of prodInteractionsRes?.results || []) {
+                const matched = prodByIdMap.get(String(inter?.product_id || "")) || fullCatalogWithRatings.find((fp) => String(fp.id) === String(inter?.product_id || ""));
+                if (matched?.category) interactedCats.push(String(matched.category));
+              }
+              const userAdContext = {
+                preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
+                preferredKeywords: userFileKeywords.slice(0, 15),
+                userCountry: String(userRes?.country || ""),
+                userFiliere: String(userRes?.filiere || ""),
+                userSchool: String(userRes?.school || ""),
+                activeCategory: hasCategoryFilter && category ? category : ""
+              };
+              const baseRankingShared = {
                 userId: hasRealUser ? userId : null,
                 sessionSeed,
                 seenIds,
                 userProfile: userRes || null,
                 userMatiereNames,
                 userFileKeywords,
-                followedSellerIds: (followsRes?.results || []).map((f) => String(f.seller_id || "")).filter(Boolean),
+                followedSellerIds,
                 interactions: prodInteractionsRes?.results || [],
-                cartProductIds: (cartRes?.results || []).map((c) => String(c.product_id || "")).filter(Boolean),
+                cartProductIds,
                 orders: ordersRes?.results || [],
                 sellerVideos: sellerVideosRes?.results || [],
                 communitySignals: sharedCommunityData.communitySignals,
                 communitySearches: sharedCommunityData.communitySearches
-              });
-              try {
-                const prodByIdMap = /* @__PURE__ */ new Map();
-                for (const p of productsList) {
-                  prodByIdMap.set(String(p.id), p);
-                }
+              };
+              if (shouldApplyOfferRanking && offerMode) {
                 const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
                   env.DB,
                   prodByIdMap,
                   hasRealUser ? userId : null
-                );
-                if (sponsoredCandidates.length > 0) {
-                  const interactedCats = [];
-                  for (const inter of prodInteractionsRes?.results || []) {
-                    const matched = prodByIdMap.get(String(inter?.product_id || ""));
-                    if (matched?.category) interactedCats.push(String(matched.category));
-                  }
-                  productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
-                    sessionSeed,
-                    userContext: {
-                      preferredCategories: Array.from(new Set(interactedCats)).slice(0, 8),
-                      preferredKeywords: userFileKeywords.slice(0, 15),
-                      userCountry: String(userRes?.country || ""),
-                      userFiliere: String(userRes?.filiere || ""),
-                      userSchool: String(userRes?.school || ""),
-                      activeCategory: category && category !== "Tous" ? category : ""
-                    }
+                ).catch(() => []);
+                productsList = rankOffersProducts({
+                  ...baseRankingShared,
+                  products: productsList,
+                  offerMode,
+                  saleMode,
+                  sort: sortMode,
+                  sponsoredCandidates,
+                  userAdContext
+                });
+              } else if (shouldApplyCategoryRanking) {
+                if (productsList.length > 0) {
+                  const sponsoredCandidates = !search && sortMode === "recommended" ? await getEligibleSponsoredProductCandidates(
+                    env.DB,
+                    prodByIdMap,
+                    hasRealUser ? userId : null
+                  ).catch(() => []) : [];
+                  productsList = rankCategoryProducts({
+                    ...baseRankingShared,
+                    products: productsList,
+                    category: hasCategoryFilter ? category : null,
+                    search: search || "",
+                    saleMode,
+                    sort: sortMode,
+                    sponsoredCandidates,
+                    userAdContext
                   });
                 }
-              } catch (adInjectErr) {
-                console.warn("[Products Native Ad Injection Warning]", adInjectErr);
+                if (hasCategoryFilter && (!page || page === 1) && productsList.length < 4 && fullCatalogWithRatings.length > 0) {
+                  relatedSuggestions = buildCategoryFallbackSuggestions(
+                    fullCatalogWithRatings,
+                    new Set(productsList.map((p) => String(p.id))),
+                    baseRankingShared,
+                    8
+                  );
+                }
+              } else {
+                if (sortMode !== "recommended") {
+                  productsList = sortProductsServerSide(productsList, sortMode);
+                } else {
+                  productsList = rankMarketplaceProducts({
+                    ...baseRankingShared,
+                    products: productsList
+                  });
+                  try {
+                    const rankedByIdMap = /* @__PURE__ */ new Map();
+                    for (const p of productsList) {
+                      rankedByIdMap.set(String(p.id), p);
+                    }
+                    const sponsoredCandidates = await getEligibleSponsoredProductCandidates(
+                      env.DB,
+                      rankedByIdMap,
+                      hasRealUser ? userId : null
+                    );
+                    if (sponsoredCandidates.length > 0) {
+                      productsList = interleaveSponsoredProducts(productsList, sponsoredCandidates, {
+                        sessionSeed,
+                        userContext: userAdContext
+                      });
+                    }
+                  } catch (adInjectErr) {
+                    console.warn("[Products Native Ad Injection Warning]", adInjectErr);
+                  }
+                }
               }
             } catch (algoErr) {
               console.warn("[Products Recommendation Algorithm Error]", algoErr);
             }
+          } else if (sortMode !== "recommended" && productsList.length > 0) {
+            productsList = sortProductsServerSide(productsList, sortMode);
           }
           if (shouldApplyContextRanking) {
             try {
@@ -45265,6 +50840,7 @@ a:hover{transform:translateY(-2px)}
             return jsonResponse({
               success: true,
               data: paginatedData,
+              relatedSuggestions: page === 1 && relatedSuggestions.length > 0 ? relatedSuggestions : void 0,
               pagination: {
                 page,
                 limit,
@@ -45273,14 +50849,22 @@ a:hover{transform:translateY(-2px)}
               }
             }, 200, origin);
           }
-          return jsonResponse({ success: true, data: productsList }, 200, origin);
+          return jsonResponse({
+            success: true,
+            data: productsList,
+            relatedSuggestions: relatedSuggestions.length > 0 ? relatedSuggestions : void 0
+          }, 200, origin);
         }
         if (method === "POST") {
           await ensureShopAndProductTables(env.DB);
-          const body = await request.json();
+          const reqUserId = await extractRequestUserId();
+          if (!reqUserId) {
+            return errorResponse("Authentification requise pour publier ou modifier un produit.", 401, origin);
+          }
+          const body = await request.json().catch(() => ({}));
           const {
             id,
-            sellerId,
+            sellerId: requestedSellerId,
             sellerName,
             sellerSchool,
             sellerFiliere,
@@ -45293,14 +50877,25 @@ a:hover{transform:translateY(-2px)}
             price,
             currency,
             category,
-            imageUrlsJson,
-            isBoosted,
-            boostFormula,
-            boostViewsTarget,
-            boostEndDate
+            imageUrlsJson
           } = body;
-          if (!sellerId || !title || !price) {
-            return errorResponse("sellerId, title et price sont obligatoires", 400, origin);
+          let sellerId = reqUserId;
+          const reqSellerStr = String(requestedSellerId || "").trim();
+          if (reqSellerStr && reqSellerStr !== reqUserId) {
+            await ensureSellerCenterTables(env.DB);
+            const teamRow = await env.DB.prepare(
+              `SELECT id FROM seller_team_members
+               WHERE seller_id = ? AND member_user_id = ? AND status = 'active' LIMIT 1`
+            ).bind(reqSellerStr, reqUserId).first().catch(() => null);
+            if (!teamRow?.id) {
+              return errorResponse("Acc\xE8s refus\xE9 : vous ne pouvez pas publier dans cette boutique.", 403, origin);
+            }
+            sellerId = reqSellerStr;
+          }
+          const cleanTitle = String(title || "").trim();
+          const parsedPrice = Number(String(price ?? "").replace(/[^\d.,-]/g, "").replace(",", "."));
+          if (!cleanTitle || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+            return errorResponse("Un titre et un prix positif valide sont obligatoires.", 400, origin);
           }
           const shopBlock = await isUserShopBlocked(env.DB, String(sellerId));
           if (shopBlock.blocked) {
@@ -45312,7 +50907,7 @@ a:hover{transform:translateY(-2px)}
             }, 403, origin);
           }
           const prodIncomingBytes = new TextEncoder().encode(
-            String(title || "") + String(description || "") + String(imageUrlsJson || "[]") + String(category || "")
+            String(cleanTitle || "") + String(description || "") + String(imageUrlsJson || "[]") + String(category || "")
           ).byteLength + 256;
           const prodQuota = await checkUserStorageQuota(env.DB, String(sellerId), prodIncomingBytes, rawEnv);
           if (!prodQuota.allowed) {
@@ -45351,6 +50946,12 @@ a:hover{transform:translateY(-2px)}
             }
           }
           const productId = id || crypto.randomUUID();
+          if (id) {
+            const existingProd = await env.DB.prepare("SELECT seller_id FROM products WHERE id = ?").bind(String(id)).first().catch(() => null);
+            if (existingProd && String(existingProd.seller_id) !== String(sellerId)) {
+              return errorResponse("Acc\xE8s refus\xE9 : vous ne pouvez pas modifier le produit d'une autre boutique.", 403, origin);
+            }
+          }
           await env.DB.prepare(`
             INSERT INTO products (
               id, seller_id, seller_name, seller_school, seller_filiere, seller_country,
@@ -45358,7 +50959,7 @@ a:hover{transform:translateY(-2px)}
               price, currency, category, image_urls_json, is_boosted, boost_formula,
               boost_views_target, boost_end_date, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
               seller_name = excluded.seller_name,
               seller_school = excluded.seller_school,
@@ -45373,11 +50974,8 @@ a:hover{transform:translateY(-2px)}
               currency = excluded.currency,
               category = excluded.category,
               image_urls_json = excluded.image_urls_json,
-              is_boosted = excluded.is_boosted,
-              boost_formula = excluded.boost_formula,
-              boost_views_target = excluded.boost_views_target,
-              boost_end_date = excluded.boost_end_date,
               updated_at = CURRENT_TIMESTAMP
+            WHERE products.seller_id = excluded.seller_id
           `).bind(
             productId,
             sellerId,
@@ -45388,16 +50986,12 @@ a:hover{transform:translateY(-2px)}
             finalSellerPhone || "",
             finalSellerWhatsapp || "",
             finalSellerAvatar || null,
-            title,
+            cleanTitle,
             description || "",
-            price,
+            String(parsedPrice),
             currency || "FCFA",
             category || "Vente digital (PDF)",
-            imageUrlsJson || "[]",
-            isBoosted ? 1 : 0,
-            boostFormula || null,
-            boostViewsTarget || 0,
-            boostEndDate || null
+            imageUrlsJson || "[]"
           ).run();
           const prodRecalc = recalculateAndSaveUserStorage(env.DB, String(sellerId), rawEnv).catch(() => {
           });
@@ -45897,11 +51491,11 @@ a:hover{transform:translateY(-2px)}
             sellerSubtotals[sid] = (sellerSubtotals[sid] || 0) + lineTotal;
             grandSubtotal += lineTotal;
           }
-        } else if (body.sellerId && Number(body.subtotal || 0) > 0) {
-          const sid = String(body.sellerId).trim();
-          const sub = Math.round(Number(body.subtotal));
-          sellerSubtotals[sid] = sub;
-          grandSubtotal = sub;
+        } else {
+          return errorResponse("Liste d'articles valides requise pour calculer la r\xE9duction sur le serveur.", 400, origin);
+        }
+        if (grandSubtotal <= 0) {
+          return errorResponse("Aucun article valide trouv\xE9 pour appliquer ce code promo.", 400, origin);
         }
         const evaluated = await evaluateSellerPromoCode(env.DB, rawCode, sellerSubtotals);
         if (!evaluated.valid || !evaluated.promo) {
@@ -46785,7 +52379,9 @@ Lien vers le produit : ${productShareUrl}`;
             await env.DB.prepare("INSERT OR IGNORE INTO seller_follows (id, user_id, seller_id, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(crypto.randomUUID(), userId, sellerId).run();
             isFollowing = true;
           }
-          return jsonResponse({ success: true, isFollowing }, 200, origin);
+          const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM seller_follows WHERE seller_id = ?").bind(sellerId).first().catch(() => null);
+          const subscriberCount = Number(cntRow?.cnt || 0);
+          return jsonResponse({ success: true, isFollowing, subscriberCount }, 200, origin);
         }
       }
       if (path === "/api/products/impressions/batch" && method === "POST") {
@@ -46947,9 +52543,9 @@ Lien vers le produit : ${productShareUrl}`;
         return jsonResponse({ success: true, message: "Interaction unique enregistr\xE9e" }, 200, origin);
       }
       if (path === "/api/cart") {
-        const userId = url.searchParams.get("userId");
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         if (method === "GET") {
-          if (!userId) return errorResponse("userId requis", 400, origin);
           await ensureShopAndProductTables(env.DB);
           await ensureSellerCenterTables(env.DB);
           const { results } = await env.DB.prepare(`
@@ -46972,50 +52568,134 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { userId: userId2, productId, quantity } = body;
+          await ensureShopAndProductTables(env.DB);
+          const body = await request.json().catch(() => ({}));
+          const { productId, quantity } = body;
+          if (!productId) return errorResponse("productId requis", 400, origin);
           const safeQty = Math.max(1, Math.min(99, parseInt(String(quantity || 1), 10) || 1));
           const existingCart = await env.DB.prepare(
             "SELECT id FROM cart_items WHERE user_id = ? AND product_id = ? LIMIT 1"
-          ).bind(userId2, productId).first().catch(() => null);
+          ).bind(userId, productId).first().catch(() => null);
           if (existingCart?.id) {
             await env.DB.prepare(
-              "UPDATE cart_items SET quantity = ?, added_at = CURRENT_TIMESTAMP WHERE id = ?"
-            ).bind(safeQty, existingCart.id).run();
+              "UPDATE cart_items SET quantity = ?, added_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?"
+            ).bind(safeQty, existingCart.id, userId).run();
           } else {
             await env.DB.prepare(`
               INSERT INTO cart_items (id, user_id, product_id, quantity)
               VALUES (?, ?, ?, ?)
-            `).bind(crypto.randomUUID(), userId2, productId, safeQty).run();
+            `).bind(crypto.randomUUID(), userId, productId, safeQty).run();
           }
-          if (userId2 && userId2 !== "default-user") {
-            const p = recalculateAndSaveUserStorage(env.DB, String(userId2), rawEnv).catch(() => {
-            });
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p);
-          }
+          const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {
+          });
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p);
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === "DELETE") {
+          await ensureShopAndProductTables(env.DB);
           const productId = url.searchParams.get("productId");
           const cartItemId = url.searchParams.get("id");
-          if (userId && productId) {
+          if (productId) {
             await env.DB.prepare("DELETE FROM cart_items WHERE user_id = ? AND product_id = ?").bind(userId, productId).run();
           } else if (cartItemId) {
-            await env.DB.prepare("DELETE FROM cart_items WHERE id = ?").bind(cartItemId).run();
+            await env.DB.prepare("DELETE FROM cart_items WHERE id = ? AND user_id = ?").bind(cartItemId, userId).run();
           }
-          if (userId && userId !== "default-user") {
-            const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {
-            });
-            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p);
-          }
+          const p = recalculateAndSaveUserStorage(env.DB, String(userId), rawEnv).catch(() => {
+          });
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p);
           return jsonResponse({ success: true, message: "Article retir\xE9 du panier" }, 200, origin);
         }
       }
+      if (path === "/api/marketplace/favorites") {
+        await env.DB.prepare(`
+          CREATE TABLE IF NOT EXISTS user_marketplace_favorites (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            item_type TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, item_type, item_id)
+          )
+        `).run();
+        const fetchFavLists = async (uid) => {
+          const { results } = await env.DB.prepare(
+            "SELECT item_type, item_id FROM user_marketplace_favorites WHERE user_id = ? ORDER BY created_at DESC"
+          ).bind(uid).all();
+          const productIds = [];
+          const shopIds = [];
+          for (const row of results || []) {
+            if (row.item_type === "product" && row.item_id) productIds.push(String(row.item_id));
+            else if (row.item_type === "shop" && row.item_id) shopIds.push(String(row.item_id));
+          }
+          return { productIds, shopIds };
+        };
+        if (method === "GET") {
+          const userId = await extractRequestUserId();
+          if (!userId) {
+            return jsonResponse({ success: true, productIds: [], shopIds: [] }, 200, origin);
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, ...lists }, 200, origin);
+        }
+        if (method === "POST") {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise.", 401, origin);
+          const body = await request.json().catch(() => ({}));
+          const itemType = body?.itemType === "shop" ? "shop" : body?.itemType === "product" ? "product" : "";
+          const itemId = String(body?.itemId || "").trim();
+          const action = String(body?.action || "toggle").trim();
+          if (!itemType || !itemId) {
+            return errorResponse("itemType (product|shop) et itemId requis", 400, origin);
+          }
+          const existing = await env.DB.prepare(
+            "SELECT id FROM user_marketplace_favorites WHERE user_id = ? AND item_type = ? AND item_id = ? LIMIT 1"
+          ).bind(userId, itemType, itemId).first().catch(() => null);
+          let isFavorite = !!existing?.id;
+          if (action === "remove" || action === "toggle" && existing?.id) {
+            await env.DB.prepare(
+              "DELETE FROM user_marketplace_favorites WHERE user_id = ? AND item_type = ? AND item_id = ?"
+            ).bind(userId, itemType, itemId).run();
+            isFavorite = false;
+          } else if (action === "add" || action === "toggle" && !existing?.id) {
+            await env.DB.prepare(
+              "INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)"
+            ).bind(crypto.randomUUID(), userId, itemType, itemId).run();
+            isFavorite = true;
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, isFavorite, ...lists }, 200, origin);
+        }
+        if (method === "PUT") {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise.", 401, origin);
+          const body = await request.json().catch(() => ({}));
+          const incomingProducts = Array.isArray(body?.productIds) ? body.productIds.slice(0, 100) : [];
+          const incomingShops = Array.isArray(body?.shopIds) ? body.shopIds.slice(0, 100) : [];
+          for (const pid of incomingProducts) {
+            const cleanId = String(pid || "").trim();
+            if (!cleanId) continue;
+            await env.DB.prepare(
+              "INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)"
+            ).bind(crypto.randomUUID(), userId, "product", cleanId).run();
+          }
+          for (const sid of incomingShops) {
+            const cleanId = String(sid || "").trim();
+            if (!cleanId) continue;
+            await env.DB.prepare(
+              "INSERT OR IGNORE INTO user_marketplace_favorites (id, user_id, item_type, item_id) VALUES (?, ?, ?, ?)"
+            ).bind(crypto.randomUUID(), userId, "shop", cleanId).run();
+          }
+          const lists = await fetchFavLists(userId);
+          return jsonResponse({ success: true, ...lists }, 200, origin);
+        }
+      }
       if (path === "/api/published-documents/check-duplicates" && method === "POST") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         const body = await request.json().catch(() => ({}));
-        const { userId, files } = body;
-        if (!userId || !Array.isArray(files)) {
-          return errorResponse("userId et liste files requis", 400, origin);
+        const { files } = body;
+        if (!Array.isArray(files)) {
+          return errorResponse("Liste files requise", 400, origin);
         }
         try {
           await env.DB.prepare(`
@@ -47375,10 +53055,13 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true, data: docsList }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
+          const userId = await extractRequestUserId();
+          if (!userId) {
+            return errorResponse("Authentification requise pour publier un document.", 401, origin);
+          }
+          const body = await request.json().catch(() => ({}));
           const {
             id,
-            userId,
             title,
             description,
             school,
@@ -47397,8 +53080,8 @@ Lien vers le produit : ${productShareUrl}`;
             isPublic,
             tagsJson
           } = body;
-          if (!userId || !title || !fileName) {
-            return errorResponse("userId, title et fileName sont obligatoires", 400, origin);
+          if (!title || !fileName) {
+            return errorResponse("title et fileName sont obligatoires", 400, origin);
           }
           const modRestrictions = await getUserModerationRestrictions(env.DB, String(userId));
           if (modRestrictions.resourcePublishBlocked) {
@@ -47410,14 +53093,17 @@ Lien vers le produit : ${productShareUrl}`;
           }
           const fNameLower = (fileName || "").toLowerCase();
           const fTypeLower = (fileType || "").toLowerCase();
+          const isForbiddenScriptOrWeb = /\.(html?|xhtml|shtml|svgz?|js|mjs|cjs|php|phtml|asp|aspx|jsp|exe|bat|cmd|sh|ps1|msi|apk)$/i.test(fNameLower) || fTypeLower.includes("html") || fTypeLower.includes("javascript") || fTypeLower.includes("svg") || fTypeLower.includes("php");
           const isVideo = fTypeLower.startsWith("video/") || /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|3gp|3g2|ts|mts|m2ts|vob|ogv)$/i.test(fNameLower);
           const isAudio = fTypeLower.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|aac|flac|wma|opus|aiff|mid|midi|amr)$/i.test(fNameLower);
           const isArchiveOrFolder = fTypeLower.includes("zip") || fTypeLower.includes("tar") || fTypeLower.includes("rar") || fTypeLower.includes("7z") || fTypeLower.includes("compressed") || /\.(zip|rar|7z|tar|gz|bz2|xz|tgz|iso)$/i.test(fNameLower);
-          const isImage = fTypeLower.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|svg|bmp|tiff|heic)$/i.test(fNameLower);
-          const isDoc = fTypeLower === "application/pdf" || fTypeLower.includes("word") || fTypeLower.includes("officedocument") || fTypeLower.includes("excel") || fTypeLower.includes("spreadsheet") || fTypeLower.includes("presentation") || fTypeLower.includes("powerpoint") || fTypeLower.startsWith("text/") || /\.(pdf|docx?|xlsx?|pptx?|txt|csv|md|rtf|odt|ods|odp)$/i.test(fNameLower);
-          if (isVideo || isAudio || isArchiveOrFolder || !isImage && !isDoc) {
+          const isImage = !isForbiddenScriptOrWeb && (fTypeLower.startsWith("image/") && !fTypeLower.includes("svg") || /\.(jpg|jpeg|png|webp|gif|bmp|tiff|heic)$/i.test(fNameLower));
+          const isDoc = !isForbiddenScriptOrWeb && (fTypeLower === "application/pdf" || fTypeLower.includes("word") || fTypeLower.includes("officedocument") || fTypeLower.includes("excel") || fTypeLower.includes("spreadsheet") || fTypeLower.includes("presentation") || fTypeLower.includes("powerpoint") || fTypeLower === "text/plain" || fTypeLower === "text/csv" || fTypeLower === "text/markdown" || /\.(pdf|docx?|xlsx?|pptx?|txt|csv|md|rtf|odt|ods|odp)$/i.test(fNameLower));
+          if (isForbiddenScriptOrWeb || isVideo || isAudio || isArchiveOrFolder || !isImage && !isDoc) {
             let detail = "Ce genre de fichier n'est pas autoris\xE9.";
-            if (isVideo) {
+            if (isForbiddenScriptOrWeb) {
+              detail = "Les fichiers web, scripts ou ex\xE9cutables ne sont pas autoris\xE9s pour des raisons de s\xE9curit\xE9.";
+            } else if (isVideo) {
               detail = "Les vid\xE9os ne sont pas autoris\xE9es.";
             } else if (isAudio) {
               detail = "Les fichiers audio et sons ne sont pas autoris\xE9s.";
@@ -47491,6 +53177,7 @@ Lien vers le produit : ${productShareUrl}`;
               is_public = excluded.is_public,
               tags_json = excluded.tags_json,
               updated_at = CURRENT_TIMESTAMP
+            WHERE published_documents.user_id = excluded.user_id
           `).bind(
             docId,
             userId,
@@ -47579,16 +53266,15 @@ Lien vers le produit : ${productShareUrl}`;
         return jsonResponse({ success: true, message: "Interaction enregistr\xE9e (historique nettoy\xE9 apr\xE8s 30 jours)" }, 200, origin);
       }
       if (path === "/api/published-documents/interactions/reset" && method === "DELETE") {
-        const targetUserId = url.searchParams.get("userId");
+        const targetUserId = await extractRequestUserId();
+        if (!targetUserId) {
+          return errorResponse("Authentification requise.", 401, origin);
+        }
         try {
-          if (targetUserId) {
-            await env.DB.prepare("DELETE FROM user_document_interactions WHERE user_id = ?").bind(targetUserId).run();
-          } else {
-            await env.DB.prepare("DELETE FROM user_document_interactions").run();
-          }
+          await env.DB.prepare("DELETE FROM user_document_interactions WHERE user_id = ?").bind(targetUserId).run();
           return jsonResponse({ success: true, message: "Historique des interactions r\xE9initialis\xE9 \xE0 z\xE9ro avec succ\xE8s" }, 200, origin);
-        } catch (err) {
-          return errorResponse("Erreur lors de la r\xE9initialisation: " + err.message, 500, origin);
+        } catch {
+          return errorResponse("Erreur lors de la r\xE9initialisation.", 500, origin);
         }
       }
       if (path.startsWith("/api/published-documents/") && path.endsWith("/view") && method === "POST") {
@@ -47598,8 +53284,7 @@ Lien vers le produit : ${productShareUrl}`;
       }
       if (path.startsWith("/api/published-documents/") && path.endsWith("/download") && method === "POST") {
         const id = path.split("/")[3];
-        const body = await request.json().catch(() => ({}));
-        const dlUserId = body?.userId || url.searchParams.get("userId") || "anonymous";
+        const dlUserId = await extractRequestUserId() || "anonymous";
         try {
           await env.DB.prepare(`
             CREATE TABLE IF NOT EXISTS published_document_downloads (
@@ -47620,14 +53305,29 @@ Lien vers le produit : ${productShareUrl}`;
       }
       if (path.startsWith("/api/published-documents/") && method === "DELETE") {
         const id = path.split("/")[3];
-        const doc = await env.DB.prepare("SELECT r2_key FROM published_documents WHERE id = ?").bind(id).first();
-        if (doc && doc.r2_key && env.BUCKET) {
+        const reqUserId = await extractRequestUserId();
+        const isAdmin = verifyAdminApiAuth(request, rawEnv).ok;
+        if (!reqUserId && !isAdmin) {
+          return errorResponse("Authentification requise pour supprimer un document.", 401, origin);
+        }
+        const doc = await env.DB.prepare("SELECT user_id, r2_key FROM published_documents WHERE id = ?").bind(id).first();
+        if (!doc) {
+          return errorResponse("Document introuvable", 404, origin);
+        }
+        if (!isAdmin && String(doc.user_id || "") !== String(reqUserId)) {
+          return errorResponse("Acc\xE8s refus\xE9 : vous ne pouvez supprimer que vos propres documents.", 403, origin);
+        }
+        if (doc.r2_key && env.BUCKET) {
           try {
             await env.BUCKET.delete(doc.r2_key);
           } catch (e) {
           }
         }
-        await env.DB.prepare("DELETE FROM published_documents WHERE id = ?").bind(id).run();
+        if (isAdmin) {
+          await env.DB.prepare("DELETE FROM published_documents WHERE id = ?").bind(id).run();
+        } else {
+          await env.DB.prepare("DELETE FROM published_documents WHERE id = ? AND user_id = ?").bind(id, reqUserId).run();
+        }
         return jsonResponse({ success: true, message: "Document supprim\xE9" }, 200, origin);
       }
       if (path === "/api/public/dkd-store" && method === "GET") {
@@ -47929,9 +53629,9 @@ Lien vers le produit : ${productShareUrl}`;
         }
       }
       if (path === "/api/notifications") {
-        const userId = url.searchParams.get("userId");
         if (method === "GET") {
-          if (!userId) return errorResponse("userId requis", 400, origin);
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise.", 401, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
             await ensureModerationAndSupportTables(env.DB);
@@ -47976,8 +53676,12 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true, data: [], unreadCount: 0, unreadSupport: 0, totalUnread: 0, byCategory: {} }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId: targetUserId, title, description, itemRef, type, category, meta } = body;
+          const isAdmin = verifyAdminApiAuth(request, rawEnv).ok;
+          const reqUserId = await extractRequestUserId();
+          if (!isAdmin && !reqUserId) return errorResponse("Authentification requise.", 401, origin);
+          const body = await request.json().catch(() => ({}));
+          const { id, userId: requestedTargetUserId, title, description, itemRef, type, category, meta } = body;
+          const targetUserId = isAdmin ? String(requestedTargetUserId || reqUserId || "").trim() : String(reqUserId);
           if (!targetUserId || !title) return errorResponse("userId et title requis", 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
@@ -47990,10 +53694,11 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true }, 201, origin);
         }
         if (method === "DELETE") {
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise.", 401, origin);
           const notifId = url.searchParams.get("id");
           const all = url.searchParams.get("all") === "true";
           const category = url.searchParams.get("category");
-          if (!userId) return errorResponse("userId requis", 400, origin);
           if (env.DB) {
             await ensureNotificationsTable(env.DB);
             await ensureModerationAndSupportTables(env.DB);
@@ -48009,9 +53714,10 @@ Lien vers le produit : ${productShareUrl}`;
         }
       }
       if (path === "/api/notifications/read" && (method === "POST" || method === "PATCH")) {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         const body = await request.json().catch(() => ({}));
-        const { userId, notificationId, all } = body;
-        if (!userId) return errorResponse("userId requis", 400, origin);
+        const { notificationId, all } = body;
         if (env.DB) {
           await ensureNotificationsTable(env.DB);
           if (all) {
@@ -48045,10 +53751,15 @@ Lien vers le produit : ${productShareUrl}`;
           return jsonResponse({ success: true, data: linksDict, links: rows }, 200, origin);
         }
         if (method === "POST" || method === "PUT") {
+          const adminAuth = verifyAdminApiAuth(request, rawEnv);
+          if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
           const body = await request.json().catch(() => ({}));
           const { id, url: linkUrl, name, description } = body;
           if (!id) return errorResponse("id requis", 400, origin);
-          const safeUrl = (linkUrl || "").trim();
+          const safeUrl = String(linkUrl || "").trim();
+          if (safeUrl && !/^https?:\/\//i.test(safeUrl)) {
+            return errorResponse("URL invalide (http:// ou https:// requis).", 400, origin);
+          }
           if (env.DB) {
             await env.DB.prepare(`
               INSERT INTO app_external_links (id, name, url, description, updated_at)
@@ -48071,33 +53782,37 @@ Lien vers le produit : ${productShareUrl}`;
           const link = await env.DB.prepare("SELECT url FROM app_external_links WHERE id = ?").bind(linkId).first();
           if (link?.url && link.url.trim()) targetUrl = link.url.trim();
         }
-        if (targetUrl) {
+        if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
           return Response.redirect(targetUrl, 302);
         }
         return errorResponse("Lien non disponible", 404, origin);
       }
       if (path === "/api/chat") {
-        const userId = url.searchParams.get("userId");
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         const sessionId = url.searchParams.get("sessionId");
         if (method === "GET") {
-          if (!userId || !sessionId) return errorResponse("userId et sessionId requis", 400, origin);
+          if (!sessionId) return errorResponse("sessionId requis", 400, origin);
           const { results } = await env.DB.prepare("SELECT * FROM chat_messages WHERE user_id = ? AND session_id = ? ORDER BY created_at ASC").bind(userId, sessionId).all();
           return jsonResponse({ success: true, data: results }, 200, origin);
         }
         if (method === "POST") {
-          const body = await request.json();
-          const { id, userId: userId2, sessionId: sessionId2, sender, messageText, attachedResourceId } = body;
+          const body = await request.json().catch(() => ({}));
+          const { id, sessionId: bodySessionId, sender, messageText, attachedResourceId } = body;
+          if (!bodySessionId || !sender || !messageText) {
+            return errorResponse("sessionId, sender et messageText requis", 400, origin);
+          }
           await env.DB.prepare(`
             INSERT INTO chat_messages (id, user_id, session_id, sender, message_text, attached_resource_id)
             VALUES (?, ?, ?, ?, ?, ?)
-          `).bind(id || crypto.randomUUID(), userId2, sessionId2, sender, messageText, attachedResourceId || null).run();
+          `).bind(id || crypto.randomUUID(), userId, bodySessionId, sender, messageText, attachedResourceId || null).run();
           return jsonResponse({ success: true }, 201, origin);
         }
       }
       if (path === "/api/subscriptions") {
-        const userId = url.searchParams.get("userId");
         if (method === "GET") {
-          if (!userId) return errorResponse("userId requis", 400, origin);
+          const userId = await extractRequestUserId();
+          if (!userId) return errorResponse("Authentification requise.", 401, origin);
           const sub = await env.DB.prepare('SELECT * FROM user_subscriptions WHERE user_id = ? AND status = "active"').bind(userId).first();
           return jsonResponse({ success: true, data: sub || { plan_name: "free", status: "active" } }, 200, origin);
         }
@@ -48108,6 +53823,8 @@ Lien vers le produit : ${productShareUrl}`;
       if (path === "/api/ai-contents" || path.startsWith("/api/ai-contents/")) {
         const targetDb = env.DB || env.MON_D1_STUDYCLOUD || env.DATABASE;
         if (!targetDb) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         try {
           await targetDb.prepare(`
             CREATE TABLE IF NOT EXISTS ai_generated_contents (
@@ -48129,10 +53846,6 @@ Lien vers le produit : ${productShareUrl}`;
           console.warn("[ai_generated_contents table init error]", tblErr);
         }
         if (method === "GET") {
-          const userId = url.searchParams.get("userId") || request.headers.get("x-user-id");
-          if (!userId || userId === "default-user") {
-            return jsonResponse({ success: true, data: [] }, 200, origin);
-          }
           const toolType = url.searchParams.get("toolType");
           const fileId = url.searchParams.get("fileId");
           let query = "SELECT * FROM ai_generated_contents WHERE user_id = ?";
@@ -48175,8 +53888,6 @@ Lien vers le produit : ${productShareUrl}`;
         if (method === "POST") {
           const body = await request.json().catch(() => null);
           if (!body) return errorResponse("Corps de requ\xEAte JSON manquant", 400, origin);
-          const userId = body.userId || request.headers.get("x-user-id");
-          if (!userId || userId === "default-user") return errorResponse("userId requis", 400, origin);
           const id = body.id || "ai-" + Date.now();
           const fileId = body.fileId || null;
           const toolType = body.toolType || body.type || "creation";
@@ -48195,6 +53906,7 @@ Lien vers le produit : ${productShareUrl}`;
               source_file_name = excluded.source_file_name,
               is_pinned = excluded.is_pinned,
               updated_at = CURRENT_TIMESTAMP
+            WHERE ai_generated_contents.user_id = excluded.user_id
           `).bind(id, userId, fileId, toolType, title, contentJson, sourceFileName, isPinned).run();
           return jsonResponse({ success: true, data: { id } }, 200, origin);
         }
@@ -48202,13 +53914,8 @@ Lien vers le produit : ${productShareUrl}`;
           const urlParts = path.split("/");
           const idFromPath = urlParts.length > 3 ? urlParts[3] : null;
           const id = idFromPath || url.searchParams.get("id");
-          const userId = url.searchParams.get("userId") || request.headers.get("x-user-id");
           if (!id) return errorResponse("ID de cr\xE9ation requis", 400, origin);
-          if (userId && userId !== "default-user") {
-            await targetDb.prepare("DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?").bind(id, userId).run();
-          } else {
-            await targetDb.prepare("DELETE FROM ai_generated_contents WHERE id = ?").bind(id).run();
-          }
+          await targetDb.prepare("DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?").bind(id, userId).run();
           return jsonResponse({ success: true, message: "Cr\xE9ation supprim\xE9e" }, 200, origin);
         }
         if (method === "PUT" && path.endsWith("/pin")) {
@@ -48216,7 +53923,7 @@ Lien vers le produit : ${productShareUrl}`;
           const id = urlParts[urlParts.length - 2];
           const body = await request.json().catch(() => ({}));
           const isPinned = body.isPinned ? 1 : 0;
-          await targetDb.prepare("UPDATE ai_generated_contents SET is_pinned = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(isPinned, id).run();
+          await targetDb.prepare("UPDATE ai_generated_contents SET is_pinned = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").bind(isPinned, id, userId).run();
           return jsonResponse({ success: true }, 200, origin);
         }
       }
@@ -48327,49 +54034,29 @@ Lien vers le produit : ${productShareUrl}`;
         );
       }
       if (path === "/api/sync/backup" && method === "POST") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         if (env.DB) await ensureCloudMediaTables(env.DB);
-        const body = await request.json();
-        const { userId, userProfile, matieres, notes, scheduleSlots, scheduleConfig, alarms, shopProfile } = body;
-        if (!userId || userId === "default-user") return errorResponse("userId requis", 400, origin);
+        const body = await request.json().catch(() => ({}));
+        const { userProfile, matieres, notes, scheduleSlots, scheduleConfig, alarms } = body;
         if (userProfile) {
-          const cleanEmail = (userProfile.email || `${userId}@studycloud.app`).toLowerCase().trim();
-          const existing = await env.DB.prepare(
-            "SELECT id FROM users WHERE id = ? OR LOWER(TRIM(email)) = ?"
-          ).bind(userId, cleanEmail).first();
-          if (existing) {
-            await env.DB.prepare(`
-              UPDATE users SET
-                name = COALESCE(?, name),
-                email = ?,
-                school = COALESCE(?, school),
-                filiere = COALESCE(?, filiere),
-                country = COALESCE(?, country),
-                avatar_url = COALESCE(?, avatar_url),
-                updated_at = CURRENT_TIMESTAMP
-              WHERE id = ?
-            `).bind(
-              userProfile.name || null,
-              cleanEmail,
-              userProfile.school || null,
-              userProfile.filiere || null,
-              userProfile.country || null,
-              userProfile.avatarUrl || null,
-              existing.id
-            ).run();
-          } else {
-            await env.DB.prepare(`
-              INSERT INTO users (id, name, email, school, filiere, country, avatar_url, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            `).bind(
-              userId,
-              userProfile.name || "\xC9tudiant",
-              cleanEmail,
-              userProfile.school || "CME",
-              userProfile.filiere || "G\xE9n\xE9ral",
-              userProfile.country || "C\xF4te d'Ivoire",
-              userProfile.avatarUrl || null
-            ).run();
-          }
+          await env.DB.prepare(`
+            UPDATE users SET
+              name = COALESCE(?, name),
+              school = COALESCE(?, school),
+              filiere = COALESCE(?, filiere),
+              country = COALESCE(?, country),
+              avatar_url = COALESCE(?, avatar_url),
+              updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).bind(
+            userProfile.name || null,
+            userProfile.school || null,
+            userProfile.filiere || null,
+            userProfile.country || null,
+            userProfile.avatarUrl || null,
+            userId
+          ).run();
         }
         if (Array.isArray(matieres)) {
           for (const m of matieres) {
@@ -48382,6 +54069,7 @@ Lien vers le produit : ${productShareUrl}`;
                 color = excluded.color,
                 category = excluded.category,
                 display_order = excluded.display_order
+              WHERE matieres.user_id = excluded.user_id
             `).bind(m.id || crypto.randomUUID(), userId, m.name || m.title, m.coefficient || 1, m.color || "#EA580C", m.category || "G\xE9n\xE9ral", m.order || 0).run();
           }
         }
@@ -48397,6 +54085,7 @@ Lien vers le produit : ${productShareUrl}`;
                 is_pinned = excluded.is_pinned,
                 image_url = excluded.image_url,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE notes.user_id = excluded.user_id
             `).bind(n.id || crypto.randomUUID(), userId, n.title || "Note", n.content || "", n.color || "#FFFFFF", n.isPinned ? 1 : 0, n.imageUrl || null).run();
           }
         }
@@ -48442,6 +54131,7 @@ Lien vers le produit : ${productShareUrl}`;
               room = excluded.room,
               note_or_teacher = excluded.note_or_teacher,
               color = excluded.color
+            WHERE schedule_slots.user_id = excluded.user_id
           `).bind(sId, userId, s.day, s.hourSlot || s.hour_slot, s.subject, s.room || "", s.noteOrTeacher || s.note_or_teacher || "", s.color || "#EA580C").run();
         }
         if (Array.isArray(alarms)) {
@@ -48456,6 +54146,7 @@ Lien vers le produit : ${productShareUrl}`;
                 label = excluded.label,
                 is_active = excluded.is_active,
                 days_json = excluded.days_json
+              WHERE alarms.user_id = excluded.user_id
             `).bind(a.id || crypto.randomUUID(), userId, a.time, a.label || "R\xE9veil \xE9tude", activeVal ? 1 : 0, daysStr).run();
           }
         }
@@ -48473,6 +54164,7 @@ Lien vers le produit : ${productShareUrl}`;
                 color = excluded.color,
                 description = excluded.description,
                 location = excluded.location
+              WHERE calendar_events.user_id = excluded.user_id
             `).bind(evId, userId, ev.title, ev.start || ev.startDate || ev.start_date, ev.end || ev.endDate || ev.end_date || null, ev.allDay || ev.all_day ? 1 : 0, ev.color || ev.backgroundColor || "#2563EB", ev.description || "", ev.location || "").run();
           }
         }
@@ -48488,6 +54180,7 @@ Lien vers le produit : ${productShareUrl}`;
                 sub_grades_json = excluded.sub_grades_json,
                 average = excluded.average,
                 updated_at = CURRENT_TIMESTAMP
+              WHERE grades.user_id = excluded.user_id
             `).bind(
               gId,
               userId,
@@ -48506,23 +54199,9 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/sync/restore" && method === "GET") {
-        const userId = url.searchParams.get("userId");
-        if (!userId || userId === "default-user") {
-          return jsonResponse({
-            success: true,
-            data: {
-              user: null,
-              matieres: [],
-              files: [],
-              notes: [],
-              scheduleConfig: null,
-              scheduleSlots: [],
-              grades: [],
-              alarms: [],
-              aiContents: [],
-              calendarEvents: []
-            }
-          }, 200, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) {
+          return errorResponse("Authentification requise.", 401, origin);
         }
         if (env.DB) {
           await ensureCloudMediaTables(env.DB);
@@ -48600,17 +54279,8 @@ Lien vers le produit : ${productShareUrl}`;
       if ((path === "/api/referrals/my-status" || path === "/api/referrals/status") && method === "GET") {
         if (!env.DB) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
         await ensureReferralsTables(env.DB);
-        let userId = null;
-        const authHeader = request.headers.get("Authorization") || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (token) {
-          const payload = await verifyJWT(token);
-          if (payload?.userId) userId = payload.userId;
-        }
-        if (!userId) {
-          userId = url.searchParams.get("userId");
-        }
-        if (!userId) return errorResponse("Identifiant utilisateur requis", 401, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         let user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first();
         if (!user) return errorResponse("Compte utilisateur introuvable", 404, origin);
         let referralCode = user.referral_code;
@@ -48685,6 +54355,8 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/referrals/config" && (method === "PUT" || method === "POST")) {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         if (!env.DB) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
         await ensureReferralsTables(env.DB);
         const body = await request.json().catch(() => ({}));
@@ -48713,69 +54385,9 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/user/storage" && method === "GET") {
-        const authUser = await getAuthUser(request);
-        const jwtUserId = authUser?.userId ? String(authUser.userId).trim() : "";
-        const userId = jwtUserId || url.searchParams.get("userId") || request.headers.get("x-user-id") || "";
-        if (!userId || userId === "default-user") {
-          return jsonResponse({
-            success: true,
-            storage: {
-              files: { count: 0, bytes: 0, formatted: "0 o" },
-              data: { count: 0, bytes: 0, formatted: "0 o" },
-              totalUsedBytes: 0,
-              totalUsedMb: 0,
-              maxAllowedMb: 100,
-              usagePercent: 0,
-              purchasedMb: 0,
-              purchasedWords: 0
-            },
-            data: {
-              userId: userId || "default-user",
-              planName: "Plan \xC9tudiant Gratuit",
-              welcomeStorage: { totalMb: 100, filesMb: 33, dataMb: 67, formatted: "100 Mo" },
-              paidStorage: { totalMb: 0, filesMb: 0, dataMb: 0, formatted: "0 Mo" },
-              bonusStorage: { totalMb: 0, formatted: "0 Mo" },
-              totalAllowedMb: 100,
-              totalAllowedFormatted: "100 Mo",
-              totalUsedBytes: 0,
-              totalUsedMb: 0,
-              totalUsedFormatted: "0 o",
-              totalPercentage: 0,
-              filesStorage: {
-                name: "Stockage Documents & Fichiers",
-                subtitle: "Vos cours personnels, devoirs, polycopi\xE9s et documents PDF t\xE9l\xE9vers\xE9s",
-                count: 0,
-                usedBytes: 0,
-                usedMb: 0,
-                usedFormatted: "0 o",
-                allowedMb: 100,
-                allowedFormatted: "100 Mo",
-                percentage: 0,
-                freeNote: "Partage libre / Sur quota global"
-              },
-              dataStorage: {
-                name: "Espace Donn\xE9es & Fiches d'\xC9tude",
-                subtitle: "Vos fiches m\xE9moires, notes de cours, emploi du temps, relev\xE9s et contenus",
-                count: 0,
-                usedBytes: 0,
-                usedMb: 0,
-                usedFormatted: "0 o",
-                allowedMb: 100,
-                allowedFormatted: "100 Mo",
-                percentage: 0,
-                freeNote: "Partage libre / Sur quota global"
-              },
-              wordsUsage: {
-                name: "Cr\xE9dits Mots IA",
-                subtitle: "Mots pour vos discussions et analyses avec l'IA",
-                usedWords: 0,
-                maxWords: 5e4,
-                remainingWords: 5e4,
-                percentage: 0,
-                formatted: "50 000 mots restants"
-              }
-            }
-          }, 200, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) {
+          return errorResponse("Authentification requise.", 401, origin);
         }
         let globalWelcomeMb = 100;
         let welcomeMb = 100;
@@ -49017,11 +54629,126 @@ Lien vers le produit : ${productShareUrl}`;
         return jsonResponse({ success: true, data: resultData }, 200, origin);
       }
       if (path === "/api/user/storage/upgrade-request" && method === "POST") {
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         const body = await request.json().catch(() => ({}));
-        const userId = body.userId || request.headers.get("x-user-id");
-        if (!userId) return errorResponse("userId requis", 400, origin);
+        const packId = String(body.packId || "").trim();
+        const rawPackName = String(body.packName || "").trim();
+        if (!packId && !rawPackName) return errorResponse("packId requis.", 400, origin);
         const requestId = "REQ_" + Math.random().toString(36).substring(2, 10).toUpperCase();
         if (env.DB) {
+          const slugify = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+          const cleanCandidateName = rawPackName.replace(/^renouvellement\s+des\s+abonnements\s*[-—:]\s*/i, "").replace(/^formule\s+/i, "").replace(/\s+(stockage|ia)$/i, "").trim();
+          const candidateSlugs = new Set(
+            [packId, rawPackName, cleanCandidateName].map((v) => slugify(v)).filter(Boolean)
+          );
+          const candidateAfterDash = cleanCandidateName.includes("\u2014") ? cleanCandidateName.split("\u2014").pop()?.trim() || "" : "";
+          if (candidateAfterDash) candidateSlugs.add(slugify(candidateAfterDash));
+          const matchPlanRow = (rows, suffix) => {
+            if (!Array.isArray(rows) || rows.length === 0) return null;
+            const exact = rows.find((r) => String(r.id || "").trim() === packId && Number(r.is_active ?? 1) !== 0);
+            if (exact) return exact;
+            return rows.find((r) => {
+              if (Number(r.is_active ?? 1) === 0) return false;
+              const nameSlug = slugify(String(r.name || ""));
+              const withSuffixSlug = suffix ? slugify(`${r.name || ""} ${suffix}`) : "";
+              return nameSlug && candidateSlugs.has(nameSlug) || withSuffixSlug && candidateSlugs.has(withSuffixSlug);
+            }) || null;
+          };
+          const resolveVerifiedCurrencyPrice = (planRow) => {
+            const requestedCurrency = String(body.currency || planRow.primary_currency || "FCFA").trim().toUpperCase();
+            let price = Number(planRow.price || 0);
+            let currency = String(planRow.primary_currency || "FCFA").trim().toUpperCase();
+            if (requestedCurrency !== currency && planRow.currency_conversions) {
+              try {
+                const conv = typeof planRow.currency_conversions === "string" ? JSON.parse(planRow.currency_conversions) : planRow.currency_conversions;
+                const altKey = requestedCurrency === "FCFA" ? "XOF" : requestedCurrency === "XOF" ? "FCFA" : requestedCurrency;
+                const mapped = Number(conv?.[requestedCurrency] ?? conv?.[altKey]);
+                if (Number.isFinite(mapped) && mapped > 0) {
+                  price = mapped;
+                  currency = requestedCurrency;
+                }
+              } catch {
+              }
+            }
+            return { price, currency };
+          };
+          let verifiedPackId = "";
+          let verifiedPackName = "";
+          let verifiedMb = 0;
+          let verifiedWords = 0;
+          let verifiedPrice = 0;
+          let verifiedCurrency = "FCFA";
+          if (packId === "storage_master_upgrade" || packId === "storage_master_renew") {
+            const masterCfg = await env.DB.prepare(
+              "SELECT enabled, title, step_value, step_unit, price_per_step, primary_currency, max_storage_mb FROM storage_master_card_config WHERE id = 'default' LIMIT 1"
+            ).first().catch(() => null);
+            if (!masterCfg || Number(masterCfg.enabled ?? 1) === 0) {
+              return errorResponse("La carte de stockage \xE9volutif est actuellement d\xE9sactiv\xE9e.", 404, origin);
+            }
+            const stepVal = Math.max(1, Number(masterCfg.step_value || 100));
+            const stepMb = String(masterCfg.step_unit || "MB").toUpperCase() === "GB" ? stepVal * 1024 : stepVal;
+            const pricePerStep = Math.max(1, Number(masterCfg.price_per_step || 100));
+            const reqMb = Math.max(stepMb, Number(body.additionalMb || stepMb));
+            const maxMb = Number(masterCfg.max_storage_mb || 0);
+            const boundedMb = maxMb > 0 ? Math.min(reqMb, maxMb) : reqMb;
+            const steps = Math.max(1, Math.ceil(boundedMb / stepMb));
+            verifiedPackId = packId;
+            verifiedPackName = String(rawPackName || masterCfg.title || "Mon Stockage \xC9volutif").slice(0, 120);
+            verifiedMb = packId === "storage_master_renew" ? 0 : Math.round(steps * stepMb);
+            verifiedWords = 0;
+            verifiedPrice = steps * pricePerStep;
+            verifiedCurrency = String(masterCfg.primary_currency || "FCFA").trim().toUpperCase();
+          } else {
+            const storageRows = await env.DB.prepare(
+              "SELECT id, name, storage_mb, price, primary_currency, currency_conversions, is_active FROM storage_subscription_plans"
+            ).all().then((r) => r.results || []).catch(() => []);
+            const matchedStorage = matchPlanRow(storageRows, "Stockage");
+            if (matchedStorage) {
+              const p = resolveVerifiedCurrencyPrice(matchedStorage);
+              verifiedPackId = String(matchedStorage.id);
+              verifiedPackName = String(rawPackName || matchedStorage.name || "Pack Stockage").slice(0, 120);
+              verifiedMb = Math.max(0, Number(matchedStorage.storage_mb || 0));
+              verifiedWords = 0;
+              verifiedPrice = p.price;
+              verifiedCurrency = p.currency;
+            } else {
+              const aiRows = await env.DB.prepare(
+                "SELECT id, name, credits_count, price, primary_currency, currency_conversions, is_active FROM ai_subscription_plans"
+              ).all().then((r) => r.results || []).catch(() => []);
+              const matchedAi = matchPlanRow(aiRows, "IA");
+              if (matchedAi) {
+                const p = resolveVerifiedCurrencyPrice(matchedAi);
+                verifiedPackId = String(matchedAi.id);
+                verifiedPackName = String(rawPackName || matchedAi.name || "Pack IA").slice(0, 120);
+                verifiedMb = 0;
+                verifiedWords = Math.max(0, Number(matchedAi.credits_count || 0));
+                verifiedPrice = p.price;
+                verifiedCurrency = p.currency;
+              } else {
+                const appRows = await env.DB.prepare(
+                  "SELECT id, name, price, primary_currency, currency_conversions, is_active FROM app_subscription_plans"
+                ).all().then((r) => r.results || []).catch(() => []);
+                const matchedApp = matchPlanRow(appRows);
+                if (matchedApp) {
+                  const p = resolveVerifiedCurrencyPrice(matchedApp);
+                  verifiedPackId = String(matchedApp.id);
+                  verifiedPackName = String(rawPackName || matchedApp.name || "Abonnement Application").slice(0, 120);
+                  verifiedMb = 0;
+                  verifiedWords = 0;
+                  verifiedPrice = p.price;
+                  verifiedCurrency = p.currency;
+                }
+              }
+            }
+          }
+          if (!verifiedPackId) {
+            return errorResponse("Forfait introuvable ou inactif.", 404, origin);
+          }
+          if (!Number.isFinite(verifiedPrice) || verifiedPrice <= 0) {
+            return errorResponse("Tarif du forfait invalide c\xF4t\xE9 serveur.", 400, origin);
+          }
+          const userRow = await env.DB.prepare("SELECT name, email, phone FROM users WHERE id = ?").bind(userId).first().catch(() => null);
           try {
             await env.DB.prepare(`
               INSERT INTO storage_upgrade_requests (
@@ -49032,20 +54759,21 @@ Lien vers le produit : ${productShareUrl}`;
             `).bind(
               requestId,
               userId,
-              body.userName || "",
-              body.contactPhone || "",
-              body.userEmail || "",
-              body.packId || "pack_custom",
-              body.packName || "Pack Stockage",
-              Number(body.additionalMb || 1024),
-              Number(body.additionalWords || 1e5),
-              Number(body.pricePaid || 0),
-              body.currency || "FCFA",
-              body.contactPhone || "",
-              body.notes || ""
+              String(userRow?.name || body.userName || "").slice(0, 120),
+              String(body.contactPhone || userRow?.phone || "").slice(0, 40),
+              String(userRow?.email || "").slice(0, 160),
+              verifiedPackId,
+              verifiedPackName,
+              verifiedMb,
+              verifiedWords,
+              verifiedPrice,
+              verifiedCurrency,
+              String(body.contactPhone || userRow?.phone || "").slice(0, 40),
+              String(body.notes || "").slice(0, 500)
             ).run();
           } catch (dbErr) {
             console.warn("[Upgrade Request] Erreur DB:", dbErr);
+            return errorResponse("Impossible d'enregistrer la demande de stockage.", 500, origin);
           }
         }
         return jsonResponse({
@@ -49055,8 +54783,8 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/user/storage/upgrade-requests" && method === "GET") {
-        const userId = url.searchParams.get("userId") || request.headers.get("x-user-id");
-        if (!userId) return errorResponse("userId requis", 400, origin);
+        const userId = await extractRequestUserId();
+        if (!userId) return errorResponse("Authentification requise.", 401, origin);
         let list = [];
         if (env.DB) {
           try {
@@ -49070,6 +54798,8 @@ Lien vers le produit : ${productShareUrl}`;
         return jsonResponse({ success: true, requests: list }, 200, origin);
       }
       if (path === "/api/storage/update-user-quota" && method === "POST") {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         const body = await request.json().catch(() => ({}));
         const userId = body.userId;
         if (!userId) return errorResponse("userId requis", 400, origin);
@@ -49126,6 +54856,8 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/storage/update-welcome-and-apply-all" && method === "POST") {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         const body = await request.json().catch(() => ({}));
         const defTotal = Number(body.welcomeTotalMb ?? 100);
         if (isNaN(defTotal) || defTotal < 0) {
@@ -49175,6 +54907,8 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/storage-requests/approve" && method === "POST") {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         const body = await request.json().catch(() => ({}));
         const requestId = body.requestId;
         if (!requestId) return errorResponse("requestId requis", 400, origin);
@@ -49275,8 +55009,8 @@ Lien vers le produit : ${productShareUrl}`;
             )
           `).run();
           return jsonResponse({ success: true, message: "Tables storage_subscription_plans et ai_subscription_plans r\xE9initialis\xE9es \xE0 neuf dans D1 !" }, 200, origin);
-        } catch (e) {
-          return errorResponse(e.message || "Erreur reset tables", 500, origin);
+        } catch {
+          return errorResponse("Erreur lors de la r\xE9initialisation des tables.", 500, origin);
         }
       }
       if (path === "/api/subscription-plans" && method === "GET") {
@@ -49608,6 +55342,8 @@ Lien vers le produit : ${productShareUrl}`;
         return jsonResponse({ success: true, profile: null }, 200, origin);
       }
       if (path === "/api/company-profile/update" && method === "POST") {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         const targetDb = env.DB || env.MON_D1_STUDYCLOUD || env.DATABASE;
         if (!targetDb) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
         const body = await request.json().catch(() => ({}));
@@ -49680,6 +55416,8 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path === "/api/company-profile/upload-payment-image" && method === "POST") {
+        const adminAuth = verifyAdminApiAuth(request, rawEnv);
+        if (!adminAuth.ok) return errorResponse(adminAuth.error || "Acc\xE8s administrateur refus\xE9.", adminAuth.status || 401, origin);
         const targetDb = env.DB || env.MON_D1_STUDYCLOUD || env.DATABASE;
         if (!targetDb) return errorResponse("Base de donn\xE9es D1 indisponible", 500, origin);
         const body = await request.json().catch(() => ({}));
@@ -49687,34 +55425,60 @@ Lien vers le produit : ${productShareUrl}`;
         if (!["wave", "orange", "mtn", "moov"].includes(network)) {
           return errorResponse("R\xE9seau de paiement invalide", 400, origin);
         }
-        const rawData = body.image || "";
+        const rawData = String(body.image || "").trim();
         if (!rawData) {
           return errorResponse("Image manquante", 400, origin);
         }
-        let imageUrl = rawData;
-        const ext = (body.ext || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
-        const r2Key = `payment-methods/${network}_merchant_${Date.now()}.${ext}`;
+        const ALLOWED_PAYMENT_MIMES = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/jpg": "jpg",
+          "image/webp": "webp"
+        };
+        let imageUrl = "";
+        let r2Key = "";
         const bucket = env.BUCKET || env.STUDYCLOUD_FILES || env.MON_R2_STUDYCLOUD || env.STORAGE;
-        if (bucket && rawData.startsWith("data:")) {
+        if (rawData.startsWith("data:")) {
+          const parts = rawData.split(",");
+          if (parts.length !== 2) return errorResponse("Format image base64 invalide.", 400, origin);
+          const mimeMatch = parts[0].match(/^data:(image\/[a-z0-9.+-]+);base64$/i);
+          const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : "";
+          const safeExt = ALLOWED_PAYMENT_MIMES[mimeType];
+          if (!safeExt) {
+            return errorResponse("Format d'image non autoris\xE9. Utilisez PNG, JPEG ou WebP.", 400, origin);
+          }
+          let bytes;
           try {
-            const parts = rawData.split(",");
-            const mimeMatch = parts[0].match(/:(.*?);/);
-            const mimeType = mimeMatch ? mimeMatch[1] : "image/png";
-            const base64Data = parts[1];
-            const binaryString = atob(base64Data);
+            const binaryString = atob(parts[1]);
             const len = binaryString.length;
-            const bytes = new Uint8Array(len);
+            if (len === 0 || len > 3 * 1024 * 1024) {
+              return errorResponse("Image trop volumineuse (maximum 3 Mo).", 413, origin);
+            }
+            bytes = new Uint8Array(len);
             for (let i = 0; i < len; i++) {
               bytes[i] = binaryString.charCodeAt(i);
             }
-            await bucket.put(r2Key, bytes, {
-              httpMetadata: { contentType: mimeType }
-            });
-            imageUrl = `${url.origin}/api/payment-methods/image/${encodeURIComponent(r2Key)}`;
-          } catch (r2Err) {
-            console.warn("[R2 Upload Fallback]:", r2Err);
-            imageUrl = rawData;
+          } catch {
+            return errorResponse("Donn\xE9es image corrompues.", 400, origin);
           }
+          const isPng = bytes.length >= 4 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+          const isJpeg = bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+          const isWebp = bytes.length >= 12 && bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80;
+          if (!isPng && !isJpeg && !isWebp) {
+            return errorResponse("Signature de fichier image invalide (PNG, JPEG ou WebP requis).", 400, origin);
+          }
+          r2Key = `payment-methods/${network}_merchant_${Date.now()}.${safeExt}`;
+          if (!bucket) {
+            return errorResponse("Stockage objet indisponible.", 503, origin);
+          }
+          await bucket.put(r2Key, bytes, {
+            httpMetadata: { contentType: mimeType === "image/jpg" ? "image/jpeg" : mimeType }
+          });
+          imageUrl = `${url.origin}/api/payment-methods/image/${encodeURIComponent(r2Key)}`;
+        } else if (/^https:\/\//i.test(rawData)) {
+          imageUrl = rawData;
+        } else {
+          return errorResponse("Seule une image PNG/JPEG/WebP ou une URL HTTPS valide est autoris\xE9e.", 400, origin);
         }
         await ensureCompanyProfileTable(targetDb);
         const fieldName = `${network}_image_url`;
@@ -49727,17 +55491,28 @@ Lien vers le produit : ${productShareUrl}`;
         }, 200, origin);
       }
       if (path.startsWith("/api/payment-methods/image/") && method === "GET") {
-        const key = decodeURIComponent(path.replace("/api/payment-methods/image/", ""));
+        let key = "";
+        try {
+          key = decodeURIComponent(path.replace("/api/payment-methods/image/", "")).trim();
+        } catch {
+          return errorResponse("Cl\xE9 invalide", 400, origin);
+        }
+        if (!key || !key.startsWith("payment-methods/") || key.includes("..") || key.includes("\\") || key.includes("\0") || !/^payment-methods\/[a-zA-Z0-9._-]+$/.test(key)) {
+          return errorResponse("Acc\xE8s refus\xE9", 403, origin);
+        }
         const bucket = env.BUCKET || env.STUDYCLOUD_FILES || env.MON_R2_STUDYCLOUD || env.STORAGE;
-        if (bucket && key) {
+        if (bucket) {
           try {
             const object = await bucket.get(key);
             if (object) {
-              const headers = new Headers();
-              object.writeHttpMetadata(headers);
+              const rawCt = String(object.httpMetadata?.contentType || "").toLowerCase();
+              const allowedCt = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(rawCt) ? rawCt : "image/png";
+              const headers = new Headers(corsHeaders(origin));
+              headers.set("Content-Type", allowedCt);
               headers.set("etag", object.httpEtag);
               headers.set("Cache-Control", "public, max-age=31536000, immutable");
-              headers.set("Access-Control-Allow-Origin", origin);
+              headers.set("X-Content-Type-Options", "nosniff");
+              headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
               return new Response(object.body, { headers });
             }
           } catch (e) {
@@ -49885,9 +55660,10 @@ Lien vers le produit : ${productShareUrl}`;
           }, 403, origin);
         }
         const body = await request.json().catch(() => ({}));
-        const tokens = Math.max(1, parseInt(body.tokens || 0, 10));
-        const model = body.model || "Delmas IA";
-        const actionType = body.actionType || body.action_type || "chat_deduction";
+        const parsedTokens = parseInt(String(body.tokens ?? 0), 10);
+        const tokens = Math.max(1, Math.min(2e6, Number.isFinite(parsedTokens) ? parsedTokens : 1));
+        const model = String(body.model || "Delmas IA").slice(0, 80);
+        const actionType = String(body.actionType || body.action_type || "chat_deduction").slice(0, 80);
         let cfg = null;
         try {
           cfg = await targetDb.prepare("SELECT * FROM ai_billing_config WHERE id = 'default'").first();
@@ -49898,8 +55674,9 @@ Lien vers le produit : ${productShareUrl}`;
         const dailyFreeCredits = cfg?.daily_free_credits !== void 0 ? Number(cfg.daily_free_credits) : 0;
         const isDailyActive = Number(cfg?.is_daily_renewal_active) === 1 && dailyFreeCredits > 0;
         const todayStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-        const rawCredits = body.explicitCredits || body.explicit_credits || tokens / tokensPerCredit;
-        const creditsDeducted = Math.max(0.01, +rawCredits.toFixed(2));
+        const explicitNum = Number(body.explicitCredits ?? body.explicit_credits);
+        const rawCredits = Number.isFinite(explicitNum) && explicitNum > 0 ? explicitNum : tokens / tokensPerCredit;
+        const creditsDeducted = Math.max(0.01, Math.min(1e3, +(Number.isFinite(rawCredits) ? rawCredits : 0.01).toFixed(2)));
         try {
           await targetDb.prepare(`
             INSERT OR IGNORE INTO user_ai_credits (
