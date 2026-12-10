@@ -258,6 +258,7 @@ export function AuthPage({ onBack }: AuthPageProps) {
     try {
       let res: any;
       if (mode === 'register') {
+        try { localStorage.setItem('sc_pwa_post_signup_pending', '1'); } catch {}
         res = await StudyCloudAPI.register({
           name: name.trim(),
           email: email.trim(),
@@ -377,6 +378,9 @@ export function AuthPage({ onBack }: AuthPageProps) {
     // Sécurité anti-blocage si la navigation est interrompue
     setTimeout(() => setIsGoogleLoading(false), 12000);
     const action = targetAction || (mode === 'register' ? 'register' : 'login');
+    if (action === 'register') {
+      try { localStorage.setItem('sc_pwa_post_signup_pending', '1'); } catch {}
+    }
     localStorage.setItem('sc_google_auth_mode', action);
 
     const redirectUri = `${window.location.origin}${window.location.pathname}`;

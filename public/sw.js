@@ -3,14 +3,18 @@
 // Conçu par DKD Technologies pour StudyCloud
 // ============================================================================
 
-const CACHE_NAME = 'studycloud-pwa-v90';
+const CACHE_NAME = 'studycloud-pwa-v91';
+const SHELL_BACKUP_CACHE = 'studycloud-shell-backup';
 const IS_DEV_PREVIEW_HOST =
   self.location.hostname === 'localhost' ||
   self.location.hostname === '127.0.0.1' ||
   self.location.hostname.endsWith('.run.app');
 
-// Liste injectée automatiquement à chaque build Vite (contient index-*.js, vendor-react-*.js, index-*.css...)
+// Listes injectées automatiquement à chaque build Vite :
+// - BUILD_APP_ASSETS : cœur critique (index-*.js, vendor-react, vendor-icons, index-*.css) pré-caché dès l'installation
+// - BUILD_SECONDARY_ASSETS : tous les menus UI lazy (Crédits IA, Explorer, Stockage, Calculatrice, Horloge, Notes...) pré-cachés en arrière-plan
 const BUILD_APP_ASSETS = [];
+const BUILD_SECONDARY_ASSETS = [];
 
 // Ressources fondamentales du "Shell" de l'application pré-mises en cache dès l'installation
 // IMPORTANT : ne jamais pré-cacher '/index.html' car Cloudflare Workers Assets répond 307 -> '/'
@@ -56,12 +60,14 @@ function isValidAssetResponse(pathnameLower, response) {
   return true;
 }
 
-// Purge uniquement l'enveloppe HTML (jamais les données utilisateur IndexedDB / localStorage)
+// Purge uniquement l'enveloppe HTML des caches actifs lorsque l'utilisateur est EN LIGNE (jamais hors-ligne ni SHELL_BACKUP_CACHE)
 async function purgeShellHtmlFromAllCaches() {
+  if (typeof self.navigator !== 'undefined' && self.navigator.onLine === false) return;
   try {
     const names = await caches.keys();
     await Promise.all(
       names.map(async (name) => {
+        if (name === SHELL_BACKUP_CACHE) return;
         try {
           const c = await caches.open(name);
           await c.delete('/');
@@ -69,6 +75,47 @@ async function purgeShellHtmlFromAllCaches() {
         } catch {}
       })
     );
+  } catch {}
+}
+
+// Notifie les fenêtres ouvertes qu'un ancien hash JS vient d'être remplacé par un nouveau déploiement
+async function notifyClientsStaleChunk(assetUrl) {
+  try {
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windowClients) {
+      try {
+        client.postMessage({ type: 'STALE_CHUNK_DETECTED', url: assetUrl });
+      } catch {}
+    }
+  } catch {}
+}
+
+// Pré-cache en arrière-plan tous les menus UI (par petits lots de 6 pour ménager la RAM mobile)
+// Garantit un affichage instantané (0 ms) et 100 % fonctionnel hors connexion sur tous les menus !
+async function warmSecondaryAssets() {
+  if (IS_DEV_PREVIEW_HOST || !Array.isArray(BUILD_SECONDARY_ASSETS) || BUILD_SECONDARY_ASSETS.length === 0) {
+    return;
+  }
+  if (typeof self.navigator !== 'undefined' && self.navigator.onLine === false) return;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const BATCH_SIZE = 6;
+    for (let i = 0; i < BUILD_SECONDARY_ASSETS.length; i += BATCH_SIZE) {
+      if (typeof self.navigator !== 'undefined' && self.navigator.onLine === false) break;
+      const batch = BUILD_SECONDARY_ASSETS.slice(i, i + BATCH_SIZE);
+      await Promise.allSettled(
+        batch.map(async (assetUrl) => {
+          try {
+            const existing = await cache.match(assetUrl);
+            if (existing && isValidAssetResponse(String(assetUrl).toLowerCase(), existing)) return;
+            const res = await fetch(new Request(assetUrl, { cache: 'default', credentials: 'same-origin' }));
+            if (isValidAssetResponse(String(assetUrl).toLowerCase(), res)) {
+              await cache.put(assetUrl, await cleanResponse(res));
+            }
+          } catch {}
+        })
+      );
+    }
   } catch {}
 }
 
@@ -129,6 +176,11 @@ async function revalidateShellAndAssets() {
     const ready = await hasHtmlAssetsCached(cache, htmlText);
     if (ready) {
       await cache.put('/', res.clone());
+      // Sauvegarde atomique dans le cache de secours permanent (garantit l'ouverture hors-ligne à 100 %)
+      try {
+        const backup = await caches.open(SHELL_BACKUP_CACHE);
+        await backup.put('/', res.clone());
+      } catch {}
     }
   } catch {}
 }
@@ -153,14 +205,20 @@ function fetchWithTimeout(request, timeoutMs) {
 // 1. INSTALLATION DU SERVICE WORKER (Pré-cache complet du shell + bundles JS/CSS)
 // ─────────────────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
-  // Activation immédiate du nouveau Service Worker pour servir les derniers bundles sans blocage de cache
-  self.skipWaiting();
+  // IMPORTANT : Ne faire skipWaiting() automatiquement QUE lors de la toute première installation !
+  // Si un ancien Service Worker contrôle déjà des onglets ouverts, on attend le clic "Mettre à jour"
+  // (SKIP_WAITING) pour ne JAMAIS supprimer les anciens chunks JS sous les pieds de l'utilisateur
+  // et pour garantir que la notification "Mise à jour disponible" s'affiche systématiquement !
+  if (IS_DEV_PREVIEW_HOST || !self.registration || !self.registration.active) {
+    self.skipWaiting();
+  }
   if (IS_DEV_PREVIEW_HOST) {
     return;
   }
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Pré-cacher chaque ressource en parallèle avec validation MIME stricte (sans jamais stocker de réponse redirigée)
+      const backupCache = await caches.open(SHELL_BACKUP_CACHE).catch(() => null);
+      // Pré-cacher chaque ressource cœur en parallèle avec validation MIME stricte (sans réponse redirigée)
       await Promise.allSettled(
         PRECACHE_ASSETS.map(async (assetUrl) => {
           try {
@@ -170,6 +228,9 @@ self.addEventListener('install', (event) => {
             if (isValidAssetResponse(pathLower, res)) {
               const safeRes = await cleanResponse(res);
               await cache.put(assetUrl, safeRes.clone());
+              if (backupCache && (assetUrl === '/' || pathLower.startsWith('/assets/'))) {
+                await backupCache.put(assetUrl, safeRes.clone()).catch(() => {});
+              }
             }
           } catch (err) {
             console.warn('[PWA Precache Warning] Impossible de pré-cacher:', assetUrl, err);
@@ -180,11 +241,15 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Écouter les signaux envoyés lors d'une mise à jour ou d'une auto-réparation
+// Écouter les signaux envoyés lors d'une mise à jour, d'un pré-chauffage offline ou d'une auto-réparation
 self.addEventListener('message', (event) => {
   if (!event.data) return;
   if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'WARM_OFFLINE_CACHE') {
+    event.waitUntil(warmSecondaryAssets());
     return;
   }
   if (event.data.type === 'PURGE_SHELL_CACHE') {
@@ -201,7 +266,7 @@ self.addEventListener('message', (event) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. ACTIVATION (Nettoyage des anciens caches et prise de contrôle immédiate)
+// 2. ACTIVATION (Nettoyage des anciens caches, pré-cache silencieux des menus & contrôle)
 // ─────────────────────────────────────────────────────────────────────────────
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -210,14 +275,23 @@ self.addEventListener('activate', (event) => {
       caches.keys().then((cacheNames) =>
         Promise.all(
           cacheNames.map((name) => {
-            if (IS_DEV_PREVIEW_HOST || name !== CACHE_NAME) {
+            if (IS_DEV_PREVIEW_HOST) {
+              return caches.delete(name);
+            }
+            // Toujours conserver CACHE_NAME + SHELL_BACKUP_CACHE (garantie hors-ligne 100 %)
+            if (name !== CACHE_NAME && name !== SHELL_BACKUP_CACHE) {
               return caches.delete(name);
             }
             return Promise.resolve();
           })
         )
       )
-    ])
+    ]).then(() => {
+      // Pré-chauffer silencieusement tous les chunks de menus UI sans bloquer l'activation
+      if (!IS_DEV_PREVIEW_HOST) {
+        warmSecondaryAssets().catch(() => {});
+      }
+    })
   );
 });
 
@@ -270,12 +344,49 @@ self.addEventListener('fetch', (event) => {
   }
 
   // A. REQUÊTES DE NAVIGATION (Ouverture de l'application / retour de veille mobile / démarrage PWA)
-  // Stratégie : Shell instantané (<15 ms) depuis cache disque vérifié (jamais redirigé) + revalidation en arrière-plan.
-  // Si ?_sc_r= est présent (mise à jour explicite), on force le réseau frais en priorité.
+  // Stratégie :
+  // - Ouverture instantanée (<15 ms) depuis le cache disque vérifié (jamais de blocage hors connexion)
+  // - Revalidation silencieuse en arrière-plan quand en ligne + sauvegarde atomique dans SHELL_BACKUP_CACHE
+  // - Hors connexion : renvoie TOUJOURS l'application en cache (CACHE_NAME -> caches globaux -> SHELL_BACKUP_CACHE)
+  //   sans JAMAIS bloquer l'utilisateur avec un écran bleu « Hors connexion » !
   if (request.mode === 'navigate') {
     const forceNetworkFresh = url.searchParams.has('_sc_r');
+    const isOfflineNow = typeof self.navigator !== 'undefined' && self.navigator.onLine === false;
     event.respondWith(
       (async () => {
+        const findAnyCachedShell = async () => {
+          try {
+            const activeCache = await caches.open(CACHE_NAME);
+            const activeHit = await activeCache.match('/', { ignoreSearch: true });
+            if (activeHit && isValidAssetResponse('/', activeHit)) {
+              return await cleanResponse(activeHit);
+            }
+          } catch {}
+          try {
+            const anyHit =
+              (await caches.match('/', { ignoreSearch: true })) ||
+              (await caches.match(request, { ignoreSearch: true }));
+            if (anyHit && isValidAssetResponse('/', anyHit)) {
+              return await cleanResponse(anyHit);
+            }
+          } catch {}
+          try {
+            const backup = await caches.open(SHELL_BACKUP_CACHE);
+            const backupHit = await backup.match('/', { ignoreSearch: true });
+            if (backupHit && isValidAssetResponse('/', backupHit)) {
+              return await cleanResponse(backupHit);
+            }
+          } catch {}
+          return null;
+        };
+
+        // 1. Hors connexion avéré : entrer IMMÉDIATEMENT dans l'application en cache (0 ms, zéro écran bloquant)
+        if (isOfflineNow) {
+          const offlineShell = await findAnyCachedShell();
+          if (offlineShell) return offlineShell;
+        }
+
+        // 2. Navigation normale : shell instantané depuis le cache actif si tous ses assets cœur sont en cache
         if (!forceNetworkFresh) {
           try {
             const cache = await caches.open(CACHE_NAME);
@@ -285,13 +396,17 @@ self.addEventListener('fetch', (event) => {
               const htmlText = await safeCached.clone().text();
               const assetsOk = await hasHtmlAssetsCached(cache, htmlText);
               if (assetsOk) {
-                event.waitUntil(revalidateShellAndAssets());
+                if (!isOfflineNow) {
+                  event.waitUntil(revalidateShellAndAssets());
+                  event.waitUntil(warmSecondaryAssets());
+                }
                 return safeCached;
               }
             }
           } catch {}
         }
 
+        // 3. Récupération fraîche depuis le réseau (avec timeout court 3.5s pour ne jamais figer l'ouverture)
         try {
           const freshNavRequest = new Request(request.url, {
             method: 'GET',
@@ -299,47 +414,55 @@ self.addEventListener('fetch', (event) => {
             credentials: 'same-origin',
             redirect: 'follow',
           });
-          const networkResponse = await fetchWithTimeout(freshNavRequest, 4500);
+          const networkResponse = await fetchWithTimeout(freshNavRequest, 3500);
           const safeNetwork = await cleanResponse(networkResponse);
           if (isValidAssetResponse('/', safeNetwork)) {
-            event.waitUntil(revalidateShellAndAssets());
+            event.waitUntil(
+              (async () => {
+                try {
+                  const cache = await caches.open(CACHE_NAME);
+                  await cache.put('/', safeNetwork.clone());
+                  const backup = await caches.open(SHELL_BACKUP_CACHE);
+                  await backup.put('/', safeNetwork.clone());
+                } catch {}
+                await revalidateShellAndAssets();
+                await warmSecondaryAssets();
+              })()
+            );
             return safeNetwork;
           }
-          // Si le serveur renvoie une erreur (5xx), essayer le cache avant d'échouer
-          const fallbackCached = await caches.match('/', { ignoreSearch: true });
-          if (fallbackCached && isValidAssetResponse('/', fallbackCached)) {
-            return await cleanResponse(fallbackCached);
-          }
+          // Si le serveur renvoie une erreur (5xx), ouvrir l'app en cache avant d'échouer
+          const fallbackCached = await findAnyCachedShell();
+          if (fallbackCached) return fallbackCached;
           return safeNetwork;
         } catch {
-          // Hors-ligne ou réseau injoignable -> ouvrir instantanément l'app depuis le cache !
-          const cachedApp =
-            (await caches.match('/', { ignoreSearch: true })) ||
-            (await caches.match(request, { ignoreSearch: true }));
-          if (cachedApp && isValidAssetResponse('/', cachedApp)) {
-            return await cleanResponse(cachedApp);
-          }
+          // Hors-ligne ou réseau lent -> entrer directement dans l'application depuis le cache !
+          const cachedApp = await findAnyCachedShell();
+          if (cachedApp) return cachedApp;
 
+          // Dernier recours absolu (premier chargement jamais mis en cache sur cet appareil)
           return new Response(
             `<!doctype html>
             <html lang="fr">
               <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>StudyCloud - Hors connexion</title>
+                <title>StudyCloud</title>
                 <style>
-                  body { margin:0; padding:0; background:#0f1117; color:#fff; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; text-align:center; }
-                  .card { max-width:360px; padding:24px; background:#1a1d24; border-radius:20px; border:1px solid #2d3342; }
-                  h1 { font-size:19px; margin-bottom:8px; color:#60a5fa; }
-                  p { font-size:13px; color:#9ca3af; line-height:1.5; margin-bottom:16px; }
-                  button { background:#2563eb; color:#fff; border:none; padding:10px 20px; border-radius:12px; font-weight:bold; cursor:pointer; }
+                  body { margin:0; padding:24px; background:#0f1117; color:#f8fafc; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; text-align:center; box-sizing:border-box; }
+                  .card { max-width:360px; width:100%; padding:28px 24px; background:#181b24; border-radius:24px; border:1px solid #2d3342; box-shadow:0 18px 45px rgba(0,0,0,0.45); }
+                  .logo { width:48px; height:48px; margin:0 auto 14px; border-radius:14px; background:linear-gradient(135deg,#f97316,#ea580c); display:flex; align-items:center; justify-content:center; font-weight:900; font-size:18px; color:#fff; }
+                  h1 { font-size:18px; margin:0 0 8px; color:#ffffff; font-weight:800; }
+                  p { font-size:13px; color:#94a3b8; line-height:1.5; margin:0 0 18px; }
+                  button { width:100%; background:linear-gradient(90deg,#ea580c,#f97316); color:#fff; border:none; padding:12px 20px; border-radius:14px; font-weight:800; font-size:14px; cursor:pointer; }
                 </style>
               </head>
               <body>
                 <div class="card">
-                  <h1>StudyCloud - Hors connexion</h1>
-                  <p>Ouvrez StudyCloud une première fois avec Internet pour activer le mode hors connexion complet.</p>
-                  <button onclick="window.location.reload()">Réessayer</button>
+                  <div class="logo">SC</div>
+                  <h1>Premier lancement requis</h1>
+                  <p>Connectez-vous à Internet une seule fois pour enregistrer StudyCloud sur votre appareil. Ensuite, l'application s'ouvrira même sans connexion.</p>
+                  <button onclick="window.location.reload()">Ouvrir StudyCloud</button>
                 </div>
               </body>
             </html>`,
@@ -351,7 +474,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // B. REQUÊTES API / WORKERS EXTERNES (Network Only avec réponse JSON propre hors-ligne)
+  // B. REQUÊTES API / WORKERS EXTERNES (Network Only sans faux messages « hors connexion » !)
   // IMPORTANT : ne jamais intercepter les assets same-origin lorsque le site tourne sur *.workers.dev !
   const isSameOrigin = url.origin === self.location.origin;
   if (
@@ -361,22 +484,37 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('api-worker.dkd-technologies.com')
   ) {
     event.respondWith(
-      fetch(request).catch(() => {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            offline: true,
-            error: 'Vous êtes actuellement hors connexion internet.',
-          }),
-          { headers: { 'Content-Type': 'application/json' }, status: 503 }
-        );
-      })
+      (async () => {
+        try {
+          return await fetch(request);
+        } catch (firstErr) {
+          // Si le navigateur est en ligne, tenter 1 micro-retry transparent (évite les faux « pas de connexion » sur micro-coupure Wi-Fi/4G)
+          const trulyOffline = typeof self.navigator !== 'undefined' && self.navigator.onLine === false;
+          if (!trulyOffline) {
+            try {
+              await new Promise((r) => setTimeout(r, 300));
+              return await fetch(request);
+            } catch {}
+          }
+          return new Response(
+            JSON.stringify({
+              success: false,
+              offline: trulyOffline,
+              networkError: !trulyOffline,
+              error: trulyOffline
+                ? 'Mode hors connexion actif.'
+                : 'Le serveur est momentanément injoignable. Veuillez réessayer.',
+            }),
+            { headers: { 'Content-Type': 'application/json' }, status: 503 }
+          );
+        }
+      })()
     );
     return;
   }
 
   // C. ASSETS IMMUTABLES HACHÉS DE L'APPLICATION (/assets/*.js, /assets/*.css, /assets/*.woff2, etc.)
-  // Stratégie Cache-First stricte avec garde anti-HTML (empêche tout écran blanc après un déploiement)
+  // Stratégie Cache-First stricte avec garde anti-HTML (empêche tout écran blanc ou spinner infini après déploiement)
   if (isSameOrigin && url.pathname.startsWith('/assets/')) {
     event.respondWith(
       (async () => {
@@ -396,10 +534,9 @@ self.addEventListener('fetch', (event) => {
           const networkResponse = await fetch(request);
           if (networkResponse && networkResponse.status === 200) {
             if (!isValidAssetResponse(pathnameLower, networkResponse)) {
-              // Cloudflare SPA a renvoyé index.html pour un ancien hash JS/CSS supprimé !
-              // Ne JAMAIS le mettre en cache ; purger le shell HTML périmé et signaler 404
-              // pour déclencher l'auto-réparation immédiate de index.html.
-              event.waitUntil(purgeShellHtmlFromAllCaches());
+              // Cloudflare SPA a renvoyé index.html pour un ancien hash JS/CSS remplacé par un nouveau déploiement !
+              // Notifier immédiatement l'application pour afficher la mise à jour sans jamais rester figé sur un spinner.
+              event.waitUntil(notifyClientsStaleChunk(request.url));
               return new Response('', { status: 404, statusText: 'Stale Bundle Hash' });
             }
             const contentType = networkResponse.headers.get('content-type') || '';

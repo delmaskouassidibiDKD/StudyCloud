@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { RefreshCw, Download, X, ShieldAlert } from 'lucide-react';
 
+const SNOOZE_DURATION_MS = 10 * 60 * 1000; // 10 min si "Plus tard" sur la même version (réapparaît immédiatement si une nouvelle version sort ou à la réouverture)
+
 export const AppUpdatePrompt: React.FC = () => {
   const [showUpdate, setShowUpdate] = useState<boolean>(false);
   const [isUpdating, setIsUpdating] = useState<boolean>(false);
@@ -9,22 +11,41 @@ export const AppUpdatePrompt: React.FC = () => {
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const reloadingRef = useRef<boolean>(false);
   const userInitiatedUpdateRef = useRef<boolean>(false);
+  const latestBuildIdRef = useRef<string>('');
 
-  // Purge les caches HTML/shell obsolètes (sans jamais toucher aux données utilisateur) puis recharge proprement
-  const purgeShellCachesAndReload = async (clearAllAppCaches = false) => {
+  // Notifier PwaInstallPrompt lorsque la bannière de mise à jour occupe le haut de l'écran
+  useEffect(() => {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('studycloud_update_banner_visibility', {
+          detail: { visible: showUpdate },
+        })
+      );
+    } catch {}
+  }, [showUpdate]);
+
+  // Purge uniquement les caches obsolètes (sans jamais toucher aux données utilisateur ni au cache de secours hors-ligne) puis recharge proprement
+  const purgeShellCachesAndReload = async (clearOldAppCaches = false) => {
     if (reloadingRef.current) return;
     reloadingRef.current = true;
     localStorage.removeItem('studycloud_update_pending');
     localStorage.removeItem('studycloud_update_postponed');
 
     try {
-      if (typeof caches !== 'undefined' && caches.keys) {
+      if (typeof caches !== 'undefined' && caches.keys && navigator.onLine !== false) {
         const names = await caches.keys();
-        if (clearAllAppCaches && navigator.onLine) {
-          await Promise.all(names.map((name) => caches.delete(name).catch(() => {})));
+        if (clearOldAppCaches) {
+          await Promise.all(
+            names.map((name) => {
+              // Préserver le cache de secours hors-ligne (sera mis à jour atomiquement au prochain démarrage)
+              if (name === 'studycloud-shell-backup') return Promise.resolve();
+              return caches.delete(name).catch(() => {});
+            })
+          );
         } else {
           await Promise.all(
             names.map(async (name) => {
+              if (name === 'studycloud-shell-backup') return;
               try {
                 const c = await caches.open(name);
                 await c.delete('/');
@@ -48,22 +69,16 @@ export const AppUpdatePrompt: React.FC = () => {
     }
   };
 
-  // Vérifier strictement si l'utilisateur est connecté avec un compte
-  const isTargetAccountConnected = (): boolean => {
-    if (typeof localStorage === 'undefined') return false;
-    const token = localStorage.getItem('sc_auth_token') || localStorage.getItem('unifolder_auth_token') || localStorage.getItem('auth_token');
-    const uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id');
-    const user = localStorage.getItem('sc_auth_user');
-
-    if (token && token.trim().length > 0) return true;
-    if (uid && uid !== 'default-user' && uid !== 'user_anonymous' && uid.trim().length > 0) return true;
-    if (user) {
-      try {
-        const parsed = JSON.parse(user);
-        if (parsed?.id && parsed.id !== 'default-user' && parsed.id !== 'user_anonymous') return true;
-      } catch {}
+  const isBuildSnoozed = (buildId: string): boolean => {
+    if (!buildId) return false;
+    try {
+      const raw = sessionStorage.getItem(`sc_update_snooze_${buildId}`);
+      if (!raw) return false;
+      const ts = Number(raw);
+      return Number.isFinite(ts) && Date.now() - ts < SNOOZE_DURATION_MS;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   useEffect(() => {
@@ -79,27 +94,29 @@ export const AppUpdatePrompt: React.FC = () => {
       return;
     }
 
-    // 1. Déclencheur d'affichage sécurisé (uniquement pour les comptes connectés)
-    const triggerUpdatePrompt = (critical = false, reason = '') => {
-      if (!isTargetAccountConnected()) return;
+    // 1. Déclencheur d'affichage universel (tous les écrans & toutes les mises à jour)
+    const triggerUpdatePrompt = (critical = false, reason = '', detectedBuildId = '') => {
+      if (detectedBuildId) {
+        latestBuildIdRef.current = detectedBuildId;
+      }
+      const keyId = detectedBuildId || latestBuildIdRef.current || 'sw-waiting';
+      if (!critical && isBuildSnoozed(keyId)) {
+        return;
+      }
       localStorage.setItem('studycloud_update_pending', 'true');
       if (critical) {
-        localStorage.removeItem('studycloud_update_postponed');
+        try {
+          sessionStorage.removeItem(`sc_update_snooze_${keyId}`);
+        } catch {}
         setIsCriticalBlocked(true);
         if (reason) setBlockedReason(reason);
       }
       setShowUpdate(true);
     };
 
-    // 2. Si une mise à jour était déjà en attente au rechargement de l'écran :
-    const wasPending = localStorage.getItem('studycloud_update_pending') === 'true';
-    if (wasPending && isTargetAccountConnected()) {
-      triggerUpdatePrompt();
-    }
-
-    // 3. Fonction de vérification universelle (fonctionne sur 100% des appareils, y compris iOS Safari)
+    // 2. Fonction de vérification universelle (fonctionne sur 100% des appareils : Android, iOS Safari, PC)
     const checkForUpdate = (reg?: ServiceWorkerRegistration | null) => {
-      if (!isTargetAccountConnected()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       // A. Forcer le Service Worker à vérifier si un nouveau build existe
       const activeReg = reg || registrationRef.current;
@@ -109,19 +126,17 @@ export const AppUpdatePrompt: React.FC = () => {
         } catch {}
       }
 
-      // B. Vérification directe via /version.json (0 boucle périodique, déclenchée sur événement ou action)
+      // B. Vérification directe via /version.json (80 octets, jamais mis en cache)
       fetch('/version.json?t=' + Date.now(), { cache: 'no-store' })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (!isTargetAccountConnected()) return;
-
           if (data?.buildId && typeof __STUDYCLOUD_BUILD_ID__ !== 'undefined') {
             if (data.buildId !== __STUDYCLOUD_BUILD_ID__) {
-              // L'utilisateur n'est pas à jour : afficher immédiatement le message pendant qu'il travaille
-              console.log('[StudyCloud Update] Nouvelle version détectée pendant le travail de l\'utilisateur :', data.buildId);
-              triggerUpdatePrompt();
+              console.log('[StudyCloud Update] Nouvelle version détectée :', data.buildId);
+              triggerUpdatePrompt(false, '', String(data.buildId));
             } else {
-              // L'utilisateur est déjà à jour : réinitialiser
+              // L'utilisateur est bien sur la dernière version
+              latestBuildIdRef.current = String(data.buildId);
               localStorage.removeItem('studycloud_update_pending');
               localStorage.removeItem('studycloud_update_postponed');
               setShowUpdate(false);
@@ -132,52 +147,56 @@ export const AppUpdatePrompt: React.FC = () => {
         .catch(() => {});
     };
 
-    // Vérification initiale dès l'ouverture si connecté
-    if (isTargetAccountConnected()) {
-      checkForUpdate();
-    }
+    // Vérification initiale immédiate dès l'ouverture
+    checkForUpdate();
 
-    const hadControllerAtLoad =
-      typeof navigator !== 'undefined' &&
-      'serviceWorker' in navigator &&
-      Boolean(navigator.serviceWorker.controller);
-
-    // 4. Écouter le changement de contrôleur pour recharger proprement la nouvelle version
+    // 3. Écouter le changement de contrôleur UNIQUEMENT lorsque l'utilisateur a cliqué "Mettre à jour"
+    // (Évite les rechargements surprises pendant le travail tout en garantissant l'actualisation au clic)
     const handleControllerChange = () => {
-      if (!userInitiatedUpdateRef.current && !hadControllerAtLoad) {
+      if (!userInitiatedUpdateRef.current) {
         return;
       }
       console.log('[StudyCloud Update] Nouveau Service Worker actif, actualisation propre...');
       purgeShellCachesAndReload(false);
     };
 
+    const handleSwMessage = (ev: MessageEvent) => {
+      if (ev?.data?.type === 'STALE_CHUNK_DETECTED') {
+        triggerUpdatePrompt(
+          false,
+          "Une nouvelle version de StudyCloud est disponible. Actualisez pour ouvrir tous les menus instantanément.",
+          'stale-' + Date.now()
+        );
+      }
+    };
+
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
 
       navigator.serviceWorker.ready.then((registration) => {
         registrationRef.current = registration;
 
-        // Si l'utilisateur est connecté, forcer une vérification dès que le Service Worker est prêt
-        if (isTargetAccountConnected() && typeof (registration as any)?.update === 'function') {
+        if (navigator.onLine !== false && typeof (registration as any)?.update === 'function') {
           try {
             registration.update().catch(() => {});
           } catch {}
         }
 
-        // Si un worker attendait déjà
-        if (registration.waiting && isTargetAccountConnected()) {
-          triggerUpdatePrompt();
+        // Si un nouveau Service Worker attend déjà -> afficher la notification immédiatement !
+        if (registration.waiting) {
+          triggerUpdatePrompt(false, '', 'sw-waiting');
         }
 
-        // Écouter l'arrivée d'une nouvelle version
+        // Écouter l'arrivée d'une nouvelle version en temps réel
         registration.addEventListener('updatefound', () => {
           const newWorker = registration.installing;
           if (!newWorker) return;
 
           newWorker.addEventListener('statechange', () => {
-            if (newWorker.state === 'installed' && isTargetAccountConnected()) {
-              console.log('[StudyCloud Update] Nouveau worker installé, affichage du message...');
-              triggerUpdatePrompt();
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              console.log('[StudyCloud Update] Nouveau worker prêt en attente, affichage de la notification...');
+              triggerUpdatePrompt(false, '', 'sw-installed-' + Date.now());
             }
           });
         });
@@ -186,87 +205,85 @@ export const AppUpdatePrompt: React.FC = () => {
       });
     }
 
-    // 5. Détection sur changement d'onglet ou retour sur l'écran
+    // 4. Détection sur changement d'onglet, retour sur l'écran, focus, reconnexion & vérification périodique douce (90s)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         checkForUpdate();
       }
     };
+    const handleWindowFocus = () => checkForUpdate();
+    const handleOnline = () => checkForUpdate();
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    // 6. Détection quand la fenêtre reprend le focus
-    const handleWindowFocus = () => {
-      checkForUpdate();
-    };
     window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('online', handleOnline);
 
-    // 7. DÉTECTION PENDANT QUE L'UTILISATEUR EST DÉJÀ EN TRAIN DE TRAVAILLER :
-    // Clics, frappes de notes, appuis tactiles, navigation dans l'appli.
-    // ZÉRO boucle périodique (aucun setInterval). Déclenché uniquement par le travail réel de l'utilisateur.
+    const periodicCheckId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        checkForUpdate();
+      }
+    }, 90_000);
+
+    // 5. Détection pendant le travail actif (clics / navigation, bridée à 30s)
     let lastWorkInteraction = 0;
     const handleUserWorking = () => {
-      if (!isTargetAccountConnected()) return;
       const now = Date.now();
-      // Au maximum une vérification silencieuse toutes les 25 secondes de travail actif
-      if (now - lastWorkInteraction < 25000) return;
+      if (now - lastWorkInteraction < 30_000) return;
       lastWorkInteraction = now;
       checkForUpdate();
     };
 
     window.addEventListener('pointerdown', handleUserWorking, { passive: true });
-    window.addEventListener('keydown', handleUserWorking, { passive: true });
-    window.addEventListener('touchstart', handleUserWorking, { passive: true });
     window.addEventListener('popstate', handleUserWorking);
 
-    // 8. Détection lors de toute activité de requêtes API (sauvegarde de note, calcul de note, chat IA, sync...)
-    const handleActivityCheck = () => {
-      checkForUpdate();
-    };
+    const handleActivityCheck = () => checkForUpdate();
     window.addEventListener('studycloud_check_app_version', handleActivityCheck);
 
-    // 9. Filet de sécurité en cas de chunk obsolète suite à un nouveau déploiement
+    // 6. Filet de sécurité en cas de chunk obsolète suite à un déploiement récent
     const handlePreloadError = (e: Event) => {
       e.preventDefault();
-      console.warn('[StudyCloud Update] Erreur de chunk détectée (nouvelle version déployée). Actualisation propre...');
+      console.warn('[StudyCloud Update] Erreur de chunk détectée (nouvelle version déployée).');
       const lastTs = Number(sessionStorage.getItem('sc_preload_recover_ts') || '0');
-      if (Date.now() - lastTs > 20000) {
+      if (Date.now() - lastTs > 25_000 && navigator.onLine !== false) {
         sessionStorage.setItem('sc_preload_recover_ts', String(Date.now()));
         purgeShellCachesAndReload(true);
         return;
       }
-      if (isTargetAccountConnected()) {
-        triggerUpdatePrompt();
-      }
+      triggerUpdatePrompt(false, '', 'preload-stale-' + Date.now());
+    };
+    const handleChunkStale = () => {
+      triggerUpdatePrompt(false, '', 'chunk-stale-' + Date.now());
     };
     window.addEventListener('vite:preloadError', handlePreloadError);
+    window.addEventListener('studycloud_chunk_stale', handleChunkStale);
 
-    // 10. SURVEILLANCE ACTIVE : Détecter les actions nécessitant la mise à jour
+    // 7. Surveillance des actions nécessitant impérativement la mise à jour
     const handleCriticalUpdate = (e: any) => {
       console.warn('[StudyCloud Security Lock] Action nécessitant mise à jour:', e.detail);
-      if (isTargetAccountConnected()) {
-        triggerUpdatePrompt(true, e.detail?.message);
-      }
+      triggerUpdatePrompt(true, e.detail?.message, 'critical-' + Date.now());
     };
     window.addEventListener('studycloud_critical_update_required', handleCriticalUpdate);
 
     return () => {
+      window.clearInterval(periodicCheckId);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('pointerdown', handleUserWorking);
-      window.removeEventListener('keydown', handleUserWorking);
-      window.removeEventListener('touchstart', handleUserWorking);
       window.removeEventListener('popstate', handleUserWorking);
       window.removeEventListener('studycloud_check_app_version', handleActivityCheck);
       window.removeEventListener('vite:preloadError', handlePreloadError);
+      window.removeEventListener('studycloud_chunk_stale', handleChunkStale);
       window.removeEventListener('studycloud_critical_update_required', handleCriticalUpdate);
     };
   }, []);
 
   const handleUpdate = async () => {
-    if (!navigator.onLine) {
+    if (navigator.onLine === false) {
       setIsUpdating(false);
       return;
     }
@@ -282,13 +299,7 @@ export const AppUpdatePrompt: React.FC = () => {
     }, 2500);
 
     try {
-      // 1. Purger immédiatement les anciens caches HTML/assets (les données utilisateur ne sont jamais touchées)
-      if (typeof caches !== 'undefined' && caches.keys) {
-        const names = await caches.keys();
-        await Promise.all(names.map((name) => caches.delete(name).catch(() => {})));
-      }
-
-      // 2. Activer le nouveau Service Worker s'il attend, sinon déclencher la récupération du nouveau SW
+      // 1. Activer immédiatement le nouveau Service Worker s'il attend (sans supprimer studycloud-shell-backup)
       if ('serviceWorker' in navigator) {
         let reg = registrationRef.current;
         if (!reg) {
@@ -328,13 +339,15 @@ export const AppUpdatePrompt: React.FC = () => {
   };
 
   const handleDismiss = () => {
-    // Si l'utilisateur clique sur "Plus tard", on enregistre qu'il a reporté la mise à jour
-    localStorage.setItem('studycloud_update_postponed', 'true');
+    const keyId = latestBuildIdRef.current || 'sw-waiting';
+    try {
+      sessionStorage.setItem(`sc_update_snooze_${keyId}`, String(Date.now()));
+    } catch {}
     setShowUpdate(false);
     setIsCriticalBlocked(false);
   };
 
-  if (!showUpdate || !isTargetAccountConnected()) {
+  if (!showUpdate) {
     return null;
   }
 

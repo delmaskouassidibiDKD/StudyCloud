@@ -39,18 +39,40 @@ interface StorageMenuViewProps {
 }
 
 export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpenPricing }) => {
-  const [loading, setLoading] = useState(true);
+  const resolveStorageUserId = () => {
+    let uid = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || 'default-user';
+    try {
+      const rawAuthUser = localStorage.getItem('sc_auth_user');
+      if (rawAuthUser) {
+        const parsed = JSON.parse(rawAuthUser);
+        if (parsed?.id && parsed.id !== 'default-user') uid = String(parsed.id);
+      }
+    } catch {}
+    return uid;
+  };
+
+  const initialCache = (() => {
+    try {
+      const uid = resolveStorageUserId();
+      const raw = localStorage.getItem(`studycloud_cached_storage_${uid}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const [loading, setLoading] = useState(!initialCache?.storageData);
   const [refreshing, setRefreshing] = useState(false);
-  const [storageData, setStorageData] = useState<UserStorageQuotaDetails | null>(null);
+  const [storageData, setStorageData] = useState<UserStorageQuotaDetails | null>(initialCache?.storageData || null);
   const [error, setError] = useState<string | null>(null);
 
   const [activeRequestTab, setActiveRequestTab] = useState<'pending' | 'history'>('pending');
-  const [allRequests, setAllRequests] = useState<any[]>([]);
+  const [allRequests, setAllRequests] = useState<any[]>(Array.isArray(initialCache?.allRequests) ? initialCache.allRequests : []);
 
   // Vraies formules d'abonnements stockage issues de la base D1
-  const [storagePlans, setStoragePlans] = useState<SubscriptionPlan[]>([]);
-  const [loadingPlans, setLoadingPlans] = useState<boolean>(true);
-  const [selectedPlanId, setSelectedPlanId] = useState<string>('');
+  const [storagePlans, setStoragePlans] = useState<SubscriptionPlan[]>(Array.isArray(initialCache?.storagePlans) ? initialCache.storagePlans : []);
+  const [loadingPlans, setLoadingPlans] = useState<boolean>(!Array.isArray(initialCache?.storagePlans) || initialCache.storagePlans.length === 0);
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(initialCache?.storagePlans?.[0]?.id || '');
 
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [contactPhone, setContactPhone] = useState('');
@@ -60,38 +82,36 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
 
   const loadStorage = async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!storageData) setLoading(true);
     setError(null);
 
     try {
-      let currentUserId = localStorage.getItem('unifolder_user_id') || localStorage.getItem('studycloud_user_id') || 'default-user';
-      try {
-        const rawAuthUser = localStorage.getItem('sc_auth_user');
-        if (rawAuthUser) {
-          const parsed = JSON.parse(rawAuthUser);
-          if (parsed?.id && parsed.id !== 'default-user') {
-            currentUserId = String(parsed.id);
-          }
-        }
-      } catch {}
-      const res = await getUserStorageQuota(currentUserId);
-      if (res.success && res.data) {
-        setStorageData(res.data);
-      } else {
-        setError(res.error || "Impossible de charger les données de stockage");
+      const currentUserId = resolveStorageUserId();
+      // Requêtes en parallèle (4x plus rapide, aucun blocage séquentiel)
+      const [quotaSettled, reqSettled, purSettled, plansSettled] = await Promise.allSettled([
+        getUserStorageQuota(currentUserId),
+        getUserStorageRequests(currentUserId),
+        getUserPurchasesHistory(currentUserId),
+        getSubscriptionPlans(),
+      ]);
+
+      let nextStorageData = storageData;
+      if (quotaSettled.status === 'fulfilled' && quotaSettled.value?.success && quotaSettled.value.data) {
+        nextStorageData = quotaSettled.value.data;
+        setStorageData(nextStorageData);
+      } else if (!storageData) {
+        const msg = quotaSettled.status === 'fulfilled' ? quotaSettled.value?.error : (quotaSettled.reason as any)?.message;
+        setError(msg || "Impossible de charger les données de stockage");
       }
 
-      const reqRes = await getUserStorageRequests(currentUserId);
-      let serverReqs: any[] = [];
-      if (reqRes && reqRes.success && Array.isArray(reqRes.requests)) {
-        serverReqs = reqRes.requests;
-      }
-
-      const purRes = await getUserPurchasesHistory(currentUserId);
-      let serverPurs: any[] = [];
-      if (purRes && purRes.success && Array.isArray(purRes.purchases)) {
-        serverPurs = purRes.purchases;
-      }
+      const serverReqs =
+        reqSettled.status === 'fulfilled' && reqSettled.value?.success && Array.isArray(reqSettled.value.requests)
+          ? reqSettled.value.requests
+          : [];
+      const serverPurs =
+        purSettled.status === 'fulfilled' && purSettled.value?.success && Array.isArray(purSettled.value.purchases)
+          ? purSettled.value.purchases
+          : [];
 
       let localReqs: any[] = [];
       try {
@@ -112,26 +132,36 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
       );
       setAllRequests(combined);
 
-      // Charger les vraies formules de stockage D1
-      try {
-        setLoadingPlans(true);
-        const plansRes = await getSubscriptionPlans();
-        if (plansRes && plansRes.success && Array.isArray(plansRes.storagePlans)) {
-          setStoragePlans(plansRes.storagePlans);
-          if (plansRes.storagePlans.length > 0) {
-            setSelectedPlanId(prev => prev || plansRes.storagePlans[0].id);
-          }
+      let nextPlans = storagePlans;
+      if (plansSettled.status === 'fulfilled' && plansSettled.value?.success && Array.isArray(plansSettled.value.storagePlans)) {
+        nextPlans = plansSettled.value.storagePlans;
+        setStoragePlans(nextPlans);
+        if (nextPlans.length > 0) {
+          setSelectedPlanId(prev => prev || nextPlans[0].id);
         }
-      } catch (errPlans) {
-        console.warn("[StorageMenuView] Erreur chargement forfaits stockage:", errPlans);
-      } finally {
-        setLoadingPlans(false);
+      }
+      setLoadingPlans(false);
+
+      // Mettre en cache local pour une ouverture instantanée (0 ms) et hors-ligne
+      if (nextStorageData) {
+        try {
+          localStorage.setItem(
+            `studycloud_cached_storage_${currentUserId}`,
+            JSON.stringify({
+              storageData: nextStorageData,
+              allRequests: combined.slice(0, 30),
+              storagePlans: nextPlans,
+              ts: Date.now(),
+            })
+          );
+        } catch {}
       }
     } catch (err: any) {
       console.error("[StorageMenuView] Erreur chargement:", err);
-      setError(err?.message || "Erreur de connexion au serveur");
+      if (!storageData) setError(err?.message || "Erreur de connexion au serveur");
     } finally {
       setLoading(false);
+      setLoadingPlans(false);
       setRefreshing(false);
     }
   };

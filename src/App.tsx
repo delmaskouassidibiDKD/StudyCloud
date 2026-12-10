@@ -22,7 +22,6 @@ import { getFileBlob, storeFileBlob } from './services/localFileStorage';
 import { buildSharedLinkFileKey, generateShareFileId, buildShareFileR2Key } from './services/storageUtils';
 import { useAuth } from './context/AuthContext';
 import { AuthPage } from './components/auth/AuthPage';
-import { AppUpdatePrompt } from './components/AppUpdatePrompt';
 import { StorageAlertNotificationModal } from './components/StorageAlertNotificationModal';
 import { AppAccessGate } from './components/AppAccessGate';
 import { PaystackReturnHandler } from './components/PaystackReturnHandler';
@@ -44,20 +43,21 @@ import { FoldersView } from './components/FoldersView';
 import { UploadView } from './components/UploadView';
 import { SharedLinksView } from './components/SharedLinksView';
 import { SettingsView } from './components/SettingsView';
+import { lazyWithRetry, LazyViewErrorBoundary } from './utils/lazyWithRetry';
 
-const SharePortalView = React.lazy(() => import('./components/SharePortalView').then(m => ({ default: m.SharePortalView })));
-const LibraryView = React.lazy(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })));
-const AiSubscriptionsView = React.lazy(() => import('./components/AiSubscriptionsView').then(m => ({ default: m.AiSubscriptionsView })));
-const StorageMenuView = React.lazy(() => import('./components/StorageMenuView').then(m => ({ default: m.StorageMenuView })));
-const MySubscriptionsView = React.lazy(() => import('./components/MySubscriptionsView').then(m => ({ default: m.MySubscriptionsView })));
-const PublishFileView = React.lazy(() => import('./components/PublishFileView').then(m => ({ default: m.PublishFileView })));
-const LeftMenu = React.lazy(() => import('./components/LeftMenu').then(m => ({ default: m.LeftMenu })));
-const CenterMenu = React.lazy(() => import('./components/CenterMenu').then(m => ({ default: m.CenterMenu })));
-const RightMenu = React.lazy(() => import('./components/RightMenu').then(m => ({ default: m.RightMenu })));
-const OnboardingPage = React.lazy(() => import('./components/auth/OnboardingPage').then(m => ({ default: m.OnboardingPage })));
-const GoogleSecuritySetupPage = React.lazy(() => import('./components/auth/GoogleSecuritySetupPage').then(m => ({ default: m.GoogleSecuritySetupPage })));
-const NotificationsView = React.lazy(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })));
-const TeacherClassesView = React.lazy(() => import('./components/teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })));
+const SharePortalView = lazyWithRetry(() => import('./components/SharePortalView').then(m => ({ default: m.SharePortalView })), 'SharePortalView');
+const LibraryView = lazyWithRetry(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })), 'LibraryView');
+const AiSubscriptionsView = lazyWithRetry(() => import('./components/AiSubscriptionsView').then(m => ({ default: m.AiSubscriptionsView })), 'AiSubscriptionsView');
+const StorageMenuView = lazyWithRetry(() => import('./components/StorageMenuView').then(m => ({ default: m.StorageMenuView })), 'StorageMenuView');
+const MySubscriptionsView = lazyWithRetry(() => import('./components/MySubscriptionsView').then(m => ({ default: m.MySubscriptionsView })), 'MySubscriptionsView');
+const PublishFileView = lazyWithRetry(() => import('./components/PublishFileView').then(m => ({ default: m.PublishFileView })), 'PublishFileView');
+const LeftMenu = lazyWithRetry(() => import('./components/LeftMenu').then(m => ({ default: m.LeftMenu })), 'LeftMenu');
+const CenterMenu = lazyWithRetry(() => import('./components/CenterMenu').then(m => ({ default: m.CenterMenu })), 'CenterMenu');
+const RightMenu = lazyWithRetry(() => import('./components/RightMenu').then(m => ({ default: m.RightMenu })), 'RightMenu');
+const OnboardingPage = lazyWithRetry(() => import('./components/auth/OnboardingPage').then(m => ({ default: m.OnboardingPage })), 'OnboardingPage');
+const GoogleSecuritySetupPage = lazyWithRetry(() => import('./components/auth/GoogleSecuritySetupPage').then(m => ({ default: m.GoogleSecuritySetupPage })), 'GoogleSecuritySetupPage');
+const NotificationsView = lazyWithRetry(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })), 'NotificationsView');
+const TeacherClassesView = lazyWithRetry(() => import('./components/teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })), 'TeacherClassesView');
 
 const AppViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center">
@@ -305,39 +305,97 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [networkBanner, setNetworkBanner] = useState<{ type: 'online' | 'offline'; message: string } | null>(null);
 
-  // Détection en temps réel de la reconnexion réseau & synchronisation automatique sans rafraîchir manuellement l'application
+  // Détection FIABLE en temps réel du statut réseau (anti-faux « pas de connexion » sur micro-coupures Wi-Fi/4G)
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+    let offlineDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let wasConfirmedOffline = false;
+
+    const verifyRealOffline = async (): Promise<boolean> => {
+      if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        return false;
+      }
+      // Double vérification réseau réelle (ping ultra-léger 80 octets, timeout 2.5s) pour éliminer les faux événements offline
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2500);
+        const res = await fetch('/version.json?ping=' + Date.now(), {
+          method: 'GET',
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        clearTimeout(t);
+        if (res && res.ok) return false;
+      } catch {}
+      return typeof navigator !== 'undefined' ? navigator.onLine === false : true;
+    };
 
     const handleOnline = () => {
+      if (offlineDebounceTimer) {
+        clearTimeout(offlineDebounceTimer);
+        offlineDebounceTimer = null;
+      }
       invalidateCloudQueries.all().catch(() => { });
       CloudDataStore.syncFromCloud(true).catch(() => { });
       window.dispatchEvent(new CustomEvent('studycloud_online_reconnected'));
-      setNetworkBanner({
-        type: 'online',
-        message: 'Connexion rétablie',
-      });
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
+      window.dispatchEvent(new Event('studycloud_check_app_version'));
+      if (wasConfirmedOffline) {
+        wasConfirmedOffline = false;
+        setNetworkBanner({
+          type: 'online',
+          message: 'Connexion rétablie',
+        });
+        if (dismissTimer) clearTimeout(dismissTimer);
+        dismissTimer = setTimeout(() => {
+          setNetworkBanner(null);
+        }, 3200);
+      } else {
         setNetworkBanner(null);
-      }, 3800);
+      }
     };
 
     const handleOffline = () => {
-      if (timer) clearTimeout(timer);
-      setNetworkBanner({
-        type: 'offline',
-        message: 'Connexion Internet interrompue',
-      });
+      if (offlineDebounceTimer) clearTimeout(offlineDebounceTimer);
+      // Attendre 1.8s + ping réel avant d'afficher quoi que ce soit (évite 100 % des faux positifs Wi-Fi / réveil mobile)
+      offlineDebounceTimer = setTimeout(async () => {
+        const reallyOffline = await verifyRealOffline();
+        if (!reallyOffline) {
+          setNetworkBanner(null);
+          return;
+        }
+        wasConfirmedOffline = true;
+        setNetworkBanner({
+          type: 'offline',
+          message: 'Mode hors connexion',
+        });
+        // Auto-masquer après 4.5s pour ne jamais gêner ni bloquer l'utilisation hors connexion
+        if (dismissTimer) clearTimeout(dismissTimer);
+        dismissTimer = setTimeout(() => {
+          setNetworkBanner((prev) => (prev?.type === 'offline' ? null : prev));
+        }, 4500);
+      }, 1800);
+    };
+
+    const handleFocusRecheck = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        if (offlineDebounceTimer) {
+          clearTimeout(offlineDebounceTimer);
+          offlineDebounceTimer = null;
+        }
+        setNetworkBanner((prev) => (prev?.type === 'offline' ? null : prev));
+      }
     };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', handleFocusRecheck);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', handleFocusRecheck);
+      if (dismissTimer) clearTimeout(dismissTimer);
+      if (offlineDebounceTimer) clearTimeout(offlineDebounceTimer);
     };
   }, []);
 
@@ -433,22 +491,39 @@ export default function App() {
   const isClipTokVisible =
     isAuthenticated && !needsOnboarding && !needsSecuritySetup && isClipTokOpen && currentTab === clipTokHostTab;
 
-  // Mode Keep-Alive instantané (0 ms) pour les 4 onglets principaux (Accueil, Partager, Liens, Profil) :
-  // chargés en statique (zéro spinner Suspense) et pré-montés silencieusement juste après le 1er affichage.
+  // Mode Keep-Alive instantané (0 ms) pour les onglets principaux ET secondaires :
+  // une fois ouverts, ils restent montés en mémoire (zéro spinner Suspense, zéro rechargement au retour).
   const [mountedCoreTabs, setMountedCoreTabs] = useState<{
     folders: boolean;
     upload: boolean;
     shared: boolean;
     settings: boolean;
+    library: boolean;
+    'ai-subscriptions': boolean;
+    'storage-menu': boolean;
+    'my-subscriptions': boolean;
   }>(() => ({
     folders: true,
     upload: currentTab === 'upload',
     shared: currentTab === 'shared',
     settings: currentTab === 'settings',
+    library: currentTab === 'library',
+    'ai-subscriptions': currentTab === 'ai-subscriptions',
+    'storage-menu': currentTab === 'storage-menu',
+    'my-subscriptions': currentTab === 'my-subscriptions',
   }));
 
   useEffect(() => {
-    if (currentTab === 'folders' || currentTab === 'upload' || currentTab === 'shared' || currentTab === 'settings') {
+    if (
+      currentTab === 'folders' ||
+      currentTab === 'upload' ||
+      currentTab === 'shared' ||
+      currentTab === 'settings' ||
+      currentTab === 'library' ||
+      currentTab === 'ai-subscriptions' ||
+      currentTab === 'storage-menu' ||
+      currentTab === 'my-subscriptions'
+    ) {
       setMountedCoreTabs((prev) => (prev[currentTab] ? prev : { ...prev, [currentTab]: true }));
     }
   }, [currentTab]);
@@ -456,8 +531,44 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated || needsOnboarding || needsSecuritySetup) return;
     const warmAll = () => {
-      setMountedCoreTabs({ folders: true, upload: true, shared: true, settings: true });
-      import('./components/LibraryView').catch(() => {});
+      setMountedCoreTabs((prev) => ({
+        ...prev,
+        folders: true,
+        upload: true,
+        shared: true,
+        settings: true,
+      }));
+      // Pré-chargement silencieux de TOUS les modules de menu (ouverture 0 ms dès le 1er clic + prêt hors-ligne)
+      const preloadTasks = [
+        () => import('./components/LibraryView'),
+        () => import('./components/AiSubscriptionsView'),
+        () => import('./components/StorageMenuView'),
+        () => import('./components/MySubscriptionsView'),
+        () => import('./components/NotificationsView'),
+        () => import('./components/CalculatorMenuView'),
+        () => import('./components/ClockMenuView'),
+        () => import('./components/NotesMenuView'),
+        () => import('./components/LevelMenuView'),
+        () => import('./components/GradesMenuView'),
+        () => import('./components/CalendarMenuView'),
+        () => import('./components/ScheduleMenuView'),
+        () => import('./components/HomeFavoritesMenuView'),
+        () => import('./components/FilesMenuView'),
+        () => import('./components/DkdStoreView'),
+        () => import('./components/PricingView'),
+        () => import('./components/RedRobotMenuView'),
+      ];
+      // Échelonner par vagues légères pour ne jamais ralentir le 1er rendu
+      preloadTasks.slice(0, 6).forEach((load) => { load().catch(() => {}); });
+      window.setTimeout(() => {
+        preloadTasks.slice(6).forEach((load) => { load().catch(() => {}); });
+      }, 1500);
+      // Demander aussi au Service Worker de pré-cacher les modules secondaires sur disque
+      try {
+        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'WARM_OFFLINE_CACHE' });
+        }
+      } catch {}
     };
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -475,6 +586,26 @@ export default function App() {
       if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [isAuthenticated, needsOnboarding, needsSecuritySetup]);
+
+  // Réafficher la bannière de téléchargement en haut de l'écran lors de la 1re entrée après création du compte
+  useEffect(() => {
+    if (!isAuthenticated || needsOnboarding || needsSecuritySetup || !user?.id) return;
+    try {
+      const postSignupPending = localStorage.getItem('sc_pwa_post_signup_pending');
+      const firstEntryKey = `sc_pwa_first_entry_prompted_${user.id}`;
+      const alreadyPrompted = localStorage.getItem(firstEntryKey) === '1';
+      if (postSignupPending === '1' || postSignupPending === user.id || !alreadyPrompted) {
+        localStorage.removeItem('sc_pwa_post_signup_pending');
+        localStorage.setItem(firstEntryKey, '1');
+        // Ne réafficher en haut de force que si le compte vient d'être créé (ou 1re entrée sur cet appareil)
+        if (postSignupPending === '1' || postSignupPending === user.id) {
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('studycloud_show_install_top'));
+          }, 550);
+        }
+      }
+    } catch {}
+  }, [isAuthenticated, needsOnboarding, needsSecuritySetup, user?.id]);
 
   useBackHandler(
     isClipTokVisible,
@@ -2559,61 +2690,80 @@ export default function App() {
             </div>
           )}
 
+          <LazyViewErrorBoundary key={currentTab} onBack={() => handleSetTab('folders')}>
           <React.Suspense fallback={<AppViewFallback />}>
-          {currentTab === 'library' ? (
-            <LibraryView
-              folders={folders}
-              searchQuery={searchQuery}
-              setSearchQuery={setSearchQuery}
-              onSelectFolder={(folder) => setActiveFolderDetail(folder)}
-              setActivePreviewItem={setActivePreviewItem}
-              onOpenCreateShareLink={(items) => {
-                handleOpenExternalCreateShareLink(items);
-              }}
-              clipTokUnreadCount={clipTokBadgeDismissed ? 0 : clipTokUnreadCount}
-              onOpenClipTok={handleOpenClipTok}
-            />
-          ) : currentTab === 'teacher-classes' ? (
+          {mountedCoreTabs.library && (
+            <div className={currentTab === 'library' ? 'contents' : 'hidden'}>
+              <LibraryView
+                folders={folders}
+                searchQuery={searchQuery}
+                setSearchQuery={setSearchQuery}
+                onSelectFolder={(folder) => setActiveFolderDetail(folder)}
+                setActivePreviewItem={setActivePreviewItem}
+                onOpenCreateShareLink={(items) => {
+                  handleOpenExternalCreateShareLink(items);
+                }}
+                clipTokUnreadCount={clipTokBadgeDismissed ? 0 : clipTokUnreadCount}
+                onOpenClipTok={handleOpenClipTok}
+              />
+            </div>
+          )}
+
+          {currentTab === 'teacher-classes' && (
             <AppAccessGate
               appKey="moyennes"
               fallbackTitle="Moyennes (Espace Enseignant)"
               onBack={() => handleSetTab('folders')}
             >
-              <React.Suspense fallback={<div className="w-full h-full min-h-[60vh] flex items-center justify-center"><div className="w-10 h-10 border-4 border-cyan-500 border-t-transparent rounded-full animate-spin"></div></div>}>
-                <TeacherClassesView
-                  onBack={() => handleSetTab('folders')}
-                  user={user}
-                />
-              </React.Suspense>
+              <LazyViewErrorBoundary onBack={() => handleSetTab('folders')}>
+                <React.Suspense fallback={<div className="w-full h-full min-h-[60vh] flex items-center justify-center"><div className="w-10 h-10 border-4 border-cyan-500 border-t-transparent rounded-full animate-spin"></div></div>}>
+                  <TeacherClassesView
+                    onBack={() => handleSetTab('folders')}
+                    user={user}
+                  />
+                </React.Suspense>
+              </LazyViewErrorBoundary>
             </AppAccessGate>
-          ) : currentTab === 'ai-subscriptions' ? (
-            <AiSubscriptionsView
-              onBack={() => handleSetTab('folders')}
-              onOpenPricing={(tab = 'ai') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
-            />
-          ) : currentTab === 'storage-menu' ? (
-            <StorageMenuView
-              onBack={() => handleSetTab('folders')}
-              onOpenPricing={(tab = 'storage') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
-            />
-          ) : currentTab === 'my-subscriptions' ? (
-            <MySubscriptionsView
-              user={user}
-              initialSection={subscriptionsInitialSection}
-              onBack={() => handleSetTab('folders')}
-              onOpenRenewTarget={(productType, appKey) => {
-                if (productType === 'storage') {
-                  handleOpenAuthenticPricing('storage');
-                } else if (productType === 'ai') {
-                  handleOpenAuthenticPricing('ai');
-                } else if (appKey === 'moyennes') {
-                  handleSetTab('teacher-classes');
-                } else {
-                  handleSetTab('folders');
-                }
-              }}
-            />
-          ) : null}
+          )}
+
+          {mountedCoreTabs['ai-subscriptions'] && (
+            <div className={currentTab === 'ai-subscriptions' ? 'contents' : 'hidden'}>
+              <AiSubscriptionsView
+                onBack={() => handleSetTab('folders')}
+                onOpenPricing={(tab = 'ai') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs['storage-menu'] && (
+            <div className={currentTab === 'storage-menu' ? 'contents' : 'hidden'}>
+              <StorageMenuView
+                onBack={() => handleSetTab('folders')}
+                onOpenPricing={(tab = 'storage') => handleOpenAuthenticPricing(tab as 'ai' | 'renewal' | 'storage')}
+              />
+            </div>
+          )}
+
+          {mountedCoreTabs['my-subscriptions'] && (
+            <div className={currentTab === 'my-subscriptions' ? 'contents' : 'hidden'}>
+              <MySubscriptionsView
+                user={user}
+                initialSection={subscriptionsInitialSection}
+                onBack={() => handleSetTab('folders')}
+                onOpenRenewTarget={(productType, appKey) => {
+                  if (productType === 'storage') {
+                    handleOpenAuthenticPricing('storage');
+                  } else if (productType === 'ai') {
+                    handleOpenAuthenticPricing('ai');
+                  } else if (appKey === 'moyennes') {
+                    handleSetTab('teacher-classes');
+                  } else {
+                    handleSetTab('folders');
+                  }
+                }}
+              />
+            </div>
+          )}
 
           {/* Persistent PublishFileView: mounted on first visit, keeps in-progress uploads, drafts, rejected files & status intact */}
           {(hasOpenedPublishView || currentTab === 'publish-file') && (
@@ -2632,6 +2782,7 @@ export default function App() {
             </div>
           )}
           </React.Suspense>
+          </LazyViewErrorBoundary>
         </main>
       </div>
 
@@ -3184,6 +3335,7 @@ export default function App() {
                   : (isMobileScreen ? '100%' : `minmax(${isAssistantOpen ? "550px" : "320px"}, ${previewLeftWidth}%) minmax(420px, 1fr) ${previewRightWidth}%`),
               }}
             >
+              <LazyViewErrorBoundary onBack={() => setIsStudySpaceOpen(false)}>
               <React.Suspense fallback={<AppViewFallback />}>
                 {/* Column 1: Left Area */}
                 <LeftMenu
@@ -3227,6 +3379,7 @@ export default function App() {
                   setIsResizingRight={setIsResizingRight}
                 />
               </React.Suspense>
+              </LazyViewErrorBoundary>
 
             </div>
           </div>
@@ -3379,8 +3532,7 @@ export default function App() {
       {/* Notification supérieure d'importation et progression des fichiers */}
       <UploadQueueWidget />
 
-      {/* Notification événementielle de mise à jour Cloudflare (sans boucle) */}
-      <AppUpdatePrompt />
+      {/* AppUpdatePrompt est monté globalement dans main.tsx pour détecter les mises à jour sur tous les écrans */}
 
       {/* Bannières flottantes Heads-Up en haut de l'application (empilables & déroulantes style téléphone) */}
       <HeadsUpNotificationCenter

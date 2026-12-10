@@ -85,7 +85,8 @@ export const AppAccessGate: React.FC<AppAccessGateProps> = ({
 }) => {
   const [access, setAccess] = useState<AppAccessResponse | null>(() => {
     try {
-      const cached = sessionStorage.getItem(getCacheKey(appKey));
+      const cacheKey = getCacheKey(appKey);
+      const cached = sessionStorage.getItem(cacheKey) || localStorage.getItem(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed && typeof parsed.allowed === 'boolean') return parsed;
@@ -106,13 +107,21 @@ export const AppAccessGate: React.FC<AppAccessGateProps> = ({
 
   const loadAccess = useCallback(
     async (silent = false) => {
+      // Hors-ligne : ne jamais bloquer une application déjà autorisée en cache
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setLoading(false);
+        return;
+      }
       if (!silent) setLoading(true);
       setError(null);
       try {
         const res = await checkAppAccess(appKey);
         setAccess(res);
         try {
-          sessionStorage.setItem(getCacheKey(appKey), JSON.stringify(res));
+          const cacheKey = getCacheKey(appKey);
+          const serialized = JSON.stringify(res);
+          sessionStorage.setItem(cacheKey, serialized);
+          localStorage.setItem(cacheKey, serialized);
         } catch {
           // Ignore
         }

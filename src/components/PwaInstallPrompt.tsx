@@ -76,9 +76,40 @@ export const PwaInstallPrompt: React.FC = () => {
   const [readyToShow, setReadyToShow] = useState<boolean>(
     () => typeof window !== 'undefined' && Boolean(window.__SC_DEFERRED_INSTALL_PROMPT__)
   );
+  const [positionMode, setPositionMode] = useState<'bottom' | 'top'>('bottom');
+  const [updateBannerVisible, setUpdateBannerVisible] = useState<boolean>(false);
   const [installing, setInstalling] = useState(false);
   const [showManualSteps, setShowManualSteps] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+
+  useEffect(() => {
+    const handleUpdateBannerVisibility = (e: Event) => {
+      const visible = Boolean((e as CustomEvent)?.detail?.visible);
+      setUpdateBannerVisible(visible);
+    };
+    const handleShowInstallTop = () => {
+      if (isRunningStandalone()) return;
+      try {
+        if (localStorage.getItem('studycloud_pwa_installed') === 'true' && !window.__SC_DEFERRED_INSTALL_PROMPT__) {
+          return;
+        }
+        sessionStorage.removeItem('studycloud_pwa_dismissed');
+        localStorage.removeItem('studycloud_pwa_dismissed_at');
+      } catch {}
+      setIsInstalled(false);
+      setDismissed(false);
+      setShowManualSteps(false);
+      setPositionMode('top');
+      setReadyToShow(true);
+    };
+
+    window.addEventListener('studycloud_update_banner_visibility', handleUpdateBannerVisibility);
+    window.addEventListener('studycloud_show_install_top', handleShowInstallTop);
+    return () => {
+      window.removeEventListener('studycloud_update_banner_visibility', handleUpdateBannerVisibility);
+      window.removeEventListener('studycloud_show_install_top', handleShowInstallTop);
+    };
+  }, []);
 
   useEffect(() => {
     if (isRunningStandalone()) {
@@ -194,14 +225,14 @@ export const PwaInstallPrompt: React.FC = () => {
     } catch {}
   };
 
-  if (isInstalled || dismissed || !readyToShow) {
+  if (isInstalled || dismissed || !readyToShow || (positionMode === 'top' && updateBannerVisible)) {
     return null;
   }
 
   const hasDirectNativePrompt = Boolean(deferredPrompt || window.__SC_DEFERRED_INSTALL_PROMPT__);
 
   return (
-    <div className="pwa-prompt-container animate-bounceIn select-none">
+    <div className={`${positionMode === 'top' ? 'pwa-prompt-container-top' : 'pwa-prompt-container'} animate-bounceIn select-none`}>
       <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#141720]/95 backdrop-blur-2xl border border-blue-500/40 p-3.5 sm:p-4 shadow-[0_16px_50px_rgba(0,0,0,0.85),0_0_30px_rgba(37,99,235,0.35)] text-white">
         <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-orange-500 via-blue-500 to-indigo-500" />
 

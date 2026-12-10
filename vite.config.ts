@@ -26,6 +26,8 @@ function swVersionPlugin() {
       }
 
       // Inclure aussi les chunks critiques core dans dist/assets (index-*.js, vendor-react-*.js, vendor-icons-*.js, index-*.css)
+      // ET lister tous les autres chunks UI menus dans BUILD_SECONDARY_ASSETS pour pré-cache silencieux hors-ligne (ouverture 0 ms) !
+      const secondaryBundleAssets = new Set<string>();
       const assetsDir = path.resolve(distDir, 'assets');
       if (fs.existsSync(assetsDir)) {
         try {
@@ -33,9 +35,17 @@ function swVersionPlugin() {
             if (
               /^index-.*\.(js|css)$/.test(file) ||
               /^vendor-react-.*\.js$/.test(file) ||
-              /^vendor-icons-.*\.js$/.test(file)
+              /^vendor-icons-.*\.js$/.test(file) ||
+              /^RightMenu-.*\.css$/.test(file)
             ) {
               precacheBundleAssets.add(`/assets/${file}`);
+            } else if (/\.(js|css)$/.test(file)) {
+              const fullPath = path.join(assetsDir, file);
+              const sizeBytes = fs.statSync(fullPath).size;
+              // Pré-cacher en arrière-plan tous les modules UI (< 1 Mo) pour ouverture instantanée & 100 % hors-ligne
+              if (sizeBytes < 1050 * 1024 && !precacheBundleAssets.has(`/assets/${file}`)) {
+                secondaryBundleAssets.add(`/assets/${file}`);
+              }
             }
           }
         } catch {}
@@ -54,6 +64,11 @@ function swVersionPlugin() {
           /const BUILD_APP_ASSETS = \[[^\]]*\];/,
           `const BUILD_APP_ASSETS = ${injectedAssetsJson};`
         );
+        const injectedSecondaryJson = JSON.stringify(Array.from(secondaryBundleAssets));
+        content = content.replace(
+          /const BUILD_SECONDARY_ASSETS = \[[^\]]*\];/,
+          `const BUILD_SECONDARY_ASSETS = ${injectedSecondaryJson};`
+        );
         content += `\n// BUILD_DEPLOY_VERSION_${currentBuildId}\n`;
         for (let attempt = 0; attempt < 5; attempt++) {
           try {
@@ -67,7 +82,7 @@ function swVersionPlugin() {
           }
         }
         console.log(
-          `[PWA] dist/sw.js versionné : v${currentBuildId} (${precacheBundleAssets.size} assets cœur pré-cachés pour le hors-ligne)`
+          `[PWA] dist/sw.js versionné : v${currentBuildId} (${precacheBundleAssets.size} assets cœur + ${secondaryBundleAssets.size} menus pré-cachés pour le hors-ligne)`
         );
       }
 

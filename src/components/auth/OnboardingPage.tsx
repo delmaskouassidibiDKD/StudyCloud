@@ -687,6 +687,13 @@ export function OnboardingPage() {
 
         clearAllOnboardingTimers();
 
+        // Marquer le compte nouvellement créé pour réafficher la bannière de téléchargement en haut à la 1re entrée
+        try {
+          localStorage.setItem('sc_pwa_post_signup_pending', String(res.data.id || '1'));
+          sessionStorage.removeItem('studycloud_pwa_dismissed');
+          localStorage.removeItem('studycloud_pwa_dismissed_at');
+        } catch {}
+
         updateProfile({
           ...res.data,
           is_onboarded: 1,

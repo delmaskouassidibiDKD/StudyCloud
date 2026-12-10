@@ -12,24 +12,25 @@ import { LanguageSelector } from './LanguageSelector';
 import { SUPPORTED_LANGUAGES, getCurrentLanguage, applyLanguage } from '../services/languageService';
 import { AppAccessGate } from './AppAccessGate';
 import { DkdStore3DIcon } from './DkdStore3DIcon';
+import { lazyWithRetry, LazyViewErrorBoundary } from '../utils/lazyWithRetry';
 
-const NotificationsView = React.lazy(() => import('./NotificationsView').then(m => ({ default: m.NotificationsView })));
-const DelmasChat = React.lazy(() => import('./DelmasChat').then(m => ({ default: m.DelmasChat })));
-const PricingView = React.lazy(() => import('./PricingView').then(m => ({ default: m.PricingView })));
-const FilesMenuView = React.lazy(() => import('./FilesMenuView').then(m => ({ default: m.FilesMenuView })));
-const ScheduleMenuView = React.lazy(() => import('./ScheduleMenuView').then(m => ({ default: m.ScheduleMenuView })));
-const NotesMenuView = React.lazy(() => import('./NotesMenuView').then(m => ({ default: m.NotesMenuView })));
-const GradesMenuView = React.lazy(() => import('./GradesMenuView').then(m => ({ default: m.GradesMenuView })));
-const CalendarMenuView = React.lazy(() => import('./CalendarMenuView').then(m => ({ default: m.CalendarMenuView })));
-const HomeFavoritesMenuView = React.lazy(() => import('./HomeFavoritesMenuView').then(m => ({ default: m.HomeFavoritesMenuView })));
-const ClockMenuView = React.lazy(() => import('./ClockMenuView').then(m => ({ default: m.ClockMenuView })));
-const LevelMenuView = React.lazy(() => import('./LevelMenuView').then(m => ({ default: m.LevelMenuView })));
-const CalculatorMenuView = React.lazy(() => import('./CalculatorMenuView').then(m => ({ default: m.CalculatorMenuView })));
-const StorageMenuView = React.lazy(() => import('./StorageMenuView').then(m => ({ default: m.StorageMenuView })));
-const Page1FilesMenuView = React.lazy(() => import('./Page1FilesMenuView').then(m => ({ default: m.Page1FilesMenuView })));
-const RedRobotMenuView = React.lazy(() => import('./RedRobotMenuView').then(m => ({ default: m.RedRobotMenuView })));
-const TeacherClassesView = React.lazy(() => import('./teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })));
-const DkdStoreView = React.lazy(() => import('./DkdStoreView').then(m => ({ default: m.DkdStoreView })));
+const NotificationsView = lazyWithRetry(() => import('./NotificationsView').then(m => ({ default: m.NotificationsView })), 'NotificationsView');
+const DelmasChat = lazyWithRetry(() => import('./DelmasChat').then(m => ({ default: m.DelmasChat })), 'DelmasChat');
+const PricingView = lazyWithRetry(() => import('./PricingView').then(m => ({ default: m.PricingView })), 'PricingView');
+const FilesMenuView = lazyWithRetry(() => import('./FilesMenuView').then(m => ({ default: m.FilesMenuView })), 'FilesMenuView');
+const ScheduleMenuView = lazyWithRetry(() => import('./ScheduleMenuView').then(m => ({ default: m.ScheduleMenuView })), 'ScheduleMenuView');
+const NotesMenuView = lazyWithRetry(() => import('./NotesMenuView').then(m => ({ default: m.NotesMenuView })), 'NotesMenuView');
+const GradesMenuView = lazyWithRetry(() => import('./GradesMenuView').then(m => ({ default: m.GradesMenuView })), 'GradesMenuView');
+const CalendarMenuView = lazyWithRetry(() => import('./CalendarMenuView').then(m => ({ default: m.CalendarMenuView })), 'CalendarMenuView');
+const HomeFavoritesMenuView = lazyWithRetry(() => import('./HomeFavoritesMenuView').then(m => ({ default: m.HomeFavoritesMenuView })), 'HomeFavoritesMenuView');
+const ClockMenuView = lazyWithRetry(() => import('./ClockMenuView').then(m => ({ default: m.ClockMenuView })), 'ClockMenuView');
+const LevelMenuView = lazyWithRetry(() => import('./LevelMenuView').then(m => ({ default: m.LevelMenuView })), 'LevelMenuView');
+const CalculatorMenuView = lazyWithRetry(() => import('./CalculatorMenuView').then(m => ({ default: m.CalculatorMenuView })), 'CalculatorMenuView');
+const StorageMenuView = lazyWithRetry(() => import('./StorageMenuView').then(m => ({ default: m.StorageMenuView })), 'StorageMenuView');
+const Page1FilesMenuView = lazyWithRetry(() => import('./Page1FilesMenuView').then(m => ({ default: m.Page1FilesMenuView })), 'Page1FilesMenuView');
+const RedRobotMenuView = lazyWithRetry(() => import('./RedRobotMenuView').then(m => ({ default: m.RedRobotMenuView })), 'RedRobotMenuView');
+const TeacherClassesView = lazyWithRetry(() => import('./teacher/TeacherClassesView').then(m => ({ default: m.TeacherClassesView })), 'TeacherClassesView');
+const DkdStoreView = lazyWithRetry(() => import('./DkdStoreView').then(m => ({ default: m.DkdStoreView })), 'DkdStoreView');
 
 const FoldersSubViewFallback: React.FC = () => (
   <div className="w-full h-full min-h-[60vh] flex items-center justify-center bg-[#FDFBF7] dark:bg-[#0b0f19]">
@@ -1988,15 +1989,17 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       </div>
 
       {isNotificationsOpen && (
-        <React.Suspense fallback={<FoldersSubViewFallback />}>
-          <NotificationsView
-            onBack={() => {
-              setIsNotificationsOpen(false);
-              window.dispatchEvent(new Event('studycloud_notifications_updated'));
-            }}
-            initialSection={notificationsInitialSection}
-          />
-        </React.Suspense>
+        <LazyViewErrorBoundary onBack={() => setIsNotificationsOpen(false)}>
+          <React.Suspense fallback={<FoldersSubViewFallback />}>
+            <NotificationsView
+              onBack={() => {
+                setIsNotificationsOpen(false);
+                window.dispatchEvent(new Event('studycloud_notifications_updated'));
+              }}
+              initialSection={notificationsInitialSection}
+            />
+          </React.Suspense>
+        </LazyViewErrorBoundary>
       )}
       
       {/* Delmas IA Overlay Modal - Isolé hors du header avec createPortal vers document.body (ne subit aucune déformation ni creux) */}
@@ -2008,11 +2011,13 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             className="pointer-events-auto w-full sm:w-[420px] md:w-[480px] h-[85vh] sm:h-[82vh] sm:max-h-[820px] bg-[#16181d]/96 backdrop-blur-xl sm:rounded-3xl rounded-t-3xl border border-zinc-700/70 shadow-2xl flex flex-col overflow-hidden relative text-left"
             onClick={(e) => e.stopPropagation()}
           >
-            <React.Suspense fallback={<FoldersSubViewFallback />}>
-              <DelmasChat
-                onClose={() => setIsAssistantOpen(false)}
-              />
-            </React.Suspense>
+            <LazyViewErrorBoundary onBack={() => setIsAssistantOpen(false)}>
+              <React.Suspense fallback={<FoldersSubViewFallback />}>
+                <DelmasChat
+                  onClose={() => setIsAssistantOpen(false)}
+                />
+              </React.Suspense>
+            </LazyViewErrorBoundary>
           </div>
         </div>,
         document.body
@@ -2523,6 +2528,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         </div>
       )}
 
+      <LazyViewErrorBoundary key={viewMode} onBack={() => setViewMode('home')}>
       <React.Suspense fallback={<FoldersSubViewFallback />}>
       {viewMode === 'abondamment' && (
         <PricingView
@@ -2655,6 +2661,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         />
       )}
       </React.Suspense>
+      </LazyViewErrorBoundary>
 
       {viewMode === 'home' && (
         <div
