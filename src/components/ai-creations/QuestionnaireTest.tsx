@@ -117,29 +117,9 @@ function normalizeQuestions(input: any): QuestionQCM[] {
       }
     }
 
-    // 3. If STILL placeholders or missing options, provide meaningful pedagogical choices
-    if (cleanOptions.length === 0 || cleanOptions.every(isPlaceholderOption)) {
-      const isBooleanStatement =
-        typeof q.isTrue === 'boolean' ||
-        typeof q.correctAnswer === 'boolean' ||
-        typeof q.correct_answer === 'boolean' ||
-        q.type === 'true_false' ||
-        q.type === 'vf' ||
-        (!rawQuestion.includes('?') && (rawQuestion.includes('doit') || rawQuestion.includes('est') || rawQuestion.includes('permet') || rawQuestion.length > 50));
-
-      if (isBooleanStatement) {
-        cleanOptions = [
-          "Vrai — Cette affirmation est exacte et conforme aux principes du cours",
-          "Faux — Cette affirmation est erronée ou incomplète"
-        ];
-      } else {
-        cleanOptions = [
-          "Proposition conforme aux spécifications et règles de dimensionnement",
-          "Proposition restrictive omettant les pertes et contraintes physiques",
-          "Effet inverse : augmentation des dégradations thermiques",
-          "Sans influence directe sur le rendement global de l'installation"
-        ];
-      }
+    // 3. ZÉRO options factices hors-sujet : ignorer toute question sans vraies propositions valides
+    if (cleanOptions.length < 2 || cleanOptions.every(isPlaceholderOption)) {
+      return null;
     }
 
     let corrIdx = 0;
@@ -186,7 +166,7 @@ function normalizeQuestions(input: any): QuestionQCM[] {
       correctIndex: newCorrectIndex,
       explanation: sanitizedExpl || explText
     };
-  });
+  }).filter((item): item is QuestionQCM => Boolean(item));
 }
 
 export default function QuestionnaireTest({ data, title }: { data?: any; title?: string }) {

@@ -127,14 +127,8 @@ export default function VraiOuFauxTest({ data }: { data?: any }) {
               Vrai ou Faux Test (Évaluation notée)
             </h3>
             <p className="text-stone-500 text-sm md:text-base max-w-lg mx-auto leading-relaxed">
-              Espace d'évaluation prêt. Demandez à l'IA de générer une série d'affirmations à cocher pour tester vos connaissances. Vos réponses seront validées avec score et corrigé complet.
+              Aucune affirmation n'a encore été générée pour ce document. Relancez la création depuis le Studio de Créations.
             </p>
-          </div>
-          <div className="pt-2 flex justify-center">
-            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-semibold text-stone-600">
-              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-              Conteneur adaptatif étirable pour toute série d'exercices
-            </span>
           </div>
         </div>
       </div>

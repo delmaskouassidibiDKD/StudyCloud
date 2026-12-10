@@ -17,6 +17,7 @@
  */
 
 import { z } from "zod";
+import { detectPromptOrInstructionLeaks } from "../creations/deterministicQa.js";
 import { type CreationResult, type CreationType } from "../creations/types.js";
 import { safeJsonParse, validateAndFormatCreation } from "../creations/validator.js";
 import {
@@ -155,6 +156,14 @@ export function auditCreationQuality(
 
   const cType = formatted.creation_type;
   const d = formatted.creation_data;
+
+  // Contrôle anti-fuite de prompts / consignes internes (0 tolérance)
+  const leakedPrompts = detectPromptOrInstructionLeaks(d);
+  if (leakedPrompts.length > 0) {
+    errors.push(
+      `Fuite d'instructions techniques ou de gabarit générique détectée (${leakedPrompts.slice(0, 2).join(" ; ")}). Supprime toute consigne, référence à KaTeX/LaTeX/Palier/Prompt et rédige uniquement du vrai contenu pédagogique issu du document.`
+    );
+  }
 
   if (cType === "questionnaire" || cType === "questionnaire-test") {
     const qs = Array.isArray(d.questions) ? d.questions : [];

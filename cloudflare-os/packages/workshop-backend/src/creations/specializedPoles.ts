@@ -117,7 +117,7 @@ function buildUniqueStudentAngleHint(): string {
     "Mets en valeur les liens logiques entre concepts, les contre-exemples pertinents et la clarté de rédaction.",
   ];
   const chosen = angles[seed % angles.length];
-  return `[UNICITÉ CRÉATION #${seed.toString(36).toUpperCase()}] : ${chosen} Formule des questions/énoncés originaux et non stéréotypés, 100 % ancrés dans le document source.`;
+  return `ANGLE PÉDAGOGIQUE : ${chosen} Interdiction absolue de recopier nos instructions ou d'écrire des termes techniques internes (KaTeX, LaTeX, Palier, Prompt, JSON) dans les textes destinés à l'étudiant.`;
 }
 
 /**
@@ -183,8 +183,22 @@ function buildFocusedSourceContext(params: {
     parts.push(compactSessionMemory.slice(0, 2200));
   }
 
-  if (userPrompt && userPrompt.trim().length > 4) {
-    parts.push(`[CONSIGNE DE L'ÉTUDIANT] : ${userPrompt.trim().slice(0, 800)}`);
+  // Ne transmettre que les consignes réelles de l'étudiant, jamais les gabarits internes automatiques
+  const cleanedUserPrompt = String(userPrompt || "")
+    .split("\n")
+    .filter((ln) => {
+      const t = ln.trim();
+      if (!t) return false;
+      if (/^(?:Con[çc]ois\s+le\s+support\s+interactif|LANGUE\s+OBLIGATOIRE|R[eé]dige\s+directement\s+un\s+contenu|Consigne\s+sp[eé]cifique\s+de\s+l['’][eé]tudiant\s*:\s*["«]?(?:Extrais\s+l['’]ensemble|Con[çc]ois\s+un|Pr[eé]pare\s+une\s+[eé]preuve))/i.test(t)) {
+        return false;
+      }
+      return true;
+    })
+    .join(" ")
+    .trim();
+
+  if (cleanedUserPrompt.length > 4) {
+    parts.push(`[DEMANDE PARTICULIÈRE] : ${cleanedUserPrompt.slice(0, 500)}`);
   }
 
   return parts.join("\n\n");

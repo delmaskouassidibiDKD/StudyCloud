@@ -104,83 +104,14 @@ function sanitizeQuestionText(rawText: string, index: number, fallbackTheme?: st
   return t;
 }
 
-// Gabarit pédagogique par défaut avec 8 questions progressives totalisant 20 points
-const EMPTY_TEMPLATE_EXERCISE: NormalizedExercise = {
-  title: "Série d'Exercices Écrits & Application Pratique",
-  context: "Mise en situation d'entraînement : cet espace s'étire automatiquement selon la longueur de votre sujet, de vos données expérimentales et de vos formules mathématiques en KaTeX (ex : $\\underline{H}(j\\omega) = \\dfrac{T_0}{1 + j\\dfrac{\\omega}{\\omega_0}}$). Demandez à l'IA dans le chat de concevoir une série d'exercices sur votre cours !",
-  questions: [
-    {
-      id: 'q_1',
-      number: 1,
-      points: 2.5,
-      text: "Énoncer les hypothèses de base et définir les grandeurs fondamentales intervenant dans le système.",
-      sampleAnswer: "Identification rigoureuse des conditions initiales, des grandeurs physiques et du modèle théorique directeur."
-    },
-    {
-      id: 'q_2',
-      number: 2,
-      points: 2.5,
-      text: "Établir l'équation directrice ou la fonction de transfert analytique en détaillant chaque étape.",
-      sampleAnswer: "Application des théorèmes généraux et dérivation algébrique sans omission d'étapes."
-    },
-    {
-      id: 'q_3',
-      number: 3,
-      points: 2.5,
-      text: "Mettre l'expression sous forme canonique et identifier les paramètres caractéristiques ($T_0$, $\\omega_0$, $Q$, etc.).",
-      sampleAnswer: "Factorisation par les termes directeurs et identification directe des grandeurs remarquables."
-    },
-    {
-      id: 'q_4',
-      number: 4,
-      points: 2.5,
-      text: "Mener l'étude asymptotique du comportement aux basses et hautes fréquences.",
-      sampleAnswer: "Calcul des limites mathématiques quand la variable tend vers 0 et vers l'infini avec conclusions physiques."
-    },
-    {
-      id: 'q_5',
-      number: 5,
-      points: 2.5,
-      text: "Déterminer la pulsation de coupure à $-3\\text{ dB}$ et expliciter la condition d'égalité correspondante.",
-      sampleAnswer: "Résolution de l'égalité $|\\underline{H}(j\\omega_c)| = \\dfrac{|\\underline{H}|_{max}}{\\sqrt{2}}$ et calcul de $\\omega_c$."
-    },
-    {
-      id: 'q_6',
-      number: 6,
-      points: 2.5,
-      text: "Effectuer l'application numérique détaillée avec les valeurs données et vérifier l'homogénéité des unités.",
-      sampleAnswer: "Remplacement pas à pas avec précision des unités du Système International et arrondi adapté."
-    },
-    {
-      id: 'q_7',
-      number: 7,
-      points: 2.5,
-      text: "Tracer ou représenter l'allure de la courbe caractéristique ou le graphe d'évolution de la grandeur étudiée.",
-      sampleAnswer: "Construction des asymptotes, positionnement de la pulsation caractéristique et tracé de la courbe réelle."
-    },
-    {
-      id: 'q_8',
-      number: 8,
-      points: 2.5,
-      text: "Conclure sur le domaine de validité du modèle et proposer une optimisation pour répondre au cahier des charges.",
-      sampleAnswer: "Analyse critique des performances, comparaison aux exigences et proposition de réglage des paramètres."
-    }
-  ],
-  correction: {
-    steps: "La résolution officielle détaillée pas à pas de chaque question s'affichera ici après la soumission de votre copie.",
-    examples: [
-      "Exemple 1 : Cas concret d'application en laboratoire avec mesures réelles.",
-      "Exemple 2 : Cas particulier d'examen avec méthode de vérification rapide."
-    ]
-  },
-  isTemplate: true
-};
-
 function normalizeWrittenExercise(input: any, fallbackTitle?: string): NormalizedExercise {
   if (!input || (typeof input === 'object' && Object.keys(input).length === 0)) {
     return {
-      ...EMPTY_TEMPLATE_EXERCISE,
-      title: fallbackTitle || EMPTY_TEMPLATE_EXERCISE.title
+      title: fallbackTitle || "Exercices Écrits",
+      context: "",
+      questions: [],
+      correction: { steps: "", examples: [] },
+      isTemplate: true
     };
   }
 
@@ -261,67 +192,15 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
     });
   }
 
-  // Si aucune question n'a pu être extraite, générer une série académique complète de 8 questions
+  // ZÉRO fabrication de 8 questions d'électronique/Bode factices : retourner uniquement les vraies questions issues du document
   if (questions.length === 0) {
-    const subjectName = fallbackTitle || "ce cours";
-    questions = [
-      {
-        id: 'q_1',
-        number: 1,
-        text: `Définir les notions fondamentales et préciser les hypothèses physiques/théoriques posées dans le cours « ${subjectName} ».`,
-        points: 2.5,
-        sampleAnswer: "Définition rigoureuse avec rappel des conventions et cadre théorique."
-      },
-      {
-        id: 'q_2',
-        number: 2,
-        text: `Établir l'expression analytique directrice ou la formule générale reliant les grandeurs étudiées.`,
-        points: 2.5,
-        sampleAnswer: "Démonstration algébrique étape par étape justifiée par les théorèmes fondamentaux."
-      },
-      {
-        id: 'q_3',
-        number: 3,
-        text: `Mettre l'expression sous forme canonique et identifier les pulsations, gains ou constantes caractéristiques.`,
-        points: 2.5,
-        sampleAnswer: "Identification méthodique des paramètres canoniques et comparaison aux formes de référence."
-      },
-      {
-        id: 'q_4',
-        number: 4,
-        text: `Étudier le comportement asymptotique aux régimes limites (basses fréquences, hautes fréquences ou temps infini).`,
-        points: 2.5,
-        sampleAnswer: "Calcul des limites exactes avec équivalents mathématiques et interprétation physique."
-      },
-      {
-        id: 'q_5',
-        number: 5,
-        text: `Calculer la valeur critique ou la pulsation de coupure et expliciter la condition d'atténuation.`,
-        points: 2.5,
-        sampleAnswer: "Application de la définition formelle de coupure et résolution méthodique."
-      },
-      {
-        id: 'q_6',
-        number: 6,
-        text: `Mener l'application numérique avec précision en indiquant les étapes intermédiaires et les unités adaptées.`,
-        points: 2.5,
-        sampleAnswer: "Calcul numérique détaillé avec conformité dimensionnelle et respect des chiffres significatifs."
-      },
-      {
-        id: 'q_7',
-        number: 7,
-        text: `Tracer ou décrire qualitativement les courbes représentatives ou le profil caractéristique de la grandeur.`,
-        points: 2.5,
-        sampleAnswer: "Description des asymptotes, des pentes en dB/décade et du point remarquable à la fréquence caractéristique."
-      },
-      {
-        id: 'q_8',
-        number: 8,
-        text: `Proposer une analyse critique du résultat obtenu et expliquer comment compenser ou ajuster les paramètres du système.`,
-        points: 2.5,
-        sampleAnswer: "Synthèse argumentée avec proposition d'ajustement conforme au cahier des charges."
-      }
-    ];
+    return {
+      title,
+      context: "",
+      questions: [],
+      correction: { steps: "", examples: [] },
+      isTemplate: true
+    };
   }
 
   // 3. Répartition rigoureuse des points sur 20 au total sans glitch flottant
@@ -632,6 +511,19 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
   const handlePrint = () => {
     window.print();
   };
+
+  if (!exercise.questions || exercise.questions.length === 0) {
+    return (
+      <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+          <h3 className="text-lg font-bold text-white">Exercices écrits non disponibles</h3>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Cette série d'exercices n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div id="module-exercices-ecrits" className="w-full min-h-full bg-slate-100/70 flex flex-col pb-24 font-sans">

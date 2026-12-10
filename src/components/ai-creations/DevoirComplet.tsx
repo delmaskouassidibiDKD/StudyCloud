@@ -220,39 +220,28 @@ export function normalizeExamData(data: any, title?: string) {
     return txt.length >= 10 && !isGenericOrPlaceholderText(txt);
   });
 
-  const fiche1Questions: NormalizedQuestion[] = validQ1.length >= 2
-    ? validQ1.slice(0, 3).map((q: any, i: number) => {
-        const text = extractCleanQuestionText(q);
-        seenQuestionTexts.add(normalizeKey(text));
-        return {
-          id: (typeof q === 'object' && q.id) ? q.id : `p1_q${i + 1}`,
-          number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
-          type: 'open' as const,
-          points: Number(q?.points) || (i === 0 ? 3 : (i === 1 ? 3 : 2)),
-          texte: text,
-          sampleAnswer: (typeof q === 'object' ? (q.sampleAnswer || q.reponse || q.correction || q.answer || '') : '') || domainDefaults.s1.questions[i]?.sampleAnswer || "Démonstration théorique et calculs détaillés étape par étape."
-        };
-      })
-    : domainDefaults.s1.questions.map((q) => {
-        seenQuestionTexts.add(normalizeKey(q.texte));
-        return q;
-      });
+  // ZÉRO substitution par des examens factices hors-sujet : uniquement les vraies questions issues du document !
+  const fiche1Questions: NormalizedQuestion[] = validQ1.slice(0, 3).map((q: any, i: number) => {
+    const text = extractCleanQuestionText(q);
+    seenQuestionTexts.add(normalizeKey(text));
+    return {
+      id: (typeof q === 'object' && q.id) ? q.id : `p1_q${i + 1}`,
+      number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+      type: 'open' as const,
+      points: Number(q?.points) || (i === 0 ? 3 : (i === 1 ? 3 : 2)),
+      texte: text,
+      sampleAnswer: (typeof q === 'object' ? (q.sampleAnswer || q.reponse || q.correction || q.answer || '') : '')
+    };
+  });
 
   const rawProblemStatement = s1Candidate?.problem_statement || s1Candidate?.enonce || s1Candidate?.context || s1Candidate?.contexte || rawEx1?.enonce || rawEx1?.context || "";
-  const isStatementValid = rawProblemStatement && rawProblemStatement.trim().length >= 40 && !isGenericOrPlaceholderText(rawProblemStatement);
-  const fiche1Statement = isStatementValid
-    ? rawProblemStatement.trim()
-    : domainDefaults.s1.problem_statement || `Étude de cas approfondie et modélisation sur "${discipline}". Analysez attentivement les données ci-dessous et répondez aux questions en rédigeant vos démonstrations et calculs détaillés sur les lignes prévues à cet effet.`;
+  const isStatementValid = rawProblemStatement && rawProblemStatement.trim().length >= 30 && !isGenericOrPlaceholderText(rawProblemStatement);
+  const fiche1Statement = isStatementValid ? rawProblemStatement.trim() : "";
 
   const fiche1Correction = s1Candidate?.correction && typeof s1Candidate.correction === 'object' ? {
-    steps: s1Candidate.correction.steps || s1Candidate.correction.explication || domainDefaults.s1.correction?.steps || '',
-    examples: Array.isArray(s1Candidate.correction.examples) && s1Candidate.correction.examples.length > 0 
-      ? s1Candidate.correction.examples 
-      : domainDefaults.s1.correction?.examples || ["Exemple 1 : Cas concret d'application", "Exemple 2 : Dimensionnement pratique"]
-  } : domainDefaults.s1.correction || {
-    steps: `Corrigé analytique de l'Exercice 1 : application rigoureuse des théorèmes de ${discipline}.`,
-    examples: ["Exemple 1 : Cas concret d'application", "Exemple 2 : Dimensionnement pratique"]
-  };
+    steps: s1Candidate.correction.steps || s1Candidate.correction.explication || '',
+    examples: Array.isArray(s1Candidate.correction.examples) ? s1Candidate.correction.examples : []
+  } : { steps: '', examples: [] };
 
   // ========================================================================
   // 2. EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES (QCM à cocher)
@@ -276,51 +265,36 @@ export function normalizeExamData(data: any, title?: string) {
     return true;
   });
 
-  const fiche2Questions: NormalizedQuestion[] = validQ2.length >= 2
-    ? validQ2.slice(0, 4).map((q: any, i: number) => {
-        const text = extractCleanQuestionText(q);
-        seenQuestionTexts.add(normalizeKey(text));
+  const fiche2Questions: NormalizedQuestion[] = validQ2
+    .slice(0, 4)
+    .map((q: any, i: number) => {
+      const text = extractCleanQuestionText(q);
+      seenQuestionTexts.add(normalizeKey(text));
 
-        const rawOpts = Array.isArray(q.options) && q.options.length >= 2
-          ? q.options
-          : (Array.isArray(q.choices) && q.choices.length >= 2 ? q.choices : null);
-        
-        // Vérification anti-placeholder : si les options contiennent "Proposition A" ou sont vides, utiliser le domaine
-        const hasPlaceholderOpts = !rawOpts || rawOpts.some((opt: any) => isGenericOrPlaceholderText(opt));
-        const finalOptions = hasPlaceholderOpts
-          ? (domainDefaults.s2.questions[i]?.options || [
-              "Option exacte validée par la démonstration théorique",
-              "Deuxième hypothèse alternative non conforme",
-              "Troisième proposition divergente",
-              "Quatrième cas limite exclu"
-            ])
-          : rawOpts.map((opt: any) => String(opt).trim());
+      const rawOpts = Array.isArray(q.options) && q.options.length >= 2
+        ? q.options
+        : (Array.isArray(q.choices) && q.choices.length >= 2 ? q.choices : null);
 
-        return {
-          id: (typeof q === 'object' && q.id) ? q.id : `p2_q${i + 1}`,
-          number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
-          type: 'multiple_choice' as const,
-          points: Number(q?.points) || 1.5,
-          texte: text,
-          options: finalOptions,
-          correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : (typeof q.correct_index === 'number' ? q.correct_index : (typeof q.bonne_reponse === 'number' ? q.bonne_reponse : 0)),
-          explication: q.explication || q.explanation || q.justification || domainDefaults.s2.questions[i]?.explication || "Justification théorique et analyse du cours."
-        };
-      })
-    : domainDefaults.s2.questions.map((q) => {
-        seenQuestionTexts.add(normalizeKey(q.texte));
-        return q;
-      });
+      const hasPlaceholderOpts = !rawOpts || rawOpts.some((opt: any) => isGenericOrPlaceholderText(opt));
+      if (hasPlaceholderOpts) return null;
+
+      return {
+        id: (typeof q === 'object' && q.id) ? q.id : `p2_q${i + 1}`,
+        number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+        type: 'multiple_choice' as const,
+        points: Number(q?.points) || 1.5,
+        texte: text,
+        options: rawOpts.map((opt: any) => String(opt).trim()),
+        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : (typeof q.correct_index === 'number' ? q.correct_index : (typeof q.bonne_reponse === 'number' ? q.bonne_reponse : 0)),
+        explication: q.explication || q.explanation || q.justification || ""
+      };
+    })
+    .filter((item): item is NormalizedQuestion => Boolean(item));
 
   const fiche2Correction = s2Candidate?.correction && typeof s2Candidate.correction === 'object' ? {
-    steps: s2Candidate.correction.steps || s2Candidate.correction.explication || domainDefaults.s2.correction?.steps || '',
-    examples: Array.isArray(s2Candidate.correction.examples) && s2Candidate.correction.examples.length > 0 
-      ? s2Candidate.correction.examples 
-      : domainDefaults.s2.correction?.examples || ["Exemple 1 : Vérification par calcul direct", "Exemple 2 : Élimination des pièges classiques"]
-  } : domainDefaults.s2.correction || {
-    steps: `Corrigé type du QCM : justification analytique de chaque proposition exacte.`,
-    examples: ["Exemple 1 : Vérification par calcul direct", "Exemple 2 : Élimination des pièges classiques"]
-  };
+    steps: s2Candidate.correction.steps || s2Candidate.correction.explication || '',
+    examples: Array.isArray(s2Candidate.correction.examples) ? s2Candidate.correction.examples : []
+  } : { steps: '', examples: [] };
 
   // ========================================================================
   // 3. EXERCICE 3 : TEST DE DISCRIMINATION CONCEPTUELLE — VRAI OU FAUX
@@ -349,66 +323,54 @@ export function normalizeExamData(data: any, title?: string) {
     return true;
   });
 
-  const fiche3Questions: NormalizedQuestion[] = validQ3.length >= 2
-    ? validQ3.slice(0, 4).map((q: any, i: number) => {
-        const text = extractCleanQuestionText(q);
-        seenQuestionTexts.add(normalizeKey(text));
-        return {
-          id: (typeof q === 'object' && q.id) ? q.id : `p3_q${i + 1}`,
-          number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
-          type: 'true_false' as const,
-          points: Number(q?.points) || 1.5,
-          texte: text,
-          correctValue: typeof q.correctValue === 'boolean'
-            ? q.correctValue
-            : (typeof q.correct_answer === 'boolean'
-              ? q.correct_answer
-              : (typeof q.isTrue === 'boolean'
-                ? q.isTrue
-                : (q.reponse === true || q.reponse === 'VRAI' || q.reponse === 'true' || (i % 2 === 0)))),
-          explication: q.explication || q.explanation || domainDefaults.s3.questions[i]?.explication || "Démonstration théorique et conditions d'application de la règle."
-        };
-      })
-    : domainDefaults.s3.questions.map((q) => {
-        seenQuestionTexts.add(normalizeKey(q.texte));
-        return q;
-      });
+  const fiche3Questions: NormalizedQuestion[] = validQ3.slice(0, 4).map((q: any, i: number) => {
+    const text = extractCleanQuestionText(q);
+    seenQuestionTexts.add(normalizeKey(text));
+    return {
+      id: (typeof q === 'object' && q.id) ? q.id : `p3_q${i + 1}`,
+      number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+      type: 'true_false' as const,
+      points: Number(q?.points) || 1.5,
+      texte: text,
+      correctValue: typeof q.correctValue === 'boolean'
+        ? q.correctValue
+        : (typeof q.correct_answer === 'boolean'
+          ? q.correct_answer
+          : (typeof q.isTrue === 'boolean'
+            ? q.isTrue
+            : (q.reponse === true || q.reponse === 'VRAI' || q.reponse === 'true' || (i % 2 === 0)))),
+      explication: q.explication || q.explanation || ""
+    };
+  });
 
   const fiche3Correction = s3Candidate?.correction && typeof s3Candidate.correction === 'object' ? {
-    steps: s3Candidate.correction.steps || s3Candidate.correction.explication || domainDefaults.s3.correction?.steps || '',
-    examples: Array.isArray(s3Candidate.correction.examples) && s3Candidate.correction.examples.length > 0 
-      ? s3Candidate.correction.examples 
-      : domainDefaults.s3.correction?.examples || ["Exemple 1 : Cas d'application concrète", "Exemple 2 : Analyse critique du contre-exemple"]
-  } : domainDefaults.s3.correction || {
-    steps: `Corrigé type de la Fiche 3 : analyse des conditions de validité des affirmations.`,
-    examples: ["Exemple 1 : Cas d'application concrète", "Exemple 2 : Analyse critique du contre-exemple"]
-  };
+    steps: s3Candidate.correction.steps || s3Candidate.correction.explication || '',
+    examples: Array.isArray(s3Candidate.correction.examples) ? s3Candidate.correction.examples : []
+  } : { steps: '', examples: [] };
 
-  // ========================================================================
-  // GARANTIE ABSOLUE : EXACTEMENT 3 EXERCICES COMPLETS ET PEUPLÉS (PAS PLUS NI MOINS)
-  // ========================================================================
+  // N'inclure QUE les sections contenant de vraies questions issues du document (ZÉRO exercice factice)
   const sections: NormalizedSection[] = [
-    {
+    ...(fiche1Questions.length > 0 ? [{
       id: 'sec_1',
-      title: "EXERCICE 1 : PROBLÈME MAJEUR & CALCULS RÉDIGÉS (8 POINTS)",
+      title: s1Candidate?.title || "EXERCICE 1 : PROBLÈME MAJEUR & RÉDACTION (8 POINTS)",
       problem_statement: fiche1Statement,
       questions: fiche1Questions,
       correction: fiche1Correction
-    },
-    {
+    }] : []),
+    ...(fiche2Questions.length > 0 ? [{
       id: 'sec_2',
-      title: "EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES — QCM (6 POINTS)",
+      title: s2Candidate?.title || "EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES — QCM (6 POINTS)",
       problem_statement: "",
       questions: fiche2Questions,
       correction: fiche2Correction
-    },
-    {
+    }] : []),
+    ...(fiche3Questions.length > 0 ? [{
       id: 'sec_3',
-      title: "EXERCICE 3 : TEST DE DISCRIMINATION CONCEPTUELLE — VRAI OU FAUX (6 POINTS)",
+      title: s3Candidate?.title || "EXERCICE 3 : VRAI OU FAUX (6 POINTS)",
       problem_statement: "",
       questions: fiche3Questions,
       correction: fiche3Correction
-    }
+    }] : [])
   ];
 
   const examHeader = {
@@ -731,6 +693,19 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
       : null);
 
   const activeSection = sections[Math.min(currentPage - 1, sections.length - 1)] || sections[0];
+
+  if (!activeSection || sections.length === 0) {
+    return (
+      <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+          <h3 className="text-lg font-bold text-white">Devoir complet non disponible</h3>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Cette épreuve n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div id="module-devoir-complet" className="w-full min-h-screen bg-stone-200 relative overflow-x-hidden pb-28">

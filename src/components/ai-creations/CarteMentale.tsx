@@ -581,7 +581,7 @@ function layoutChildren(
 }
 
 export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
-  if (!data) return INITIAL_NODES;
+  if (!data) return [];
   if (Array.isArray(data.nodes) && data.nodes.length > 0) {
     return data.nodes.map((node: MindNode) => {
       const dims = computeNodeDimensions(node.text, node.level || 2, !!node.isCentral);
@@ -616,7 +616,7 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
   }
 
   const unnested = actualData?.mind_map || actualData?.mindmap || actualData?.mindMap || actualData?.creation_data || actualData;
-  if (!unnested) return INITIAL_NODES;
+  if (!unnested) return [];
 
   let rootText = unnested.label || unnested.root_title || unnested.rootTitle || unnested.title || unnested.root?.text || unnested.root?.label || unnested.root?.title || fallbackTitle || 'Carte Mentale';
   let rawChildren: any[] = [];
@@ -638,7 +638,7 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
   }
 
   if (rawChildren.length === 0) {
-    return INITIAL_NODES;
+    return [];
   }
 
   const treeBranches: TreeItem[] = rawChildren.map((item, idx) => extractTreeItem(item, `b_${idx}`));
@@ -1272,6 +1272,19 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) : null;
   const hasCollapsedAny = Object.values(collapsedNodes).some(Boolean);
+
+  if (nodes.length === 0) {
+    return (
+      <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+          <h3 className="text-lg font-bold text-white">Carte mentale non disponible</h3>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Cette création n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

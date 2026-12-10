@@ -1678,16 +1678,52 @@ function extractStatementText(a: any): string {
 }
 
 // Vérificateur de complétude et validité réelle des données de création pour chaque type
+const FRONTEND_LEAKED_PROMPT_REGEXES: RegExp[] = [
+  /\b(?:r[èe]gle\s+format|protocole\s+(?:commun|de\s+sortie)|consigne\s+(?:commune|sp[eé]cifique)|creation_data|submit_creation_module|unicit[eé]\s+cr[eé]ation)\b/i,
+  /\b(?:extrais\s+l['’]ensemble\s+des\s+piliers|con[çc]ois\s+(?:un|une|le\s+support\s+interactif)|langue\s+obligatoire\s*:|r[eé]dige\s+directement\s+un\s+contenu\s+p[eé]dagogique)\b/i,
+  /\b(?:pilier\s+conceptuel\s*\d+|sous-concept,\s*m[eé]canisme\s+ou\s+m[eé]thode|mise\s+en\s+situation\s+compl[èe]te\s+issue\s+des\s+paliers|affirmation\s+scientifique\s+pr[eé]cise\s+issue\s+du\s+palier)\b/i,
+  /\b(?:proposition\s+[a-d]\s+(?:exacte|erron[eé]e|divergente|non\s+conforme)|[eé]nonc[eé]\s+pr[eé]cis\s+(?:avec\s+formule|de\s+l['’]affirmation)|direction\s+artistique\s*&\s*prompt|prompt\s+g[eé]n[eé]rateur\s+d['’]image|dall-?e|midjourney)\b/i,
+  /\b(?:the\s+user\s+wants\s+me\s+to|i\s+need\s+to\s+create|l['’][eé]tudiant\s+a\s+dit|le\s+syst[èe]me\s+me\s+demande|demandez\s+[àa]\s+l['’]ia\s+dans\s+le\s+chat)\b/i,
+  /\b(?:augmentation\s+des\s+d[eé]gradations\s+thermiques|sans\s+influence\s+directe\s+sur\s+le\s+rendement\s+global\s+de\s+l['’]installation)\b/i,
+];
+
+function hasLeakedCreationInstructions(content: any): boolean {
+  let leakCount = 0;
+  const walk = (node: any, depth = 0) => {
+    if (leakCount >= 2 || depth > 8) return;
+    if (typeof node === 'string') {
+      const s = node.trim();
+      if (s.length >= 6 && FRONTEND_LEAKED_PROMPT_REGEXES.some((re) => re.test(s))) {
+        leakCount++;
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) {
+        if (k === 'id' || k === 'type' || k === 'status' || k === 'color') continue;
+        walk(v, depth + 1);
+      }
+    }
+  };
+  walk(content, 0);
+  return leakCount >= 2;
+}
+
 function hasRealCreationData(type: string, content: any): boolean {
   if (!content || typeof content !== 'object') return false;
+  if (hasLeakedCreationInstructions(content)) return false;
   const norm = normalizeCreationType(type as any);
 
   if (norm === 'vrai-ou-faux' || norm === 'vrai-ou-faux-test') {
     const affs = Array.isArray(content) ? content : (content.affirmations || content.propositions);
-    return Array.isArray(affs) && affs.length > 0 && affs.some((a: any) => {
+    return Array.isArray(affs) && affs.length >= 3 && affs.filter((a: any) => {
       const s = extractStatementText(a);
-      return s.length > 5 && !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(s);
-    });
+      return s.length > 8 && !/^Affirmation\s*(?:n°\s*\d+)?$/i.test(s);
+    }).length >= 3;
   }
 
   if (norm === 'questionnaire' || norm === 'questionnaire-test') {
@@ -1706,24 +1742,27 @@ function hasRealCreationData(type: string, content: any): boolean {
   }
 
   if (norm === 'carte-mentale' || norm === 'carte-mentale-2') {
-    return Boolean(
-      content.root ||
-      content.branches ||
-      content.columns ||
-      content.piliers ||
-      content.nodes ||
-      (Array.isArray(content.children) && content.children.length > 0)
-    );
+    const topBranches =
+      (Array.isArray(content.root?.children) && content.root.children.length > 0 ? content.root.children : null) ||
+      (Array.isArray(content.branches) && content.branches.length > 0 ? content.branches : null) ||
+      (Array.isArray(content.columns) && content.columns.length > 0 ? content.columns : null) ||
+      (Array.isArray(content.piliers) && content.piliers.length > 0 ? content.piliers : null) ||
+      (Array.isArray(content.nodes) && content.nodes.length > 0 ? content.nodes : null) ||
+      (Array.isArray(content.children) && content.children.length > 0 ? content.children : null) ||
+      [];
+    return topBranches.length >= 2;
   }
 
   if (norm === 'exercices-ecrits') {
     const exs = content.written_exercise?.questions || content.exercises || content.exercices || (Array.isArray(content.questions) ? content.questions : null);
-    return Boolean(Array.isArray(exs) && exs.length > 0);
+    return Boolean(Array.isArray(exs) && exs.length >= 2);
   }
 
   if (norm === 'devoir-complet') {
     const secs = content.complete_exam?.sections || content.sections || content.devoir?.sections;
-    return Boolean(Array.isArray(secs) && secs.length > 0);
+    if (!Array.isArray(secs) || secs.length === 0) return false;
+    const qTotal = secs.reduce((sum: number, s: any) => sum + (Array.isArray(s?.questions) ? s.questions.length : 0), 0);
+    return qTotal >= 3;
   }
 
   if (norm === 'carte-memoire') {

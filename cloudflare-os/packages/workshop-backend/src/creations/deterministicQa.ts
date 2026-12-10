@@ -49,6 +49,55 @@ const PLACEHOLDER_OPTION_REGEX =
 const RELATIVE_OPTION_REF_REGEX =
   /\b(?:toutes?\s+les\s+r[eé]ponses|aucune\s+(?:des\s+)?r[eé]ponses?|ci-dessus|pr[eé]c[eé]dentes?|[a-d]\s+et\s+[a-d]|les\s+deux|tous\s+les\s+choix|les\s+propositions\s+[a-d])\b/i;
 
+// Détection zéro-jeton des fuites de prompts, d'instructions internes ou de gabarits factices
+const PROMPT_OR_TEMPLATE_LEAK_REGEXES: RegExp[] = [
+  /\b(?:r[èe]gle\s+format|protocole\s+(?:commun|de\s+sortie)|consigne\s+(?:commune|sp[eé]cifique|de\s+l['’][eé]tudiant)|creation_data|submit_creation_module|unicit[eé]\s+cr[eé]ation)\b/i,
+  /\b(?:extrais\s+l['’]ensemble\s+des\s+piliers|con[çc]ois\s+(?:un|une|le\s+support\s+interactif)|pr[eé]pare\s+une\s+[eé]preuve\s+de\s+questionnaire|langue\s+obligatoire\s*:|r[eé]dige\s+directement\s+un\s+contenu\s+p[eé]dagogique)\b/i,
+  /\b(?:pilier\s+conceptuel\s*\d+|sous-concept,\s*m[eé]canisme\s+ou\s+m[eé]thode|mise\s+en\s+situation\s+compl[èe]te\s+issue\s+des\s+paliers|affirmation\s+scientifique\s+pr[eé]cise\s+issue\s+du\s+palier)\b/i,
+  /\b(?:proposition\s+[a-d]\s+(?:exacte|erron[eé]e|divergente|non\s+conforme)|[eé]nonc[eé]\s+pr[eé]cis\s+(?:avec\s+formule|de\s+l['’]affirmation|de\s+la\s+question|et\s+complet\s+de\s+la\s+question))\b/i,
+  /\b(?:en\s+latex|en\s+katex|avec\s+(?:des\s+)?formules?\s+katex|fractions?\s+verticales?\s*\\?dfrac|\[formule\s+fondamentale\s+adapt[eé]e)\b/i,
+  /\b(?:direction\s+artistique\s*&\s*prompt|prompt\s+(?:g[eé]n[eé]rateur|de\s+g[eé]n[eé]ration)\s+d['’]image|dall-?e|midjourney)\b/i,
+  /\b(?:the\s+user\s+wants\s+me\s+to|i\s+need\s+to\s+create|l['’][eé]tudiant\s+a\s+dit|le\s+syst[èe]me\s+me\s+demande|demandez\s+[àa]\s+l['’]ia\s+dans\s+le\s+chat)\b/i,
+  /\b(?:augmentation\s+des\s+d[eé]gradations\s+thermiques|sans\s+influence\s+directe\s+sur\s+le\s+rendement\s+global\s+de\s+l['’]installation)\b/i,
+  /^(?:sujet\s+principal|axe\s+\d+\s*:\s*notions\s+fondamentales|notions\s*&\s*principes|notion\s+fondamentale\s+1|d[eé]finitions?\s+et\s+principes\s+cl[eé]s|m[eé]thodes\s*&\s*protocoles|synth[èe]se\s*&\s*vigilance)$/i,
+];
+
+export function isLeakedPromptOrTemplateText(text: string): boolean {
+  if (!text || typeof text !== "string") return false;
+  const clean = text.trim();
+  if (!clean) return false;
+  return PROMPT_OR_TEMPLATE_LEAK_REGEXES.some((re) => re.test(clean));
+}
+
+export function detectPromptOrInstructionLeaks(data: any): string[] {
+  const hits: string[] = [];
+  const visit = (node: any, path: string) => {
+    if (hits.length >= 8) return;
+    if (typeof node === "string") {
+      const s = node.trim();
+      if (s.length >= 6 && isLeakedPromptOrTemplateText(s)) {
+        hits.push(`${path}: "${s.slice(0, 90)}"`);
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        visit(node[i], `${path}[${i}]`);
+      }
+      return;
+    }
+    if (node && typeof node === "object") {
+      for (const [k, v] of Object.entries(node)) {
+        // Ignorer les champs techniques internes non affichés
+        if (k === "id" || k === "type" || k === "status" || k === "color") continue;
+        visit(v, path ? `${path}.${k}` : k);
+      }
+    }
+  };
+  visit(data, "");
+  return hits;
+}
+
 /**
  * Répare les corruptions classiques de caractères de contrôle JSON dans les formules LaTeX
  * (ex: \frac corrompu en \f + rac, \beta en \b + eta, \text en \t + ext, \right en \r + ight)
@@ -118,11 +167,12 @@ export function sanitizeLatexAndString(raw: string): { value: string; fixes: num
     s = fixedMath;
   }
 
-  // 4. Nettoyer les préambules méta anglais accidentels en tout début de champ
-  const metaClean = s.replace(
-    /^(?:Here is the (?:JSON|requested|generated)[^:\n]*:\s*|The user wants[^.\n]*\.\s*)/i,
-    ""
-  );
+  // 4. Nettoyer les préambules méta anglais/français ou préfixes techniques accidentels en début de champ
+  const metaClean = s
+    .replace(/^(?:Here is the (?:JSON|requested|generated)[^:\n]*:\s*|The user wants[^.\n]*\.\s*)/i, "")
+    .replace(/^(?:L['’][eé]tudiant\s+(?:a\s+dit|demande|souhaite)[^\n.]*[.:\n]\s*)/i, "")
+    .replace(/^(?:Le\s+syst[èe]me\s+me\s+demande[^\n.]*[.:\n]\s*)/i, "")
+    .replace(/^(?:Palier\s+[0-3]\s*[:–—-]\s*)/i, "");
   if (metaClean !== s) {
     fixes++;
     s = metaClean;
@@ -760,6 +810,32 @@ export function runDeterministicQaAudit(params: {
       });
       repairTargetsSet.add("quiz_items");
     }
+  }
+
+  // 0. Contrôle anti-fuite de prompts, d'instructions internes ou de gabarits génériques (0 jeton)
+  const promptLeaks = detectPromptOrInstructionLeaks(data);
+  if (promptLeaks.length > 0) {
+    const defaultTargetMap: Record<string, string> = {
+      "devoir-complet": "ex1",
+      "exercices-ecrits": "exercices_q1_4",
+      "resume": "resume_part_a",
+      "carte-mentale": "mindmap_tree",
+      "carte-mentale-2": "mindmap_tree",
+      "infographie": "infographie_body",
+      "pdf": "pdf_chapters",
+      "questionnaire": "quiz_items",
+      "questionnaire-test": "quiz_items",
+      "vrai-ou-faux": "quiz_items",
+      "vrai-ou-faux-test": "quiz_items",
+      "carte-memoire": "quiz_items",
+    };
+    defects.push({
+      code: "PROMPT_LEAK_DETECTED",
+      section: defaultTargetMap[creationType] || "root",
+      severity: "critical",
+      message: `Fuite d'instruction ou de texte gabarit détectée (${promptLeaks.slice(0, 2).join(" ; ")}). Réécris exclusivement avec le contenu réel du document source.`,
+    });
+    repairTargetsSet.add(defaultTargetMap[creationType] || "root");
   }
 
   const criticalCount = defects.filter((d) => d.severity === "critical").length;

@@ -64,16 +64,12 @@ function normalizeInfographicData(data: any, defaultTitle?: string): NormalizedI
 
   const title = raw.title || raw.mainTitle || defaultTitle;
   const subtitle = raw.subtitle || raw.description || raw.overview || raw.desc || "";
-
-  // Prompt visuel et style graphique
-  const visualStyle = raw.visual_style || raw.visualStyle || raw.style || undefined;
-  const imagePrompt = raw.image_prompt || raw.imagePrompt || raw.prompt || undefined;
   const svgDrawing = raw.svg_drawing || raw.svgDrawing || raw.svg || undefined;
 
-  // Extraction des métriques
-  const rawMetricsCandidates = [raw.metrics, data?.metrics];
+  // Extraction des métriques (supporte metrics ET key_figures)
+  const rawMetricsCandidates = [raw.metrics, raw.key_figures, data?.metrics, data?.key_figures];
   const foundMetrics = rawMetricsCandidates.find((m) => Array.isArray(m) && m.length > 0) || [];
-  let metrics: InfographicMetric[] = (foundMetrics as any[]).map((m: any, idx: number) => ({
+  const metrics: InfographicMetric[] = (foundMetrics as any[]).map((m: any, idx: number) => ({
     value: String(m.value || m.val || m.chiffre || ''),
     label: String(m.label || m.titre || m.title || m.nom || ''),
     color: m.color || STEP_COLORS[idx % STEP_COLORS.length]
@@ -96,7 +92,7 @@ function normalizeInfographicData(data: any, defaultTitle?: string): NormalizedI
 
   if (Array.isArray(foundSteps) && foundSteps.length > 0) {
     foundSteps.forEach((s: any, idx: number) => {
-      const num = s.step || s.number || s.etape || (idx + 1);
+      const num = s.step || s.step_number || s.number || s.etape || (idx + 1);
       const color = s.color || STEP_COLORS[idx % STEP_COLORS.length];
       if (typeof s === 'string') {
         steps.push({
@@ -117,66 +113,28 @@ function normalizeInfographicData(data: any, defaultTitle?: string): NormalizedI
     });
   }
 
-  // Si aucune étape n'a été trouvée (ex: retour IA incomplet), générer 4 étapes didactiques structurées
-  if (steps.length === 0) {
-    const cleanDoc = (title || defaultTitle || 'du cours').replace(/^Infographie\s*:\s*/i, '');
-    steps.push(
-      {
-        number: 1,
-        title: "1. Notions Fondamentales & Définitions Clés",
-        description: `Assimilation rigoureuse des bases théoriques, terminologies et lois physiques fondamentales de ${cleanDoc}.`,
-        badge: "Fondement",
-        color: STEP_COLORS[0]
-      },
-      {
-        number: 2,
-        title: "2. Relations Mathématiques & Calculs Directeurs",
-        description: `Mise en équation rigoureuse, étude des lois directrices ($V_s, A_v, H(j\\omega)$) et démarche analytique étape par étape.`,
-        badge: "Calcul",
-        color: STEP_COLORS[1]
-      },
-      {
-        number: 3,
-        title: "3. Configurations Pratiques & Schémas Types",
-        description: `Étude du comportement des montages, analyse des nœuds de circuit et conditions d'application en laboratoire ou industrie.`,
-        badge: "Pratique",
-        color: STEP_COLORS[2]
-      },
-      {
-        number: 4,
-        title: "4. Synthèse Conceptuelle & Points de Vigilance",
-        description: `Validation des ordres de grandeur, vérification des conditions aux limites et règles de bonne pratique pour les examens.`,
-        badge: "Synthèse",
-        color: STEP_COLORS[3]
-      }
-    );
+  // ZÉRO contenu factice hors-sujet : si aucune étape réelle n'a été générée, retourner null
+  if (steps.length === 0 && metrics.length === 0) {
+    return null;
   }
 
-  // Si aucune métrique n'est présente, fournir des repères visuels par défaut
-  if (metrics.length === 0) {
-    metrics = [
-      { value: "100%", label: "Couverture du cours", color: STEP_COLORS[0] },
-      { value: "4 Étapes", label: "Parcours didactique", color: STEP_COLORS[1] },
-      { value: "Rigueur", label: "Formules & Calculs", color: STEP_COLORS[2] },
-      { value: "DKD", label: "Excellence IA", color: STEP_COLORS[3] }
-    ];
-  }
-
-  // Extraction des highlights (conseils / alertes)
-  const rawHighlights = Array.isArray(raw.highlights) ? raw.highlights : [];
+  // Extraction des highlights (conseils / alertes / key_takeaways)
+  const rawHighlights = Array.isArray(raw.highlights) && raw.highlights.length > 0
+    ? raw.highlights
+    : (Array.isArray(raw.key_takeaways)
+      ? raw.key_takeaways.map((kt: any) => typeof kt === 'string' ? { type: 'tip', title: 'Point essentiel', text: kt } : kt)
+      : []);
   const highlights: InfographicHighlight[] = rawHighlights.map((h: any) => ({
-    type: (h.type === 'tip' || h.type === 'warning') ? h.type : 'info',
+    type: (h.type === 'tip' || h.type === 'success' ? 'tip' : (h.type === 'warning' ? 'warning' : 'info')),
     title: h.title || h.heading || undefined,
     text: h.text || h.message || h.content || ''
   })).filter((h: InfographicHighlight) => h.text);
 
-  const conclusion = raw.conclusion || raw.key_takeaway || raw.takeaway || raw.bilan || raw.summaryBox || "Une assimilation progressive et structurée étape par étape garantit la maîtrise complète des concepts clés.";
+  const conclusion = raw.conclusion || raw.key_takeaway || raw.takeaway || raw.bilan || raw.summaryBox || "";
 
   return {
     title: title || "Infographie Pédagogique",
     subtitle,
-    visualStyle,
-    imagePrompt,
     svgDrawing,
     metrics,
     steps,
@@ -311,64 +269,6 @@ export default function Infographie({ data, title }: { data?: any; title?: strin
                   </p>
                 )}
               </div>
-
-              {/* Direction Artistique & Prompt Générateur d'Images IA (DALL-E, Midjourney, Workers AI) */}
-              {(dynamicInfo.visualStyle || dynamicInfo.imagePrompt) && (
-                <div className="bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-slate-50/90 border border-blue-200/80 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shadow-xs">
-                        <Palette className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <span className="text-xs font-bold text-blue-950 uppercase tracking-wider block">
-                          Direction Artistique & Prompt Générateur d'Image
-                        </span>
-                        <span className="text-[10px] text-blue-700/80">
-                          Optimisé pour DALL-E, Midjourney ou Générateur IA
-                        </span>
-                      </div>
-                    </div>
-                    {dynamicInfo.imagePrompt && (
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(dynamicInfo.imagePrompt || dynamicInfo.visualStyle || '');
-                          setPromptCopied(true);
-                          setTimeout(() => setPromptCopied(false), 2000);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-800 text-xs font-semibold hover:bg-blue-50 transition-all shadow-2xs cursor-pointer active:scale-95"
-                        title="Copier le prompt pour votre générateur d'image"
-                      >
-                        {promptCopied ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Prompt copié !</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copier le Prompt Image</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-
-                  {dynamicInfo.visualStyle && (
-                    <div className="text-xs text-blue-900 bg-white/70 p-2.5 rounded-xl border border-blue-100 font-medium">
-                      <strong className="text-blue-950 font-bold">Style visuel : </strong>
-                      {dynamicInfo.visualStyle}
-                    </div>
-                  )}
-
-                  {dynamicInfo.imagePrompt && (
-                    <div className="p-3 rounded-xl bg-white/90 border border-blue-100/90 text-xs font-mono text-stone-700 leading-relaxed break-words shadow-2xs">
-                      <span className="text-[10px] uppercase font-bold text-stone-400 block mb-1">Prompt de génération d'image :</span>
-                      « {dynamicInfo.imagePrompt} »
-                    </div>
-                  )}
-                </div>
-              )}
 
               {/* Dessin SVG vectoriel direct si présent */}
               {dynamicInfo.svgDrawing && (
@@ -523,51 +423,17 @@ export default function Infographie({ data, title }: { data?: any; title?: strin
               </div>
             </div>
           ) : (
-            /* Gabarit visuel neutre et adaptatif : aucun exercice ou faux sujet hardcodé */
-            <div className="w-full bg-white rounded-3xl p-8 sm:p-12 shadow-xl border border-stone-200 text-center space-y-6">
-              <div className="w-16 h-16 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mx-auto shadow-xs">
-                <Layers className="w-8 h-8" />
+            <div className="w-full bg-[#151822] rounded-3xl p-8 sm:p-12 shadow-xl border border-zinc-800 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center justify-center mx-auto">
+                <Layers className="w-7 h-7" />
               </div>
-
-              <div className="space-y-2 max-w-lg mx-auto">
-                <h2 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight">
-                  Infographie Pédagogique Prête à Générer
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                  Infographie non disponible
                 </h2>
-                <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-                  Demandez à l'IA de concevoir une infographie descriptive adaptée à votre document.
-                  Les branches, étapes, chiffres clés et explications s'étireront et s'adapteront sur mesure à votre sujet.
+                <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+                  Cette création n'a pas pu être générée à partir de votre document. Relancez la génération depuis le Studio de Créations.
                 </p>
-              </div>
-
-              {/* Aperçu conceptuel de la structure étirable (emplacements neutres) */}
-              <div className="max-w-md mx-auto space-y-3 pt-2">
-                {[
-                  { num: 1, label: "Étape 1 : Notions & principes fondamentaux", color: '#F97316' },
-                  { num: 2, label: "Étape 2 : Méthodologie, lois & équations", color: '#3B82F6' },
-                  { num: 3, label: "Étape 3 : Applications concrètes & synthèse", color: '#10B981' }
-                ].map((item) => (
-                  <div
-                    key={item.num}
-                    className="flex items-center gap-3 p-3.5 rounded-xl border border-dashed border-stone-300 bg-stone-50 text-left"
-                  >
-                    <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-black shrink-0"
-                      style={{ backgroundColor: item.color }}
-                    >
-                      {item.num}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="h-3 bg-stone-200 rounded-full w-3/4 mb-1.5 animate-pulse" />
-                      <span className="text-[11px] text-stone-400 font-medium truncate block">
-                        {item.label}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="pt-2 text-xs text-stone-500">
-                ✨ Cliquez sur « Infographie » dans le chat pour lancer la génération personnalisée
               </div>
             </div>
           )}

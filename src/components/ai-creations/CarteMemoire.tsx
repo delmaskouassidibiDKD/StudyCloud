@@ -126,17 +126,11 @@ export default function CarteMemoire({ data }: { data?: any }) {
           </div>
           <div className="space-y-2">
             <h3 className="text-xl md:text-2xl font-bold text-stone-900">
-              Cartes Mémoire (Flashcards)
+              Cartes Mémoire non disponibles
             </h3>
             <p className="text-stone-500 text-sm md:text-base max-w-lg mx-auto leading-relaxed">
-              Espace prêt à recevoir vos cartes de mémorisation. Demandez à l'IA d'extraire les définitions, formules et notions clés de votre cours. Les cartes interactives recto / verso apparaîtront ici.
+              Aucune carte de mémorisation n'a encore été générée pour ce document. Relancez la création depuis le Studio de Créations.
             </p>
-          </div>
-          <div className="pt-2 flex justify-center">
-            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-semibold text-stone-600">
-              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-              Espace adaptatif auto-extensible pour toute notion ou formule
-            </span>
           </div>
         </div>
       </div>

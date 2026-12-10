@@ -5,43 +5,12 @@ import { exportStudyDocumentPdf } from '../../utils/exportStudyPdf';
 
 function normalizePdfPages(data: any, title?: string) {
   if (!data || typeof data !== 'object') {
-    const fallbackTitle = title || "DOCUMENT OFFICIEL D'ÉTUDE";
     return {
-      docTitle: fallbackTitle,
-      docSubtitle: "Support de cours et synthèse officielle",
-      objective: "Comprendre, synthétiser et maîtriser l'ensemble des concepts abordés.",
-      pages: [
-        {
-          pageNumber: 2,
-          title: "I. Notions fondamentales & Définitions",
-          sections: [
-            {
-              heading: "1. Présentation générale",
-              body: `Synthèse de cours et développement académique sur « ${fallbackTitle} ».\nCe document regroupe les définitions essentielles, les lois directrices et les méthodes d'analyse indispensables.`,
-              points: [
-                "Maîtrise des hypothèses et domaines de validité",
-                "Compréhension des lois fondamentales",
-                "Application méthodique aux exercices types"
-              ]
-            }
-          ]
-        },
-        {
-          pageNumber: 3,
-          title: "II. Formulaire officiel & Méthodes de calcul",
-          sections: [
-            {
-              heading: "1. Expressions canoniques et lois fondamentales",
-              body: "Expressions mathématiques complètes démontrées pas à pas avec unités normalisées."
-            },
-            {
-              heading: "2. Protocole méthodique de résolution",
-              body: "Démarche séquentielle pour poser le problème, identifier les inconnues et valider le résultat obtenu."
-            }
-          ]
-        }
-      ],
-      totalPages: 3
+      docTitle: title || "Document d'Étude",
+      docSubtitle: "",
+      objective: "",
+      pages: [],
+      totalPages: 0
     };
   }
 
@@ -165,56 +134,13 @@ function normalizePdfPages(data: any, title?: string) {
     }
   }
 
-  // Filet de sécurité absolu : au moins 2 pages dynamiques toujours adaptées au cours
-  if (pages.length === 0) {
-    pages.push(
-      {
-        pageNumber: 2,
-        title: "I. Notions fondamentales & Définitions",
-        sections: [
-          {
-            heading: "1. Présentation générale",
-            body: `Étude approfondie et modélisation académique sur « ${docTitle} ».\nCe document officiel regroupe l'ensemble des théorèmes, lois directrices et outils d'analyse indispensables pour réussir vos examens.`,
-            points: [
-              "Maîtrise des hypothèses et domaines de validité",
-              "Compréhension des lois physiques et mathématiques directrices",
-              "Application méthodique aux exercices types et cas concrets"
-            ]
-          },
-          {
-            heading: "2. Terminologie & Grandeurs caractéristiques",
-            body: "Définition rigoureuse de chaque variable et paramètre d'étude avec unités normalisées SI."
-          }
-        ]
-      },
-      {
-        pageNumber: 3,
-        title: "II. Formulaire officiel & Méthodes de calcul",
-        sections: [
-          {
-            heading: "1. Relations fondamentales",
-            body: "Formules mathématiques complètes démontrées pas à pas à partir des théorèmes de base."
-          },
-          {
-            heading: "2. Protocole méthodique de résolution",
-            body: "Démarche séquentielle pour poser le problème, identifier les inconnues et aboutir au résultat vérifié.",
-            points: [
-              "Étape 1 : Poser les hypothèses et le schéma d'étude",
-              "Étape 2 : Appliquer les lois fondamentales adaptées",
-              "Étape 3 : Calcul analytique et encadrement du résultat final"
-            ]
-          }
-        ]
-      }
-    );
-  }
-
+  // ZÉRO polycopié factice : si aucune page réelle n'est disponible, renvoyer pages = []
   return {
     docTitle,
     docSubtitle,
     objective,
     pages,
-    totalPages: pages.length + 1
+    totalPages: pages.length > 0 ? pages.length + 1 : 0
   };
 }
 
@@ -244,6 +170,19 @@ export default function Pdf({ data, title }: { data?: any; title?: string }) {
       setIsExporting(false);
     }
   };
+
+  if (!dynamicDoc || dynamicDoc.pages.length === 0) {
+    return (
+      <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+          <h3 className="text-lg font-bold text-white">Document PDF non disponible</h3>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Ce document n'a pas pu être généré à partir de votre cours. Relancez la création depuis le Studio de Créations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div id="module-pdf" className="w-full min-h-screen bg-stone-200/80 pb-24">

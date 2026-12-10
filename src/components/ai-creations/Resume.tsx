@@ -681,22 +681,8 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
     let finalActiveRecall = rawActiveRecall;
     let finalKeyTakeaways = rawKeyTakeaways;
 
-    // Si le cours n'a aucune formule ni définition ni section (échec du parsing JSON ou sortie tronquée),
-    // injecter immédiatement la structure pédagogique complète et riche
-    const isVirtuallyEmpty = finalDefs.length === 0 && finalFormulas.length === 0 && finalSecs.length === 0;
-    if (isVirtuallyEmpty) {
-      const fb = getFallbackSummary(safeTitle, safeTheme, sourceFileName || safeTitle);
-      if (!finalOverview || finalOverview.includes('Synthèse approfondie de')) finalOverview = fb.overview;
-      if (finalDefs.length === 0) finalDefs = fb.keyDefinitions;
-      if (finalFormulas.length === 0) finalFormulas = fb.formulas;
-      if (!finalTable) finalTable = fb.comparisonTable;
-      if (finalTraps.length === 0) finalTraps = fb.trapsAndTips;
-      if (!finalPe) finalPe = fb.practicalExample;
-      if (finalSecs.length === 0) finalSecs = fb.sections;
-      if (finalActiveRecall.length === 0 && (fb as any).activeRecall) finalActiveRecall = (fb as any).activeRecall;
-      if (finalKeyTakeaways.length === 0 && (fb as any).keyTakeaways) finalKeyTakeaways = (fb as any).keyTakeaways;
-    }
-
+    // ZÉRO gabarit factice ("Notion fondamentale 1", "Cas standard") si la fiche est vide :
+    // l'écran vide propre s'affichera à la place.
     const hasData = Boolean(
       finalOverview ||
         finalDefs.length > 0 ||

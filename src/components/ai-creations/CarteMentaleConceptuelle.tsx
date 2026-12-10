@@ -600,7 +600,9 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
     }
   }, [dynamicDataset]);
 
-  const activeDataset = datasetsState[selectedDatasetId] || (dynamicDataset || DATASET_DEFAULT_3COL);
+  const activeDataset = dynamicDataset
+    ? (datasetsState['ai-dataset'] || dynamicDataset)
+    : { id: 'empty', name: '', badge: '', rootTitle: '', rootColor: '#F59E0B', cards: [] };
   const cards = activeDataset.cards;
 
   const [zoom, setZoom] = useState(0.85);
@@ -1072,6 +1074,19 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
   };
 
   const selectedCard = selectedCardId ? cardMap.get(selectedCardId) : null;
+
+  if (!dynamicDataset || cards.length === 0) {
+    return (
+      <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+          <h3 className="text-lg font-bold text-white">Carte conceptuelle non disponible</h3>
+          <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Cette création n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

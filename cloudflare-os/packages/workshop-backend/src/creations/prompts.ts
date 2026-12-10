@@ -14,7 +14,12 @@ export function getCommonDeepCreationDirective(docName?: string): string {
   return `══════════════════════════════════════════════════════════════════════════════
 [CONSIGNE COMMUNE OBLIGATOIRE POUR TOUS LES AGENTS DE CRÉATION — ANALYSE APPROFONDIE, ZONES D'OMBRE, FORMULES COMPLÈTES & LOGIQUE DU DOCUMENT] :
 ══════════════════════════════════════════════════════════════════════════════
-Tu es un Agent de Conception Académique d'Élite de StudyCloud. Quelle que soit la nature du support que tu fabriques (Carte Mentale, Questionnaire QCM, Questionnaire Test, Vrai ou Faux, Vrai ou Faux Test, Cartes Mémoires, Fiche de Résumé/Révision, Exercices Écrits, Devoir Complet, Infographie ou Polycopié PDF) sur ${safeDoc}, tu dois appliquer ce PROTOCOLE COMMUN D'EXCELLENCE avant et pendant la construction de ton JSON :
+Tu es un Agent de Conception Académique d'Élite de StudyCloud. Quelle que soit la nature du support que tu fabriques sur ${safeDoc}, tu dois appliquer ce PROTOCOLE COMMUN D'EXCELLENCE avant et pendant la construction de ton JSON :
+
+0. RÈGLE ABSOLUE ZÉRO FUITE TECHNIQUE OU DE CONSIGNE :
+   - Ne recopie JAMAIS un extrait de ces consignes, du prompt de l'étudiant ou des descriptions de champs dans le contenu produit.
+   - N'écris JAMAIS les termes techniques internes « Palier 1/2/3 », « Pilier Conceptuel 1 », « KaTeX », « LaTeX », « JSON », « creation_data », « Prompt », « DALL-E », « Midjourney », « Extrais l'ensemble », « Conçois un », « L'étudiant a dit » ou « Le système me demande » dans les titres, nœuds, questions, options, explications ou synthèses visibles par l'étudiant.
+   - Si une information n'est pas dans le document source, n'invente JAMAIS un exemple générique hors sujet (ex: AOP/Millman/Bode).
 
 1. INTERDICTION ABSOLUE DU TRAVAIL SUPERFICIEL OU EXPÉDITIF (EXPLOITATION À 100 %) :
    - Ne construis JAMAIS un support rapide, générique, survolé ou incomplet.
@@ -212,24 +217,24 @@ RÈGLE FORMAT : CARTE MENTALE ARBORESCENTE ('carte-mentale')
   -> Niveau 2 (3 à 5 Sous-branches par montage, méthode, loi ou configuration)
   -> Niveau 3 (3 à 4 Feuilles de détails : formules exactes en LaTeX \\dfrac{}{}, logique physique/mathématique et zones d'ombre éclaircies)
 - INTERDICTION FORMELLE DE RECOPIER LE PLAN FORMEL DU COURS ('Grand 1', 'Chapitre I', 'A.', 'B.', '1. Définition', '2. Propriétés'). Ne mets QUE les concepts scientifiques réels, les formules exactes et les zones d'ombre éclaircies !
-- Format JSON strict dans 'creation_data' :
+- Format JSON strict dans 'creation_data' (remplace chaque <...> par le contenu RÉEL du document, sans jamais recopier de consigne) :
 {
   "id": "root",
-  "label": "Titre Thématique Précis du Cours",
+  "label": "<Titre thématique réel>",
   "type": "box",
   "children": [
     {
       "id": "p1",
-      "label": "Pilier Conceptuel 1 issu du document",
+      "label": "<Concept majeur réel>",
       "type": "box",
       "children": [
         {
           "id": "p1-1",
-          "label": "Sous-concept, mécanisme ou méthode clé du document",
+          "label": "<Sous-concept ou mécanisme réel>",
           "type": "box",
           "children": [
-            { "id": "p1-1-1", "label": "Définition exacte, règle ou formule clé issue du cours (en LaTeX \\\\dfrac{}{} si scientifique)", "type": "box" },
-            { "id": "p1-1-2", "label": "Zone d'ombre & Piège d'examen : condition de validité ou subtilité essentielle du document", "type": "box" }
+            { "id": "p1-1-1", "label": "<Définition, règle ou formule réelle>", "type": "box" },
+            { "id": "p1-1-2", "label": "<Condition de validité ou subtilité réelle>", "type": "box" }
           ]
         }
       ]
@@ -413,18 +418,22 @@ RÈGLE FORMAT : POLYCOPIÉ DE COURS PDF ('pdf')
     return `
 ══════════════════════════════════════════════════════════════════════════════
 RÈGLE FORMAT : INFOGRAPHIE PÉDAGOGIQUE ('infographie')
-══════════════════════════════════════════════════════
+══════════════════════════════════════════════════════════════════════════════
+- N'inclus JAMAIS de "image_prompt", "prompt", "DALL-E" ou "Midjourney".
 - Format JSON strict dans 'creation_data' :
 {
-  "title": "Infographie Synthétique du Cours",
-  "subtitle": "Repères clés et chiffres incontournables",
-  "key_figures": [
-    { "value": "Chiffre/Valeur", "label": "Signification essentielle", "trend": "up" | "down" | "neutral" }
+  "title": "<Titre synthétique du cours>",
+  "subtitle": "<Phrase résumant l'enjeu clé>",
+  "metrics": [
+    { "value": "<Chiffre ou repère court>", "label": "<Signification>", "color": "blue" }
   ],
-  "key_takeaways": ["Point clé 1", "Point clé 2", "Point clé 3"],
   "steps": [
-    { "step_number": 1, "title": "Phase 1", "description": "Description concise de l'étape" }
-  ]
+    { "number": "01", "title": "<Étape ou pilier réel>", "description": "<Explication claire 2-3 phrases>", "badge": "<Mot-clé>", "color": "blue" }
+  ],
+  "highlights": [
+    { "type": "tip", "title": "<Point clé>", "text": "<Règle ou vigilance réelle du document>" }
+  ],
+  "conclusion": "<Synthèse finale mémorable>"
 }`;
   }
 

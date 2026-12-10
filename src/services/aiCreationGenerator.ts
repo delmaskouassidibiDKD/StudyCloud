@@ -538,18 +538,8 @@ function parseInfographicFromText(rawText: string, safeDocName: string): Infogra
     }
   }
 
-  // Métriques par défaut dynamiques si non trouvées
-  if (metrics.length === 0) {
-    metrics.push(
-      { value: '100%', label: 'Contenu du cours' },
-      { value: String(Math.max(keyConcepts.length, 3)), label: 'Notions clés' },
-      { value: 'DKD', label: 'Assistance IA' }
-    );
-  }
-
-  const steps = (keyConcepts.length > 0 ? keyConcepts : [
-    { title: 'Synthèse du document', desc: rawText.slice(0, 300) || 'Analyse détaillée issue du document.', badge: 'Général' }
-  ]).map((kc, idx) => ({
+  // ZÉRO fabrication de métriques ou d'étapes factices si rien n'a été extrait
+  const steps = keyConcepts.map((kc, idx) => ({
     number: idx + 1,
     title: kc.title,
     description: kc.desc,
@@ -559,14 +549,12 @@ function parseInfographicFromText(rawText: string, safeDocName: string): Infogra
 
   return {
     mainTitle: `Infographie : ${safeDocName}`,
-    subtitle: 'Vue d\'ensemble et repères visuels',
+    subtitle: '',
     metrics,
     steps,
-    keyConcepts: keyConcepts.length > 0 ? keyConcepts : [
-      { title: 'Synthèse du document', desc: rawText.slice(0, 300) || 'Analyse détaillée issue du document.', badge: 'Général' }
-    ],
+    keyConcepts,
     highlights,
-    conclusion: 'La relecture active et la mise en pratique immédiate garantissent une parfaite assimilation.',
+    conclusion: '',
   };
 }
 
@@ -858,22 +846,7 @@ function parseVraiOuFauxFromText(rawText: string, safeDocName: string): { affirm
     });
   }
 
-  if (affirmations.length < 2) {
-    const sentences = rawText
-      .split(/(?<=[.?!])\s+/)
-      .map(s => s.trim().replace(/^[-*#\d\.\s]+/, ''))
-      .filter(s => s.length > 25 && s.length < 200);
-
-    sentences.slice(0, 6).forEach((s, idx) => {
-      affirmations.push({
-        id: `vf_${idx + 1}`,
-        statement: s,
-        isTrue: idx % 2 === 0,
-        explanation: `Cette affirmation est basée sur les notions présentées dans le document "${safeDocName}".`,
-      });
-    });
-  }
-
+  // ZÉRO découpage arbitraire de texte brut en fausses affirmations
   return { affirmations: affirmations.slice(0, 18) };
 }
 
@@ -922,17 +895,7 @@ function parseFlashcardsFromText(rawText: string, safeDocName: string): { flashc
     }
   }
 
-  if (cards.length === 0) {
-    cards.push({
-      id: 'card_1',
-      front: `Synthèse : ${safeDocName}`,
-      back: rawText.slice(0, 250) || `Notions clés du document "${safeDocName}".`,
-      tag: 'Général',
-      definition: rawText.slice(0, 250),
-      examples: [],
-    });
-  }
-
+  // ZÉRO carte mémoire factice : retourne uniquement les cartes réellement extraites
   return { flashcards: cards };
 }
 
@@ -1007,65 +970,21 @@ function parseExercicesFromText(rawText: string, safeDocName: string): any {
 
   context = contextLines.slice(0, 5).join('\n\n').trim() || `Exercice d'application et de réflexion basé sur le cours "${safeDocName}".`;
 
-  // Si aucune question n'a été détectée, produire une vraie série progressive de 8 questions
+  // ZÉRO fabrication de questions d'électronique/Bode factices : si aucune question n'a été extraite, renvoyer une liste vide
   if (questions.length === 0) {
-    questions.push(
-      {
-        id: 'q_1',
-        number: 1,
-        text: `Définir les hypothèses fondamentales et les lois directrices régissant le système présenté dans "${safeDocName}".`,
+    return {
+      written_exercise: {
+        title: `Exercices Écrits : ${safeDocName}`,
+        context: '',
+        questions: [],
+        correction: { steps: '', examples: [] },
       },
-      {
-        id: 'q_2',
-        number: 2,
-        text: `Établir la relation algébrique exacte ou l'équation caractéristique en détaillant chaque étape de calcul.`,
-      },
-      {
-        id: 'q_3',
-        number: 3,
-        text: `Mettre l'expression sous forme canonique et identifier les pulsations, facteurs de qualité ou coefficients caractéristiques.`,
-      },
-      {
-        id: 'q_4',
-        number: 4,
-        text: `Mener l'étude asymptotique aux régimes limites et en déduire le comportement fréquentiel ou temporel.`,
-      },
-      {
-        id: 'q_5',
-        number: 5,
-        text: `Calculer la valeur critique ou la pulsation de coupure et expliciter la condition d'atténuation à -3 dB.`,
-      },
-      {
-        id: 'q_6',
-        number: 6,
-        text: `Effectuer l'application numérique pas à pas avec vérification dimensionnelle et précision des unités.`,
-      },
-      {
-        id: 'q_7',
-        number: 7,
-        text: `Tracer ou analyser les allures des courbes caractéristiques (diagramme de Bode ou réponse indicielle).`,
-      },
-      {
-        id: 'q_8',
-        number: 8,
-        text: `Proposer une analyse critique des performances et une solution concrète d'ajustement des paramètres.`,
-      }
-    );
-  }
-
-  if (!correctionSteps) {
-    correctionSteps = `Résolution détaillée issue du cours "${safeDocName}" :\n` +
-      questions.map((q, idx) => `**Solution Question ${idx + 1} :**\nAppliquer les principes clés du document pour résoudre cette étape en justifiant par les formules du cours.`).join('\n\n');
+    };
   }
 
   const exMatches = rawText.match(/Exemple\s*\d*\s*[:=]\s*([^\n]+)/gi);
   if (exMatches && exMatches.length > 0) {
     exMatches.slice(0, 3).forEach(ex => examples.push(ex.replace(/^Exemple\s*\d*\s*[:=]\s*/i, '').trim()));
-  } else {
-    examples.push(
-      `Exemple concret 1 : Cas pratique d'application directe des concepts de "${safeDocName}".`,
-      `Exemple concret 2 : Cas particulier et méthode de vérification des résultats.`
-    );
   }
 
   return {
@@ -1082,25 +1001,18 @@ function parseExercicesFromText(rawText: string, safeDocName: string): any {
 }
 
 /**
- * Extraction dynamique de Devoir Complet à partir du texte brut de l'IA
- * Structure OBLIGATOIRE en 3 fiches indépendantes :
- * - Fiche 1 : Problème majeur & Calculs rédigés (questions ouvertes avec espace à écrire)
- * - Fiche 2 : Questionnaire à choix multiples (QCM interactif à cocher)
- * - Fiche 3 : Test de discrimination conceptuelle (Vrai ou Faux à cocher)
+ * Extraction de Devoir Complet : ne JAMAIS fabriquer un faux devoir générique
+ * (domainDefaults) sans contenu réel issu du document de l'étudiant.
  */
-function parseDevoirFromText(rawText: string, safeDocName: string): any {
+function parseDevoirFromText(_rawText: string, safeDocName: string): any {
   const discipline = cleanExamTitle(safeDocName);
-  const domain = detectExamDomain(rawText, discipline);
-  const domainDefaults = getDomainExamTemplate(domain, discipline);
-
   return {
     complete_exam: {
-      title: `ÉPREUVE OFFICIELLE D'EXAMEN : ${discipline}`,
+      title: `Épreuve d'Examen : ${discipline}`,
       duree: '2h00',
       duration_minutes: 120,
       baremeTotal: 20,
-      instructions: "L'épreuve comporte 3 exercices structurés. Justifiez avec rigueur toutes vos réponses et démarches de calcul.",
-      sections: [domainDefaults.s1, domainDefaults.s2, domainDefaults.s3]
+      sections: []
     }
   };
 }
@@ -1448,19 +1360,26 @@ export function parseOrBuildAiCreation(
                   ? info.keyConcepts
                   : [])));
 
+          const rawMetrics = (Array.isArray(info.metrics) && info.metrics.length > 0)
+            ? info.metrics
+            : (Array.isArray(info.key_figures) ? info.key_figures : []);
+          const rawHighlights = (Array.isArray(info.highlights) && info.highlights.length > 0)
+            ? info.highlights
+            : (Array.isArray(info.key_takeaways)
+              ? info.key_takeaways.map((kt: any) => typeof kt === 'string' ? { type: 'tip', title: 'Point clé', text: kt } : kt)
+              : []);
+
           return {
             title: mainTitle,
             content: {
               mainTitle,
               title: mainTitle,
               subtitle: sanitizeText(info.subtitle || info.overview) || '',
-              visualStyle: sanitizeText(info.visual_style || info.visualStyle || info.style),
-              imagePrompt: sanitizeText(info.image_prompt || info.imagePrompt || info.prompt),
               svgDrawing: info.svg_drawing || info.svgDrawing || info.svg,
-              metrics: Array.isArray(info.metrics) ? info.metrics : [],
+              metrics: rawMetrics,
               steps: rawSteps,
               keyConcepts: Array.isArray(info.keyConcepts) ? info.keyConcepts : [],
-              highlights: Array.isArray(info.highlights) ? info.highlights : [],
+              highlights: rawHighlights,
               conclusion: sanitizeText(info.conclusion || info.key_takeaway) || '',
             }
           };

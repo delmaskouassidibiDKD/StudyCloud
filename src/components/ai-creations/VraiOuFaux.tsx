@@ -147,17 +147,11 @@ export default function VraiOuFaux({ data }: { data?: any }) {
           </div>
           <div className="space-y-2">
             <h3 className="text-xl md:text-2xl font-bold text-stone-900">
-              Vrai ou Faux (Cartes réflexes)
+              Vrai ou Faux non disponible
             </h3>
             <p className="text-stone-500 text-sm md:text-base max-w-lg mx-auto leading-relaxed">
-              Espace prêt pour les affirmations. Demandez à l'IA d'extraire les affirmations Vrai ou Faux de votre cours pour tester vos réflexes d'apprentissage avec justifications détaillées.
+              Aucune affirmation n'a encore été générée pour ce document. Relancez la création depuis le Studio de Créations.
             </p>
-          </div>
-          <div className="pt-2 flex justify-center">
-            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-stone-50 border border-stone-200 text-xs font-semibold text-stone-600">
-              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-              Conteneur adaptatif étirable pour toute longueur d'affirmation
-            </span>
           </div>
         </div>
       </div>
