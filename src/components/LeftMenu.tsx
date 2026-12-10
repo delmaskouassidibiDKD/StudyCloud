@@ -1736,7 +1736,6 @@ export function LeftMenu({
 
       {/* Main Content: Files List (masqué quand le chat est ouvert, mais conservé dans le DOM) */}
       <div className={`flex-1 w-full overflow-hidden flex-col px-2.5 sm:px-3 py-1.5 min-h-0 ${!isAssistantOpen ? 'flex' : 'hidden'}`}>
-          {menuFiles.length > 0 ? (
             <div className="w-full flex flex-col gap-1.5 h-full overflow-hidden">
               {/* Imported Files Section - fixed at top, single horizontal row with horizontal scrolling */}
               {sessionImportedIds.length > 0 && (
@@ -1802,21 +1801,19 @@ export function LeftMenu({
                 </div>
               )}
               
-              {/* Context Files Section - expands vertically to fill all space up to the horizontal divider */}
+              {/* Context Files Section - toujours visible même sans fichier pour garder le bouton Menu accessible */}
               <div className="w-full flex flex-col flex-1 overflow-hidden min-h-0 pt-1">
                 <div className="flex items-center justify-between border-b border-stone-200 mb-2 pb-1 px-1 w-full shrink-0">
                   <div className="flex items-center gap-1.5 min-w-0 pr-2">
                     <h4 className="text-[10px] font-bold text-stone-500 uppercase tracking-wider text-left m-0 truncate" title={displayTitle}>
                       {displayTitle}
                     </h4>
-                    {subjectFiles.length > 0 && (
-                      <span className="text-[9px] font-bold text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded-full shrink-0">
-                        {subjectFiles.length}
-                      </span>
-                    )}
+                    <span className="text-[9px] font-bold text-stone-600 bg-stone-100 px-1.5 py-0.5 rounded-full shrink-0">
+                      {subjectFiles.length}
+                    </span>
                   </div>
 
-                  {/* Bouton pour changer de menu / base de données (tracé en rouge) */}
+                  {/* Bouton pour changer de menu / base de données */}
                   <div className="relative shrink-0">
                     <button
                       ref={sourceButtonRef}
@@ -1860,22 +1857,19 @@ export function LeftMenu({
                     {renderFileGroup(subjectFiles, false)}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-stone-400 italic py-4 text-center w-full">
-                    {selectedSource 
-                      ? `Aucun fichier disponible dans ${displayTitle}`
-                      : (isMesFichiersMode || !currentFolderName || currentFolderName === 'Mes fichiers' || currentFolderName === 'Fichiers importés' || currentFolderName === 'Fichiers Importés'
-                          ? 'Aucun fichier dans Mes fichiers'
-                          : 'Aucun fichier dans cette matière')}
-                  </p>
+                  <div className="flex-1 flex flex-col items-center justify-center text-stone-400 gap-2 py-6 px-4 text-center">
+                    <FileIcon className="w-8 h-8 opacity-45" />
+                    <span className="text-[11px] font-semibold">
+                      {selectedSource 
+                        ? `Aucun fichier disponible dans ${displayTitle}`
+                        : (isMesFichiersMode || !currentFolderName || currentFolderName === 'Mes fichiers' || currentFolderName === 'Fichiers importés' || currentFolderName === 'Fichiers Importés'
+                            ? 'Aucun fichier disponible dans Mes fichiers'
+                            : `Aucun fichier disponible dans ${currentFolderName}`)}
+                    </span>
+                  </div>
                 )}
               </div>
             </div>
-          ) : (
-             <div className="flex flex-col items-center justify-center h-full text-stone-400 gap-2">
-               <FileIcon className="w-8 h-8 opacity-50" />
-               <span className="text-[11px] font-semibold text-center px-4">Aucun fichier disponible</span>
-             </div>
-          )}
         </div>
 
       {/* Main Content: Assistant Chat - Persistant et actif tant qu'on est dans l'Espace d'étude */}

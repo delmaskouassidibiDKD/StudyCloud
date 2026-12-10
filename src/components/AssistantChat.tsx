@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
@@ -3786,21 +3785,10 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     return [];
   };
 
-  // Vérifie si le modèle est le Chef d'équipe désigné (Agent Delmas / Llama 3.3 70B) doté de capacités multi-agents
-  const isChefModelId = (id?: string): boolean => {
-    if (!id) return true;
-    const m = id.toLowerCase();
-    return (
-      m.includes('llama-3.3') ||
-      m.includes('delmas') ||
-      m === 'default' ||
-      m.includes('chef') ||
-      m.includes('multi-ia') ||
-      m.includes('multi-agent')
-    );
-  };
+  // Identité unique de l'agent dans le Menu de création (orchestrateur multi-modèles transparent)
+  const AGENT_DELMAS_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 
-  // Modèles IA actifs uniquement (Workers AI + OpenRouter publiés dans l'app)
+  // Modèles IA actifs chargés en arrière-plan pour l'orchestration interne d'Agent Delmas
   const [availableModels, setAvailableModels] = useState<Array<{
     id: string;
     name: string;
@@ -3814,7 +3802,6 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     min_credits_per_call?: number;
     fixed_credits_per_call?: number;
   }>>(() => getCachedActiveModels());
-  const [isModelsLoading, setIsModelsLoading] = useState<boolean>(() => getCachedActiveModels().length === 0);
 
   const [paidCreditsModal, setPaidCreditsModal] = useState<{
     open: boolean;
@@ -3831,51 +3818,18 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     return modelId.includes('/') && !modelId.startsWith('@cf/') && !modelId.startsWith('@hf/');
   };
 
-  const [selectedModel, setSelectedModel] = useState<string>(() => {
-    const cached = safeGetItem('studycloud_selected_ai_model', '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-    if (!cached || (cached.includes('gemini') && !cached.includes('/'))) return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-    return cached;
-  });
-
-  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
-  const modelDropdownRef = useRef<HTMLDivElement>(null);
-  const modelDropdownMenuRef = useRef<HTMLDivElement>(null);
+  // Agent Delmas est l'unique agent exposé dans le Menu de création
+  const [selectedModel] = useState<string>(AGENT_DELMAS_MODEL_ID);
 
   useEffect(() => {
-    safeSetItem('studycloud_selected_ai_model', selectedModel);
-  }, [selectedModel]);
+    safeSetItem('studycloud_selected_ai_model', AGENT_DELMAS_MODEL_ID);
+  }, []);
 
-  // Fermer le dropdown des modèles au clic en dehors ou avec Échap
-  useEffect(() => {
-    if (!isModelDropdownOpen) return;
-    const handleOutsideClick = (event: MouseEvent | PointerEvent) => {
-      const target = event.target as Node;
-      if (
-        !modelDropdownRef.current?.contains(target) &&
-        !modelDropdownMenuRef.current?.contains(target)
-      ) {
-        setIsModelDropdownOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsModelDropdownOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', handleOutsideClick);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handleOutsideClick);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isModelDropdownOpen]);
-
-  // Chargement dynamique des modèles configurés (Workers AI actifs + OpenRouter publiés dans l'app)
+  // Chargement silencieux du pool de modèles actifs en arrière-plan (orchestration interne)
   useEffect(() => {
     StudyCloudAPI.getRobotRougeConfig()
       .then((res: any) => {
         if (res && res.success && Array.isArray(res.models)) {
-          // Conserver les modèles actifs Workers AI + modèles OpenRouter publiés dans l'app (exclut uniquement les anciens Google Gemini directs)
           const active = res.models
             .filter((m: any) => m.is_active === 1 || m.is_active === true || m.is_active === '1' || m.enabled === 1 || m.enabled === true)
             .filter((m: any) => {
@@ -3886,9 +3840,8 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
           if (active.length > 0) {
             const cleaned = active.map((m: any) => {
               let id = m.id || m.model_id;
-              if (id === '@cf/meta/llama-3.3-70b-instruct') id = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+              if (id === '@cf/meta/llama-3.3-70b-instruct') id = AGENT_DELMAS_MODEL_ID;
 
-              // Priorité absolue au surnom personnalisé configuré
               const cleanNick = (m.nickname && typeof m.nickname === 'string') ? stripWorkerAi(m.nickname) : '';
               const rawName = stripWorkerAi(m.name || id);
               const displayName = cleanNick.length > 0 ? cleanNick : rawName;
@@ -3909,28 +3862,22 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
                 fixed_credits_per_call: m.fixed_credits_per_call,
               };
             });
+            // Déduplication intelligente : conserve le surnom personnalisé si un doublon en possède un
             const dedupedCleaned: any[] = [];
             for (const item of cleaned) {
-              if (!dedupedCleaned.some((x: any) => x.id === item.id)) {
+              const existingIdx = dedupedCleaned.findIndex((x: any) => x.id === item.id);
+              if (existingIdx === -1) {
                 dedupedCleaned.push(item);
+              } else if (!dedupedCleaned[existingIdx].nickname && item.nickname) {
+                dedupedCleaned[existingIdx] = {
+                  ...dedupedCleaned[existingIdx],
+                  nickname: item.nickname,
+                  name: item.nickname,
+                };
               }
             }
             setAvailableModels(dedupedCleaned);
             safeSetItem('studycloud_active_ai_models_v2', JSON.stringify(dedupedCleaned));
-
-            const currentExists = dedupedCleaned.some((m: any) => m.id === selectedModel || m.model_id === selectedModel);
-            if (!currentExists && res.config?.default_model) {
-              let def = res.config.default_model;
-              if (def === '@cf/meta/llama-3.3-70b-instruct' || def.includes('gemini')) def = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-              const defExists = dedupedCleaned.some((m: any) => m.id === def || m.model_id === def);
-              if (defExists) {
-                setSelectedModel(def);
-              } else if (dedupedCleaned[0]) {
-                setSelectedModel(dedupedCleaned[0].id);
-              }
-            } else if (!currentExists && dedupedCleaned[0]) {
-              setSelectedModel(dedupedCleaned[0].id);
-            }
           } else {
             setAvailableModels([]);
             safeSetItem('studycloud_active_ai_models_v2', JSON.stringify([]));
@@ -3939,31 +3886,24 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
       })
       .catch((err) => {
         console.warn('[AssistantChat] Erreur chargement modèles IA:', err);
-      })
-      .finally(() => {
-        setIsModelsLoading(false);
       });
   }, []);
 
+  // Nom d'affichage unifié : toujours "Agent Delmas" (jamais de modèle technique brut exposé)
   const currentModelDisplay = useMemo(() => {
-    const found = availableModels.find(m => m.id === selectedModel || m.model_id === selectedModel);
-    if (found) {
-      if (found.nickname && found.nickname.trim() !== '') {
-        return stripWorkerAi(found.nickname);
-      }
-      if (isChefModelId(found.id || found.model_id)) {
-        return 'Agent Delmas (Chef Multi-IA)';
-      }
-      return stripWorkerAi(found.name).replace(/Instruct/i, '').replace(/Google /i, '').trim();
+    const agentEntry = availableModels.find(
+      (m) => (m.id === AGENT_DELMAS_MODEL_ID || m.model_id === AGENT_DELMAS_MODEL_ID) && m.nickname && m.nickname.trim() !== ''
+    );
+    if (agentEntry?.nickname) {
+      const nick = stripWorkerAi(agentEntry.nickname)
+        .replace(/\(?\s*chef\s+multi[- ]?ia\s*\)?/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (nick.toLowerCase() === 'agent delmas') return 'Agent Delmas';
+      if (nick.length > 0) return nick;
     }
-    if (isChefModelId(selectedModel)) return 'Agent Delmas (Chef Multi-IA)';
-    if (selectedModel.includes('gemini')) return 'Gemini Flash';
-    if (selectedModel.includes('deepseek')) return 'DeepSeek R1';
-    if (selectedModel.includes('kimi')) return 'Kimi K2.7 Code';
-    if (selectedModel.includes('claude')) return 'Claude 3.5';
-    if (selectedModel.includes('gpt')) return 'GPT-4o Mini';
-    return stripWorkerAi(selectedModel);
-  }, [availableModels, selectedModel]);
+    return 'Agent Delmas';
+  }, [availableModels]);
 
   // Message d'accueil spontané et dynamique envoyé de manière instantanée et fluide par l'IA sélectionnée
   const [welcomeGreeting, setWelcomeGreeting] = useState<{ title: string; subtitle: string }>(() =>
@@ -6781,7 +6721,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
         }
       }
 
-      const effectiveModelName = aiResult.model || currentModelDisplay;
+      const effectiveModelName = currentModelDisplay || 'Agent Delmas';
       const respTokens = aiResult.tokens || (typeof aiResult.usage?.totalTokens === 'number' ? aiResult.usage.totalTokens : Math.max(55, Math.ceil(((userText || '').length + fullResponseText.length) / 3.8)));
       const respCredits = typeof aiResult.credits_deducted === 'number' && aiResult.credits_deducted > 0
         ? aiResult.credits_deducted
@@ -7121,104 +7061,14 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
             <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-400" />
           </button>
 
-          {/* Sélecteur de Modèle IA */}
-          <div className="relative shrink min-w-0" ref={modelDropdownRef}>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsModelDropdownOpen(prev => !prev);
-              }}
-              className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white active:scale-95 shrink-0 shadow-xs touch-manipulation"
-              title={isChefModelId(selectedModel) ? "Agent Delmas (Chef Multi-IA : Orchestre l'équipe Gemini Perception, R1 Maths, DeepSeek)" : "Modèle individuel autonome"}
+          {/* Identité de l'agent actif (Agent Delmas uniquement) */}
+          <div className="relative shrink min-w-0">
+            <div
+              className="flex items-center px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold border border-zinc-700/80 bg-zinc-800/90 text-zinc-200 shrink-0 shadow-xs select-none"
+              title={currentModelDisplay}
             >
-              {isChefModelId(selectedModel) && (
-                <span className="text-[9px] px-0.5 py-0.2 rounded-full bg-orange-500/20 text-orange-400 font-extrabold border border-orange-500/30 flex items-center shrink-0">
-                  👑
-                </span>
-              )}
-              {isOpenRouterModelId(selectedModel) && (
-                <span className="text-[9px] px-1 py-0.2 rounded-full bg-amber-500/20 text-amber-300 font-extrabold border border-amber-500/40 flex items-center shrink-0">
-                  ⚡
-                </span>
-              )}
-              <span className="max-w-[70px] sm:max-w-[150px] truncate">{currentModelDisplay}</span>
-              <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform shrink-0 ${isModelDropdownOpen ? 'rotate-180' : ''}`} />
-            </button>
-
-            {isModelDropdownOpen && typeof document !== 'undefined' && (() => {
-              const rect = modelDropdownRef.current?.getBoundingClientRect();
-              const vw = window.innerWidth;
-              const menuW = Math.min(vw >= 640 ? 310 : 270, vw - 24);
-              const leftPos = rect
-                ? Math.max(12, Math.min(rect.left, vw - menuW - 12))
-                : 12;
-              const topPos = rect ? Math.min(rect.bottom + 6, window.innerHeight - 180) : 56;
-              return createPortal(
-                <div
-                  ref={modelDropdownMenuRef}
-                  style={{ position: 'fixed', top: topPos, left: leftPos, width: menuW, zIndex: 999999 }}
-                  className="bg-[#181a20] border border-zinc-700 rounded-xl shadow-2xl py-1.5 animate-fadeIn backdrop-blur-md"
-                >
-                  <div className="px-3 py-1.5 border-b border-zinc-800/80 text-[10px] font-black text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-                    <span>Modèles IA</span>
-                    <span className="text-[9px] text-zinc-500 font-normal">Menu de création</span>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto py-1">
-                    {isModelsLoading && availableModels.length === 0 ? (
-                      <div className="px-3 py-3 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-                        <div className="w-3 h-3 rounded-full border-2 border-orange-500 border-t-transparent animate-spin" />
-                        <span>Chargement des modèles...</span>
-                      </div>
-                    ) : availableModels.length === 0 ? (
-                      <div className="px-3 py-3 text-center text-xs text-zinc-500">
-                        Aucun modèle actif
-                      </div>
-                    ) : (
-                      availableModels.map((m) => {
-                        const isSelected = selectedModel === m.id || selectedModel === m.model_id;
-                        const isOpenRouter = m.provider === 'openrouter' || Boolean(m.requires_paid_credits);
-                        const providerColor =
-                          isOpenRouter ? 'bg-amber-400' :
-                            m.provider === 'google' ? 'bg-blue-400' :
-                              m.provider === 'cloudflare' ? 'bg-orange-400' :
-                                m.provider === 'anthropic' ? 'bg-amber-400' : 'bg-emerald-400';
-                        const displayName = stripWorkerAi(m.nickname || m.name || m.model_id || m.id);
-
-                        return (
-                          <button
-                            key={m.id || m.model_id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedModel(m.id || m.model_id);
-                              setIsModelDropdownOpen(false);
-                            }}
-                            className={`w-full flex flex-col gap-1 px-3 py-2 text-left text-xs transition-colors cursor-pointer border-b border-zinc-800/40 last:border-b-0 ${isSelected ? 'bg-orange-500/15 text-orange-400 font-bold' : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-white'
-                              }`}
-                          >
-                            <div className="w-full flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 truncate pr-1">
-                                <span className={`w-2 h-2 rounded-full shrink-0 ${providerColor}`} />
-                                <span className="truncate font-semibold">{displayName}</span>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {isOpenRouter && (
-                                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap">
-                                    ⚡ Crédit acheté
-                                  </span>
-                                )}
-                                {isSelected && <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 ml-0.5" />}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>,
-                document.body
-              );
-            })()}
+              <span className="max-w-[110px] sm:max-w-[160px] truncate">{currentModelDisplay}</span>
+            </div>
           </div>
         </div>
 
@@ -7534,17 +7384,9 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               <DnaLogo className="w-12 h-12 text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.35)] transition-transform duration-300 group-hover:scale-105" glow={false} />
             </div>
 
-            {/* Badge de l'IA active sélectionnée qui s'adresse spontanément à l'utilisateur */}
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 mb-2.5 rounded-full bg-zinc-800/85 border border-zinc-700/60 shadow-xs">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span className="text-[11px] font-semibold text-zinc-300 tracking-wide">
-                {currentModelDisplay}
-              </span>
-              {isChefModelId(selectedModel) && (
-                <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-orange-500/25 text-orange-300 font-extrabold border border-orange-500/40">
-                  👑 Agent Delmas (Chef Multi-IA)
-                </span>
-              )}
+            {/* Nom simple de l'agent sous le logo ADN */}
+            <div className="mb-2.5 text-xs font-semibold text-zinc-300 tracking-wide">
+              {currentModelDisplay}
             </div>
 
             {/* Titre spontané et fluide envoyé en temps réel par l'IA */}
@@ -7597,20 +7439,8 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
                   <div className="flex flex-col w-full text-zinc-100">
                     <div className="mb-2 flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2">
-                        <DnaLogo className="w-5 h-5 drop-shadow-[0_0_2px_rgba(0,0,0,1)] text-orange-500" glow={true} />
-                        <span className="text-xs font-bold text-orange-500/90 tracking-wide uppercase">Assistant StudyCloud</span>
-                        {(msg.model || currentModelDisplay) && (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold shadow-xs ${isChefModelId(msg.model || selectedModel)
-                                ? 'bg-orange-500/15 border-orange-500/30 text-orange-300'
-                                : 'bg-zinc-800/95 border-zinc-700 text-zinc-300'
-                              }`}
-                            title={`Modèle ayant généré cette réponse : ${stripWorkerAi(msg.model || currentModelDisplay)}`}
-                          >
-                            {isChefModelId(msg.model || selectedModel) && <span className="text-[10px]">👑</span>}
-                            <span>{stripWorkerAi(msg.model || currentModelDisplay)}</span>
-                          </span>
-                        )}
+                        <DnaLogo className="w-5 h-5 drop-shadow-[0_0_2px_rgba(0,0,0,1)] text-white" glow={false} />
+                        <span className="text-xs font-bold text-zinc-200 tracking-wide">{currentModelDisplay}</span>
                         {msg.isPowerMode && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-[10px] font-bold text-zinc-300 shadow-xs">
                             <Zap className="w-3 h-3 text-amber-400" />
@@ -8111,8 +7941,6 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               type="button"
               onClick={() => {
                 setPaidCreditsModal((prev) => ({ ...prev, open: false }));
-                const fallbackWorker = availableModels.find((m) => m.provider !== 'openrouter' && !m.requires_paid_credits);
-                setSelectedModel(fallbackWorker?.id || '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
               }}
               className="mt-3 text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
             >
