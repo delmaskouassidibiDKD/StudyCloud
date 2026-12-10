@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Menu, X, Search, Upload, Home, MoreVertical, FolderPlus } from 'lucide-react';
+import { Menu, X, Search, Upload, Home, MoreVertical, FolderPlus, BookOpen, Palette, Pencil, Trash2 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { DnaLogo } from './DnaLogo';
@@ -24,48 +24,48 @@ const COLOR_OPTIONS = [
   { name: 'Vert Forêt', class: 'bg-[#0a4d3c] text-white border-[#063327]' },
   { name: 'Vert Émeraude', class: 'bg-[#10785c] text-white border-[#0a4d3c]' },
   { name: 'Vert Sauge', class: 'bg-[#4a9f7e] text-white border-[#387f62]' },
-  { name: 'Vert Menthe', class: 'bg-[#82c49d] text-stone-950 border-[#65b081]' },
-  { name: 'Vert Pastel', class: 'bg-[#bdf3cc] text-stone-950 border-[#9fe4b1]' },
-  
+  { name: 'Vert Menthe', class: 'bg-[#82c49d] text-slate-950 border-[#65b081]' },
+  { name: 'Vert Pastel', class: 'bg-[#bdf3cc] text-slate-950 border-[#9fe4b1]' },
+
   // Oranges & Jaunes
   { name: 'Orange Brûlé', class: 'bg-[#e65c00] text-white border-[#b84900]' },
   { name: 'Orange Vif', class: 'bg-[#f27a1a] text-white border-[#d4640d]' },
-  { name: 'Orange Doux', class: 'bg-[#f8a145] text-stone-950 border-[#e08b2c]' },
-  { name: 'Jaune Soleil', class: 'bg-[#fcd269] text-stone-950 border-[#e6bd4b]' },
-  { name: 'Jaune Crème', class: 'bg-[#ffe699] text-stone-950 border-[#f0d47b]' },
-  { name: 'Pêche', class: 'bg-[#ffc299] text-stone-950 border-[#f0a671]' },
+  { name: 'Orange Doux', class: 'bg-[#f8a145] text-slate-950 border-[#e08b2c]' },
+  { name: 'Jaune Soleil', class: 'bg-[#fcd269] text-slate-950 border-[#e6bd4b]' },
+  { name: 'Jaune Crème', class: 'bg-[#ffe699] text-slate-950 border-[#f0d47b]' },
+  { name: 'Pêche', class: 'bg-[#ffc299] text-slate-950 border-[#f0a671]' },
 
   // Rouges & Roses
   { name: 'Rouge Tomate', class: 'bg-[#d93838] text-white border-[#b52a2a]' },
   { name: 'Rouge Corail', class: 'bg-[#e86161] text-white border-[#cc4343]' },
   { name: 'Rouge Profond', class: 'bg-[#b31b1b] text-white border-[#8c1212]' },
-  { name: 'Rose Poudré', class: 'bg-[#f5b3b3] text-stone-950 border-[#e09494]' },
+  { name: 'Rose Poudré', class: 'bg-[#f5b3b3] text-slate-950 border-[#e09494]' },
   { name: 'Rose Magenta', class: 'bg-[#d81b60] text-white border-[#ad1457]' },
-  { name: 'Rose Pastel', class: 'bg-[#f8bbd0] text-stone-950 border-[#f48fb1]' },
+  { name: 'Rose Pastel', class: 'bg-[#f8bbd0] text-slate-950 border-[#f48fb1]' },
 
   // Bleus & Teals
   { name: 'Bleu Nuit', class: 'bg-[#1f4e79] text-white border-[#153757]' },
   { name: 'Bleu Océan', class: 'bg-[#286090] text-white border-[#1d486e]' },
   { name: 'Bleu Azur', class: 'bg-[#337ab7] text-white border-[#275c8a]' },
-  { name: 'Bleu Ciel', class: 'bg-[#5bc0de] text-stone-950 border-[#31b0d5]' },
+  { name: 'Bleu Ciel', class: 'bg-[#5bc0de] text-slate-950 border-[#31b0d5]' },
   { name: 'Cyan Profond', class: 'bg-[#17a2b8] text-white border-[#117a8b]' },
-  { name: 'Turquoise', class: 'bg-[#20c997] text-stone-950 border-[#129c74]' },
+  { name: 'Turquoise', class: 'bg-[#20c997] text-slate-950 border-[#129c74]' },
   { name: 'Teal', class: 'bg-[#008080] text-white border-[#005959]' },
 
   // Violets & Indigos
   { name: 'Violet Améthyste', class: 'bg-[#8e44ad] text-white border-[#6c3483]' },
   { name: 'Violet Orchidée', class: 'bg-[#9b59b6] text-white border-[#884ea0]' },
-  { name: 'Lavande', class: 'bg-[#c39bd3] text-stone-950 border-[#af7ac5]' },
-  { name: 'Lilas', class: 'bg-[#e8daef] text-stone-950 border-[#d2b4de]' },
+  { name: 'Lavande', class: 'bg-[#c39bd3] text-slate-950 border-[#af7ac5]' },
+  { name: 'Lilas', class: 'bg-[#e8daef] text-slate-950 border-[#d2b4de]' },
 
   // Marrons, Gris & Neutres
   { name: 'Chocolat', class: 'bg-[#6e2c00] text-white border-[#4d1f00]' },
   { name: 'Cannelle', class: 'bg-[#a04000] text-white border-[#7e3200]' },
   { name: 'Gris Acier', class: 'bg-[#7f8c8d] text-white border-[#626c6d]' },
-  { name: 'Gris Perle', class: 'bg-[#bdc3c7] text-stone-950 border-[#95a5a6]' },
+  { name: 'Gris Perle', class: 'bg-[#bdc3c7] text-slate-950 border-[#95a5a6]' },
   { name: 'Anthracite', class: 'bg-[#2c3e50] text-white border-[#1a252f]' },
   { name: 'Noir Profond', class: 'bg-[#111111] text-white border-[#000000]' },
-  { name: 'Blanc Écru', class: 'bg-[#fdfefe] text-stone-950 border-[#d5dbdb]' },
+  { name: 'Blanc Écru', class: 'bg-[#fdfefe] text-slate-950 border-[#d5dbdb]' },
 ];
 
 export const MenuDrawer: React.FC<MenuDrawerProps> = ({
@@ -87,6 +87,28 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
   const [colorPickerIndex, setColorPickerIndex] = useState<number | null>(null);
   const [deleteConfirmIndex, setDeleteConfirmIndex] = useState<number | null>(null);
 
+  const handleTriggerPublish = () => {
+    setIsOpen(false);
+    if (onOpenPublishView) {
+      onOpenPublishView();
+    } else if (onImportFile) {
+      onImportFile();
+    } else if (onOpenUpload) {
+      onOpenUpload();
+    }
+  };
+
+  const handleTriggerAddMatiere = () => {
+    setIsOpen(false);
+    if (onOpenAddMatiere) {
+      onOpenAddMatiere();
+    }
+  };
+
+  const filteredMatieres = matieres
+    .map((m, originalIdx) => ({ m, originalIdx }))
+    .filter(({ m }) => m.name.trim() && m.name.toLowerCase().includes(searchQuery.toLowerCase()));
+
   const drawerPortal = (
     <AnimatePresence>
       {isOpen && (
@@ -97,50 +119,45 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-[9998] bg-black/30 backdrop-blur-xs"
+            className="fixed inset-0 z-[9998] bg-slate-950/45 backdrop-blur-[2px]"
             onClick={() => setIsOpen(false)}
           />
 
-          {/* Drawer Panel */}
+          {/* Drawer Panel — Compact, moderne & structuré (design Moyennes) */}
           <motion.div
             initial={{ x: '-100%' }}
             animate={{ x: 0 }}
             exit={{ x: '-100%' }}
-            transition={{ type: 'tween', ease: 'easeOut', duration: 0.25 }}
-            className="fixed top-0 left-0 bottom-0 z-[9999] w-80 md:w-96 bg-[#FDFBF7] dark:bg-[#070a13] border-r-3 border-stone-800 dark:border-[#1e293b] px-6 pt-4 pb-6 flex flex-col shadow-2xl"
+            transition={{ type: 'tween', ease: 'easeOut', duration: 0.22 }}
+            className="fixed top-0 left-0 bottom-0 z-[9999] w-[272px] sm:w-[288px] md:w-[300px] bg-slate-50 dark:bg-[#070a13] border-r border-slate-200/90 dark:border-slate-800 px-3.5 pt-3.5 pb-5 flex flex-col shadow-2xl"
           >
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between pb-3 mb-3 border-b-2 border-stone-200 dark:border-[#1e293b] gap-2 min-h-[46px]">
-              {/* Version Ordinateur: Bouton Ajouter des matières ou autre */}
+            {/* En-tête de la barre latérale */}
+            <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-slate-200/90 dark:border-slate-800 gap-2 min-h-[42px]">
+              {/* Version Ordinateur : Publier un fichier dans Ressources (à la place d'Ajouter des matières) */}
               <button
                 type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  if (onOpenAddMatiere) {
-                    onOpenAddMatiere();
-                  }
-                }}
-                className="hidden md:flex items-center gap-2 px-3 py-2 rounded-xl border-2 border-stone-800 dark:border-[#334155] bg-[#F5F1E9] hover:bg-orange-100/70 dark:bg-[#1e293b] dark:hover:bg-[#283852] text-stone-900 dark:text-white shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 group shrink-0"
-                title="Ajouter des matières ou autre"
+                onClick={handleTriggerPublish}
+                className="hidden md:flex flex-1 min-w-0 items-center gap-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:brightness-110 text-white shadow-xs transition-all cursor-pointer active:scale-[0.98] text-left leading-tight"
+                title="Publier un fichier (sujets, documents...) dans Ressources"
               >
-                <div className="p-1 rounded-lg bg-orange-500/10 dark:bg-orange-500/20 text-orange-500 dark:text-orange-400 group-hover:scale-110 transition-transform flex items-center justify-center">
-                  <FolderPlus className="w-4 h-4 text-orange-500 dark:text-orange-400 shrink-0" />
+                <div className="w-6 h-6 rounded-lg bg-white/18 border border-white/25 flex items-center justify-center shrink-0">
+                  <Upload className="w-3.5 h-3.5 text-white shrink-0" />
                 </div>
-                <span className="font-extrabold text-[12.5px] tracking-tight text-stone-900 dark:text-white whitespace-nowrap">
-                  Ajouter des matières ou autre
+                <span className="font-bold text-[10.5px] leading-snug text-white">
+                  Publier un fichier (sujets, documents...) dans Ressources
                 </span>
               </button>
 
-              {/* Version Téléphone: Logo ADN + Nom de l'application (comme Image 3) */}
+              {/* Version Téléphone : Logo ADN + StudyCloud */}
               <div className="notranslate flex md:hidden items-center gap-2 select-none" translate="no">
                 <DnaLogo className="w-7 h-7 shrink-0 drop-shadow-[0_0_2px_rgba(0,0,0,0.9)]" glow={true} />
                 <div className="flex flex-col justify-center">
-                  <h1 className="font-black tracking-tight text-[17px] leading-tight flex items-center select-none">
+                  <h1 className="font-black tracking-tight text-[16px] leading-tight flex items-center select-none">
                     <span className="font-black text-orange-500">Study</span>
                     <span className="font-black text-sky-400 dark:text-blue-400">Cloud</span>
                   </h1>
-                  <p 
-                    className="text-[8.5px] font-black uppercase tracking-widest mt-0.5 leading-none" 
+                  <p
+                    className="text-[8px] font-black uppercase tracking-widest mt-0.5 leading-none"
                     style={{ letterSpacing: '0.12em', color: '#f59e0b' }}
                   >
                     DKD TECHNOLOGIES
@@ -152,79 +169,119 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="p-1.5 hover:bg-stone-200 dark:hover:bg-[#283852] rounded-lg transition-colors text-stone-700 dark:text-white border-2 border-stone-800 dark:border-[#334155] bg-[#F5F1E9] dark:bg-[#1e293b] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none shrink-0 active:translate-x-0.5 active:translate-y-0.5 cursor-pointer ml-auto"
+                className="p-1.5 rounded-xl bg-white dark:bg-[#11192e] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/90 dark:border-slate-700 shadow-2xs shrink-0 active:scale-95 transition-all cursor-pointer ml-auto"
                 title="Fermer"
               >
-                <X className="w-4 h-4 text-stone-800 dark:text-white" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Search */}
-            <div className="relative w-full mb-3">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-stone-400">
+            {/* Version Téléphone : Bouton Publier dans Ressources placé en haut */}
+            <button
+              type="button"
+              onClick={handleTriggerPublish}
+              className="flex md:hidden w-full mb-2.5 items-center justify-center gap-2 px-3 py-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 hover:brightness-110 text-white font-bold text-[10.5px] shadow-xs transition-all cursor-pointer active:scale-[0.98] text-center leading-snug"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>Publier un fichier (sujets, documents...) dans Ressources</span>
+            </button>
+
+            {/* Recherche de matières */}
+            <div className="relative w-full mb-2.5">
+              <span className="absolute inset-y-0 left-0 flex items-center pl-2.5 pointer-events-none text-slate-400">
                 <Search className="w-3.5 h-3.5" />
               </span>
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery?.(e.target.value)}
-                placeholder="Rechercher..."
-                className="w-full bg-white dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-xl pl-8 pr-3 py-1.5 text-xs font-medium text-stone-900 dark:text-white outline-none shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none focus:ring-0"
+                placeholder="Rechercher une matière..."
+                className="w-full bg-white dark:bg-[#11192e] border border-slate-200/90 dark:border-slate-700 focus:border-indigo-500 dark:focus:border-indigo-400 rounded-xl pl-8 pr-7 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none shadow-2xs transition-colors"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery?.('')}
+                  className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  title="Effacer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            {/* Action buttons */}
-            <div className="space-y-2 mb-2">
+            {/* Actions principales : Ajouter des matières (à la place de Publier) + Accueil */}
+            <div className="space-y-1.5 mb-3">
               <button
-                onClick={() => {
-                  setIsOpen(false);
-                  if (onOpenPublishView) {
-                    onOpenPublishView();
-                  } else if (onImportFile) {
-                    onImportFile();
-                  } else if (onOpenUpload) {
-                    onOpenUpload();
-                  }
-                }}
-                className="w-full bg-[#2D4A3E] hover:bg-[#1e332a] text-white font-bold text-xs py-2.5 px-3 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] transition-all flex items-center justify-center gap-2 cursor-pointer active:translate-x-0.5 active:translate-y-0.5 text-center leading-tight"
+                type="button"
+                onClick={handleTriggerAddMatiere}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs py-2 px-3 rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                title="Ajouter des matières ou autre"
               >
-                <Upload className="w-4 h-4 shrink-0" />
-                <span className="text-[11px]">Publier un fichier (sujets, documents...) dans Explorer</span>
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Ajouter des matières ou autre</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setIsOpen(false);
                   onNavigateHome();
                 }}
-                className="w-full bg-orange-500 text-white font-bold text-xs py-2.5 px-4 rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] transition-all flex items-center justify-center gap-2 cursor-pointer active:translate-x-0.5 active:translate-y-0.5"
+                className="w-full bg-white dark:bg-[#11192e] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-slate-700 font-semibold text-xs py-2 px-3 rounded-xl shadow-2xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
               >
-                <Home className="w-4 h-4" />
+                <Home className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <span>Accueil</span>
               </button>
             </div>
 
-            {/* Navigation area */}
-            <nav className="flex flex-col gap-2 flex-1 overflow-y-auto">
-              {matieres && matieres.length > 0 && (
-                <div className="space-y-2 mt-2">
-                  <div className="text-[10px] font-extrabold text-stone-500 uppercase tracking-wider px-1">Matières créées ou autres</div>
-                  {matieres
-                    .map((m, originalIdx) => ({ m, originalIdx }))
-                    .filter(({ m }) => m.name.trim() && m.name.toLowerCase().includes(searchQuery.toLowerCase()))
-                    .map(({ m, originalIdx }) => (
-                      <div 
-                        key={originalIdx} 
+            {/* Liste des matières créées */}
+            <nav className="flex flex-col gap-1.5 flex-1 overflow-y-auto pr-0.5">
+              <div className="flex items-center justify-between px-1 mb-1">
+                <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  <BookOpen className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                  <span>Matières créées ou autres</span>
+                </div>
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+                  {filteredMatieres.length}
+                </span>
+              </div>
+
+              {filteredMatieres.length === 0 ? (
+                <div className="bg-white dark:bg-[#11192e] border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-4 text-center">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {searchQuery ? 'Aucune matière trouvée' : 'Aucune matière créée'}
+                  </p>
+                  {!searchQuery && (
+                    <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                      Cliquez sur « Ajouter des matières ou autre » ci-dessus.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {filteredMatieres.map(({ m, originalIdx }) => {
+                    const isHex = Boolean(m.color && m.color.startsWith('#'));
+                    const colorClass = !isHex
+                      ? m.color || 'bg-white dark:bg-[#161f30] text-slate-800 dark:text-slate-100 border-slate-200/90 dark:border-slate-700'
+                      : 'text-white border-black/10';
+
+                    return (
+                      <div
+                        key={originalIdx}
+                        style={isHex ? { backgroundColor: m.color, color: '#ffffff' } : undefined}
                         onClick={() => {
                           setIsOpen(false);
                           if (onSelectMatiere) onSelectMatiere(m.name);
                         }}
-                        className={`flex items-center justify-between p-3 ${m.color || 'bg-white text-stone-900'} hover:opacity-95 border-2 border-stone-800 rounded-xl shadow-[2px_2px_0px_0px_#1c1917] relative cursor-pointer transition-all ${activeMenuIndex === originalIdx ? 'z-50' : 'z-0'}`}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 ${colorClass} hover:brightness-[0.98] border rounded-xl shadow-2xs hover:shadow-xs relative cursor-pointer transition-all ${
+                          activeMenuIndex === originalIdx ? 'z-50' : 'z-0'
+                        }`}
                       >
-                        <span className="text-xs font-bold">{m.name}</span>
-                        <div className="flex items-center gap-2 relative">
+                        <span className="text-[11.5px] font-bold truncate min-w-0 flex-1">{m.name}</span>
+                        <div className="flex items-center gap-1.5 relative shrink-0">
                           {m.coefficient && (
-                            <span className="bg-orange-100 text-orange-800 text-[10px] font-black px-2 py-0.5 rounded-md border border-orange-300">
+                            <span className="bg-white/90 text-slate-800 text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-md shadow-2xs tabular-nums">
                               Coeff: {m.coefficient}
                             </span>
                           )}
@@ -234,10 +291,12 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                               e.stopPropagation();
                               setActiveMenuIndex(activeMenuIndex === originalIdx ? null : originalIdx);
                               setColorPickerIndex(null);
+                              setDeleteConfirmIndex(null);
                             }}
-                            className="p-1 hover:bg-black/5 rounded-lg transition-colors cursor-pointer"
+                            className="p-1 hover:bg-black/10 rounded-lg transition-colors cursor-pointer"
+                            title="Options de la matière"
                           >
-                            <MoreVertical className="w-4 h-4 opacity-70 hover:opacity-100" />
+                            <MoreVertical className="w-3.5 h-3.5 opacity-80 hover:opacity-100" />
                           </button>
 
                           {activeMenuIndex === originalIdx && (
@@ -252,10 +311,17 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                   setDeleteConfirmIndex(null);
                                 }}
                               />
-                              <div className="absolute right-0 top-8 z-[9996] w-56 bg-white border-2 border-stone-800 rounded-2xl shadow-2xl py-2 text-left animate-in fade-in duration-150" onClick={(e) => e.stopPropagation()}>
-                                <div className="flex items-center justify-between px-3 pb-2 mb-1 border-b border-stone-100">
-                                  <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">
-                                    {colorPickerIndex === originalIdx ? 'Choisir une couleur' : deleteConfirmIndex === originalIdx ? 'Confirmation' : 'Options'}
+                              <div
+                                className="absolute right-0 top-8 z-[9996] w-52 bg-white dark:bg-[#161f30] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl py-1.5 text-left animate-in fade-in duration-150"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center justify-between px-3 pb-1.5 mb-1 border-b border-slate-100 dark:border-slate-800">
+                                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                                    {colorPickerIndex === originalIdx
+                                      ? 'Choisir une couleur'
+                                      : deleteConfirmIndex === originalIdx
+                                      ? 'Confirmation'
+                                      : 'Options'}
                                   </span>
                                   <button
                                     type="button"
@@ -265,15 +331,15 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                       setColorPickerIndex(null);
                                       setDeleteConfirmIndex(null);
                                     }}
-                                    className="p-1 hover:bg-stone-100 rounded-lg text-stone-500 hover:text-stone-900 cursor-pointer"
+                                    className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                                   >
                                     <X className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
 
                                 {colorPickerIndex === originalIdx ? (
-                                  <div className="px-3 py-2 space-y-2">
-                                    <div className="grid grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
+                                  <div className="px-3 py-1.5">
+                                    <div className="grid grid-cols-5 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
                                       {COLOR_OPTIONS.map((col, idx) => (
                                         <button
                                           key={idx}
@@ -285,27 +351,25 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                             setColorPickerIndex(null);
                                             setActiveMenuIndex(null);
                                           }}
-                                          className={`w-10 h-10 rounded-xl border-2 border-stone-800 ${col.class.split(' ')[0]} cursor-pointer hover:scale-105 transition-transform shadow-sm`}
+                                          className={`w-7 h-7 rounded-lg border border-black/15 dark:border-white/20 ${col.class.split(' ')[0]} cursor-pointer hover:scale-110 transition-transform shadow-2xs`}
                                           title={col.name}
                                         />
                                       ))}
                                     </div>
                                   </div>
                                 ) : deleteConfirmIndex === originalIdx ? (
-                                  <div className="px-3.5 py-2 space-y-3">
-                                    <div className="text-xs font-bold text-stone-900 leading-snug">
+                                  <div className="px-3 py-1.5 space-y-2.5">
+                                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
                                       Confirmer la suppression ?
                                     </div>
-                                    <div className="text-[11px] text-stone-600 leading-normal">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
                                       Attention : tout fichier dans cette matière sera effacé aussi.
                                     </div>
-                                    <div className="flex items-center gap-2 pt-1">
+                                    <div className="flex items-center gap-2 pt-0.5">
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          setDeleteConfirmIndex(null);
-                                        }}
-                                        className="flex-1 py-1 px-2 bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold rounded-lg border border-stone-300 cursor-pointer"
+                                        onClick={() => setDeleteConfirmIndex(null)}
+                                        className="flex-1 py-1.5 px-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold rounded-lg cursor-pointer"
                                       >
                                         Annuler
                                       </button>
@@ -318,14 +382,14 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                             onDeleteMatiere(originalIdx);
                                           }
                                         }}
-                                        className="flex-1 py-1 px-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer shadow-sm"
+                                        className="flex-1 py-1.5 px-2 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold rounded-lg cursor-pointer shadow-xs"
                                       >
                                         Supprimer
                                       </button>
                                     </div>
                                   </div>
                                 ) : (
-                                  <>
+                                  <div className="px-1 space-y-0.5">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -334,9 +398,10 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                           onEditMatiere(originalIdx, m.name, m.coefficient);
                                         }
                                       }}
-                                      className="w-full px-4 py-2.5 text-xs font-bold text-stone-800 hover:bg-stone-100 flex items-center gap-2.5 transition-colors cursor-pointer"
+                                      className="w-full px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
                                     >
-                                      <span>✏️ Modifier</span>
+                                      <Pencil className="w-3.5 h-3.5 text-indigo-500" />
+                                      <span>Modifier</span>
                                     </button>
                                     <button
                                       type="button"
@@ -344,9 +409,10 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                         setColorPickerIndex(originalIdx);
                                         setDeleteConfirmIndex(null);
                                       }}
-                                      className="w-full px-4 py-2.5 text-xs font-bold text-stone-800 hover:bg-stone-100 flex items-center gap-2.5 transition-colors cursor-pointer border-t border-stone-100"
+                                      className="w-full px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
                                     >
-                                      <span>🎨 Couleur</span>
+                                      <Palette className="w-3.5 h-3.5 text-violet-500" />
+                                      <span>Couleur</span>
                                     </button>
                                     <button
                                       type="button"
@@ -354,18 +420,20 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
                                         setDeleteConfirmIndex(originalIdx);
                                         setColorPickerIndex(null);
                                       }}
-                                      className="w-full px-4 py-2.5 text-xs font-bold text-red-600 hover:bg-red-50 flex items-center gap-2.5 transition-colors cursor-pointer border-t border-stone-100"
+                                      className="w-full px-2.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
                                     >
-                                      <span>🗑️ Supprimer</span>
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Supprimer</span>
                                     </button>
-                                  </>
+                                  </div>
                                 )}
                               </div>
                             </>
                           )}
                         </div>
                       </div>
-                    ))}
+                    );
+                  })}
                 </div>
               )}
             </nav>
@@ -377,14 +445,14 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
 
   return (
     <div className="relative inline-block">
-      {/* 3 traits hamburger button - Solide rempli */}
+      {/* Bouton 3 traits moderne */}
       <button
         id="menu-drawer-toggle-btn"
         onClick={() => setIsOpen(true)}
-        className="bg-[#F5F1E9] dark:bg-[#1e293b] hover:bg-orange-100 dark:hover:bg-[#283852] text-stone-900 dark:text-white p-1.5 sm:p-2 rounded-xl border-2 border-stone-800 dark:border-[#334155] shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-sm flex items-center justify-center transition-all active:translate-x-0.5 active:translate-y-0.5 cursor-pointer"
-        title="Ouvrir le menu"
+        className="bg-white/95 dark:bg-[#11192e] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 p-1.5 sm:p-2 rounded-xl border border-slate-200/90 dark:border-slate-700 shadow-2xs flex items-center justify-center transition-all active:scale-95 cursor-pointer"
+        title="Ouvrir le menu des matières"
       >
-        <Menu className="w-4 h-4 text-stone-900 dark:text-white" />
+        <Menu className="w-4 h-4" />
       </button>
 
       {createPortal(drawerPortal, document.body)}

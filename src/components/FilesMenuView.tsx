@@ -125,79 +125,79 @@ export const getFileTimestamp = (item: any): number => {
   return 0;
 };
 
-// Récupération du thème graphique selon l'extension pour l'aperçu document (style Documents Image 2)
+// Récupération du thème graphique moderne selon l'extension pour l'aperçu document
 export const getDocumentTheme = (ext: string = 'PDF') => {
   const upper = (ext || 'FICHIER').toUpperCase();
   if (upper === 'PDF') {
     return {
-      bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
-      border: 'border-2 border-red-500 hover:border-red-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#450a0a]',
-      badge: 'bg-white text-red-700 border-white',
+      bg: 'linear-gradient(165deg, #e11d48 0%, #9f1239 100%)',
+      border: 'border border-rose-400/40 hover:border-rose-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-rose-700 border-white/60',
       typeBadge: 'PDF'
     };
   } else if (['DOC', 'DOCX'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #2563eb 0%, #1e40af 100%)',
-      border: 'border-2 border-blue-500 hover:border-blue-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#172554]',
-      badge: 'bg-white text-blue-700 border-white',
+      bg: 'linear-gradient(165deg, #2563eb 0%, #1e40af 100%)',
+      border: 'border border-blue-400/40 hover:border-blue-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-blue-700 border-white/60',
       typeBadge: 'DOCX'
     };
   } else if (['XLS', 'XLSX', 'CSV'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #0d9488 0%, #115e59 100%)',
-      border: 'border-2 border-emerald-500 hover:border-emerald-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#022c22]',
-      badge: 'bg-white text-emerald-700 border-white',
+      bg: 'linear-gradient(165deg, #0d9488 0%, #115e59 100%)',
+      border: 'border border-teal-400/40 hover:border-teal-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-teal-700 border-white/60',
       typeBadge: 'XLSX'
     };
   } else if (['PPT', 'PPTX'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #ea580c 0%, #9a3412 100%)',
-      border: 'border-2 border-orange-500 hover:border-orange-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#431407]',
-      badge: 'bg-white text-orange-700 border-white',
+      bg: 'linear-gradient(165deg, #ea580c 0%, #9a3412 100%)',
+      border: 'border border-orange-400/40 hover:border-orange-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-orange-700 border-white/60',
       typeBadge: 'PPTX'
     };
   } else if (['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF', 'SVG'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #7c3aed 0%, #5b21b6 100%)',
-      border: 'border-2 border-purple-500 hover:border-purple-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#2e1065]',
-      badge: 'bg-white text-purple-700 border-white',
+      bg: 'linear-gradient(165deg, #6366f1 0%, #4338ca 100%)',
+      border: 'border border-indigo-400/40 hover:border-indigo-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-indigo-700 border-white/60',
       typeBadge: upper
     };
   } else if (['MP4', 'MKV', 'AVI', 'MOV', 'WEBM'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #4f46e5 0%, #3730a3 100%)',
-      border: 'border-2 border-indigo-500 hover:border-indigo-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#1e1b4b]',
-      badge: 'bg-white text-indigo-700 border-white',
+      bg: 'linear-gradient(165deg, #4f46e5 0%, #312e81 100%)',
+      border: 'border border-indigo-400/40 hover:border-indigo-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-indigo-700 border-white/60',
       typeBadge: upper
     };
   } else if (['MP3', 'WAV', 'OGG', 'M4A', 'FLAC', 'AAC'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #0891b2 0%, #155e75 100%)',
-      border: 'border-2 border-cyan-500 hover:border-cyan-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#164e63]',
-      badge: 'bg-white text-cyan-700 border-white',
+      bg: 'linear-gradient(165deg, #0891b2 0%, #155e75 100%)',
+      border: 'border border-cyan-400/40 hover:border-cyan-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-cyan-700 border-white/60',
       typeBadge: upper
     };
   } else if (['ZIP', 'RAR', '7Z', 'TAR', 'GZ'].includes(upper)) {
     return {
-      bg: 'linear-gradient(180deg, #d97706 0%, #92400e 100%)',
-      border: 'border-2 border-amber-500 hover:border-amber-400',
-      shadow: 'shadow-[2.5px_2.5px_0px_0px_#451a03]',
-      badge: 'bg-white text-amber-700 border-white',
+      bg: 'linear-gradient(165deg, #d97706 0%, #92400e 100%)',
+      border: 'border border-amber-400/40 hover:border-amber-300/70',
+      shadow: 'shadow-sm hover:shadow-md',
+      badge: 'bg-white/95 text-amber-700 border-white/60',
       typeBadge: upper
     };
   }
   return {
-    bg: 'linear-gradient(180deg, #26272b 0%, #1c1c1f 100%)',
-    border: 'border-2 border-stone-700 hover:border-stone-500',
-    shadow: 'shadow-[2.5px_2.5px_0px_0px_#1c1917]',
-    badge: 'bg-white text-stone-900 border-white',
+    bg: 'linear-gradient(165deg, #334155 0%, #1e293b 100%)',
+    border: 'border border-slate-500/40 hover:border-slate-400/70',
+    shadow: 'shadow-sm hover:shadow-md',
+    badge: 'bg-white/95 text-slate-800 border-white/60',
     typeBadge: upper.slice(0, 5) || 'DOC'
   };
 };
@@ -2179,14 +2179,9 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
   );
   const isCurrentMatiereHex = !isMesFichiers && Boolean(currentMatiere?.color && currentMatiere.color.startsWith('#'));
   const currentMatiereColor = isCurrentMatiereHex ? currentMatiere?.color : undefined;
-  const importerThemeClass = isMesFichiers
-    ? 'bg-amber-400 hover:bg-amber-500 text-stone-900 border-stone-800'
-    : (isCurrentMatiereHex
-        ? 'border-stone-900 text-white hover:brightness-110'
-        : (currentMatiere?.color || 'bg-[#1f4e79] hover:bg-[#153757] text-white border-stone-800'));
 
   return (
-    <div 
+    <div
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -2198,39 +2193,50 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
         viewerExpandLevel >= 2
           ? 'bg-[#04060A]'
           : selectedFile
-            ? 'bg-[#04060A] md:bg-white md:dark:bg-[#0b0f19]'
-            : 'bg-white dark:bg-[#0b0f19]'
-      } text-stone-900 dark:text-slate-100 ${
-        selectedFile
-          ? `p-0 md:px-3 md:pb-3 md:pt-0 overflow-hidden flex flex-col ${viewerExpandLevel >= 2 ? 'h-screen md:h-screen' : 'h-[calc(100vh-62px)] md:h-[calc(100vh-66px)]'}`
-          : 'px-4 pb-8 pt-0 overflow-y-auto'
+            ? 'bg-[#04060A] md:bg-slate-50 md:dark:bg-[#070a13]'
+            : 'bg-slate-50 dark:bg-[#070a13]'
+      } text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden ${
+        viewerExpandLevel >= 2
+          ? 'h-screen md:h-screen'
+          : 'h-[calc(100vh-62px)] md:h-[calc(100vh-66px)]'
       } transition-colors duration-300 ${
-        isDraggingOver ? 'ring-4 ring-emerald-500 ring-inset bg-emerald-50/20' : ''
+        isDraggingOver ? 'ring-4 ring-indigo-500 ring-inset bg-indigo-50/20' : ''
       }`}
     >
       {/* Drag & drop overlay */}
       {isDraggingOver && (
-        <div className="fixed inset-0 z-50 bg-[#2D4A3E]/85 backdrop-blur-sm border-4 border-dashed border-emerald-400 flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-150 pointer-events-none">
-          <div className="w-20 h-20 rounded-3xl bg-white/20 border-2 border-white text-white flex items-center justify-center mb-4 shadow-xl animate-bounce">
-            <Upload className="w-10 h-10 stroke-[2.5]" />
+        <div className="fixed inset-0 z-50 bg-indigo-950/85 backdrop-blur-sm border-4 border-dashed border-indigo-400 flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-150 pointer-events-none">
+          <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/30 text-white flex items-center justify-center mb-3 shadow-xl animate-bounce">
+            <Upload className="w-8 h-8 stroke-[2.2]" />
           </div>
-          <h2 className="text-2xl font-black text-white drop-shadow-md">Déposez vos fichiers ici</h2>
-          <p className="text-sm font-bold text-emerald-100 mt-1">Ils seront importés et enregistrés immédiatement dans « Mes fichiers »</p>
+          <h2 className="text-xl font-bold text-white drop-shadow-md">Déposez vos fichiers ici</h2>
+          <p className="text-xs sm:text-sm font-medium text-indigo-100 mt-1">
+            Ils seront importés et enregistrés immédiatement dans « {selectedTab} »
+          </p>
         </div>
       )}
-      <input 
-        type="file" 
-        ref={fileInputRef} 
-        className="hidden" 
-        multiple 
-        onChange={handleFileChange} 
+      <input
+        type="file"
+        ref={fileInputRef}
+        className="hidden"
+        multiple
+        onChange={handleFileChange}
       />
-      <div className={`fixed top-[66px] md:top-[70px] left-2 sm:left-4 right-2 sm:right-4 ${viewerExpandLevel >= 2 ? 'md:left-4' : 'md:left-[17.5rem]'} flex items-center justify-between z-40 pointer-events-none gap-1 sm:gap-2 ${
-        ((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile) || viewerExpandLevel >= 2 ? 'hidden' : (selectedFile ? 'hidden md:flex' : '')
-      }`}>
-        {/* GAUCHE : Bouton Retour (taille réduite et compacte sur mobile) */}
-        <div className="flex flex-col items-start gap-1 pointer-events-auto shrink-0">
+
+      {/* Barre supérieure moderne et structurée (design Moyennes) */}
+      <div
+        className={`shrink-0 z-40 bg-white/95 dark:bg-[#0c1222]/95 border-b border-slate-200/90 dark:border-slate-800 shadow-2xs backdrop-blur-md px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 ${
+          ((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile) || viewerExpandLevel >= 2
+            ? 'hidden'
+            : selectedFile
+              ? 'hidden md:flex'
+              : 'flex'
+        }`}
+      >
+        {/* GAUCHE : Bouton Retour (style Moyennes) */}
+        <div className="flex items-center shrink-0">
           <button
+            type="button"
             onClick={() => {
               if (isViewerMaximized) {
                 setIsViewerMaximized(false);
@@ -2240,23 +2246,23 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                 onBack();
               }
             }}
-            className="flex items-center gap-1 px-2 sm:px-2.5 py-1 bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] dark:bg-[#1e293b] dark:hover:bg-[#283852] dark:text-white font-bold text-[9.5px] sm:text-[10px] rounded-lg border-2 border-[#2D4A3E] dark:border-[#334155] shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] rounded-xl border border-slate-200/90 dark:border-slate-700 shadow-2xs transition-all cursor-pointer active:scale-95"
             title="Retour"
           >
-            <ArrowLeft className="w-3.5 h-3.5 text-[#2D4A3E] dark:text-white" />
+            <ArrowLeft className="w-3.5 h-3.5" />
             <span>Retour</span>
           </button>
         </div>
 
-        {/* MILIEU : Recherche active OU (Mobile: bouton dropdown avec popup verticale | Desktop: onglets horizontaux) */}
+        {/* MILIEU : Recherche active OU (Mobile: dropdown matières | Desktop: rail moderne de boutons matière compacts) */}
         {isSearchOpen ? (
-          <div className="flex-1 flex items-center gap-1.5 sm:gap-2 bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-stone-600 rounded-xl shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none px-2 sm:px-2.5 py-1 pointer-events-auto min-w-0 h-8 sm:h-9">
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-md bg-amber-400 text-stone-900 flex items-center justify-center border border-stone-800 shadow-xs">
-                <Search className="w-2.5 h-2.5 sm:w-3 sm:h-3 stroke-[2.8]" />
+          <div className="flex-1 flex items-center gap-2 bg-slate-100/90 dark:bg-[#11192e] border border-slate-300 dark:border-slate-700 focus-within:border-indigo-500 rounded-xl px-2.5 py-1 min-w-0 h-8 sm:h-9 transition-colors">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="w-5 h-5 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-2xs">
+                <Search className="w-3 h-3 stroke-[2.5]" />
               </div>
-              <span className="hidden sm:inline-block text-[11px] font-extrabold text-stone-700 dark:text-stone-300 whitespace-nowrap">
-                « {selectedTab} »
+              <span className="hidden sm:inline-block text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                {selectedTab}
               </span>
             </div>
 
@@ -2271,15 +2277,15 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                     handleCloseSearch();
                   }
                 }}
-                placeholder={selectedTab === 'Mes fichiers' ? "Tapez le nom d'un fichier..." : `Rechercher dans ${selectedTab}...`}
-                className="w-full bg-transparent text-xs font-semibold text-stone-900 dark:text-white placeholder:text-stone-400 focus:outline-none pr-5"
+                placeholder={selectedTab === 'Mes fichiers' ? "Rechercher un fichier..." : `Rechercher dans ${selectedTab}...`}
+                className="w-full bg-transparent text-xs font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none pr-5"
                 autoFocus
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-0 text-stone-400 hover:text-stone-700 dark:hover:text-white p-0.5 cursor-pointer"
+                  className="absolute right-0 text-slate-400 hover:text-slate-700 dark:hover:text-white p-0.5 cursor-pointer"
                   title="Effacer le texte"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -2287,31 +2293,33 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
               )}
             </div>
 
-            <span className="text-[9.5px] sm:text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/50 whitespace-nowrap shrink-0">
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60 whitespace-nowrap shrink-0 tabular-nums">
               {filteredFiles.length} trouvé{filteredFiles.length > 1 ? 's' : ''}
             </span>
 
             <button
               type="button"
               onClick={handleCloseSearch}
-              className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 bg-stone-800 hover:bg-stone-900 text-white dark:bg-stone-700 dark:hover:bg-stone-600 font-bold text-[10px] sm:text-[11px] rounded-lg transition-colors cursor-pointer shrink-0 shadow-xs active:translate-x-0.5 active:translate-y-0.5"
-              title="Fermer la recherche et tout réafficher"
+              className="flex items-center gap-1 px-2 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] rounded-lg transition-colors cursor-pointer shrink-0"
+              title="Fermer la recherche"
             >
-              <X className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <X className="w-3 h-3" />
               <span className="hidden sm:inline">Fermer</span>
             </button>
           </div>
         ) : (
           <>
-            {/* VERSION MOBILE : Bouton déroulant Liste des matières qui prend le nom et l'apparence de la matière */}
-            <div className="flex md:hidden relative pointer-events-auto shrink min-w-0">
+            {/* VERSION MOBILE : Sélecteur compact des matières */}
+            <div className="flex md:hidden relative shrink min-w-0">
               {(() => {
-                const isMesFichiers = selectedTab === 'Mes fichiers';
-                const activeMatiere = !isMesFichiers ? savedMatieres.find(m => m.name.toLowerCase() === selectedTab.toLowerCase() || m.id === selectedTab) : null;
+                const isMesFichiersTab = selectedTab === 'Mes fichiers';
+                const activeMatiere = !isMesFichiersTab
+                  ? savedMatieres.find(m => m.name.toLowerCase() === selectedTab.toLowerCase() || m.id === selectedTab)
+                  : null;
                 const isHex = activeMatiere?.color && activeMatiere.color.startsWith('#');
-                const colorClass = !isHex && activeMatiere?.color ? activeMatiere.color : (!isHex && activeMatiere ? 'bg-[#1f4e79] text-white' : '');
-                const activeCount = isMesFichiers 
-                  ? importedFiles.length 
+                const colorClass = !isHex && activeMatiere?.color ? activeMatiere.color : (!isHex && activeMatiere ? 'bg-indigo-600 text-white' : '');
+                const activeCount = isMesFichiersTab
+                  ? importedFiles.length
                   : (activeMatiere ? importedFiles.filter(f => isMatchingMatiere(f, activeMatiere)).length : 0);
 
                 return (
@@ -2320,43 +2328,40 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       type="button"
                       onClick={() => setShowMobileMatiereDropdown(prev => !prev)}
                       style={isHex ? { backgroundColor: activeMatiere.color, color: '#fff' } : undefined}
-                      className={`px-2.5 py-1 rounded-xl text-[10.5px] font-black border-2 transition-all cursor-pointer flex items-center gap-1 max-w-[140px] sm:max-w-[170px] select-none shadow-xs active:scale-95 ${
-                        isMesFichiers
-                          ? 'bg-amber-400 dark:bg-amber-500 text-stone-900 border-stone-800 shadow-[1px_1px_0px_0px_#1c1917]'
-                          : `border-stone-900 dark:border-white ${colorClass || 'bg-[#1f4e79] text-white'}`
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 max-w-[155px] sm:max-w-[185px] select-none shadow-2xs active:scale-95 ${
+                        isMesFichiersTab
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : `border-black/10 dark:border-white/15 ${colorClass || 'bg-indigo-600 text-white'}`
                       }`}
-                      title={`Matière active : ${selectedTab} (Cliquer pour ouvrir la liste des matières)`}
+                      title={`Matière active : ${selectedTab}`}
                     >
-                      <span className="truncate max-w-[80px] sm:max-w-[100px]">
-                        {selectedTab}
-                      </span>
+                      <span className="truncate max-w-[85px] sm:max-w-[110px]">{selectedTab}</span>
                       {activeMatiere?.coefficient && (
-                        <span className="text-[8px] px-1 py-0.2 rounded bg-black/30 text-white font-mono shrink-0">
+                        <span className="text-[8.5px] px-1 py-0.2 rounded bg-black/25 text-white font-mono shrink-0">
                           C:{activeMatiere.coefficient}
                         </span>
                       )}
-                      <span className="text-[8px] px-1 py-0.2 rounded bg-black/20 dark:bg-white/20 font-mono font-bold shrink-0">
+                      <span className="text-[8.5px] px-1 py-0.2 rounded bg-white/20 text-white font-mono font-bold shrink-0">
                         {activeCount}
                       </span>
-                      <ChevronDown className={`w-3 h-3 shrink-0 stroke-[2.5] transition-transform ${showMobileMatiereDropdown ? 'rotate-180' : ''}`} />
+                      <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${showMobileMatiereDropdown ? 'rotate-180' : ''}`} />
                     </button>
 
                     {showMobileMatiereDropdown && (
                       <>
-                        <div 
-                          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs" 
+                        <div
+                          className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px]"
                           onClick={() => {
                             setShowMobileMatiereDropdown(false);
                             setMatiereSearchQuery('');
-                          }} 
+                          }}
                         />
-                        <div className="absolute top-10 left-0 z-50 w-64 max-w-[85vw] bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-2xl shadow-2xl p-2.5 text-left animate-in fade-in zoom-in-95 duration-150">
-                          {/* En-tête */}
-                          <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-200 dark:border-white/10">
+                        <div className="absolute top-10 left-0 z-50 w-64 max-w-[85vw] bg-white dark:bg-[#161f30] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-2.5 text-left animate-in fade-in zoom-in-95 duration-150">
+                          <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
                             <div className="flex items-center gap-1.5">
-                              <Folder className="w-3.5 h-3.5 text-amber-500" />
-                              <span className="text-xs font-black text-stone-900 dark:text-white uppercase tracking-wider">
-                                Liste des matières
+                              <Folder className="w-3.5 h-3.5 text-indigo-500" />
+                              <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+                                Matières
                               </span>
                             </div>
                             <button
@@ -2365,38 +2370,35 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                                 setShowMobileMatiereDropdown(false);
                                 setMatiereSearchQuery('');
                               }}
-                              className="p-1 rounded-md text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-white hover:bg-stone-200 dark:hover:bg-white/10 cursor-pointer"
+                              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               title="Fermer"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
                           </div>
 
-                          {/* Petit champ de recherche */}
                           <div className="relative mb-2">
-                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none stroke-[2.4]" />
+                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                             <input
                               type="text"
                               value={matiereSearchQuery}
                               onChange={(e) => setMatiereSearchQuery(e.target.value)}
                               placeholder="Rechercher une matière..."
-                              className="w-full pl-8 pr-7 py-1 bg-white dark:bg-slate-900 text-stone-900 dark:text-white rounded-lg text-xs font-semibold placeholder:text-stone-400 focus:outline-none border border-stone-300 dark:border-stone-700 focus:border-amber-500 shadow-inner"
+                              className="w-full pl-8 pr-7 py-1.5 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-medium placeholder:text-slate-400 focus:outline-none border border-slate-200 dark:border-slate-700 focus:border-indigo-500"
                               autoFocus
                             />
                             {matiereSearchQuery && (
                               <button
                                 type="button"
                                 onClick={() => setMatiereSearchQuery('')}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-white p-0.5 cursor-pointer"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-0.5 cursor-pointer"
                               >
                                 <X className="w-3 h-3" />
                               </button>
                             )}
                           </div>
 
-                          {/* Liste de manière verticale de toutes les matières */}
                           <div className="max-h-56 overflow-y-auto no-scrollbar space-y-1 py-0.5">
-                            {/* Option 1 : "Mes fichiers" par défaut */}
                             {(!matiereSearchQuery || 'mes fichiers'.includes(matiereSearchQuery.toLowerCase())) && (
                               <button
                                 type="button"
@@ -2405,29 +2407,28 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                                   setShowMobileMatiereDropdown(false);
                                   setMatiereSearchQuery('');
                                 }}
-                                className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border ${
+                                className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center justify-between border ${
                                   selectedTab === 'Mes fichiers'
-                                    ? 'bg-amber-400 text-stone-900 border-stone-800 font-black shadow-xs'
-                                    : 'bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700'
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                    : 'bg-slate-50 dark:bg-slate-900/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/80'
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${selectedTab === 'Mes fichiers' ? 'bg-white' : 'bg-indigo-500'}`} />
                                   <span className="truncate">Mes fichiers</span>
                                 </div>
-                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-black/10 dark:bg-white/10 font-mono font-bold shrink-0">
+                                <span className={`text-[10px] px-1.5 py-0.2 rounded-md font-mono font-bold shrink-0 ${selectedTab === 'Mes fichiers' ? 'bg-white/20 text-white' : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
                                   {importedFiles.length}
                                 </span>
                               </button>
                             )}
 
-                            {/* Matières créées filtrées */}
                             {savedMatieres
                               .filter(m => !matiereSearchQuery || m.name.toLowerCase().includes(matiereSearchQuery.toLowerCase()))
                               .map((m) => {
                                 const isSelected = selectedTab === m.name;
                                 const isMatHex = m.color && m.color.startsWith('#');
-                                const matColor = isMatHex ? m.color : '#1f4e79';
+                                const matColor = isMatHex ? m.color : '#4f46e5';
                                 const count = importedFiles.filter(f => isMatchingMatiere(f, m)).length;
 
                                 return (
@@ -2439,30 +2440,30 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                                       setShowMobileMatiereDropdown(false);
                                       setMatiereSearchQuery('');
                                     }}
-                                    className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-between border ${
+                                    className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center justify-between border ${
                                       isSelected
-                                        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-500 font-black ring-1 ring-amber-400 shadow-xs'
-                                        : 'bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700'
+                                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-400 dark:border-indigo-600 shadow-2xs'
+                                        : 'bg-white dark:bg-slate-900/70 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/80'
                                     }`}
                                   >
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <span 
-                                        className="w-2.5 h-2.5 rounded-full shrink-0 shadow-xs" 
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
                                         style={{ backgroundColor: matColor }}
                                       />
                                       <span className="truncate">{m.name}</span>
                                       {m.coefficient && (
-                                        <span className="text-[8.5px] px-1 py-0.2 rounded bg-black/10 dark:bg-white/10 text-stone-500 dark:text-stone-400 font-mono shrink-0">
+                                        <span className="text-[8.5px] px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-mono shrink-0">
                                           C:{m.coefficient}
                                         </span>
                                       )}
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-stone-100 dark:bg-slate-800 text-stone-600 dark:text-stone-300 font-mono font-bold">
+                                      <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono font-bold">
                                         {count}
                                       </span>
                                       {isSelected && (
-                                        <Check className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 stroke-[2.8]" />
+                                        <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 stroke-[2.8]" />
                                       )}
                                     </div>
                                   </button>
@@ -2470,7 +2471,7 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                               })}
 
                             {savedMatieres.filter(m => !matiereSearchQuery || m.name.toLowerCase().includes(matiereSearchQuery.toLowerCase())).length === 0 && Boolean(matiereSearchQuery) && (
-                              <div className="text-center py-3 text-xs text-stone-400 font-medium">
+                              <div className="text-center py-3 text-xs text-slate-400 font-medium">
                                 Aucune matière trouvée
                               </div>
                             )}
@@ -2483,8 +2484,8 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
               })()}
             </div>
 
-            {/* VERSION DESKTOP : Liste horizontale des matières avec défilement fluide */}
-            <div className="hidden md:flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-0.5 px-1 pointer-events-auto min-w-0">
+            {/* VERSION DESKTOP : Rail horizontal moderne avec boutons matière légèrement réduits */}
+            <div className="hidden md:flex flex-1 items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth bg-slate-100/90 dark:bg-slate-900/75 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 min-w-0">
               {/* Bouton premier : Mes fichiers */}
               <button
                 type="button"
@@ -2492,20 +2493,26 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                   setSelectedTab('Mes fichiers');
                   setSearchQuery('');
                 }}
-                className={`px-3 py-1 rounded-xl text-xs whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 select-none ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 select-none ${
                   selectedTab === 'Mes fichiers'
-                    ? 'bg-amber-400 dark:bg-amber-500 text-stone-900 font-black border-2 border-stone-800 shadow-[1.5px_1.5px_0px_0px_#1c1917] scale-[1.02]'
-                    : 'bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] dark:bg-[#1e293b] dark:hover:bg-[#283852] dark:text-stone-300 font-bold border-2 border-stone-400/40 dark:border-stone-700 shadow-xs'
+                    ? 'bg-indigo-600 text-white font-bold shadow-xs'
+                    : 'bg-white/80 dark:bg-slate-800/70 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold border border-slate-200/80 dark:border-slate-700/70'
                 }`}
                 title="Mes fichiers (Tous les fichiers)"
               >
                 <span>Mes fichiers</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-black/10 dark:bg-black/30 font-mono font-bold">
+                <span
+                  className={`text-[9.5px] px-1.5 py-0.2 rounded-md font-mono font-bold ${
+                    selectedTab === 'Mes fichiers'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
                   {importedFiles.length}
                 </span>
               </button>
 
-              {/* Matières créées */}
+              {/* Matières créées (boutons compacts, couleurs préservées) */}
               {savedMatieres.map((m) => {
                 const isSelected = selectedTab === m.name;
                 const isHex = m.color && m.color.startsWith('#');
@@ -2521,20 +2528,20 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       setSearchQuery('');
                     }}
                     style={isHex ? { backgroundColor: m.color, color: '#fff' } : undefined}
-                    className={`px-3 py-1 rounded-xl text-xs whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 select-none border-2 ${colorClass} ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 shrink-0 select-none border ${colorClass} ${
                       isSelected
-                        ? 'ring-2 ring-amber-400 dark:ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-[#0b0f19] border-stone-900 dark:border-white font-black scale-[1.04] shadow-md z-10'
-                        : 'border-stone-700/50 hover:border-stone-900 opacity-85 hover:opacity-100 font-bold hover:scale-[1.02]'
+                        ? 'ring-2 ring-indigo-500 dark:ring-indigo-400 ring-offset-1 ring-offset-white dark:ring-offset-[#0c1222] border-black/15 dark:border-white/30 font-bold shadow-xs z-10'
+                        : 'border-black/10 dark:border-white/10 opacity-85 hover:opacity-100 font-semibold'
                     }`}
                     title={`${m.name} (Coeff: ${m.coefficient || 1})`}
                   >
                     <span>{m.name}</span>
                     {m.coefficient && (
-                      <span className="text-[9px] px-1 py-0.2 rounded bg-black/30 text-white font-mono">
+                      <span className="text-[8.5px] px-1 py-0.2 rounded bg-black/25 text-white font-mono">
                         C:{m.coefficient}
                       </span>
                     )}
-                    <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-white/20 text-white font-mono">
+                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-white/20 text-white font-mono font-bold">
                       {count}
                     </span>
                   </button>
@@ -2544,20 +2551,18 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
           </>
         )}
 
-        {/* DROITE : Actions sur la même ligne - Bouton Importer blanc, Recherche, Aperçu (desktop), Options */}
-        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pointer-events-auto shrink-0 pt-0.5">
-          {/* Bouton Importer blanc réduit et adapté à la version téléphone */}
+        {/* DROITE : Actions uniformes (style Moyennes) */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleButtonClick}
-            className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 bg-white hover:bg-stone-100 text-stone-900 font-extrabold text-[10px] sm:text-xs rounded-lg border-2 border-stone-800 dark:border-stone-700 shadow-[1px_1px_0px_0px_#1c1917] transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 shrink-0"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px] rounded-xl shadow-xs transition-all cursor-pointer active:scale-95 shrink-0"
             title={`Importer des fichiers dans « ${selectedTab} »`}
           >
-            <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.5] text-stone-900" />
+            <Upload className="w-3.5 h-3.5 stroke-[2.3]" />
             <span>Importer</span>
           </button>
 
-          {/* Bouton loupe de recherche compact */}
           <button
             type="button"
             onClick={() => {
@@ -2567,32 +2572,31 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                 setIsSearchOpen(true);
               }
             }}
-            className={`p-1 sm:p-1.5 rounded-lg border-2 shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center relative shrink-0 ${
+            className={`p-1.5 rounded-xl border shadow-2xs transition-all cursor-pointer active:scale-95 flex items-center justify-center relative shrink-0 ${
               isSearchOpen || searchQuery
-                ? 'bg-amber-400 text-stone-900 border-stone-800 font-bold'
-                : 'bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] dark:bg-[#1e293b] dark:hover:bg-[#283852] dark:text-white border-[#2D4A3E] dark:border-[#334155]'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border-indigo-300 dark:border-indigo-700'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700'
             }`}
             title={isSearchOpen ? "Fermer la recherche" : "Rechercher des fichiers"}
           >
-            <Search className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[2.4]" />
+            <Search className="w-3.5 h-3.5 stroke-[2.2]" />
             {Boolean(searchQuery) && (
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full border border-white dark:border-stone-900" />
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full border-2 border-white dark:border-[#0c1222]" />
             )}
           </button>
 
-          {/* Bouton œil masqué sur mobile (disponible dans le menu 3 traits/points) et visible uniquement sur desktop */}
           <button
             type="button"
             onClick={() => setIsPreviewMode(prev => !prev)}
-            className={`hidden md:flex p-1.5 rounded-lg border-2 shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 items-center justify-center ${
+            className={`hidden md:flex p-1.5 rounded-xl border shadow-2xs transition-all cursor-pointer active:scale-95 items-center justify-center ${
               isPreviewMode
-                ? 'bg-amber-400 text-stone-900 border-amber-600'
-                : 'bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] dark:bg-[#1e293b] dark:hover:bg-[#283852] dark:text-white border-[#2D4A3E] dark:border-[#334155]'
+                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border-indigo-300 dark:border-indigo-700'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-700'
             }`}
-            title={isPreviewMode ? "Mode aperçu actif (cliquez pour passer en mode compact sans aperçu)" : "Mode compact sans aperçu (cliquez pour passer en mode aperçu)"}
+            title={isPreviewMode ? "Mode aperçu actif (cliquez pour passer en mode compact)" : "Mode compact actif (cliquez pour passer en mode aperçu)"}
           >
             {isPreviewMode ? (
-              <Eye className="w-3.5 h-3.5 stroke-[2.4]" />
+              <Eye className="w-3.5 h-3.5 stroke-[2.2]" />
             ) : (
               <EyeOff className="w-3.5 h-3.5 stroke-[2.2]" />
             )}
@@ -2600,35 +2604,35 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
 
           <div className="relative shrink-0">
             <button
+              type="button"
               onClick={() => setShowFilesMenuDropdown(!showFilesMenuDropdown)}
-              className="p-1 sm:p-1.5 bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] dark:bg-[#1e293b] dark:hover:bg-[#283852] dark:text-white rounded-lg border-2 border-[#2D4A3E] dark:border-[#334155] shadow-[1px_1px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center"
-              title="Options"
+              className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl border border-slate-200/90 dark:border-slate-700 shadow-2xs transition-all cursor-pointer active:scale-95 flex items-center justify-center"
+              title="Options d'affichage et tri"
             >
-              <MoreVertical className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#2D4A3E] dark:text-white" />
+              <MoreVertical className="w-3.5 h-3.5" />
             </button>
 
             {showFilesMenuDropdown && (
               <>
-                <div 
-                  className="fixed inset-0 z-40 bg-transparent" 
-                  onClick={() => setShowFilesMenuDropdown(false)} 
+                <div
+                  className="fixed inset-0 z-40 bg-transparent"
+                  onClick={() => setShowFilesMenuDropdown(false)}
                 />
-                <div className="absolute top-10 right-0 z-50 w-52 bg-white dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-xl shadow-xl py-2 text-left animate-in fade-in duration-150">
-                  {/* Option bascule aperçu / compact dans le petit menu */}
+                <div className="absolute top-10 right-0 z-50 w-56 bg-white dark:bg-[#161f30] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl py-1.5 text-left animate-in fade-in duration-150">
                   <button
                     type="button"
                     onClick={() => {
                       setIsPreviewMode(prev => !prev);
                       setShowFilesMenuDropdown(false);
                     }}
-                    className="w-full px-4 py-2 text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-white/10 flex items-center justify-between transition-colors cursor-pointer border-b border-stone-100 dark:border-white/10"
+                    className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between transition-colors cursor-pointer border-b border-slate-100 dark:border-slate-800"
                   >
-                    <div className="flex items-center gap-2.5">
-                      {isPreviewMode ? <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <EyeOff className="w-4 h-4 text-stone-600 dark:text-slate-400" />}
-                      <span>{isPreviewMode ? "Mode aperçu (actif)" : "Mode compact (sans aperçu)"}</span>
+                    <div className="flex items-center gap-2">
+                      {isPreviewMode ? <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> : <EyeOff className="w-4 h-4 text-slate-500 dark:text-slate-400" />}
+                      <span>{isPreviewMode ? "Mode aperçu" : "Mode compact"}</span>
                     </div>
-                    <span className="text-[10px] font-semibold text-stone-400 dark:text-slate-500">
-                      {isPreviewMode ? "Aperçu" : "Compact"}
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+                      {isPreviewMode ? "Actif" : "Compact"}
                     </span>
                   </button>
 
@@ -2638,22 +2642,25 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       setShowFilesMenuDropdown(false);
                       setIsSearchOpen(true);
                     }}
-                    className="w-full px-4 py-2 text-xs font-bold text-stone-800 dark:text-slate-100 hover:bg-stone-100 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors cursor-pointer border-b border-stone-100 dark:border-white/10"
+                    className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors cursor-pointer border-b border-slate-100 dark:border-slate-800"
                   >
-                    <Search className="w-4 h-4 text-stone-600 dark:text-slate-400" />
-                    <span>Recherche</span>
+                    <Search className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                    <span>Rechercher un fichier</span>
                   </button>
-                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-stone-400 dark:text-slate-500">Trier par</div>
+
+                  <div className="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Trier par
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setSortBy('recent');
                       setShowFilesMenuDropdown(false);
                     }}
-                    className={`w-full px-4 py-2 text-xs font-medium ${sortBy === 'recent' ? 'bg-[#2D4A3E]/10 dark:bg-white/15 font-bold text-[#2D4A3E] dark:text-white' : 'text-stone-800 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/10'} flex items-center justify-between transition-colors cursor-pointer`}
+                    className={`w-full px-3.5 py-2 text-xs font-medium ${sortBy === 'recent' ? 'bg-indigo-50 dark:bg-indigo-950/50 font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'} flex items-center justify-between transition-colors cursor-pointer`}
                   >
                     <span>Plus récent</span>
-                    {sortBy === 'recent' && <span className="text-[#2D4A3E] dark:text-orange-400">✓</span>}
+                    {sortBy === 'recent' && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
                   </button>
                   <button
                     type="button"
@@ -2661,10 +2668,10 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       setSortBy('oldest');
                       setShowFilesMenuDropdown(false);
                     }}
-                    className={`w-full px-4 py-2 text-xs font-medium ${sortBy === 'oldest' ? 'bg-[#2D4A3E]/10 dark:bg-white/15 font-bold text-[#2D4A3E] dark:text-white' : 'text-stone-800 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/10'} flex items-center justify-between transition-colors cursor-pointer`}
+                    className={`w-full px-3.5 py-2 text-xs font-medium ${sortBy === 'oldest' ? 'bg-indigo-50 dark:bg-indigo-950/50 font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'} flex items-center justify-between transition-colors cursor-pointer`}
                   >
                     <span>Plus ancien</span>
-                    {sortBy === 'oldest' && <span className="text-[#2D4A3E] dark:text-orange-400">✓</span>}
+                    {sortBy === 'oldest' && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
                   </button>
                   <button
                     type="button"
@@ -2672,10 +2679,10 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       setSortBy('size');
                       setShowFilesMenuDropdown(false);
                     }}
-                    className={`w-full px-4 py-2 text-xs font-medium ${sortBy === 'size' ? 'bg-[#2D4A3E]/10 dark:bg-white/15 font-bold text-[#2D4A3E] dark:text-white' : 'text-stone-800 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/10'} flex items-center justify-between transition-colors cursor-pointer`}
+                    className={`w-full px-3.5 py-2 text-xs font-medium ${sortBy === 'size' ? 'bg-indigo-50 dark:bg-indigo-950/50 font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'} flex items-center justify-between transition-colors cursor-pointer`}
                   >
                     <span>Taille</span>
-                    {sortBy === 'size' && <span className="text-[#2D4A3E] dark:text-orange-400">✓</span>}
+                    {sortBy === 'size' && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
                   </button>
                   <button
                     type="button"
@@ -2683,10 +2690,10 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       setShowDuplicatesOnly(!showDuplicatesOnly);
                       setShowFilesMenuDropdown(false);
                     }}
-                    className={`w-full px-4 py-2 text-xs font-medium ${showDuplicatesOnly ? 'bg-[#2D4A3E]/10 dark:bg-white/15 font-bold text-[#2D4A3E] dark:text-white' : 'text-stone-800 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-white/10'} flex items-center justify-between transition-colors cursor-pointer border-t border-stone-100 dark:border-white/10`}
+                    className={`w-full px-3.5 py-2 text-xs font-medium ${showDuplicatesOnly ? 'bg-indigo-50 dark:bg-indigo-950/50 font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'} flex items-center justify-between transition-colors cursor-pointer border-t border-slate-100 dark:border-slate-800`}
                   >
-                    <span>📁 Afficher les doublons</span>
-                    {showDuplicatesOnly && <span className="text-[#2D4A3E] dark:text-orange-400">✓</span>}
+                    <span>Afficher les doublons</span>
+                    {showDuplicatesOnly && <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
                   </button>
                 </div>
               </>
@@ -2695,16 +2702,15 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
         </div>
       </div>
 
-
       {/* Top Selection Action Bar */}
       {isSelectionMode && !classifyFileIds && (
-        <div className="fixed top-[66px] md:top-[70px] left-2 right-2 md:left-[17.5rem] max-w-4xl mx-auto z-[99999] bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-xl px-3 py-2 shadow-xl flex items-center justify-between gap-2 animate-fadeIn pointer-events-auto">
+        <div className="shrink-0 mx-3 sm:mx-5 mt-2.5 z-40 bg-white dark:bg-[#11192e] border border-indigo-200 dark:border-indigo-800/70 rounded-xl px-3 py-2 shadow-sm flex items-center justify-between gap-2 flex-wrap animate-fadeIn">
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="bg-[#2D4A3E] text-white px-2 py-0.5 rounded-lg text-[11px] font-bold">
+            <span className="bg-indigo-600 text-white px-2.5 py-0.5 rounded-lg text-[11px] font-bold">
               {selectedFileIds.length} sélec.
             </span>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               onClick={() => {
                 if (selectedFileIds.length > 0) {
@@ -2712,22 +2718,22 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                 }
               }}
               disabled={selectedFileIds.length === 0}
-              className="px-1.5 py-1 bg-[#2D4A3E] hover:bg-[#1e332a] disabled:opacity-40 text-white font-bold text-[9.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold text-[10.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap"
             >
               Classer dans les matières
             </button>
             <button
               onClick={handleBatchShare}
               disabled={selectedFileIds.length === 0}
-              className="px-1.5 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-bold text-[9.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold text-[10.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
             >
               <LinkIcon className="w-3 h-3" />
-              <span>Créer un lien de partage</span>
+              <span>Partager</span>
             </button>
             <button
               onClick={handleBatchDownload}
               disabled={selectedFileIds.length === 0}
-              className="px-1.5 py-1 bg-stone-700 hover:bg-stone-600 disabled:opacity-40 text-white font-bold text-[9.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="px-2.5 py-1 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white font-semibold text-[10.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
             >
               <Download className="w-3 h-3" />
               <span>Télécharger</span>
@@ -2736,7 +2742,6 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
               onClick={async () => {
                 const filesToPublish = importedFiles.filter(f => selectedFileIds.includes(f.id));
                 if (filesToPublish.length > 0 && onPublishFiles) {
-                  // Synchroniser les fichiers binaires vers la base IndexedDB de publication
                   for (const f of filesToPublish) {
                     try {
                       const blob = await getFileBlob(f.id);
@@ -2762,7 +2767,7 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                 }
               }}
               disabled={selectedFileIds.length === 0}
-              className="px-1.5 py-1 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white font-bold text-[9.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold text-[10.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
             >
               <Globe className="w-3 h-3" />
               <span>Publier</span>
@@ -2770,16 +2775,16 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
             <button
               onClick={handleBatchDelete}
               disabled={selectedFileIds.length === 0}
-              className="px-1.5 py-1 bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-bold text-[9.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold text-[10.5px] rounded-lg transition-all cursor-pointer whitespace-nowrap flex items-center gap-1"
             >
-              <span>🗑️ Supprimer</span>
+              <span>Supprimer</span>
             </button>
             <button
               onClick={() => {
                 setIsSelectionMode(false);
                 setSelectedFileIds([]);
               }}
-              className="p-1 bg-stone-200 hover:bg-stone-300 text-stone-800 rounded-lg transition-all cursor-pointer"
+              className="p-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition-all cursor-pointer"
               title="Fermer"
             >
               <X className="w-3.5 h-3.5" />
@@ -2788,58 +2793,112 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
         </div>
       )}
 
+      <div
+        className={`w-full flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden relative ${
+          selectedFile && !(isViewerMaximized || viewerExpandLevel >= 1) ? 'md:p-2 md:gap-2' : ''
+        }`}
+      >
+        {/* PANNEAU DE GAUCHE : ESPACE DE TRAVAIL ET GRILLE DES FICHIERS */}
+        <div
+          className={`overflow-y-auto px-3 sm:px-5 pt-3 pb-24 md:pb-8 transition-all duration-200 ${
+            (isViewerMaximized || viewerExpandLevel >= 1) && selectedFile
+              ? 'hidden'
+              : selectedFile
+                ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 h-full min-h-0 border-0 md:border-r border-slate-200/90 dark:border-slate-800'
+                : 'w-full max-w-7xl mx-auto flex-1'
+          }`}
+        >
+          {/* Bandeau de structure académique (style Moyennes) */}
+          {!selectedFile && (
+            <div className="mb-3.5 bg-white dark:bg-[#11192e] border border-slate-200/90 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 shadow-2xs flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0"
+                  style={{
+                    background: isMesFichiers
+                      ? 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)'
+                      : isCurrentMatiereHex && currentMatiereColor
+                        ? currentMatiereColor
+                        : 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)',
+                  }}
+                >
+                  <Folder className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                      {selectedTab}
+                    </h2>
+                    {!isMesFichiers && currentMatiere?.coefficient && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60">
+                        Coeff {currentMatiere.coefficient}
+                      </span>
+                    )}
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+                      {filteredFiles.length} fichier{filteredFiles.length > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {isMesFichiers
+                      ? 'Tous vos cours, fiches et documents organisés par matière'
+                      : `Vos documents et supports d'étude enregistrés dans ${selectedTab}`}
+                  </p>
+                </div>
+              </div>
 
+              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsPreviewMode(prev => !prev)}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  {isPreviewMode ? <Eye className="w-3 h-3 text-indigo-500" /> : <EyeOff className="w-3 h-3 text-slate-400" />}
+                  <span>{isPreviewMode ? 'Aperçu' : 'Compact'}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
-      <div className={`w-full ${
-        (isViewerMaximized || viewerExpandLevel >= 1) && selectedFile
-          ? 'pt-0 pb-0'
-          : selectedFile
-            ? 'pt-0 md:pt-14 md:sm:pt-16 pb-0 md:pb-1'
-            : 'pt-14 sm:pt-16'
-      } flex-1 flex flex-col md:flex-row ${selectedFile ? 'overflow-hidden min-h-0 h-full' : 'overflow-visible min-h-0'} relative`}>
-        {/* PANNEAU DE GAUCHE : LISTE DES FICHIERS */}
-        <div className={`overflow-y-auto px-2 sm:px-4 pt-1 pb-24 transition-all duration-200 ${
-          ((isViewerMaximized || viewerExpandLevel >= 1) && selectedFile)
-            ? 'hidden'
-            : selectedFile
-            ? 'hidden md:block md:w-5/12 lg:w-5/12 xl:w-5/12 h-full min-h-0 border-0 md:border-r border-stone-400/40 dark:border-slate-800'
-            : 'w-full max-w-7xl mx-auto'
-        }`}>
           {filteredFiles.length === 0 ? (
-            <div className="text-center py-12 bg-white/40 dark:bg-white/[0.02] rounded-2xl border-2 border-dashed border-stone-400/40 dark:border-stone-700/50 p-6 sm:p-8 my-4">
-              <h2 className="text-xl font-bold text-[#2D4A3E] dark:text-white mb-2">{selectedTab}</h2>
-              <p className="text-sm text-[#5C6B5A] dark:text-slate-400 mb-4">
-                {searchQuery ? `Aucun fichier ne correspond à votre recherche "${searchQuery}".` : `Aucun fichier dans ${selectedTab}.`}
+            <div className="text-center py-12 bg-white dark:bg-[#11192e] rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 sm:p-8 my-2 shadow-2xs">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto mb-3">
+                <Folder className="w-6 h-6" />
+              </div>
+              <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-1">{selectedTab}</h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mb-4 max-w-sm mx-auto">
+                {searchQuery ? `Aucun fichier ne correspond à votre recherche "${searchQuery}".` : `Aucun fichier enregistré dans ${selectedTab} pour le moment.`}
               </p>
               {searchQuery ? (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="px-4 py-2 bg-stone-200 hover:bg-stone-300 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-white font-extrabold text-xs rounded-xl border-2 border-stone-800 dark:border-stone-600 shadow-[2px_2px_0px_0px_#1c1917] dark:shadow-none transition-all cursor-pointer inline-flex items-center gap-2 active:translate-x-0.5 active:translate-y-0.5"
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl border border-slate-200 dark:border-slate-700 transition-all cursor-pointer inline-flex items-center gap-2 active:scale-95"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                   <span>Effacer la recherche</span>
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={handleButtonClick}
-                  className="px-4 py-2 bg-[#2D4A3E] hover:bg-[#1e332a] text-white font-extrabold text-xs rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917] transition-all cursor-pointer inline-flex items-center gap-2 active:translate-x-0.5 active:translate-y-0.5"
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-all cursor-pointer inline-flex items-center gap-2 active:scale-95"
                 >
-                  <Upload className="w-4 h-4" />
+                  <Upload className="w-3.5 h-3.5" />
                   <span>Importer un fichier dans {selectedTab}</span>
                 </button>
               )}
             </div>
           ) : (
             <div className="w-full">
-
               {isPreviewMode ? (
-                /* Grille en mode aperçu (style Documents Image 2) */
-                <div className={`grid gap-2 sm:gap-3.5 justify-items-stretch w-full ${
-                  selectedFile
-                    ? 'grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3'
-                    : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                }`}>
+                /* Grille en mode aperçu (cartes légèrement réduites, nettes et modernes) */
+                <div
+                  className={`grid gap-2 sm:gap-2.5 justify-items-stretch w-full ${
+                    selectedFile
+                      ? 'grid-cols-3 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4'
+                      : 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8'
+                  }`}
+                >
                   {filteredFiles.map((f, idx) => {
                     const ext = f.extension || (f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER');
                     const isImg = f.isImage || ['JPG', 'JPEG', 'PNG', 'WEBP', 'SVG', 'GIF'].includes(ext);
@@ -2876,24 +2935,24 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                             setSelectedFile(f);
                           }
                         }}
-                        className={`aspect-[3/4] ${isReaderSelected ? '!border-amber-400' : theme.border} rounded-xl sm:rounded-2xl p-1.5 sm:p-2.5 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${
+                        className={`aspect-[3/4] ${isReaderSelected ? '!border-indigo-400' : theme.border} rounded-xl p-1.5 sm:p-2 flex flex-col justify-between ${theme.shadow} transition-all relative group select-none ${
                           isSaving
-                            ? 'opacity-50 pointer-events-none cursor-not-allowed border-amber-500/40'
+                            ? 'opacity-50 pointer-events-none cursor-not-allowed border-indigo-400/40'
                             : isSelected
-                              ? 'ring-4 ring-amber-400 shadow-2xl scale-[1.02] cursor-pointer'
+                              ? 'ring-3 ring-indigo-500 shadow-xl scale-[1.02] cursor-pointer'
                               : isReaderSelected
-                                ? 'ring-4 ring-amber-500 dark:ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 shadow-[0_0_25px_rgba(245,158,11,0.7)] scale-[1.03] cursor-pointer z-20'
-                                : 'hover:scale-[1.01] shadow-md cursor-pointer active:scale-98'
+                                ? 'ring-3 ring-indigo-500 dark:ring-indigo-400 ring-offset-2 ring-offset-slate-50 dark:ring-offset-[#070a13] shadow-lg scale-[1.02] cursor-pointer z-20'
+                                : 'hover:-translate-y-0.5 cursor-pointer active:scale-[0.98]'
                         } ${isMenuOpen ? 'z-50 relative overflow-visible' : isReaderSelected ? 'z-20 relative' : 'z-10 overflow-hidden'}`}
                       >
                         <UploadLockOverlay lock={uploadLock} />
 
                         {/* Barre supérieure : Bouton 3 traits, Checkbox & Taille */}
                         <div className="flex items-center justify-between gap-1 z-20 relative">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1">
                             {isSelectionMode ? (
-                              <div className={`w-5 h-5 rounded border-2 border-stone-800 flex items-center justify-center ${isSelected ? 'bg-[#2D4A3E] text-white' : 'bg-white'}`}>
-                                {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                              <div className={`w-4 h-4 rounded-md border flex items-center justify-center ${isSelected ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-white/95 border-slate-300'}`}>
+                                {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                               </div>
                             ) : !isSaving && (
                               <div className="relative">
@@ -2906,14 +2965,14 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                                     if (isSelectionMode || selectedFileIds.length > 0) return;
                                     setOpenMenuId(isMenuOpen ? null : f.id);
                                   }}
-                                  className={`studycloud-menu-trigger p-1 sm:p-1.2 rounded-lg bg-black/40 text-white border border-white/20 transition-all flex items-center justify-center shadow-sm ${
+                                  className={`studycloud-menu-trigger p-1 rounded-lg bg-black/30 backdrop-blur-xs text-white border border-white/15 transition-all flex items-center justify-center ${
                                     isSelectionMode || selectedFileIds.length > 0
                                       ? 'opacity-20 cursor-not-allowed pointer-events-none'
-                                      : 'hover:bg-black/70 cursor-pointer active:scale-90'
+                                      : 'hover:bg-black/55 cursor-pointer active:scale-90'
                                   }`}
-                                  title={isSelectionMode || selectedFileIds.length > 0 ? "Menu désactivé en mode sélection" : "Options du fichier (3 traits)"}
+                                  title={isSelectionMode || selectedFileIds.length > 0 ? "Menu désactivé en mode sélection" : "Options du fichier"}
                                 >
-                                  <Menu className="w-3.5 h-3.5 stroke-[2.2]" />
+                                  <Menu className="w-3 h-3 stroke-[2.2]" />
                                 </button>
 
                                 {isMenuOpen && !isSelectionMode && selectedFileIds.length === 0 && !isSaving && (() => {
@@ -3096,18 +3155,18 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                             )}
                           </div>
 
-                          <span className="text-[7.5px] sm:text-[8px] font-bold bg-black/40 text-white border border-black/20 px-1.5 py-0.5 rounded shadow-sm">
+                          <span className="text-[7.5px] sm:text-[8px] font-semibold bg-black/35 backdrop-blur-xs text-white border border-white/15 px-1.5 py-0.5 rounded-md">
                             {formattedSize}
                           </span>
                         </div>
 
-                        {/* Corps de carte / aperçu réel du document (PDF page 1 ou miniature image ou layout dynamique) */}
-                        <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-white relative shadow-inner border border-white/20 flex flex-col justify-between pointer-events-none">
+                        {/* Corps de carte / aperçu réel du document */}
+                        <div className="flex-1 w-full my-1.5 overflow-hidden rounded-lg bg-white relative shadow-xs border border-white/20 flex flex-col justify-between pointer-events-none">
                           {isImg ? (
-                            <div className="w-full h-full relative overflow-hidden rounded-md bg-stone-100 flex items-center justify-center">
+                            <div className="w-full h-full relative overflow-hidden rounded-md bg-slate-100 flex items-center justify-center">
                               <ImageCardPreview img={f as any} className="w-full h-full object-cover select-none" alt={f.name} />
-                              <div className="absolute inset-x-0 bottom-0 py-0.5 px-1 bg-black/60 backdrop-blur-xs flex items-center justify-between text-[7px] text-white font-bold">
-                                <span className="truncate max-w-[80%]">{f.name}</span>
+                              <div className="absolute inset-x-0 bottom-0 py-0.5 px-1.5 bg-slate-950/60 backdrop-blur-xs flex items-center justify-between text-[7px] text-white font-semibold">
+                                <span className="truncate max-w-[78%]">{f.name}</span>
                                 <span className="uppercase text-[6.5px] bg-white/20 px-1 rounded">{ext}</span>
                               </div>
                             </div>
@@ -3118,19 +3177,19 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
 
                         {/* Titre unique en bas */}
                         <div className="px-0.5 mb-1">
-                          <p className="text-[8px] sm:text-[10px] font-black text-white truncate drop-shadow-md" title={f.name}>
+                          <p className="text-[8.5px] sm:text-[10px] font-bold text-white truncate drop-shadow-xs" title={f.name}>
                             {f.name}
                           </p>
                           {f.matiere && (
-                            <span className="inline-block text-[7.5px] font-extrabold uppercase tracking-wider text-amber-200 bg-black/40 rounded px-1 py-0.2 mt-0.5 max-w-full truncate">
+                            <span className="inline-block text-[7.5px] font-bold uppercase tracking-wider text-white/95 bg-black/30 rounded-md px-1.5 py-0.2 mt-0.5 max-w-full truncate">
                               {f.matiere}
                             </span>
                           )}
                         </div>
 
-                        {/* Pied de carte : typeBadge et bouton télécharger */}
-                        <div className="flex items-center justify-between pt-1 border-t border-white/20 gap-1">
-                          <span className={`text-[6.5px] sm:text-[8px] font-black px-1 sm:px-1.5 py-0.2 sm:py-0.5 rounded uppercase tracking-wider shrink-0 border ${theme.badge}`}>
+                        {/* Pied de carte : badge type et bouton télécharger discret */}
+                        <div className="flex items-center justify-between pt-1 border-t border-white/15 gap-1">
+                          <span className={`text-[6.5px] sm:text-[7.5px] font-extrabold px-1.5 py-0.5 rounded-md uppercase tracking-wider shrink-0 border ${theme.badge}`}>
                             {theme.typeBadge}
                           </span>
                           <button
@@ -3139,7 +3198,7 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                               e.stopPropagation();
                               if (f.url) handleDownload(f.url, f.name);
                             }}
-                            className="p-1 sm:p-1.2 bg-orange-500 hover:bg-orange-600 text-white rounded border border-stone-900 shadow-[1px_1px_0px_0px_#1c1917] transition-all cursor-pointer active:scale-95"
+                            className="p-1 bg-white/20 hover:bg-white/35 backdrop-blur-xs text-white rounded-lg border border-white/25 transition-all cursor-pointer active:scale-95"
                             title="Télécharger"
                           >
                             <Download className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -3149,22 +3208,26 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                     );
                   })}
 
-                  {/* Carte Importer "+" version aperçu */}
-                  <div 
+                  {/* Carte Importer "+" moderne version aperçu (taille harmonisée) */}
+                  <div
                     onClick={handleButtonClick}
-                    className="group aspect-[3/4] rounded-xl sm:rounded-2xl border-2 border-dashed border-[#2D4A3E]/60 dark:border-slate-500/60 hover:border-[#2D4A3E] dark:hover:border-white bg-[#E8DFD0]/30 dark:bg-white/[0.04] hover:bg-[#E8DFD0]/70 dark:hover:bg-white/[0.08] shadow-[1.5px_1.5px_0px_0px_#1c1917] sm:shadow-[2.5px_2.5px_0px_0px_#1c1917] flex flex-col items-center justify-center p-1.5 sm:p-3 text-[#2D4A3E] dark:text-white cursor-pointer transition-all hover:scale-[1.01] active:scale-98 select-none"
+                    className="group aspect-[3/4] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 bg-white/90 dark:bg-[#11192e]/70 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 shadow-2xs hover:shadow-sm flex flex-col items-center justify-center p-2 text-slate-700 dark:text-slate-200 cursor-pointer transition-all hover:-translate-y-0.5 active:scale-[0.98] select-none"
                     title="Importer des fichiers"
                   >
-                    <div className="w-8 h-8 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#E8DFD0] dark:bg-white/10 border-2 border-[#2D4A3E] dark:border-white/30 flex items-center justify-center text-[#2D4A3E] dark:text-white shadow-[1px_1px_0px_0px_#1c1917] group-hover:scale-110 transition-transform mb-1 sm:mb-2">
-                      <Plus className="w-4 h-4 sm:w-7 sm:h-7 stroke-[3]" />
+                    <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform mb-1.5">
+                      <Plus className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
                     </div>
-                    <span className="text-[9px] sm:text-xs font-bold text-center">Ajouter un fichier</span>
-                    <span className="text-[10px] text-[#5C6B5A] dark:text-slate-400 text-center mt-0.5">Importer</span>
+                    <span className="text-[9.5px] sm:text-[11px] font-bold text-slate-700 dark:text-slate-200 text-center leading-tight">
+                      Ajouter un fichier
+                    </span>
+                    <span className="text-[9px] sm:text-[10px] text-slate-400 dark:text-slate-400 text-center mt-0.5">
+                      Importer
+                    </span>
                   </div>
                 </div>
               ) : (
-                /* Grille en mode compact (cartes sans aperçu, affichage d'origine) */
-                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-3 justify-items-center w-full">
+                /* Grille en mode compact (cartes épurées et légèrement réduites) */
+                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 xl:grid-cols-10 gap-2.5 justify-items-center w-full">
                   {filteredFiles.map((f, idx) => {
                     const ext = f.extension || (f.name.includes('.') ? f.name.split('.').pop()?.toUpperCase() || 'FICHIER' : 'FICHIER');
                     const isPdf = ext === 'PDF';
@@ -3209,14 +3272,14 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                             setSelectedFile(f);
                           }
                         }} 
-                        className={`group flex flex-col items-center w-full max-w-[90px] sm:max-w-[110px] relative ${openMenuId === f.id ? 'z-50' : 'z-0'} ${
-                          isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer hover:scale-105 transition-all'
+                        className={`group flex flex-col items-center w-full max-w-[82px] sm:max-w-[96px] relative ${openMenuId === f.id ? 'z-50' : 'z-0'} ${
+                          isSaving ? 'opacity-50 pointer-events-none cursor-not-allowed select-none' : 'cursor-pointer hover:-translate-y-0.5 transition-all'
                         }`}
                       >
                         {/* Selection Checkbox or Three dots button */}
                         {isSelectionMode ? (
-                          <div className={`absolute top-2 left-2 z-30 w-5 h-5 rounded border-2 border-stone-800 flex items-center justify-center ${isSelected ? 'bg-[#2D4A3E] text-white' : 'bg-white'}`}>
-                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          <div className={`absolute top-1.5 left-1.5 z-30 w-4 h-4 rounded-md border flex items-center justify-center ${isSelected ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-white border-slate-300'}`}>
+                            {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                           </div>
                         ) : !isSaving && (
                           <button
@@ -3228,14 +3291,14 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                               if (isSelectionMode || selectedFileIds.length > 0) return;
                               setOpenMenuId(openMenuId === f.id ? null : f.id);
                             }}
-                            className={`studycloud-menu-trigger absolute top-1 left-1 z-30 w-7 h-7 rounded-full text-white flex items-center justify-center transition-all shadow-md ${
+                            className={`studycloud-menu-trigger absolute top-1 left-1 z-30 w-6 h-6 rounded-lg text-white flex items-center justify-center transition-all shadow-sm ${
                               isSelectionMode || selectedFileIds.length > 0
                                 ? 'bg-black/20 opacity-20 pointer-events-none cursor-not-allowed'
-                                : 'bg-black/60 hover:bg-black cursor-pointer active:scale-90'
+                                : 'bg-black/45 hover:bg-black/75 cursor-pointer active:scale-90'
                             }`}
                             title={isSelectionMode || selectedFileIds.length > 0 ? "Menu désactivé en mode sélection" : "Options"}
                           >
-                            <MoreVertical className="w-4 h-4" />
+                            <MoreVertical className="w-3.5 h-3.5" />
                           </button>
                         )}
 
@@ -3410,15 +3473,13 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                           );
                         })()}
 
-                        <div className={`w-full aspect-[3/4] ${bgColor} rounded-xl shadow-[3px_3px_0px_0px_#1c1917] flex flex-col items-center justify-between p-3 text-white relative overflow-hidden transition-all ${
-                          isReaderSelected ? 'ring-4 ring-amber-500 dark:ring-amber-400 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 shadow-[0_0_25px_rgba(245,158,11,0.7)] scale-[1.03]' : ''
-                        } ${
-                          isSaving ? '' : 'group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:shadow-[1px_1px_0px_0px_#1c1917]'
+                        <div className={`w-full aspect-[3/4] ${bgColor} rounded-xl border border-white/15 shadow-sm hover:shadow-md flex flex-col items-center justify-between p-2.5 text-white relative overflow-hidden transition-all ${
+                          isReaderSelected ? 'ring-3 ring-indigo-500 dark:ring-indigo-400 ring-offset-2 ring-offset-slate-50 dark:ring-offset-[#070a13] shadow-lg scale-[1.02]' : ''
                         }`}>
                           <UploadLockOverlay lock={uploadLock} compact />
 
                           {f.isFavorite && (
-                            <div className="absolute top-2 right-8 z-20 w-6 h-6 rounded-full bg-white text-red-600 border-2 border-stone-800 flex items-center justify-center text-xs shadow-[1px_1px_0px_0px_#1c1917]">
+                            <div className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-white/95 text-rose-500 flex items-center justify-center text-[10px] shadow-xs">
                               ❤️
                             </div>
                           )}
@@ -3429,21 +3490,20 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                             </div>
                           ) : (
                             <>
-                              {/* Folded corner effect */}
-                              <div className="absolute top-0 right-0 w-8 h-8 bg-black/15 rounded-bl-xl pointer-events-none"></div>
-                              <div className="absolute top-0 right-0 w-0 h-0 border-t-[16px] border-r-[16px] border-t-transparent border-r-white/30"></div>
-                              <div className="my-auto text-center pt-2">
-                                <span className="text-sm sm:text-lg font-black tracking-wider uppercase drop-shadow">{ext.slice(0, 4)}</span>
+                              <div className="absolute top-0 right-0 w-7 h-7 bg-black/15 rounded-bl-xl pointer-events-none"></div>
+                              <div className="absolute top-0 right-0 w-0 h-0 border-t-[14px] border-r-[14px] border-t-transparent border-r-white/25"></div>
+                              <div className="my-auto text-center pt-1.5">
+                                <span className="text-xs sm:text-base font-extrabold tracking-wider uppercase drop-shadow-xs">{ext.slice(0, 4)}</span>
                               </div>
                             </>
                           )}
-                          <div className="mt-auto z-10 self-center mb-1">
-                            <span className="text-[10px] bg-black/60 px-1.5 py-0.5 rounded text-white font-medium">{(f.size / 1024).toFixed(0)} Ko</span>
+                          <div className="mt-auto z-10 self-center mb-0.5">
+                            <span className="text-[9px] bg-black/45 backdrop-blur-xs px-1.5 py-0.5 rounded-md text-white font-semibold">{(f.size / 1024).toFixed(0)} Ko</span>
                           </div>
                         </div>
-                        <span className="text-[11px] font-bold text-[#2D4A3E] mt-2 text-center px-1 leading-tight line-clamp-2 break-all w-full">{f.name}</span>
+                        <span className="text-[10.5px] font-semibold text-slate-700 dark:text-slate-200 mt-1.5 text-center px-1 leading-tight line-clamp-2 break-all w-full">{f.name}</span>
                         {f.matiere && (
-                          <span className="text-[8.5px] font-extrabold uppercase tracking-wider text-[#2D4A3E] bg-[#E8DFD0] border border-[#2D4A3E]/40 rounded px-1.5 py-0.5 mt-1 max-w-[95%] truncate shadow-[1px_1px_0px_0px_#2D4A3E]">
+                          <span className="text-[8.5px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/60 rounded-md px-1.5 py-0.5 mt-1 max-w-[95%] truncate">
                             {f.matiere}
                           </span>
                         )}
@@ -3451,21 +3511,21 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                     );
                   })}
 
-                  {/* Carte Importer avec "+" placée derrière les fichiers */}
-                  <div 
+                  {/* Carte Importer avec "+" moderne */}
+                  <div
                     onClick={handleButtonClick}
-                    className="group flex flex-col items-center w-full max-w-[90px] sm:max-w-[110px] cursor-pointer transition-all hover:scale-105 relative select-none"
+                    className="group flex flex-col items-center w-full max-w-[82px] sm:max-w-[96px] cursor-pointer transition-all hover:-translate-y-0.5 relative select-none"
                     title="Importer des fichiers"
                   >
-                    <div className="w-full aspect-[3/4] bg-white hover:bg-[#E8DFD0]/30 border-2 border-dashed border-[#2D4A3E]/60 hover:border-[#2D4A3E] rounded-xl shadow-[3px_3px_0px_0px_#1c1917] flex flex-col items-center justify-center p-3 text-[#2D4A3E] relative group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:shadow-[1px_1px_0px_0px_#1c1917] transition-all">
-                      <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#E8DFD0] border-2 border-[#2D4A3E] flex items-center justify-center text-[#2D4A3E] shadow-[1px_1px_0px_0px_#1c1917] group-hover:scale-110 transition-transform">
-                        <Plus className="w-6 h-6 sm:w-7 sm:h-7 stroke-[3]" />
+                    <div className="w-full aspect-[3/4] bg-white dark:bg-[#11192e] hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 rounded-xl shadow-2xs hover:shadow-sm flex flex-col items-center justify-center p-2 text-indigo-600 dark:text-indigo-400 relative transition-all">
+                      <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/60 flex items-center justify-center group-hover:scale-110 transition-transform">
+                        <Plus className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
                       </div>
-                      <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-[#2D4A3E] mt-2.5">
+                      <span className="text-[9px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mt-2">
                         Ajouter
                       </span>
                     </div>
-                    <span className="text-[11px] font-bold text-[#2D4A3E] mt-2 text-center px-1 leading-tight line-clamp-2 w-full">
+                    <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400 mt-1.5 text-center px-1 leading-tight line-clamp-2 w-full">
                       Importer
                     </span>
                   </div>
@@ -3491,39 +3551,42 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
         )}
       </div>
 
-            {renamingFileId && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs overflow-y-auto p-4 flex items-start sm:items-center justify-center animate-fadeIn">
-          <div className="bg-[#FDFBF7] rounded-2xl border-3 border-stone-800 shadow-[6px_6px_0px_0px_#1c1917] p-6 w-full max-w-sm text-stone-800 my-auto relative">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-base font-extrabold text-[#2D4A3E]">Renommer le fichier</h3>
-              <button 
+      {renamingFileId && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs overflow-y-auto p-4 flex items-start sm:items-center justify-center animate-fadeIn">
+          <div className="bg-white dark:bg-[#161f30] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 w-full max-w-sm text-slate-800 dark:text-slate-100 my-auto relative">
+            <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Renommer le fichier</h3>
+              <button
+                type="button"
                 onClick={() => setRenamingFileId(null)}
-                className="w-8 h-8 rounded-full bg-stone-200 hover:bg-stone-300 flex items-center justify-center transition-colors cursor-pointer"
+                className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4 text-stone-700" />
+                <X className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
               </button>
             </div>
             <input
               type="text"
               value={newFileName}
               onChange={(e) => setNewFileName(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-white rounded-xl border-2 border-stone-800 font-medium focus:outline-none mb-4"
+              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-xl border border-slate-300 dark:border-slate-700 focus:border-indigo-500 font-medium focus:outline-none mb-4 transition-colors"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleSaveRename();
               }}
             />
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <button
+                type="button"
                 onClick={() => setRenamingFileId(null)}
-                className="flex-1 py-2.5 bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Annuler
               </button>
               <button
+                type="button"
                 onClick={handleSaveRename}
                 disabled={!newFileName.trim()}
-                className="flex-1 py-2.5 bg-[#2D4A3E] hover:bg-[#1e332a] disabled:opacity-40 text-white font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
               >
                 Enregistrer
               </button>
@@ -3532,50 +3595,46 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
         </div>
       )}
 
-      {successMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[9999999] bg-[#2D4A3E] text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md border border-stone-700 animate-fadeIn flex items-center gap-2">
-          <span>✨</span>
-          <span>{successMessage}</span>
-        </div>
-      )}
-
-            {/* Classification Modal */}
+      {/* Classification Modal */}
       {classifyFileIds && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs overflow-y-auto p-4 flex items-start sm:items-center justify-center animate-fadeIn">
-          <div className="bg-[#FDFBF7] rounded-2xl border-3 border-stone-800 shadow-[6px_6px_0px_0px_#1c1917] p-6 w-full max-w-sm text-stone-800 my-auto relative">
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-base font-extrabold text-[#2D4A3E]">Classer dans les matières</h3>
-              <button 
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs overflow-y-auto p-4 flex items-start sm:items-center justify-center animate-fadeIn">
+          <div className="bg-white dark:bg-[#161f30] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 w-full max-w-sm text-slate-800 dark:text-slate-100 my-auto relative">
+            <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Classer dans les matières</h3>
+              <button
+                type="button"
                 onClick={handleCloseModal}
-                className="w-8 h-8 rounded-full bg-stone-200 hover:bg-stone-300 flex items-center justify-center transition-colors cursor-pointer"
+                className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4 text-stone-700" />
+                <X className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
               </button>
             </div>
-            
-            <div className="mb-3 px-3 py-1.5 bg-[#E8DFD0] rounded-xl border-2 border-stone-800 text-xs font-extrabold text-[#2D4A3E] flex items-center justify-between shadow-[2px_2px_0px_0px_#1c1917]">
+
+            <div className="mb-3 px-3 py-2 bg-indigo-50/80 dark:bg-indigo-950/40 rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 text-xs font-semibold text-indigo-900 dark:text-indigo-200 flex items-center justify-between">
               <span>Fichier{classifyFileIds.length > 1 ? 's' : ''} à classer :</span>
-              <span className="bg-[#2D4A3E] text-white px-2.5 py-0.5 rounded-lg text-xs">{classifyFileIds.length} fichier{classifyFileIds.length > 1 ? 's' : ''}</span>
+              <span className="bg-indigo-600 text-white px-2 py-0.5 rounded-lg text-[11px] font-bold">
+                {classifyFileIds.length} fichier{classifyFileIds.length > 1 ? 's' : ''}
+              </span>
             </div>
 
-            <p className="text-xs text-stone-600 mb-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3.5">
               Sélectionnez une ou plusieurs matières pour classer {classifyFileIds.length > 1 ? 'ces fichiers' : 'ce fichier'}.
             </p>
 
             {savedMatieres.length === 0 && !isAddingNewMatiere ? (
-              <p className="text-xs text-amber-800 bg-amber-50 p-3 rounded-xl border border-amber-200 mb-4">
-                Aucune matière n'est enregistrée. Créez des matières ci-dessous ou dans l'onglet <strong>Emploi du temps</strong>.
+              <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-3 rounded-xl border border-amber-200 dark:border-amber-800/50 mb-4">
+                Aucune matière n'est enregistrée. Créez des matières ci-dessous ou dans le menu latéral.
               </p>
             ) : (
-              <div className="space-y-2 mb-4 max-h-56 overflow-y-auto">
+              <div className="space-y-1.5 mb-4 max-h-56 overflow-y-auto pr-0.5">
                 {isAddingNewMatiere && (
-                  <div className="flex items-center gap-2 p-2 bg-[#E8DFD0] rounded-xl border-2 border-stone-800 shadow-[2px_2px_0px_0px_#1c1917]">
+                  <div className="flex items-center gap-1.5 p-2 bg-slate-50 dark:bg-slate-900 rounded-xl border border-indigo-300 dark:border-indigo-700">
                     <input
                       type="text"
                       placeholder="Nom de la matière..."
                       value={newMatiereName}
                       onChange={(e) => setNewMatiereName(e.target.value)}
-                      className="flex-1 px-2.5 py-1.5 text-xs bg-white rounded-lg border-2 border-stone-800 font-medium focus:outline-none"
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-[#161f30] text-slate-900 dark:text-slate-100 rounded-lg border border-slate-200 dark:border-slate-700 font-medium focus:outline-none focus:border-indigo-500"
                       autoFocus
                     />
                     <input
@@ -3583,21 +3642,23 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                       placeholder="Coef"
                       value={newMatiereCoef}
                       onChange={(e) => setNewMatiereCoef(e.target.value)}
-                      className="w-14 px-2 py-1.5 text-xs bg-white rounded-lg border-2 border-stone-800 font-medium text-center focus:outline-none"
+                      className="w-14 px-2 py-1.5 text-xs bg-white dark:bg-[#161f30] text-slate-900 dark:text-slate-100 rounded-lg border border-slate-200 dark:border-slate-700 font-medium text-center focus:outline-none focus:border-indigo-500"
                     />
                     <button
+                      type="button"
                       onClick={() => setIsAddingNewMatiere(false)}
-                      className="p-1.5 bg-red-100 hover:bg-red-200 text-red-700 rounded-lg border-2 border-stone-800 transition-colors cursor-pointer"
+                      className="p-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-rose-100 text-slate-600 hover:text-rose-600 rounded-lg transition-colors cursor-pointer"
                       title="Annuler"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                     <button
+                      type="button"
                       onClick={handleAddNewMatiere}
-                      className="p-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg border-2 border-stone-800 transition-colors cursor-pointer"
+                      className="p-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors cursor-pointer"
                       title="Valider"
                     >
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      <Check className="w-3.5 h-3.5 stroke-[2.8]" />
                     </button>
                   </div>
                 )}
@@ -3608,46 +3669,53 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
                     <div
                       key={mat.id || i}
                       onClick={() => {
-                        setSelectedMatiereIds(prev => 
+                        setSelectedMatiereIds(prev =>
                           isChecked ? prev.filter(id => id !== mat.id) : [...prev, mat.id]
                         );
                       }}
-                      className={`w-full text-left px-3.5 py-2.5 rounded-xl border-2 border-stone-800 font-bold text-xs flex items-center justify-between cursor-pointer transition-all ${
-                        isChecked ? 'bg-[#2D4A3E] text-white shadow-[2px_2px_0px_0px_#1c1917]' : 'bg-white hover:bg-[#E8DFD0] text-[#2D4A3E] shadow-[2px_2px_0px_0px_#1c1917]'
+                      className={`w-full text-left px-3 py-2 rounded-xl border font-semibold text-xs flex items-center justify-between cursor-pointer transition-all ${
+                        isChecked
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-slate-50 dark:bg-slate-900/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200/90 dark:border-slate-700'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <div className={`w-4 h-4 rounded border-2 border-stone-800 flex items-center justify-center ${isChecked ? 'bg-white text-[#2D4A3E]' : 'bg-white'}`}>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${isChecked ? 'bg-white border-white text-indigo-600' : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600'}`}>
                           {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
                         </div>
-                        <span>{mat.name}</span>
+                        <span className="truncate">{mat.name}</span>
                       </div>
-                      <span className={`text-[10px] px-2 py-0.5 rounded ${isChecked ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-600'}`}>Coef {mat.coefficient || '1'}</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${isChecked ? 'bg-white/20 text-white' : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                        Coef {mat.coefficient || '1'}
+                      </span>
                     </div>
                   );
                 })}
               </div>
             )}
 
-            <div className="space-y-2 pt-3 border-t border-stone-200">
-              <div className="flex items-center gap-3">
+            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
                 <button
+                  type="button"
                   onClick={handleCloseModal}
-                  className="flex-1 py-2.5 bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                  className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
                 >
                   Annuler
                 </button>
                 <button
+                  type="button"
                   onClick={handleSaveClassification}
                   disabled={selectedMatiereIds.length === 0}
-                  className="flex-1 py-2.5 bg-[#2D4A3E] hover:bg-[#1e332a] disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                  className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
                 >
-                  Ajouter
+                  Classer
                 </button>
               </div>
               <button
+                type="button"
                 onClick={() => setIsAddingNewMatiere(true)}
-                className="w-full py-2 bg-[#E8DFD0] hover:bg-[#D4C9B5] text-[#2D4A3E] font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold text-xs rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 transition-colors cursor-pointer"
               >
                 + Ajouter une matière
               </button>
@@ -3657,41 +3725,43 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
       )}
 
       {/* Modal Format Non Compatible au milieu de l'écran */}
-      <IncompatibleFormatModal 
-        info={incompatibleAlertInfo} 
-        onClose={() => setIncompatibleAlertInfo(null)} 
+      <IncompatibleFormatModal
+        info={incompatibleAlertInfo}
+        onClose={() => setIncompatibleAlertInfo(null)}
       />
 
       {/* Modale de confirmation de suppression */}
       {pendingDelete && (
         <div
-          className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4"
+          className="fixed inset-0 z-[100000] flex items-center justify-center bg-slate-950/60 backdrop-blur-sm px-4"
           onClick={() => setPendingDelete(null)}
         >
           <div
-            className="w-full max-w-sm bg-[#FDFBF7] dark:bg-[#111a2e] border-2 border-stone-800 dark:border-[#334155] rounded-2xl shadow-[4px_4px_0px_0px_#1c1917] p-5"
+            className="w-full max-w-sm bg-white dark:bg-[#161f30] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="font-extrabold text-base text-stone-900 dark:text-white mb-2">Confirmer la suppression</h3>
-            <p className="text-sm text-stone-700 dark:text-stone-300 mb-5">
+            <h3 className="font-bold text-base text-slate-900 dark:text-white mb-2">Confirmer la suppression</h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mb-5 leading-relaxed">
               {pendingDelete.ids.length > 1
                 ? `Voulez-vous vraiment supprimer ces ${pendingDelete.ids.length} fichiers ? Cette action est irréversible.`
                 : `Voulez-vous vraiment supprimer « ${importedFiles.find(f => f.id === pendingDelete.ids[0])?.name || 'ce fichier'} » ? Cette action est irréversible.`}
             </p>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <button
+                type="button"
                 id="files-delete-cancel"
                 onClick={() => setPendingDelete(null)}
-                className="flex-1 py-2.5 bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Annuler
               </button>
               <button
+                type="button"
                 id="files-delete-confirm"
                 onClick={confirmPendingDelete}
-                className="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl border-2 border-stone-800 transition-all shadow-[2px_2px_0px_0px_#1c1917] cursor-pointer"
+                className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
               >
-                Confirmer
+                Supprimer
               </button>
             </div>
           </div>
@@ -3700,7 +3770,7 @@ export const FilesMenuView: React.FC<FilesMenuViewProps> = ({ onBack, onImportFi
 
       {/* Toast Notification (Ajout / Classification / Suppression D1 & R2) */}
       {successMessage && (
-        <div className="fixed bottom-6 right-6 z-[100001] px-4 py-2.5 bg-stone-900/95 dark:bg-stone-900/95 text-white border-2 border-stone-700/50 rounded-xl shadow-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200 pointer-events-none">
+        <div className="fixed bottom-6 right-6 z-[100001] px-4 py-2.5 bg-indigo-950/95 text-white border border-indigo-400/50 rounded-2xl shadow-2xl text-xs sm:text-sm font-semibold flex items-center gap-2.5 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200 pointer-events-none">
           <Check className="w-4 h-4 text-emerald-400 stroke-[3] shrink-0" />
           <span>{successMessage}</span>
         </div>

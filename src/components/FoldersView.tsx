@@ -1603,7 +1603,9 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           ? 'bg-transparent border-b-2 border-white/50 text-white shadow-sm'
           : isDarkHeader
             ? 'bg-[#070a13] border-b border-[#1e293b] shadow-md'
-            : 'bg-[#E9D7C9] border-b-2 border-stone-800 shadow-sm'
+            : (viewMode === 'files-menu' || viewMode.startsWith('matiere-') || viewMode === 'grades-menu')
+              ? 'bg-white/95 border-b border-slate-200/90 shadow-xs backdrop-blur-md'
+              : 'bg-[#E9D7C9] border-b-2 border-stone-800 shadow-sm'
         }`}>
         <div className="flex items-center gap-2">
           <MenuDrawer
@@ -2018,25 +2020,38 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       {isMatiereMenuOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[100000] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
           onClick={() => setIsMatiereMenuOpen(false)}
         >
           <div
-            className="bg-[#2d2d2d] text-white rounded-3xl p-6 w-full max-w-md shadow-2xl border border-stone-700 space-y-4 text-left relative max-h-[90vh] overflow-y-auto"
+            className="bg-white dark:bg-[#161f30] text-slate-900 dark:text-slate-100 rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-left relative max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="text-xl font-bold mb-2">Ajouter des matières ou autres</h2>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Ajouter des matières ou autres</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMatiereMenuOpen(false);
+                  setShowEmptyError(false);
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                title="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {matieresList.map((item, index) => {
                 const isAlreadyExists = item.name.trim() !== '' && savedMatieres.some(
                   m => m.name.trim().toLowerCase() === item.name.trim().toLowerCase()
                 );
                 const isFieldEmpty = showEmptyError && item.name.trim() === '';
                 return (
-                  <div key={index} className="bg-stone-800 p-3 rounded-2xl border border-stone-700 space-y-1.5 relative">
+                  <div key={index} className="bg-slate-50 dark:bg-slate-900/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-1.5 relative">
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] uppercase font-bold text-stone-400">Matière {index + 1}</span>
+                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400">Matière {index + 1}</span>
                       {matieresList.length > 1 && (
                         <button
                           type="button"
@@ -2044,10 +2059,10 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                             const newList = matieresList.filter((_, i) => i !== index);
                             setMatieresList(newList);
                           }}
-                          className="text-stone-400 hover:text-red-400 p-1 transition-colors cursor-pointer"
+                          className="text-slate-400 hover:text-rose-500 p-1 transition-colors cursor-pointer"
                           title="Supprimer ce champ"
                         >
-                          <X className="w-4 h-4" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
@@ -2063,7 +2078,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                             setMatieresList(newList);
                             if (showEmptyError) setShowEmptyError(false);
                           }}
-                          className={`w-full bg-stone-900 border rounded-xl px-3 py-2 text-white text-sm focus:outline-none ${isFieldEmpty ? 'border-red-500' : 'border-stone-700 focus:border-orange-500'}`}
+                          className={`w-full bg-white dark:bg-[#161f30] border rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-medium focus:outline-none transition-colors ${isFieldEmpty ? 'border-rose-500' : 'border-slate-300 dark:border-slate-700 focus:border-indigo-500'}`}
                         />
                       </div>
                       <div className="w-24">
@@ -2076,18 +2091,18 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                             newList[index].coefficient = e.target.value;
                             setMatieresList(newList);
                           }}
-                          className="w-full bg-stone-900 border border-stone-700 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-orange-500"
+                          className="w-full bg-white dark:bg-[#161f30] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-medium focus:outline-none focus:border-indigo-500 transition-colors"
                         />
                       </div>
                     </div>
                     {isFieldEmpty && (
-                      <p className="text-red-400 text-[11px] font-medium px-1">
-                        ⚠️ Ce champ ne peut pas être vide
+                      <p className="text-rose-500 text-[11px] font-medium px-1">
+                        Ce champ ne peut pas être vide
                       </p>
                     )}
                     {isAlreadyExists && !isFieldEmpty && (
-                      <p className="text-red-400 text-[11px] font-medium px-1">
-                        ⚠️ Cette matière existe déjà (vous pouvez quand même la créer)
+                      <p className="text-amber-600 dark:text-amber-400 text-[11px] font-medium px-1">
+                        Cette matière existe déjà (vous pouvez quand même la créer)
                       </p>
                     )}
                   </div>
@@ -2095,17 +2110,17 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
               })}
             </div>
 
-            <div className="flex justify-center pt-1">
+            <div className="flex justify-center pt-0.5">
               <button
                 type="button"
                 onClick={() => setMatieresList([...matieresList, { name: '', coefficient: '' }])}
-                className="flex items-center gap-1.5 px-4 py-2 bg-stone-800 hover:bg-stone-700 text-orange-400 font-bold text-xs rounded-xl border border-stone-700 transition-all cursor-pointer"
+                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold text-xs rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 transition-all cursor-pointer"
               >
-                <span>+ Ajouter une matière</span>
+                <span>+ Ajouter une autre matière</span>
               </button>
             </div>
 
-            <div className="flex items-center justify-between pt-4 border-t border-stone-700">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => {
@@ -2113,7 +2128,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                   setShowEmptyError(false);
                   setMatieresList([{ name: '', coefficient: '' }]);
                 }}
-                className="px-4 py-2 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Annuler
               </button>
@@ -2130,7 +2145,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     id: 'mat-' + Date.now() + '-' + idx,
                     name: m.name.trim(),
                     coefficient: m.coefficient.trim() || '1',
-                    color: '#EA580C',
+                    color: '#2563EB',
                   }));
 
                   // Synchroniser chaque matière avec Cloudflare D1
@@ -2157,7 +2172,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                   setShowEmptyError(false);
                   setMatieresList([{ name: '', coefficient: '' }]);
                 }}
-                className="px-5 py-2 bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs rounded-xl transition-colors cursor-pointer shadow-lg shadow-orange-900/30"
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl transition-colors cursor-pointer shadow-xs"
               >
                 Créer
               </button>
@@ -2169,43 +2184,53 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
 
       {editingMatiere && (
         <div
-          className="fixed inset-0 z-[99999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[99999] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200"
           onClick={() => setEditingMatiere(null)}
         >
           <div
-            className="bg-[#2d2d2d] text-white rounded-3xl p-6 w-full max-w-md shadow-2xl border border-stone-700 space-y-4 text-left relative"
+            className="bg-white dark:bg-[#161f30] text-slate-900 dark:text-slate-100 rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-left relative"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="text-xl font-bold mb-2">Modifier la matière</h2>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Modifier la matière</h2>
+              <button
+                type="button"
+                onClick={() => setEditingMatiere(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                title="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             <div className="space-y-3">
-              <div className="bg-stone-800 p-3 rounded-2xl border border-stone-700 space-y-1.5">
-                <div className="flex-1 mb-2">
-                  <label className="block text-[10px] uppercase font-bold text-stone-400 mb-1">Nom de la matière</label>
+              <div className="bg-slate-50 dark:bg-slate-900/70 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-3">
+                <div>
+                  <label className="block text-[10.5px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 mb-1">Nom de la matière</label>
                   <input
                     type="text"
                     value={editingMatiere.name}
                     onChange={(e) => setEditingMatiere({ ...editingMatiere, name: e.target.value })}
-                    className="w-full bg-stone-900 border border-stone-700 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-orange-500"
+                    className="w-full bg-white dark:bg-[#161f30] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-sm font-medium focus:outline-none focus:border-indigo-500 transition-colors"
                   />
                 </div>
-                <div className="w-full">
-                  <label className="block text-[10px] uppercase font-bold text-stone-400 mb-1">Coefficient</label>
+                <div>
+                  <label className="block text-[10.5px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 mb-1">Coefficient</label>
                   <input
                     type="number"
                     value={editingMatiere.coefficient}
                     onChange={(e) => setEditingMatiere({ ...editingMatiere, coefficient: e.target.value })}
-                    className="w-full bg-stone-900 border border-stone-700 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-orange-500"
+                    className="w-full bg-white dark:bg-[#161f30] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-sm font-medium focus:outline-none focus:border-indigo-500 transition-colors"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-4 border-t border-stone-700">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setEditingMatiere(null)}
-                className="px-4 py-2 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Annuler
               </button>
@@ -2220,7 +2245,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     const oldName = targetMat?.name;
                     const newName = editingMatiere.name.trim();
                     const newCoeff = parseFloat(editingMatiere.coefficient) || 1.0;
-                    const matColor = targetMat?.color || '#EA580C';
+                    const matColor = targetMat?.color || '#2563EB';
 
                     if (userId && userId !== 'default-user') {
                       StudyCloudAPI.createMatiere({
@@ -2264,7 +2289,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
                     setEditingMatiere(null);
                   }
                 }}
-                className="px-5 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl transition-colors cursor-pointer shadow-lg shadow-orange-900/30"
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl transition-colors cursor-pointer shadow-xs"
               >
                 Enregistrer
               </button>
