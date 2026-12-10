@@ -2326,10 +2326,13 @@ export async function exportQuestionnaireTestPdf(data: {
   score?: number;
   isSubmitted?: boolean;
 }): Promise<void> {
-  // Rendu fidèle à l'identique de l'écran avec formules KaTeX réelles
-  if (typeof document !== 'undefined') {
-    const el = document.getElementById('questionnaire-test-results-panel') || document.getElementById('module-questionnaire-test');
-    if (el) {
+  // Capture DOM uniquement en mode clair, copie complète soumise et non filtrée (sinon export vectoriel A4 blanc ultra-propre)
+  if (typeof document !== 'undefined' && data.isSubmitted) {
+    const root = document.getElementById('module-questionnaire-test');
+    const isLight = root?.getAttribute('data-theme') === 'light';
+    const isAllFilter = !root?.getAttribute('data-filter') || root?.getAttribute('data-filter') === 'all';
+    const el = document.getElementById('questionnaire-test-results-panel');
+    if (el && isLight && isAllFilter) {
       try {
         await exportHtmlElementToPdf(el, data.title || 'Questionnaire_Test');
         return;
@@ -2371,7 +2374,7 @@ export async function exportQuestionnaireTestPdf(data: {
   });
 
   const sub = data.isSubmitted && data.score !== undefined
-    ? `SCORE OBTENU : ${data.score} / ${data.questions.length} (${Math.round((data.score / data.questions.length) * 100)}%)`
+    ? `SCORE OBTENU : ${data.score} / ${data.questions.length} (${Math.round((data.score / Math.max(1, data.questions.length)) * 100)}%)`
     : `Questionnaire Test QCM • ${data.questions.length} questions`;
 
   await buildMultiPagePdfDocument({
@@ -2380,6 +2383,78 @@ export async function exportQuestionnaireTestPdf(data: {
     themeBadge: 'TEST QCM',
     items,
     filename: `${data.title || 'Questionnaire'}_Test`,
+  });
+}
+
+// ============================================================================
+// EXPORT VRAI OU FAUX TEST VERS PDF
+// ============================================================================
+
+export async function exportVraiOuFauxTestPdf(data: {
+  title: string;
+  affirmations: Array<{ id: string; statement: string; isTrue: boolean; explanation?: string }>;
+  userAnswers?: Record<string, boolean>;
+  score?: number;
+  isSubmitted?: boolean;
+}): Promise<void> {
+  // Capture DOM uniquement en mode clair, copie complète soumise et non filtrée
+  if (typeof document !== 'undefined' && data.isSubmitted) {
+    const root = document.getElementById('module-vrai-ou-faux-test');
+    const isLight = root?.getAttribute('data-theme') === 'light';
+    const isAllFilter = !root?.getAttribute('data-filter') || root?.getAttribute('data-filter') === 'all';
+    if (root && isLight && isAllFilter) {
+      try {
+        await exportHtmlElementToPdf(root, data.title || 'Vrai_ou_Faux_Test');
+        return;
+      } catch (domErr) {
+        console.warn('[exportVraiOuFauxTestPdf] Échec capture DOM, repli vers export PDF vectoriel:', domErr);
+      }
+    }
+  }
+
+  const items: UniversalPdfItem[] = [];
+
+  data.affirmations.forEach((a, idx) => {
+    items.push({
+      type: 'subheading',
+      text: `Affirmation ${idx + 1} : ${a.statement || ''}`,
+    });
+
+    const userVal = data.userAnswers?.[a.id];
+    const userLabel = userVal === true ? 'VRAI' : userVal === false ? 'FAUX' : 'Non repondu';
+    items.push({
+      type: 'text',
+      text: data.isSubmitted ? `Votre reponse : ${userLabel}` : '[ ] VRAI      [ ] FAUX',
+    });
+
+    if (data.isSubmitted) {
+      const isCorrect = userVal === a.isTrue;
+      const expectedLabel = a.isTrue ? 'VRAI' : 'FAUX';
+      items.push({
+        type: 'box',
+        title: isCorrect
+          ? `Reponse Correcte : ${expectedLabel} (+1 pt)`
+          : `Correction officielle : ${expectedLabel} (0 pt)`,
+        text: a.explanation || '',
+        bgColor: isCorrect ? rgb(0.95, 0.99, 0.96) : rgb(1.0, 0.95, 0.95),
+        borderColor: isCorrect ? rgb(0.75, 0.90, 0.78) : rgb(0.95, 0.75, 0.75),
+      });
+    }
+  });
+
+  const sub =
+    data.isSubmitted && data.score !== undefined
+      ? `SCORE OBTENU : ${data.score} / ${data.affirmations.length} (${Math.round(
+          (data.score / Math.max(1, data.affirmations.length)) * 100
+        )}%)`
+      : `Evaluation Vrai ou Faux • ${data.affirmations.length} affirmations`;
+
+  await buildMultiPagePdfDocument({
+    title: data.title || 'Vrai ou Faux Test',
+    subtitle: sub,
+    themeBadge: 'TEST VRAI OU FAUX',
+    items,
+    filename: `${data.title || 'Vrai_ou_Faux'}_Test`,
   });
 }
 
