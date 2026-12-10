@@ -1,20 +1,23 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   Copy,
   Check,
   Download,
   FileText,
-  BookOpen,
-  BookmarkCheck,
-  Calculator,
   AlertTriangle,
   Lightbulb,
-  Sparkles,
-  Table as TableIcon,
-  CheckCircle2,
-  Target,
   Loader2,
   Printer,
+  Sun,
+  Moon,
+  Search,
+  X,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  BookOpen,
+  Sparkles,
+  CheckCircle2
 } from 'lucide-react';
 import { exportResumePdf } from '../../utils/exportStudyPdf';
 import { MathText } from '../MathText';
@@ -23,9 +26,11 @@ import {
   SummaryComparisonTable,
   SummaryTrapOrTip,
   SummaryPracticalExample,
-  SummaryKeyDefinition,
+  SummaryKeyDefinition
 } from './types';
 import { safeJsonParse } from '../../services/api';
+
+const THEME_STORAGE_KEY = 'studycloud-creation-theme';
 
 interface ResumeProps {
   data?: any;
@@ -37,10 +42,9 @@ function cleanDisplayThemeTitle(titleCandidate: string, themeCandidate?: string)
   let cleaned = (titleCandidate || '').trim();
   cleaned = cleaned.replace(/^Fiche de R[ée]sum[ée]\s*:\s*/i, '');
   cleaned = cleaned.replace(/\.(?:pdf|docx|pptx|txt|xlsx|png|jpg|jpeg)\b/gi, '');
-  cleaned = cleaned.replace(/\s*\(\d+\)/g, ''); // supprime (1), (2), (1) (1)
-  cleaned = cleaned.replace(/[_]/g, ' '); // remplace les underscores par des espaces
+  cleaned = cleaned.replace(/\s*\(\d+\)/g, '');
+  cleaned = cleaned.replace(/[_]/g, ' ');
 
-  // Si themeCandidate est disponible et n'est pas un nom de fichier brut
   if (themeCandidate && typeof themeCandidate === 'string') {
     let cleanTheme = themeCandidate.trim();
     cleanTheme = cleanTheme.replace(/\.(?:pdf|docx|pptx|txt)\b/gi, '');
@@ -53,24 +57,19 @@ function cleanDisplayThemeTitle(titleCandidate: string, themeCandidate?: string)
     }
   }
 
-  // Nettoyer les préfixes techniques comme "CH IV ", "CHAPITRE 4 "
   cleaned = cleaned.replace(/^CH(?:\s*[0-9IVXLCDM]+)?\s*[:\s\-–—]\s*/i, '');
   cleaned = cleaned.replace(/^CHAPITRE\s*[0-9IVXLCDM]+\s*[:\s\-–—]\s*/i, '');
   cleaned = cleaned.replace(/^TD\s*[0-9IVXLCDM]*\s*[:\s\-–—]\s*/i, '');
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
 
-  // Remplacements ciblés pour les sujets courants
-  if (/^filtres?$/i.test(cleaned)) {
-    return 'Filtres Analogiques';
-  }
-
   if (!cleaned || cleaned.length < 3) {
-    return (themeCandidate && themeCandidate.length > 3 && !/\.pdf/i.test(themeCandidate)) ? themeCandidate : 'Fiche de Synthèse & Révision';
+    return themeCandidate && themeCandidate.length > 3 && !/\.pdf/i.test(themeCandidate)
+      ? themeCandidate
+      : 'Fiche de Synthèse & Révision';
   }
 
-  // Si tout est en majuscules (ex: "FILTRES ET CIRCUITS"), convertir en casse de titre
   if (cleaned === cleaned.toUpperCase() && cleaned.length > 3) {
-    cleaned = cleaned.toLowerCase().replace(/(?:^|\s)\S/g, a => a.toUpperCase());
+    cleaned = cleaned.toLowerCase().replace(/(?:^|\s)\S/g, (a) => a.toUpperCase());
   }
 
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
@@ -79,9 +78,18 @@ function cleanDisplayThemeTitle(titleCandidate: string, themeCandidate?: string)
 function cleanOverviewText(text?: string): string {
   if (!text) return '';
   let cleaned = text;
-  cleaned = cleaned.replace(/^L['’]étudiant\s+a\s+dit\s+["«][^"»]+["»]\s+et\s+le\s+système\s+me\s+demande\s+de\s+créer[^\n.—–—]*[—–—.:\n]*/i, '');
-  cleaned = cleaned.replace(/^L['’]étudiant\s+(?:souhaite|veut|demande|a\s+demandé)[^\n.—–—]*[—–—.:\n]*/i, '');
-  cleaned = cleaned.replace(/^(?:Le\s+système\s+me\s+demande\s+de\s+créer[^\n.—–—]*[—–—.:\n]*)/i, '');
+  cleaned = cleaned.replace(
+    /^L['’]étudiant\s+a\s+dit\s+["«][^"»]+["»]\s+et\s+le\s+système\s+me\s+demande\s+de\s+créer[^\n.—–—]*[—–—.:\n]*/i,
+    ''
+  );
+  cleaned = cleaned.replace(
+    /^L['’]étudiant\s+(?:souhaite|veut|demande|a\s+demandé)[^\n.—–—]*[—–—.:\n]*/i,
+    ''
+  );
+  cleaned = cleaned.replace(
+    /^(?:Le\s+système\s+me\s+demande\s+de\s+créer[^\n.—–—]*[—–—.:\n]*)/i,
+    ''
+  );
   return cleaned.trim();
 }
 
@@ -98,34 +106,32 @@ function cleanFormulaLatex(latex?: any): string {
 
 function isFillerText(str?: string): boolean {
   if (!str) return true;
-  return /^(?:application directe du cours|selon les lois fondamentales|d[eé]monstration par application des lois fondamentales|selon le cours|application du cours|n\/a)$/i.test(str.trim());
+  return /^(?:application directe du cours|selon les lois fondamentales|d[eé]monstration par application des lois fondamentales|selon le cours|application du cours|n\/a)$/i.test(
+    str.trim()
+  );
 }
 
-/**
- * Nettoie le markdown pour s'assurer qu'aucun bloc JSON brut ne fuite vers MathText
- */
 function cleanMarkdown(md: string): string {
   if (!md) return '';
-  let cleaned = md
-    .replace(/(?:```|""")(?:json)?[\s\S]*?(?:```|""")/gi, '')
-    .trim();
-  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
-    return '';
-  }
-  if (cleaned.includes('"decision"') || cleaned.includes('"creation_type"') || cleaned.includes('"creation_data"')) {
+  let cleaned = md.replace(/(?:```|""")(?:json)?[\s\S]*?(?:```|""")/gi, '').trim();
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) return '';
+  if (
+    cleaned.includes('"decision"') ||
+    cleaned.includes('"creation_type"') ||
+    cleaned.includes('"creation_data"')
+  ) {
     cleaned = cleaned.replace(/\{[\s\S]*\}/g, '').trim();
   }
-  // Supprimer tout reliquat commençant par ``` ou """
-  cleaned = cleaned.replace(/^(?:```|""")[a-z0-9_-]*\s*/i, '').replace(/(?:```|""")$/, '').trim();
+  cleaned = cleaned
+    .replace(/^(?:```|""")[a-z0-9_-]*\s*/i, '')
+    .replace(/(?:```|""")$/, '')
+    .trim();
   if (/^json\s+/i.test(cleaned)) {
     cleaned = cleaned.replace(/^json\s+/i, '').trim();
   }
   return cleaned;
 }
 
-/**
- * Extrait récursivement le JSON structuré d'un texte ou d'un objet enveloppé
- */
 function extractStructuredSummary(input: any): any {
   if (!input) return {};
 
@@ -150,7 +156,10 @@ function extractStructuredSummary(input: any): any {
 
   if (typeof input === 'object') {
     if (input.creation_data) {
-      const cd = typeof input.creation_data === 'string' ? safeJsonParse(input.creation_data) : input.creation_data;
+      const cd =
+        typeof input.creation_data === 'string'
+          ? safeJsonParse(input.creation_data)
+          : input.creation_data;
       if (cd && typeof cd === 'object') {
         return extractStructuredSummary(cd);
       }
@@ -190,90 +199,42 @@ function extractStructuredSummary(input: any): any {
   return input;
 }
 
-function getFallbackSummary(safeTitle: string, _safeTheme: string, _safeDocName: string) {
-  return {
-    overview: `Cette fiche de synthèse structurée récapitule les notions fondamentales, les principes directeurs et les méthodes clés issus du cours « ${safeTitle} ». Elle est conçue pour consolider vos acquis et préparer efficacement les épreuves.`,
-    keyDefinitions: [
-      {
-        concept: 'Notion fondamentale 1',
-        definition: `Principe directeur essentiel développé dans le cours « ${safeTitle} ».`,
-        objective: 'Compréhension du cadre théorique et application pratique.'
-      },
-      {
-        concept: 'Critère de qualification',
-        definition: 'Conditions cumulatives requises pour appliquer la règle ou la méthode dans un cas pratique.',
-        objective: 'Identifier la situation et déterminer la démarche à suivre.'
-      },
-      {
-        concept: "Méthode d'analyse",
-        definition: 'Démarche rigoureuse permettant de décomposer le problème en étapes élémentaires vérifiables.',
-        objective: 'Garantir une démonstration sans faille lors de l’évaluation.'
-      }
-    ],
-    formulas: [],
-    comparisonTable: {
-      headers: ['Notion / Cas', 'Caractéristiques principales', 'Règle applicable', 'Points de vigilance'],
-      rows: [
-        ['Cas standard', "Conditions normales d'application", 'Règle générale du cours', 'Respect de la méthodologie'],
-        ['Cas particulier / Exception', 'Dérogation ou régime spécifique', 'Application sous condition', 'Vérification préalable des critères']
-      ]
-    },
-    trapsAndTips: [
-      {
-        type: 'trap' as const,
-        title: "PIÈGE CLASSIQUE D'EXAMEN",
-        content: "Évitez de confondre les conditions d'application de la règle générale avec les cas particuliers prévus par le cours."
-      },
-      {
-        type: 'tip' as const,
-        title: 'ASTUCE MÉTHODOLOGIQUE',
-        content: "Commencez toujours par poser clairement les hypothèses et le cadre avant d'énoncer la conclusion."
-      }
-    ],
-    practicalExample: {
-      statement: `Cas pratique d'application directe des concepts du cours « ${safeTitle} ».`,
-      resolution_steps: [
-        "1. Analyse précise des données de l'énoncé et qualification de la situation.",
-        '2. Rappel de la règle ou de la formule fondamentale applicable.',
-        '3. Application méthodique étape par étape.',
-        '4. Conclusion claire répondant à la question posée.'
-      ]
-    },
-    sections: [
-      {
-        number: 1,
-        heading: 'Cadre conceptuel et fondamentaux',
-        body: `Synthèse approfondie des principes directeurs présentés dans ${safeTitle}.`,
-        points: ['Point clé fondamental', 'Méthode de résolution recommandée']
-      }
-    ],
-    activeRecall: [
-      {
-        question: `Quel est l'objectif premier et le principe directeur du cours « ${safeTitle} » ?`,
-        answer: `Assimiler et appliquer les notions fondamentales de « ${safeTitle} » avec rigueur et méthode.`
-      },
-      {
-        question: "Quelles sont les conditions indispensables pour appliquer la règle générale ?",
-        answer: "Vérifier la validité des hypothèses préliminaires avant d'enclencher la résolution."
-      }
-    ],
-    keyTakeaways: [
-      "✅ Maîtriser les définitions fondamentales et le vocabulaire précis.",
-      "✅ Identifier systématiquement le cadre et les hypothèses de travail.",
-      "✅ Appliquer la méthode par étapes sans sauter de justification."
-    ]
-  };
-}
-
 export default function Resume({ data, title, sourceFileName }: ResumeProps) {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+    return 'dark';
+  });
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [forceLightForPdf, setForceLightForPdf] = useState(false);
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({});
-  const toggleAnswer = (idx: number) => {
-    setRevealedAnswers(prev => ({ ...prev, [idx]: !prev[idx] }));
-  };
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
-  // Normalisation unifiée et robuste des données (support JSON structuré, Markdown et enrichissement didactique)
+  useEffect(() => {
+    setRevealedAnswers({});
+    setSearchQuery('');
+    setShowSearch(false);
+  }, [data]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const toggleAnswer = useCallback((idx: number) => {
+    setRevealedAnswers((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  }, []);
+
   const parsedSummary = useMemo(() => {
     const raw: any = extractStructuredSummary(data);
 
@@ -290,7 +251,6 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
 
     rawMarkdown = cleanMarkdown(rawMarkdown);
 
-    // Détection d'un titre et d'un thème propre
     const rawTitleCandidate =
       raw?.title ||
       data?.title ||
@@ -304,14 +264,9 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
         ? String(rawTitleCandidate.title)
         : 'Fiche de Résumé';
 
-    // Nettoyage des préfixes redondants
     safeTitle = safeTitle.replace(/^Fiche de R[ée]sum[ée]\s*:\s*/i, '').trim();
 
-    let safeTheme =
-      raw?.theme ||
-      raw?.domaine ||
-      data?.theme ||
-      safeTitle;
+    let safeTheme = raw?.theme || raw?.domaine || data?.theme || safeTitle;
     safeTheme = typeof safeTheme === 'string' ? safeTheme : String(safeTheme || safeTitle);
 
     if (rawMarkdown) {
@@ -333,16 +288,13 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
       raw?.description ||
       '';
     let safeOverview = typeof rawOverview === 'string' ? rawOverview : '';
-    // Nettoyer les phrases parasites méta (ex: "L'étudiant a dit 'MERCI' et le système me demande de créer...")
-    safeOverview = safeOverview
-      .replace(/^L['’]étudiant\s+a\s+dit\s+["«][^"»]+["»][^:.\n]*[:.\n]*/i, '')
-      .replace(/^L['’]étudiant\s+(?:souhaite|veut|demande)[^:.\n]*[:.\n]*/i, '')
-      .replace(/^(?:Le\s+système\s+me\s+demande\s+de\s+créer[^:.\n]*[:.\n]*)/i, '')
-      .trim();
-    const isCompanion = /^(?:j'ai\s+con[çc]u|j'ai\s+cr[ée][ée]|voici\s+votre|✨|\*\(Le calcul)/i.test(safeOverview.trim());
+    safeOverview = cleanOverviewText(safeOverview);
+    const isCompanion = /^(?:j'ai\s+con[çc]u|j'ai\s+cr[ée][ée]|voici\s+votre|✨|\*\(Le calcul)/i.test(
+      safeOverview.trim()
+    );
     if (isCompanion) safeOverview = '';
 
-    // 1. Notions Clés & Définitions - Normalisation ultra-défensive
+    // 1. Définitions
     const candidateDefs = Array.isArray(raw?.key_definitions)
       ? raw.key_definitions
       : Array.isArray(raw?.definitions)
@@ -366,110 +318,105 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
           rawKeyDefs.push({
             concept: trimmed.slice(0, splitIdx).replace(/^\*{1,2}|\*{1,2}$/g, '').trim() || 'Notion clé',
             definition: trimmed.slice(splitIdx + 1).trim(),
-            objective: '',
+            objective: ''
           });
         } else {
-          rawKeyDefs.push({
-            concept: 'Notion clé',
-            definition: trimmed,
-            objective: '',
-          });
+          rawKeyDefs.push({ concept: 'Notion clé', definition: trimmed, objective: '' });
         }
       } else if (typeof d === 'object') {
         const concept =
-          d.concept ??
-          d.term ??
-          d.notion ??
-          d.title ??
-          d.titre ??
-          d.name ??
-          d.key ??
-          'Notion clé';
+          d.concept ?? d.term ?? d.notion ?? d.title ?? d.titre ?? d.name ?? d.key ?? 'Notion clé';
         const definition =
-          d.definition ??
-          d.desc ??
-          d.description ??
-          d.explication ??
-          d.meaning ??
-          d.value ??
-          '';
-        const objective =
-          d.objective ??
-          d.application ??
-          d.objectif ??
-          d.utilite ??
-          '';
+          d.definition ?? d.desc ?? d.description ?? d.explication ?? d.meaning ?? d.value ?? '';
+        const objective = d.objective ?? d.application ?? d.objectif ?? d.utilite ?? '';
         rawKeyDefs.push({
           concept: typeof concept === 'string' ? concept : String(concept ?? 'Notion clé'),
           definition: typeof definition === 'string' ? definition : String(definition ?? ''),
-          objective: typeof objective === 'string' ? objective : String(objective ?? ''),
+          objective: typeof objective === 'string' ? objective : String(objective ?? '')
         });
       }
     });
 
     if (rawKeyDefs.length === 0 && rawMarkdown) {
-      const defLines = rawMarkdown.match(/(?:^|\n)\s*[-*•]\s*\*{1,2}([^*:\n]+)\*{1,2}\s*[:–—\-]\s*([^\n]+)/g);
+      const defLines = rawMarkdown.match(
+        /(?:^|\n)\s*[-*•]\s*\*{1,2}([^*:\n]+)\*{1,2}\s*[:–—\-]\s*([^\n]+)/g
+      );
       if (defLines) {
         for (const line of defLines) {
           const m = line.match(/(?:^|\n)\s*[-*•]\s*\*{1,2}([^*:\n]+)\*{1,2}\s*[:–—\-]\s*([^\n]+)/);
-          if (m) {
-            const c = m[1].trim();
-            const def = m[2].trim();
-            if (c && def) {
-              rawKeyDefs.push({ concept: c, definition: def, objective: '' });
-            }
+          if (m && m[1].trim() && m[2].trim()) {
+            rawKeyDefs.push({ concept: m[1].trim(), definition: m[2].trim(), objective: '' });
           }
         }
       }
     }
 
-    // 2. Formulaire & Méthodologie
-    const rawFormulas = Array.isArray(raw?.formulas) ? raw.formulas : Array.isArray(data?.formulas) ? data.formulas : [];
-    let formulas: SummaryFormula[] = rawFormulas.map((f: any, idx: number) => ({
+    // 2. Formules
+    const rawFormulas = Array.isArray(raw?.formulas)
+      ? raw.formulas
+      : Array.isArray(data?.formulas)
+      ? data.formulas
+      : [];
+    const formulas: SummaryFormula[] = rawFormulas.map((f: any, idx: number) => ({
       name: typeof f?.name === 'string' ? f.name : String(f?.nom || f?.title || `Formule ${idx + 1}`),
       latex: cleanFormulaLatex(f?.latex || f?.formula || ''),
-      target_goal: typeof f?.target_goal === 'string' ? f.target_goal : (typeof f?.when_to_use === 'string' ? f.when_to_use : undefined),
-      when_to_use: typeof f?.when_to_use === 'string' ? f.when_to_use : (typeof f?.target_goal === 'string' ? f.target_goal : undefined),
-      variables: typeof f?.variables === 'string' ? f.variables : (Array.isArray(f?.variables) ? f.variables.join(', ') : undefined),
-      how_to_derive: isFillerText(f?.how_to_derive) ? undefined : (typeof f?.how_to_derive === 'string' ? f.how_to_derive : undefined),
-      demonstration_steps: Array.isArray(f?.demonstration_steps)
-        ? f.demonstration_steps.map((s: any) => typeof s === 'string' ? s : String(s?.text || s || ''))
+      target_goal:
+        typeof f?.target_goal === 'string'
+          ? f.target_goal
+          : typeof f?.when_to_use === 'string'
+          ? f.when_to_use
+          : undefined,
+      when_to_use:
+        typeof f?.when_to_use === 'string'
+          ? f.when_to_use
+          : typeof f?.target_goal === 'string'
+          ? f.target_goal
+          : undefined,
+      variables:
+        typeof f?.variables === 'string'
+          ? f.variables
+          : Array.isArray(f?.variables)
+          ? f.variables.join(', ')
+          : undefined,
+      how_to_derive: isFillerText(f?.how_to_derive)
+        ? undefined
+        : typeof f?.how_to_derive === 'string'
+        ? f.how_to_derive
         : undefined,
-      exam_trap: typeof f?.exam_trap === 'string' ? f.exam_trap : (typeof f?.trap === 'string' ? f.trap : undefined),
+      demonstration_steps: Array.isArray(f?.demonstration_steps)
+        ? f.demonstration_steps.map((s: any) => (typeof s === 'string' ? s : String(s?.text || s || '')))
+        : undefined,
+      exam_trap:
+        typeof f?.exam_trap === 'string'
+          ? f.exam_trap
+          : typeof f?.trap === 'string'
+          ? f.trap
+          : undefined
     }));
 
     if (formulas.length === 0 && rawMarkdown) {
       const formulaRegex =
         /(?:####?\s*🔹?\s*([^\n$]+)\n+)?(?:\*\s*\*\*Formule\s*:\*\*\s*)?(\$\$[\s\S]*?\$\$)/g;
-      const fMatches = rawMarkdown.matchAll(formulaRegex);
-      for (const m of fMatches) {
+      for (const m of rawMarkdown.matchAll(formulaRegex)) {
         const detectedName = m[1] ? String(m[1]).replace(/^[\s#*🔹\-\d\.]+/g, '').trim() : '';
-        const rawLatex = m[2].trim();
-        const cleanLatex = cleanFormulaLatex(rawLatex);
+        const cleanLatex = cleanFormulaLatex(m[2].trim());
         if (cleanLatex && !formulas.some((f) => cleanFormulaLatex(f.latex) === cleanLatex)) {
-          formulas.push({
-            name: detectedName || 'Formule Fondamentale',
-            latex: cleanLatex,
-          });
+          formulas.push({ name: detectedName || 'Formule Fondamentale', latex: cleanLatex });
         }
       }
     }
 
-    // 3. Tableau Synthétique
+    // 3. Tableau comparatif
     let comparisonTable: SummaryComparisonTable | null = null;
     const rawTable = raw?.comparison_table || data?.comparison_table;
-    if (
-      rawTable &&
-      Array.isArray(rawTable.headers) &&
-      Array.isArray(rawTable.rows)
-    ) {
+    if (rawTable && Array.isArray(rawTable.headers) && Array.isArray(rawTable.rows)) {
       comparisonTable = {
-        headers: rawTable.headers.map((h: any) => typeof h === 'string' ? h : String(h ?? '')),
+        headers: rawTable.headers.map((h: any) => (typeof h === 'string' ? h : String(h ?? ''))),
         rows: rawTable.rows.map((row: any) =>
           Array.isArray(row)
-            ? row.map((cell: any) => typeof cell === 'string' ? cell : String(cell ?? ''))
+            ? row.map((cell: any) => (typeof cell === 'string' ? cell : String(cell ?? '')))
             : [String(row ?? '')]
-        ),
+        )
       };
     }
 
@@ -479,18 +426,10 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
         .map((l) => l.trim())
         .filter((l) => l.startsWith('|') && l.endsWith('|'));
       if (tableLines.length >= 3) {
-        const headers = tableLines[0]
-          .split('|')
-          .map((c) => c.trim())
-          .filter(Boolean);
+        const headers = tableLines[0].split('|').map((c) => c.trim()).filter(Boolean);
         const rows = tableLines
           .slice(2)
-          .map((r) =>
-            r
-              .split('|')
-              .map((c) => c.trim())
-              .filter(Boolean)
-          )
+          .map((r) => r.split('|').map((c) => c.trim()).filter(Boolean))
           .filter((row) => row.length > 0);
         if (headers.length > 0 && rows.length > 0) {
           comparisonTable = { headers, rows };
@@ -498,7 +437,7 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
       }
     }
 
-    // 4. Blocs d'Attention (Pièges & Remarques NB)
+    // 4. Pièges & Astuces
     const rawTraps = Array.isArray(raw?.traps_and_tips)
       ? raw.traps_and_tips
       : Array.isArray(data?.traps_and_tips)
@@ -507,7 +446,10 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
     const trapsAndTips: SummaryTrapOrTip[] = rawTraps.map((tt: any) => ({
       type: tt?.type === 'trap' || /pi[èe]ge/i.test(tt?.type || tt?.title || '') ? 'trap' : 'tip',
       title: typeof tt?.title === 'string' ? tt.title : String(tt?.title || ''),
-      content: typeof tt?.content === 'string' ? tt.content : String(tt?.content || tt?.description || tt?.text || ''),
+      content:
+        typeof tt?.content === 'string'
+          ? tt.content
+          : String(tt?.content || tt?.description || tt?.text || '')
     }));
 
     if (trapsAndTips.length === 0 && rawMarkdown) {
@@ -525,7 +467,7 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
                 /^(?:🚨\s*)?(?:\*{1,2}PI[ÈE]GE(?:\s+CLASSIQUE)?\s*:\*{1,2}|\*{1,2}ATTENTION\s*:\*{1,2})\s*/i,
                 ''
               )
-              .trim(),
+              .trim()
           });
         } else if (/💡|ASTUCE|NB/i.test(block)) {
           trapsAndTips.push({
@@ -536,20 +478,20 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
                 /^(?:💡\s*)?(?:\*{1,2}ASTUCE(?:\s*\(NB\))?\s*:\*{1,2}|\*{1,2}NB\s*:\*{1,2})\s*/i,
                 ''
               )
-              .trim(),
+              .trim()
           });
         }
       }
     }
 
-    // 5. Exemple Pratique d'Application
+    // 5. Exemple pratique
     let practicalExample: SummaryPracticalExample | null = null;
     const rawPe = raw?.practical_example || data?.practical_example;
     if (rawPe && typeof rawPe === 'object') {
       const statement =
         typeof rawPe.statement === 'string'
           ? rawPe.statement
-          : String(rawPe.enonce || rawPe.statement || 'Mini-cas d\'application concrète.');
+          : String(rawPe.enonce || rawPe.statement || '');
       const rawSteps = Array.isArray(rawPe.resolution_steps)
         ? rawPe.resolution_steps
         : Array.isArray(rawPe.steps)
@@ -563,26 +505,6 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
       }
     }
 
-    if (!practicalExample && rawMarkdown) {
-      const exMatch = rawMarkdown.match(
-        /(?:###\s*5\.\s*🛠️?[^\n]*|Exemple\s+Pratique[^\n]*)([\s\S]*?)(?:$|(?=\n###\s*\d))/i
-      );
-      if (exMatch && exMatch[1].trim().length > 30) {
-        const exLines = exMatch[1]
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean);
-        const statement = exLines[0] || 'Mini-cas d\'application concrète.';
-        const resolution_steps = exLines
-          .slice(1)
-          .filter((l) => /^[0-9\-\*•]/.test(l));
-        if (resolution_steps.length > 0) {
-          practicalExample = { statement, resolution_steps };
-        }
-      }
-    }
-
-    // Points clés additionnels
     const rawKeyPoints = (
       Array.isArray(raw?.keyPoints)
         ? raw.keyPoints
@@ -591,9 +513,8 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
         : Array.isArray(data?.keyPoints)
         ? data.keyPoints
         : []
-    ).map((kp: any) => typeof kp === 'string' ? kp : String(kp || ''));
+    ).map((kp: any) => (typeof kp === 'string' ? kp : String(kp || '')));
 
-    // Sections rédigées de cours / Paliers conceptuels
     const candidateSections =
       raw?.sections ||
       data?.sections ||
@@ -601,37 +522,20 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
       data?.piliers ||
       raw?.parts ||
       data?.parts ||
-      (Array.isArray(raw?.children)
-        ? raw.children.map((child: any, idx: number) => ({
-            number: idx + 1,
-            heading: child.label || `Pilier ${idx + 1}`,
-            body: Array.isArray(child.children)
-              ? child.children
-                  .map(
-                    (c: any) =>
-                      `### ${c.label || ''}\n${
-                        Array.isArray(c.children)
-                          ? c.children.map((leaf: any) => `• ${leaf.label || ''}`).join('\n')
-                          : ''
-                      }`
-                  )
-                  .join('\n\n')
-              : child.label || '',
-            points: Array.isArray(child.children)
-              ? child.children.map((c: any) => c.label).filter(Boolean)
-              : [],
-          }))
-        : null);
+      null;
 
     const sections = Array.isArray(candidateSections)
       ? candidateSections.map((sec: any, idx: number) => ({
           number: sec.number || idx + 1,
-          heading: typeof (sec.section_title || sec.sectionTitle || sec.heading || sec.title || sec.titre) === 'string'
-            ? (sec.section_title || sec.sectionTitle || sec.heading || sec.title || sec.titre)
-            : `Pilier ${idx + 1}`,
-          body: typeof (sec.content || sec.body || sec.texte) === 'string'
-            ? (sec.content || sec.body || sec.texte)
-            : String(sec.content || sec.body || sec.texte || ''),
+          heading:
+            typeof (sec.section_title || sec.sectionTitle || sec.heading || sec.title || sec.titre) ===
+            'string'
+              ? sec.section_title || sec.sectionTitle || sec.heading || sec.title || sec.titre
+              : `Développement ${idx + 1}`,
+          body:
+            typeof (sec.content || sec.body || sec.texte) === 'string'
+              ? sec.content || sec.body || sec.texte
+              : String(sec.content || sec.body || sec.texte || ''),
           points: (Array.isArray(sec.points)
             ? sec.points
             : Array.isArray(sec.keyPoints)
@@ -639,17 +543,9 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
             : Array.isArray(sec.key_takeaways)
             ? sec.key_takeaways
             : []
-          ).map((p: any) => typeof p === 'string' ? p : String(p || '')),
+          ).map((p: any) => (typeof p === 'string' ? p : String(p || '')))
         }))
       : [];
-
-    let finalDefs = rawKeyDefs;
-    let finalFormulas = formulas;
-    let finalTable = comparisonTable;
-    let finalTraps = trapsAndTips;
-    let finalPe = practicalExample;
-    let finalSecs = sections;
-    let finalOverview = safeOverview;
 
     const rawActiveRecall = (
       Array.isArray(raw?.active_recall)
@@ -661,10 +557,15 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
         : Array.isArray(data?.activeRecall)
         ? data.activeRecall
         : []
-    ).map((ar: any) => ({
-      question: typeof ar?.question === 'string' ? ar.question : String(ar?.q || ar?.title || ''),
-      answer: typeof ar?.answer === 'string' ? ar.answer : String(ar?.a || ar?.response || ar?.reponse || ar?.solution || ''),
-    })).filter((ar: any) => ar.question && ar.question.trim().length > 0);
+    )
+      .map((ar: any) => ({
+        question: typeof ar?.question === 'string' ? ar.question : String(ar?.q || ar?.title || ''),
+        answer:
+          typeof ar?.answer === 'string'
+            ? ar.answer
+            : String(ar?.a || ar?.response || ar?.reponse || ar?.solution || '')
+      }))
+      .filter((ar: any) => ar.question && ar.question.trim().length > 0);
 
     const rawKeyTakeaways = (
       Array.isArray(raw?.key_takeaways)
@@ -676,157 +577,144 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
         : Array.isArray(data?.keyTakeaways)
         ? data.keyTakeaways
         : []
-    ).map((kt: any) => typeof kt === 'string' ? kt : String(kt || '')).filter(Boolean);
+    )
+      .map((kt: any) => (typeof kt === 'string' ? kt : String(kt || '')))
+      .filter(Boolean);
 
-    let finalActiveRecall = rawActiveRecall;
-    let finalKeyTakeaways = rawKeyTakeaways;
-
-    // ZÉRO gabarit factice ("Notion fondamentale 1", "Cas standard") si la fiche est vide :
-    // l'écran vide propre s'affichera à la place.
     const hasData = Boolean(
-      finalOverview ||
-        finalDefs.length > 0 ||
-        finalFormulas.length > 0 ||
-        finalTable ||
-        finalTraps.length > 0 ||
-        finalPe ||
-        finalSecs.length > 0 ||
-        finalActiveRecall.length > 0 ||
-        rawKeyPoints.length > 0
+      safeOverview ||
+        rawKeyDefs.length > 0 ||
+        formulas.length > 0 ||
+        comparisonTable ||
+        trapsAndTips.length > 0 ||
+        practicalExample ||
+        sections.length > 0 ||
+        rawActiveRecall.length > 0 ||
+        rawKeyPoints.length > 0 ||
+        (rawMarkdown && rawMarkdown.length > 50)
     );
 
     return {
       hasData,
       title: safeTitle,
       theme: safeTheme,
-      overview: finalOverview,
-      keyDefinitions: finalDefs,
-      formulas: finalFormulas,
-      comparisonTable: finalTable,
-      trapsAndTips: finalTraps,
-      practicalExample: finalPe,
-      activeRecall: finalActiveRecall,
-      keyTakeaways: finalKeyTakeaways,
+      overview: safeOverview,
+      keyDefinitions: rawKeyDefs,
+      formulas,
+      comparisonTable,
+      trapsAndTips,
+      practicalExample,
+      activeRecall: rawActiveRecall,
+      keyTakeaways: rawKeyTakeaways,
       keyPoints: rawKeyPoints,
-      sections: finalSecs,
-      markdown: rawMarkdown && rawMarkdown.length > 50 && !rawMarkdown.includes('```json') ? rawMarkdown : '',
+      sections,
+      markdown:
+        rawMarkdown && rawMarkdown.length > 50 && !rawMarkdown.includes('```json')
+          ? rawMarkdown
+          : ''
     };
   }, [data, title, sourceFileName]);
 
-  const docTitle = parsedSummary.title;
-  const docTheme = parsedSummary.theme;
-  const docOverview = parsedSummary.overview;
-  const hasDynamicData = parsedSummary.hasData;
+  const keyTakeaways = useMemo(() => {
+    if (parsedSummary.keyTakeaways.length > 0) return parsedSummary.keyTakeaways;
+    if (parsedSummary.keyPoints.length > 0) return parsedSummary.keyPoints;
+    const collected: string[] = [];
+    for (const sec of parsedSummary.sections) {
+      if (Array.isArray(sec.points)) {
+        for (const p of sec.points) {
+          if (p && !collected.includes(p)) collected.push(p);
+        }
+      }
+    }
+    if (collected.length > 0) return collected.slice(0, 5);
+    return parsedSummary.trapsAndTips
+      .map((t) => `${t.title ? `${t.title} : ` : ''}${t.content}`)
+      .slice(0, 4);
+  }, [parsedSummary]);
 
-  // Texte intégral pour la copie et le téléchargement
+  // Sommaire dynamique des sections présentes
+  const tocItems = useMemo(() => {
+    const items: Array<{ id: string; label: string }> = [];
+    if (parsedSummary.keyDefinitions.length > 0)
+      items.push({ id: 'resume-sec-defs', label: `Définitions (${parsedSummary.keyDefinitions.length})` });
+    if (parsedSummary.sections.length > 0)
+      items.push({ id: 'resume-sec-cours', label: `Cours (${parsedSummary.sections.length})` });
+    if (parsedSummary.comparisonTable)
+      items.push({ id: 'resume-sec-table', label: 'Tableau' });
+    if (parsedSummary.formulas.length > 0)
+      items.push({ id: 'resume-sec-formulas', label: `Formules (${parsedSummary.formulas.length})` });
+    if (parsedSummary.trapsAndTips.length > 0)
+      items.push({ id: 'resume-sec-traps', label: 'Pièges & Astuces' });
+    if (parsedSummary.practicalExample)
+      items.push({ id: 'resume-sec-example', label: 'Exemple résolu' });
+    if (parsedSummary.activeRecall.length > 0)
+      items.push({ id: 'resume-sec-recall', label: `Auto-évaluation (${parsedSummary.activeRecall.length})` });
+    if (keyTakeaways.length > 0)
+      items.push({ id: 'resume-sec-takeaways', label: 'À retenir' });
+    return items;
+  }, [parsedSummary, keyTakeaways.length]);
+
   const fullText = useMemo(() => {
     if (!parsedSummary.hasData) return '';
     let out = `${parsedSummary.title.toUpperCase()}\n`;
-    out += `Thème : ${parsedSummary.theme}\n\n`;
-
-    if (parsedSummary.overview) {
-      out += `${parsedSummary.overview}\n\n`;
-    }
+    if (parsedSummary.theme) out += `Thème : ${parsedSummary.theme}\n\n`;
+    if (parsedSummary.overview) out += `${parsedSummary.overview}\n\n`;
 
     if (parsedSummary.keyDefinitions.length > 0) {
-      out += `I. NOTIONS FONDAMENTALES & DÉFINITIONS :\n`;
+      out += `I. DÉFINITIONS & NOTIONS CLÉS :\n`;
       parsedSummary.keyDefinitions.forEach((kd) => {
-        const c = String(kd?.concept || 'Notion').replace(/[:\s]+$/, '');
-        const d = String(kd?.definition || '').replace(/^[:\s]+/, '');
-        out += `• ${c} : ${d}`;
-        if (kd?.objective) out += ` (Objectif : ${String(kd.objective)})`;
-        out += `\n`;
-      });
-      out += `\n`;
-    }
-
-    if (parsedSummary.formulas.length > 0) {
-      out += `II. FORMULAIRE & MÉTHODES DE CALCUL :\n`;
-      parsedSummary.formulas.forEach((f, idx) => {
-        out += `\n[Formule ${idx + 1}] ${f.name || 'Relation clé'} :\n`;
-        out += `   Formule : ${f.latex}\n`;
-        if (f.variables) out += `   Variables : ${f.variables}\n`;
-        if (f.when_to_use) out += `   Cas d'application : ${f.when_to_use}\n`;
-        if (f.how_to_derive) out += `   Démonstration : ${f.how_to_derive}\n`;
-      });
-      out += `\n`;
-    }
-
-    if (parsedSummary.comparisonTable) {
-      out += `III. TABLEAU SYNTHÉTIQUE :\n`;
-      out += `| ${parsedSummary.comparisonTable.headers.join(' | ')} |\n`;
-      out += `| ${parsedSummary.comparisonTable.headers.map(() => '---').join(' | ')} |\n`;
-      parsedSummary.comparisonTable.rows.forEach((row) => {
-        out += `| ${row.join(' | ')} |\n`;
-      });
-      out += `\n`;
-    }
-
-    if (parsedSummary.trapsAndTips.length > 0) {
-      out += `IV. PIÈGES À ÉVITER & REMARQUES (NB) :\n`;
-      parsedSummary.trapsAndTips.forEach((tt) => {
-        const prefix = tt.type === 'trap' ? '⚠️ PIÈGE CLASSIQUE' : '💡 ASTUCE (NB)';
-        out += `> [${prefix}] ${tt.title ? `${tt.title} : ` : ''}${tt.content}\n`;
-      });
-      out += `\n`;
-    }
-
-    if (parsedSummary.practicalExample) {
-      out += `V. EXEMPLE PRATIQUE D'APPLICATION :\n`;
-      out += `Énoncé : ${parsedSummary.practicalExample.statement}\n`;
-      out += `Résolution pas à pas :\n`;
-      parsedSummary.practicalExample.resolution_steps.forEach((step, sidx) => {
-        out += `  ${sidx + 1}. ${step}\n`;
+        out += `• ${String(kd.concept || '').replace(/[:\s]+$/, '')} : ${String(kd.definition || '').replace(/^[:\s]+/, '')}\n`;
       });
       out += `\n`;
     }
 
     if (parsedSummary.sections.length > 0) {
-      out += `DÉVELOPPEMENTS DU COURS :\n`;
       parsedSummary.sections.forEach((sec) => {
-        out += `\n--- ${sec.number}. ${sec.heading} ---\n${sec.body}\n`;
-        if (sec.points && sec.points.length > 0) {
-          out += sec.points.map((p: string) => `  • ${p}`).join('\n') + '\n';
-        }
+        out += `--- ${sec.number}. ${sec.heading} ---\n${sec.body}\n`;
+        if (sec.points?.length) out += sec.points.map((p: string) => `  • ${p}`).join('\n') + '\n';
+        out += `\n`;
       });
     }
 
-    if (parsedSummary.activeRecall && parsedSummary.activeRecall.length > 0) {
-      out += `\nVI. MÉMORISATION ACTIVE (QUESTIONS D'AUTO-ÉVALUATION) :\n`;
-      parsedSummary.activeRecall.forEach((ar, aidx) => {
-        out += `  Q${aidx + 1} : ${ar.question}\n`;
-        out += `  -> Réponse attendue : ${ar.answer}\n\n`;
-      });
-    }
-
-    if (parsedSummary.keyTakeaways && parsedSummary.keyTakeaways.length > 0) {
-      out += `\nVII. IDÉES CLÉS À RETENIR :\n`;
-      parsedSummary.keyTakeaways.forEach((kt) => {
-        out += `  ${kt}\n`;
+    if (parsedSummary.formulas.length > 0) {
+      out += `FORMULAIRE :\n`;
+      parsedSummary.formulas.forEach((f, idx) => {
+        out += `[${idx + 1}] ${f.name} : ${f.latex}\n`;
+        if (f.variables) out += `   Variables : ${f.variables}\n`;
       });
       out += `\n`;
     }
 
-    if (!parsedSummary.overview && !parsedSummary.keyDefinitions.length && !parsedSummary.formulas.length && parsedSummary.markdown) {
-      out += `${parsedSummary.markdown}\n`;
+    if (parsedSummary.trapsAndTips.length > 0) {
+      out += `PIÈGES & ASTUCES :\n`;
+      parsedSummary.trapsAndTips.forEach((tt) => {
+        out += `• ${tt.title ? `${tt.title} : ` : ''}${tt.content}\n`;
+      });
+      out += `\n`;
     }
 
+    if (keyTakeaways.length > 0) {
+      out += `À RETENIR :\n${keyTakeaways.map((k) => `✓ ${k}`).join('\n')}\n`;
+    }
     return out;
-  }, [parsedSummary]);
+  }, [parsedSummary, keyTakeaways]);
 
-  const handleCopy = () => {
+  const handleCopy = useCallback(() => {
     if (!fullText) return;
     navigator.clipboard.writeText(fullText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
+  }, [fullText]);
 
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const isDarkUi = theme === 'dark';
+  const isDarkCard = isDarkUi && !forceLightForPdf;
 
   const handleDownload = async () => {
     if (!parsedSummary.hasData || isExportingPdf) return;
     try {
       setIsExportingPdf(true);
+      if (isDarkUi) setForceLightForPdf(true);
+      await new Promise((r) => setTimeout(r, 120));
       const contentEl = document.getElementById('resume-document-content');
       await exportResumePdf(parsedSummary, contentEl);
       setDownloaded(true);
@@ -834,70 +722,91 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
     } catch (err) {
       console.error('Erreur export PDF résumé:', err);
     } finally {
+      setForceLightForPdf(false);
       setIsExportingPdf(false);
     }
   };
 
-  const ficheNum = useMemo(() => {
-    const m = (docTitle + ' ' + (sourceFileName || '')).match(/(?:fiche|ch(?:apitre)?|chap|partie|td|le[çc]on|module)\s*(\d+)/i);
-    if (m && m[1]) {
-      const num = parseInt(m[1], 10);
-      return num < 10 ? `0${num}` : `${num}`;
-    }
-    return '01';
-  }, [docTitle, sourceFileName]);
+  const allRecallRevealed =
+    parsedSummary.activeRecall.length > 0 &&
+    parsedSummary.activeRecall.every((_, idx) => Boolean(revealedAnswers[idx]));
 
-  const subjectLabel = useMemo(() => {
-    if (docTheme && docTheme !== docTitle) {
-      return docTheme.slice(0, 24);
+  const toggleAllRecall = useCallback(() => {
+    if (allRecallRevealed) {
+      setRevealedAnswers({});
+    } else {
+      const next: Record<number, boolean> = {};
+      parsedSummary.activeRecall.forEach((_, idx) => {
+        next[idx] = true;
+      });
+      setRevealedAnswers(next);
     }
-    const full = (docTitle + ' ' + (sourceFileName || '')).toLowerCase();
-    if (/filtre|circuit|elec|physique|bode|signal|aop|rlc|onde/i.test(full)) return 'Physique / Électronique';
-    if (/math|derivee|integrale|geometrie|algebre|fonction|probabilite/i.test(full)) return 'Mathématiques';
-    if (/economie|gestion|droit|commerce|pib|croissance/i.test(full)) return 'Économie';
-    if (/chimie|reaction|acide|base|oxydo/i.test(full)) return 'Chimie';
-    if (/svt|biologie|adn|cellule|mitose/i.test(full)) return 'SVT / Biologie';
-    return 'Synthèse de Cours';
-  }, [docTheme, docTitle, sourceFileName]);
+  }, [allRecallRevealed, parsedSummary.activeRecall]);
 
-  const levelLabel = useMemo(() => {
-    const full = (docTitle + ' ' + (sourceFileName || '')).toLowerCase();
-    const match = full.match(/\b(terminale|prepa|licence\s*\d?|master\s*\d?|bts|dut)\b/i);
-    if (match) return match[1].charAt(0).toUpperCase() + match[1].slice(1);
-    return 'Terminale / Supérieur';
-  }, [docTitle, sourceFileName]);
+  const qLower = searchQuery.trim().toLowerCase();
+  const matchesQuery = useCallback(
+    (txt?: string) => !qLower || (txt || '').toLowerCase().includes(qLower),
+    [qLower]
+  );
 
-  const keyTakeaways = useMemo(() => {
-    if (parsedSummary.keyTakeaways && parsedSummary.keyTakeaways.length > 0) {
-      return parsedSummary.keyTakeaways;
-    }
-    if (parsedSummary.keyPoints && parsedSummary.keyPoints.length > 0) {
-      return parsedSummary.keyPoints;
-    }
-    const collected: string[] = [];
-    if (parsedSummary.sections && parsedSummary.sections.length > 0) {
-      for (const sec of parsedSummary.sections) {
-        if (Array.isArray(sec.points)) {
-          for (const p of sec.points) {
-            if (p && !collected.includes(p)) {
-              collected.push(p);
-            }
-          }
-        }
-      }
-    }
-    if (collected.length > 0) {
-      return collected.slice(0, 5);
-    }
-    if (parsedSummary.trapsAndTips && parsedSummary.trapsAndTips.length > 0) {
-      return parsedSummary.trapsAndTips.map(t => `${t.title ? `${t.title} : ` : ''}${t.content}`).slice(0, 4);
-    }
-    return [];
-  }, [parsedSummary]);
+  // États génération / vide
+  if (!parsedSummary.hasData) {
+    const isGenerating = Boolean(
+      data?.status === 'generating' ||
+        data?.status === 'queued' ||
+        data?.content?.status === 'generating' ||
+        data?.content?.status === 'queued'
+    );
 
-  const handlePrint = () => {
-    window.print();
-  };
+    if (isGenerating) {
+      return (
+        <div id="module-resume" className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8">
+          <div className="w-full bg-[#141824] rounded-3xl p-8 sm:p-12 shadow-xl border border-orange-500/35 text-center space-y-4 animate-pulse">
+            <div className="w-16 h-16 rounded-2xl bg-orange-500/15 border border-orange-500/35 text-orange-400 flex items-center justify-center mx-auto">
+              <RotateCcw className="w-8 h-8 animate-spin" />
+            </div>
+            <h3 className="text-lg sm:text-xl font-bold text-white">
+              Rédaction de votre fiche de synthèse...
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto leading-relaxed">
+              L'agent IA extrait les définitions, formules, tableaux comparatifs et questions d'auto-évaluation.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div id="module-resume" className="w-full max-w-4xl mx-auto p-4 sm:p-6 md:p-8">
+        <div
+          id="resume-empty-card"
+          className="w-full bg-[#141824] rounded-3xl p-8 sm:p-12 shadow-xl border border-slate-700/80 text-center space-y-5"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-purple-500/15 border border-purple-500/35 text-purple-400 flex items-center justify-center mx-auto">
+            <FileText className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h3 className="text-lg sm:text-xl font-bold text-white">Fiche de Résumé non disponible</h3>
+            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              Aucune fiche de synthèse n'a encore été générée pour ce document.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('trigger-creation-generate', { detail: { type: 'resume' } })
+              );
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold transition-all active:scale-95 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Générer la fiche de résumé</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   let secIndex = 0;
   const nextSecNum = () => {
@@ -906,211 +815,402 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
   };
 
   return (
-    <div id="module-resume" className="w-full min-h-full bg-slate-100 dark:bg-[#0f1115] flex flex-col font-sans">
-      {/* 
-        1. BANDE HORIZONTALE D'ACTIONS STICKY
-      */}
+    <div
+      id="module-resume"
+      data-theme={theme}
+      className={`w-full min-h-full flex flex-col font-sans transition-colors ${
+        isDarkUi ? 'bg-[#0D1017]' : 'bg-slate-100'
+      }`}
+    >
+      {/* Barre supérieure sticky Studio */}
       <div
         id="resume-sticky-actions"
-        className="sticky top-0 z-30 w-full px-4 sm:px-6 md:px-8 py-2.5 bg-white/95 backdrop-blur-md border-b border-stone-200 flex items-center justify-between gap-3 shadow-xs shrink-0 no-print"
+        className={`sticky top-0 z-30 w-full px-3 sm:px-6 py-2.5 backdrop-blur-md border-b shadow-sm shrink-0 no-print ${
+          isDarkUi
+            ? 'bg-[#141824]/95 border-slate-700/90 text-slate-100'
+            : 'bg-white/95 border-stone-200 text-stone-800'
+        }`}
       >
-        <div className="flex items-center gap-2 text-stone-800 text-xs sm:text-sm font-bold min-w-0">
-          <FileText className="w-4 h-4 text-purple-700 shrink-0" />
-          <span className="truncate">Fiche de Résumé Synthétique</span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Bouton Copier */}
-          <button
-            id="btn-copy-resume"
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs sm:text-sm font-semibold transition-all shadow-xs active:scale-95 cursor-pointer"
-            title="Copier l'intégralité du texte"
-          >
-            {copied ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-600" />
-                <span className="text-emerald-700 font-bold">Copié !</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4 text-stone-600" />
-                <span>Copier le texte</span>
-              </>
-            )}
-          </button>
-
-          {/* Bouton Imprimer / Enregistrer en PDF natif */}
-          <button
-            id="btn-print-resume"
-            onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs sm:text-sm font-semibold transition-all shadow-xs active:scale-95 cursor-pointer"
-            title="Imprimer ou enregistrer au format PDF via votre navigateur"
-          >
-            <Printer className="w-4 h-4 text-stone-600" />
-            <span className="hidden sm:inline">Imprimer</span>
-          </button>
-
-          {/* Bouton Télécharger */}
-          <button
-            id="btn-download-resume"
-            onClick={handleDownload}
-            disabled={isExportingPdf}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-all shadow-xs active:scale-95 cursor-pointer"
-            title="Télécharger la fiche en PDF"
-          >
-            {downloaded ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-300" />
-                <span className="font-bold">Téléchargé en PDF !</span>
-              </>
-            ) : isExportingPdf ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Génération PDF...</span>
-              </>
-            ) : (
-              <>
-                <Download className="w-4 h-4" />
-                <span>Télécharger</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* 
-        2. ZONE PRINCIPALE DE LECTURE : STYLE FICHE FEUILLE BLANCHE AÉRÉE ÉPURÉE (SANS CARTONS DE BORDURES ENCADRÉS)
-      */}
-      <div className="flex-1 w-full bg-slate-100 dark:bg-[#0f1115] px-2 sm:px-6 md:px-10 py-6 sm:py-10 flex justify-center print:bg-white print:p-0">
-        <article
-          id="resume-document-content"
-          className="w-full max-w-4xl bg-white text-stone-900 shadow-md sm:shadow-lg border border-stone-200/80 rounded-2xl sm:rounded-3xl p-6 sm:p-10 md:p-14 space-y-7 sm:space-y-8 print:shadow-none print:border-none print:p-0 print:max-w-none print:rounded-none font-sans"
-        >
-          {/* En-tête : Titre centré, encadré avec élégance, pas grand et sans nom de fichier brut */}
-          <header className="w-full flex flex-col items-center justify-center text-center pb-5 border-b border-stone-100">
-            <div className="inline-flex items-center justify-center px-6 sm:px-8 py-2 sm:py-2.5 rounded-2xl border-2 border-purple-200/90 bg-purple-50/70 shadow-2xs max-w-xl">
-              <h1 className="text-base sm:text-lg md:text-xl font-black text-[#581c87] tracking-tight leading-snug">
-                <MathText text={docTitle} inline={true} />
-              </h1>
+        <div className="max-w-4xl mx-auto space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold min-w-0">
+              <BookOpen className="w-4 h-4 text-purple-400 shrink-0" />
+              <span className="truncate max-w-[180px] sm:max-w-xs">{parsedSummary.title}</span>
             </div>
-            {docTheme && docTheme !== docTitle && !/\.(?:pdf|docx|txt)/i.test(docTheme) && (
-              <p className="text-xs sm:text-sm font-semibold text-stone-500 mt-2">
-                <MathText text={docTheme} inline={true} />
-              </p>
-            )}
-          </header>
 
-          {/* Synthèse globale / Vue d'ensemble rédigée directement sur le fond de la page */}
-          {cleanOverviewText(docOverview) && (
-            <div className="text-stone-700 text-sm sm:text-base leading-relaxed border-l-2 border-purple-300 pl-3.5 py-0.5">
-              <MathText text={cleanOverviewText(docOverview)} />
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSearch((s) => !s)}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  showSearch || searchQuery
+                    ? 'bg-orange-500/20 border-orange-500/40 text-orange-300'
+                    : isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-slate-300 hover:text-white'
+                    : 'bg-white border-stone-300 text-stone-700 hover:bg-stone-50'
+                }`}
+                title="Filtrer dans la fiche"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                id="btn-copy-resume"
+                type="button"
+                onClick={handleCopy}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all active:scale-95 cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 hover:bg-slate-700 text-slate-200'
+                    : 'bg-white border-stone-300 hover:bg-stone-50 text-stone-800'
+                }`}
+                title="Copier le texte intégral"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-emerald-400 font-bold">Copié</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Copier</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                id="btn-print-resume"
+                type="button"
+                onClick={() => window.print()}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 hover:bg-slate-700 text-slate-300'
+                    : 'bg-white border-stone-300 hover:bg-stone-50 text-stone-700'
+                }`}
+                title="Imprimer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-amber-300 hover:border-slate-500'
+                    : 'bg-white border-stone-300 text-indigo-600 hover:bg-stone-50'
+                }`}
+                title={isDarkUi ? 'Passer en mode clair papier' : 'Passer en mode sombre Studio'}
+              >
+                {isDarkUi ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                id="btn-download-resume"
+                type="button"
+                onClick={handleDownload}
+                disabled={isExportingPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold transition-all active:scale-95 cursor-pointer"
+                title="Télécharger la fiche en PDF A4 propre"
+              >
+                {downloaded ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>PDF prêt</span>
+                  </>
+                ) : isExportingPdf ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Export...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Barre de recherche interne */}
+          {showSearch && (
+            <div
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+                isDarkUi
+                  ? 'bg-[#0B0F1A] border-slate-700 text-white'
+                  : 'bg-stone-50 border-stone-300 text-stone-900'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filtrer les notions, formules, pièges..."
+                autoFocus
+                className="flex-1 bg-transparent text-xs outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
-          {/* 1. Définitions & Notions clés rédigées directement sans boîte */}
+          {/* Sommaire rapide cliquable */}
+          {tocItems.length > 1 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {tocItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-slate-700/80 text-slate-300 hover:border-purple-400 hover:text-white'
+                      : 'bg-stone-100 border-stone-200 text-stone-700 hover:bg-purple-50 hover:border-purple-300 hover:text-purple-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Corps principal de la Fiche */}
+      <div className="flex-1 w-full px-2 sm:px-6 md:px-10 py-6 sm:py-8 flex justify-center print:bg-white print:p-0">
+        <article
+          id="resume-document-content"
+          className={`w-full max-w-4xl shadow-xl border rounded-2xl sm:rounded-3xl p-5 sm:p-9 md:p-12 space-y-7 sm:space-y-8 print:shadow-none print:border-none print:p-0 print:max-w-none print:rounded-none font-sans transition-colors ${
+            isDarkCard
+              ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+              : 'bg-white border-stone-200/90 text-stone-900'
+          }`}
+        >
+          {/* En-tête élégant */}
+          <header
+            className={`w-full flex flex-col items-center justify-center text-center pb-5 border-b ${
+              isDarkCard ? 'border-slate-700/80' : 'border-stone-200'
+            }`}
+          >
+            <div
+              className={`inline-flex items-center justify-center gap-2 px-5 sm:px-7 py-2 sm:py-2.5 rounded-2xl border-2 max-w-2xl ${
+                isDarkCard
+                  ? 'border-purple-500/40 bg-purple-500/15 text-purple-200'
+                  : 'border-purple-200 bg-purple-50/70 text-[#581c87]'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 shrink-0 text-purple-400" />
+              <h1 className="text-base sm:text-xl font-black tracking-tight leading-snug">
+                <MathText text={parsedSummary.title} inline={true} />
+              </h1>
+            </div>
+            {parsedSummary.theme &&
+              parsedSummary.theme !== parsedSummary.title &&
+              !/\.(?:pdf|docx|txt)/i.test(parsedSummary.theme) && (
+                <p
+                  className={`text-xs sm:text-sm font-semibold mt-2 ${
+                    isDarkCard ? 'text-slate-400' : 'text-stone-500'
+                  }`}
+                >
+                  <MathText text={parsedSummary.theme} inline={true} />
+                </p>
+              )}
+          </header>
+
+          {/* Vue d'ensemble */}
+          {parsedSummary.overview && matchesQuery(parsedSummary.overview) && (
+            <div
+              className={`text-sm sm:text-base leading-relaxed border-l-4 pl-4 py-1 rounded-r-lg ${
+                isDarkCard
+                  ? 'border-purple-500 bg-purple-500/10 text-slate-200'
+                  : 'border-purple-400 bg-purple-50/40 text-stone-700'
+              }`}
+            >
+              <MathText text={parsedSummary.overview} />
+            </div>
+          )}
+
+          {/* 1. Définitions */}
           {parsedSummary.keyDefinitions.length > 0 && (
-            <section className="space-y-3.5 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-defs" className="space-y-3.5 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
-                <span>Définitions</span>
+                <span>Définitions & Notions clés</span>
               </h2>
 
-              <div className="space-y-4 pl-0.5">
-                {parsedSummary.keyDefinitions.map((kd, kidx) => {
-                  const cleanConcept = String(kd?.concept || 'Notion clé').replace(/[:\s]+$/, '').trim();
-                  const cleanDef = String(kd?.definition || '').replace(/^[:\s]+/, '').trim();
-                  return (
-                    <div key={kidx} className="space-y-1">
-                      <h3 className="text-sm sm:text-base font-bold text-[#6b21a8]">
-                        <MathText text={cleanConcept} inline={true} />
-                      </h3>
-                      <p className="text-sm sm:text-base text-stone-700 leading-relaxed">
-                        <MathText text={cleanDef} />
-                      </p>
-                      {kd.objective && (
-                        <p className="text-xs text-stone-500 italic">
-                          Objectif : <MathText text={kd.objective} inline={true} />
+              <div className="space-y-3">
+                {parsedSummary.keyDefinitions
+                  .filter((kd) => matchesQuery(`${kd.concept} ${kd.definition} ${kd.objective || ''}`))
+                  .map((kd, kidx) => {
+                    const cleanConcept = String(kd.concept || 'Notion clé').replace(/[:\s]+$/, '').trim();
+                    const cleanDef = String(kd.definition || '').replace(/^[:\s]+/, '').trim();
+                    return (
+                      <div
+                        key={kidx}
+                        className={`rounded-xl p-4 border space-y-1 ${
+                          isDarkCard
+                            ? 'bg-[#1B2131] border-slate-700/75'
+                            : 'bg-stone-50/70 border-stone-200/80'
+                        }`}
+                      >
+                        <h3
+                          className={`text-sm sm:text-base font-bold ${
+                            isDarkCard ? 'text-purple-300' : 'text-[#6b21a8]'
+                          }`}
+                        >
+                          <MathText text={cleanConcept} inline={true} />
+                        </h3>
+                        <p
+                          className={`text-sm sm:text-base leading-relaxed ${
+                            isDarkCard ? 'text-slate-200' : 'text-stone-700'
+                          }`}
+                        >
+                          <MathText text={cleanDef} />
                         </p>
-                      )}
-                    </div>
-                  );
-                })}
+                        {kd.objective && (
+                          <p
+                            className={`text-xs italic pt-0.5 ${
+                              isDarkCard ? 'text-slate-400' : 'text-stone-500'
+                            }`}
+                          >
+                            Objectif : <MathText text={kd.objective} inline={true} />
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </section>
           )}
 
-          {/* 2. Piliers & Développements pédagogiques du cours */}
+          {/* 2. Développements du cours */}
           {parsedSummary.sections.length > 0 && (
-            <>
-              {parsedSummary.sections.map((sec, sidx) => {
-                const headingText = String(sec?.heading || `Développement ${sidx + 1}`).replace(/^\s*\d+[\.\-\)]\s*/, '').trim();
-                return (
-                  <section key={sidx} className="space-y-2.5 pt-1">
-                    <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
-                      <span>{nextSecNum()}.</span>
-                      <span>
-                        <MathText text={headingText} inline={true} />
-                      </span>
-                    </h2>
+            <div id="resume-sec-cours" className="space-y-6 scroll-mt-28">
+              {parsedSummary.sections
+                .filter((sec) => matchesQuery(`${sec.heading} ${sec.body} ${(sec.points || []).join(' ')}`))
+                .map((sec, sidx) => {
+                  const headingText = String(sec.heading || `Développement ${sidx + 1}`)
+                    .replace(/^\s*\d+[\.\-\)]\s*/, '')
+                    .trim();
+                  return (
+                    <section key={sidx} className="space-y-2.5 pt-1">
+                      <h2
+                        className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                          isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                        }`}
+                      >
+                        <span>{nextSecNum()}.</span>
+                        <span>
+                          <MathText text={headingText} inline={true} />
+                        </span>
+                      </h2>
 
-                    {sec.body && (
-                      <div className="text-sm sm:text-base text-stone-700 leading-relaxed whitespace-pre-line pl-0.5">
-                        <MathText text={sec.body} />
-                      </div>
-                    )}
+                      {sec.body && (
+                        <div
+                          className={`text-sm sm:text-base leading-relaxed whitespace-pre-line pl-0.5 ${
+                            isDarkCard ? 'text-slate-200' : 'text-stone-700'
+                          }`}
+                        >
+                          <MathText text={sec.body} />
+                        </div>
+                      )}
 
-                    {sec.points && sec.points.length > 0 && (
-                      <ul className="space-y-1.5 pt-1 pl-1">
-                        {sec.points.map((pt: string, pidx: number) => (
-                          <li key={pidx} className="flex items-start gap-2.5 text-stone-800 text-sm sm:text-base leading-relaxed">
-                            <span className="text-stone-900 font-bold shrink-0 mt-0.5">•</span>
-                            <div className="flex-1">
-                              <MathText text={pt} inline={true} />
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                );
-              })}
-            </>
+                      {sec.points && sec.points.length > 0 && (
+                        <ul className="space-y-1.5 pt-1 pl-1">
+                          {sec.points.map((pt: string, pidx: number) => (
+                            <li
+                              key={pidx}
+                              className={`flex items-start gap-2.5 text-sm sm:text-base leading-relaxed ${
+                                isDarkCard ? 'text-slate-200' : 'text-stone-800'
+                              }`}
+                            >
+                              <span className="text-orange-400 font-bold shrink-0 mt-0.5">•</span>
+                              <div className="flex-1">
+                                <MathText text={pt} inline={true} />
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+            </div>
           )}
 
-          {/* 3. Indicateurs clés & Tableau synthétique (Design Menthe Pastel conforme à l'image) */}
+          {/* 3. Tableau comparatif */}
           {parsedSummary.comparisonTable && (
-            <section className="space-y-3 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-table" className="space-y-3 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
-                <span>Indicateurs clés & Comparatifs</span>
+                <span>Tableau synthétique comparatif</span>
               </h2>
 
-              <div className="w-full overflow-x-auto rounded-xl border border-emerald-100 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden print:overflow-visible">
+              <div
+                className={`w-full overflow-x-auto rounded-xl border print:overflow-visible ${
+                  isDarkCard ? 'border-emerald-500/35' : 'border-emerald-200'
+                }`}
+              >
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
                   <thead>
-                    <tr className="bg-[#cbf3e4] text-[#065f46]">
+                    <tr
+                      className={
+                        isDarkCard
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'bg-[#cbf3e4] text-[#065f46]'
+                      }
+                    >
                       {parsedSummary.comparisonTable.headers.map((h, hidx) => (
-                        <th
-                          key={hidx}
-                          className="py-2.5 px-3.5 font-bold text-xs sm:text-sm first:rounded-tl-lg last:rounded-tr-lg"
-                        >
+                        <th key={hidx} className="py-2.5 px-3.5 font-bold text-xs sm:text-sm">
                           <MathText text={h} inline={true} />
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-emerald-50/70">
+                  <tbody className={isDarkCard ? 'divide-y divide-slate-700/70' : 'divide-y divide-emerald-100'}>
                     {parsedSummary.comparisonTable.rows.map((row, ridx) => (
                       <tr
                         key={ridx}
-                        className={ridx % 2 === 1 ? 'bg-[#f4fbf8]' : 'bg-white'}
+                        className={
+                          isDarkCard
+                            ? ridx % 2 === 1
+                              ? 'bg-[#1B2131]'
+                              : 'bg-[#141824]'
+                            : ridx % 2 === 1
+                            ? 'bg-[#f4fbf8]'
+                            : 'bg-white'
+                        }
                       >
                         {row.map((cell, cidx) => (
                           <td
                             key={cidx}
                             className={`py-2.5 px-3.5 leading-relaxed ${
-                              cidx === 0 ? 'font-bold text-[#065f46]' : 'text-stone-700'
+                              cidx === 0
+                                ? isDarkCard
+                                  ? 'font-bold text-emerald-300'
+                                  : 'font-bold text-[#065f46]'
+                                : isDarkCard
+                                ? 'text-slate-200'
+                                : 'text-stone-700'
                             }`}
                           >
                             <MathText text={cell} inline={true} />
@@ -1124,190 +1224,268 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
             </section>
           )}
 
-          {/* Formules, Lois & Formulaire (Si présent) */}
+          {/* 4. Formulaire */}
           {parsedSummary.formulas.length > 0 && (
-            <section className="space-y-3 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-formulas" className="space-y-3.5 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
                 <span>Formules & relations fondamentales</span>
               </h2>
 
-              <div className="space-y-4 pl-0.5">
-                {parsedSummary.formulas.map((formula, fidx) => {
-                  const cleanedLatex = cleanFormulaLatex(formula.latex);
-                  const hasObjective = Boolean(formula.target_goal || (!isFillerText(formula.when_to_use) ? formula.when_to_use : null));
-                  const hasSteps = Boolean(formula.demonstration_steps && formula.demonstration_steps.length > 0);
-                  const hasDerivation = Boolean(formula.how_to_derive && !isFillerText(formula.how_to_derive));
-                  const hasTraps = Boolean(formula.exam_trap);
+              <div className="space-y-4">
+                {parsedSummary.formulas
+                  .filter((f) => matchesQuery(`${f.name} ${f.latex} ${f.variables || ''} ${f.target_goal || ''}`))
+                  .map((formula, fidx) => {
+                    const cleanedLatex = cleanFormulaLatex(formula.latex);
+                    const hasObjective = Boolean(
+                      formula.target_goal || (!isFillerText(formula.when_to_use) ? formula.when_to_use : null)
+                    );
+                    const hasSteps = Boolean(formula.demonstration_steps?.length);
+                    const hasDerivation = Boolean(formula.how_to_derive && !isFillerText(formula.how_to_derive));
 
-                  return (
-                    <div key={fidx} className="space-y-2 pb-2 border-b border-stone-100 last:border-b-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-purple-700 uppercase tracking-wider">
-                          Formule {fidx + 1} :
-                        </span>
-                        <h3 className="text-sm sm:text-base font-bold text-stone-900">
-                          <MathText text={formula.name || `Relation ${fidx + 1}`} inline={true} />
-                        </h3>
-                      </div>
+                    return (
+                      <div
+                        key={fidx}
+                        className={`rounded-2xl p-4 sm:p-5 border space-y-2.5 ${
+                          isDarkCard
+                            ? 'bg-[#1B2131] border-slate-700/80'
+                            : 'bg-stone-50/70 border-stone-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-xs font-black uppercase tracking-wider px-2 py-0.5 rounded-md ${
+                              isDarkCard
+                                ? 'bg-purple-500/20 text-purple-300'
+                                : 'bg-purple-100 text-purple-800'
+                            }`}
+                          >
+                            Formule {fidx + 1}
+                          </span>
+                          <h3 className="text-sm sm:text-base font-bold">
+                            <MathText text={formula.name || `Relation ${fidx + 1}`} inline={true} />
+                          </h3>
+                        </div>
 
-                      {cleanedLatex && (
-                        <div className="py-2.5 px-4 rounded-xl bg-[#f5f3ff] text-purple-950 text-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden print:overflow-visible my-1">
-                          <div className="text-lg sm:text-xl font-bold inline-block max-w-full">
-                            <MathText text={`$$ ${cleanedLatex} $$`} />
+                        {cleanedLatex && (
+                          <div
+                            className={`py-3 px-4 rounded-xl text-center overflow-x-auto print:overflow-visible ${
+                              isDarkCard
+                                ? 'bg-[#0D1017] border border-purple-500/35 text-purple-100'
+                                : 'bg-[#f5f3ff] border border-purple-200 text-purple-950'
+                            }`}
+                          >
+                            <div className="text-lg sm:text-xl font-bold inline-block max-w-full">
+                              <MathText text={`$$ ${cleanedLatex} $$`} />
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
 
-                      {hasObjective && (
-                        <p className="text-xs sm:text-sm text-stone-700">
-                          <strong className="text-purple-900">🎯 Utilité : </strong>
-                          <MathText text={formula.target_goal || formula.when_to_use || ''} inline={true} />
-                        </p>
-                      )}
+                        {hasObjective && (
+                          <p className={`text-xs sm:text-sm ${isDarkCard ? 'text-slate-300' : 'text-stone-700'}`}>
+                            <strong className={isDarkCard ? 'text-purple-300' : 'text-purple-900'}>
+                              Utilité :{' '}
+                            </strong>
+                            <MathText text={formula.target_goal || formula.when_to_use || ''} inline={true} />
+                          </p>
+                        )}
 
-                      {formula.variables && (
-                        <p className="text-xs sm:text-sm text-stone-600">
-                          <strong className="text-stone-800">Variables : </strong>
-                          <MathText text={formula.variables} inline={true} />
-                        </p>
-                      )}
+                        {formula.variables && (
+                          <p className={`text-xs sm:text-sm ${isDarkCard ? 'text-slate-300' : 'text-stone-600'}`}>
+                            <strong className={isDarkCard ? 'text-slate-100' : 'text-stone-800'}>
+                              Variables :{' '}
+                            </strong>
+                            <MathText text={formula.variables} inline={true} />
+                          </p>
+                        )}
 
-                      {(hasSteps || hasDerivation) && (
-                        <div className="text-xs sm:text-sm text-stone-700 space-y-1">
-                          <span className="font-bold text-stone-800">Démonstration & étapes :</span>
-                          {hasSteps ? (
-                            <ol className="space-y-1 pl-3">
-                              {formula.demonstration_steps!.map((step, sidx) => (
-                                <li key={sidx} className="flex items-start gap-2">
-                                  <span className="font-bold text-purple-700">{sidx + 1}.</span>
-                                  <div className="flex-1">
-                                    <MathText text={step} inline={true} />
-                                  </div>
-                                </li>
-                              ))}
-                            </ol>
-                          ) : (
-                            <p className="pl-3">
-                              <MathText text={formula.how_to_derive!} inline={true} />
-                            </p>
-                          )}
-                        </div>
-                      )}
+                        {(hasSteps || hasDerivation) && (
+                          <div className={`text-xs sm:text-sm space-y-1 ${isDarkCard ? 'text-slate-300' : 'text-stone-700'}`}>
+                            <span className="font-bold">Démonstration & étapes :</span>
+                            {hasSteps ? (
+                              <ol className="space-y-1 pl-3">
+                                {formula.demonstration_steps!.map((step, sidx) => (
+                                  <li key={sidx} className="flex items-start gap-2">
+                                    <span className="font-bold text-purple-400">{sidx + 1}.</span>
+                                    <div className="flex-1">
+                                      <MathText text={step} inline={true} />
+                                    </div>
+                                  </li>
+                                ))}
+                              </ol>
+                            ) : (
+                              <p className="pl-3">
+                                <MathText text={formula.how_to_derive!} inline={true} />
+                              </p>
+                            )}
+                          </div>
+                        )}
 
-                      {hasTraps && (
-                        <div className="pl-3 py-1 border-l-2 border-rose-400 text-xs sm:text-sm text-rose-900 bg-rose-50/50 rounded-r">
-                          <strong>⚠️ Piège à l'examen : </strong>
-                          <MathText text={formula.exam_trap!} inline={true} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {formula.exam_trap && (
+                          <div
+                            className={`pl-3 py-1.5 border-l-2 rounded-r text-xs sm:text-sm ${
+                              isDarkCard
+                                ? 'border-rose-400 bg-rose-500/10 text-rose-200'
+                                : 'border-rose-400 bg-rose-50/70 text-rose-900'
+                            }`}
+                          >
+                            <strong>Piège d'examen : </strong>
+                            <MathText text={formula.exam_trap} inline={true} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </section>
           )}
 
-          {/* Points de vigilance & Astuces (Pièges & Astuces épurés sans cartes) */}
+          {/* 5. Pièges & Astuces */}
           {parsedSummary.trapsAndTips.length > 0 && (
-            <section className="space-y-2.5 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-traps" className="space-y-2.5 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
                 <span>Points de vigilance & astuces</span>
               </h2>
 
-              <div className="space-y-2 pl-0.5">
-                {parsedSummary.trapsAndTips.map((item, tidx) => {
-                  const isTrap = item.type === 'trap' || /pi[èe]ge/i.test(item.title || '');
-                  return (
-                    <div
-                      key={tidx}
-                      className={`pl-3 py-1.5 border-l-4 rounded-r-lg ${
-                        isTrap
-                          ? 'border-rose-400 bg-rose-50/40 text-stone-800'
-                          : 'border-amber-400 bg-amber-50/40 text-stone-800'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm">
-                        {isTrap ? (
-                          <span className="text-rose-600 uppercase tracking-wider font-extrabold flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                            {item.title || 'Piège classique'}
-                          </span>
-                        ) : (
-                          <span className="text-amber-700 uppercase tracking-wider font-extrabold flex items-center gap-1">
-                            <Lightbulb className="w-3.5 h-3.5" />
-                            {item.title || 'Astuce méthodologique'}
-                          </span>
-                        )}
+              <div className="space-y-2.5">
+                {parsedSummary.trapsAndTips
+                  .filter((item) => matchesQuery(`${item.title || ''} ${item.content}`))
+                  .map((item, tidx) => {
+                    const isTrap = item.type === 'trap' || /pi[èe]ge/i.test(item.title || '');
+                    return (
+                      <div
+                        key={tidx}
+                        className={`p-3.5 border-l-4 rounded-r-xl ${
+                          isTrap
+                            ? isDarkCard
+                              ? 'border-rose-500 bg-rose-500/10 text-rose-100'
+                              : 'border-rose-400 bg-rose-50/60 text-stone-800'
+                            : isDarkCard
+                            ? 'border-amber-400 bg-amber-500/10 text-amber-100'
+                            : 'border-amber-400 bg-amber-50/60 text-stone-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-extrabold text-xs uppercase tracking-wider mb-1">
+                          {isTrap ? (
+                            <span className={isDarkCard ? 'text-rose-300 flex items-center gap-1' : 'text-rose-700 flex items-center gap-1'}>
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              {item.title || 'Piège classique'}
+                            </span>
+                          ) : (
+                            <span className={isDarkCard ? 'text-amber-300 flex items-center gap-1' : 'text-amber-700 flex items-center gap-1'}>
+                              <Lightbulb className="w-3.5 h-3.5" />
+                              {item.title || 'Astuce méthodologique'}
+                            </span>
+                          )}
+                        </div>
+                        <p className={`text-xs sm:text-sm leading-relaxed ${isDarkCard ? 'text-slate-200' : 'text-stone-700'}`}>
+                          <MathText text={item.content} inline={true} />
+                        </p>
                       </div>
-                      <p className="text-xs sm:text-sm text-stone-700 mt-0.5 leading-relaxed">
-                        <MathText text={item.content} inline={true} />
-                      </p>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
             </section>
           )}
 
-          {/* Exemple pratique résolu (Épuré) */}
+          {/* 6. Exemple pratique résolu */}
           {parsedSummary.practicalExample && (
-            <section className="space-y-2.5 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-example" className="space-y-3 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
                 <span>Exemple pratique résolu</span>
               </h2>
 
-              <div className="space-y-2 pl-0.5">
-                <div className="bg-[#f0fdf4] border-l-4 border-emerald-500 p-3 rounded-r-lg text-xs sm:text-sm text-stone-800">
-                  <span className="font-bold text-emerald-900 block mb-0.5">Énoncé :</span>
+              <div className="space-y-3">
+                <div
+                  className={`border-l-4 p-4 rounded-r-xl text-xs sm:text-sm ${
+                    isDarkCard
+                      ? 'bg-emerald-500/10 border-emerald-500 text-emerald-100'
+                      : 'bg-[#f0fdf4] border-emerald-500 text-stone-800'
+                  }`}
+                >
+                  <span className={`font-bold block mb-0.5 ${isDarkCard ? 'text-emerald-300' : 'text-emerald-900'}`}>
+                    Énoncé :
+                  </span>
                   <MathText text={parsedSummary.practicalExample.statement} inline={true} />
                 </div>
 
-                <div className="space-y-1 pl-1">
-                  <span className="text-xs font-bold text-stone-600 uppercase tracking-wider">
-                    Résolution pas à pas :
-                  </span>
-                  <ol className="space-y-1.5 text-xs sm:text-sm text-stone-700">
+                {parsedSummary.practicalExample.resolution_steps.length > 0 && (
+                  <ol className="space-y-2 pl-1 text-xs sm:text-sm">
                     {parsedSummary.practicalExample.resolution_steps.map((step, sidx) => (
-                      <li key={sidx} className="flex items-start gap-2">
-                        <span className="font-bold text-emerald-700">{sidx + 1}.</span>
-                        <div className="flex-1">
+                      <li
+                        key={sidx}
+                        className={`flex items-start gap-2.5 ${isDarkCard ? 'text-slate-200' : 'text-stone-700'}`}
+                      >
+                        <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                          {sidx + 1}
+                        </span>
+                        <div className="flex-1 leading-relaxed">
                           <MathText text={String(step).replace(/^\s*\d+[\.\-\)]\s*/, '')} inline={true} />
                         </div>
                       </li>
                     ))}
                   </ol>
-                </div>
+                )}
               </div>
             </section>
           )}
 
-          {/* Mémorisation active : Questions d'Auto-évaluation interactive */}
-          {parsedSummary.activeRecall && parsedSummary.activeRecall.length > 0 && (
-            <section className="space-y-3 pt-1">
-              <div className="flex items-center justify-between gap-2 flex-wrap pb-1">
-                <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+          {/* 7. Auto-évaluation active avec Tout révéler / Tout masquer */}
+          {parsedSummary.activeRecall.length > 0 && (
+            <section id="resume-sec-recall" className="space-y-3 pt-1 scroll-mt-28">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <h2
+                  className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                    isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                  }`}
+                >
                   <span>{nextSecNum()}.</span>
                   <span>Mémorisation active (Auto-évaluation)</span>
                 </h2>
-                <span className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
-                  🎯 Testez-vous sans regarder la fiche
-                </span>
+
+                <button
+                  type="button"
+                  onClick={toggleAllRecall}
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border transition-colors cursor-pointer ${
+                    isDarkCard
+                      ? 'bg-[#1B2131] border-purple-500/40 text-purple-300 hover:bg-purple-500/20'
+                      : 'bg-purple-50 border-purple-200 text-purple-800 hover:bg-purple-100'
+                  }`}
+                >
+                  {allRecallRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{allRecallRevealed ? 'Tout masquer' : 'Tout révéler'}</span>
+                </button>
               </div>
 
-              <div className="space-y-2.5 pl-0.5">
+              <div className="space-y-2.5">
                 {parsedSummary.activeRecall.map((ar, aidx) => {
                   const isRevealed = Boolean(revealedAnswers[aidx]);
                   return (
                     <div
                       key={aidx}
-                      className="bg-purple-50/40 border border-purple-100 rounded-xl p-3 sm:p-3.5 space-y-2"
+                      className={`border rounded-xl p-3.5 sm:p-4 space-y-2.5 ${
+                        isDarkCard
+                          ? 'bg-[#1B2131] border-purple-500/30'
+                          : 'bg-purple-50/40 border-purple-100'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-2.5 flex-1 text-xs sm:text-sm font-bold text-stone-900 leading-snug">
-                          <span className="w-5 h-5 rounded-full bg-purple-700 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0 mt-0.5 shadow-2xs">
+                        <div className="flex items-start gap-2.5 flex-1 text-xs sm:text-sm font-bold leading-snug">
+                          <span className="w-5 h-5 rounded-full bg-purple-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0 mt-0.5">
                             {aidx + 1}
                           </span>
                           <div className="flex-1">
@@ -1318,15 +1496,29 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
                         <button
                           type="button"
                           onClick={() => toggleAnswer(aidx)}
-                          className="shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-purple-200 hover:bg-purple-50 text-purple-800 transition-all cursor-pointer shadow-2xs select-none"
+                          className={`shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer select-none ${
+                            isDarkCard
+                              ? 'bg-[#0D1017] border-slate-700 hover:border-purple-400 text-purple-300'
+                              : 'bg-white border-purple-200 hover:bg-purple-50 text-purple-800'
+                          }`}
                         >
                           {isRevealed ? 'Masquer' : 'Voir la réponse'}
                         </button>
                       </div>
 
                       {isRevealed && (
-                        <div className="pt-2 border-t border-purple-100/80 text-xs sm:text-sm text-stone-700 bg-white/90 p-2.5 rounded-lg border-l-2 border-emerald-500">
-                          <span className="font-bold text-emerald-800 block text-[11px] uppercase tracking-wider mb-0.5">
+                        <div
+                          className={`p-3 rounded-lg border-l-2 text-xs sm:text-sm leading-relaxed ${
+                            isDarkCard
+                              ? 'bg-[#0D1017] border-emerald-500 text-slate-200'
+                              : 'bg-white border-emerald-500 text-stone-700'
+                          }`}
+                        >
+                          <span
+                            className={`font-bold block text-[11px] uppercase tracking-wider mb-0.5 ${
+                              isDarkCard ? 'text-emerald-400' : 'text-emerald-800'
+                            }`}
+                          >
                             Réponse attendue :
                           </span>
                           <MathText text={ar.answer} />
@@ -1339,53 +1531,29 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
             </section>
           )}
 
-          {/* Protocole de révision espacée (J+1, J+3, J+7) */}
-          <div className="bg-gradient-to-r from-purple-50/70 via-indigo-50/40 to-emerald-50/60 border border-purple-100 rounded-2xl p-4 sm:p-5 space-y-2.5">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-purple-950 uppercase tracking-wider">
-              <span>🗓️ Calendrier de révision espacée recommandée</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-              <div className="bg-white/95 p-3 rounded-xl border border-purple-100 shadow-2xs space-y-1">
-                <span className="inline-block px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 font-extrabold text-[10px]">
-                  J + 1 (24 heures)
-                </span>
-                <p className="text-stone-700 leading-relaxed font-medium">
-                  Relire les définitions clés et réécrire les formules directrices sans regarder la fiche.
-                </p>
-              </div>
-              <div className="bg-white/95 p-3 rounded-xl border border-indigo-100 shadow-2xs space-y-1">
-                <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 font-extrabold text-[10px]">
-                  J + 3 (3 jours)
-                </span>
-                <p className="text-stone-700 leading-relaxed font-medium">
-                  Refaire l'exemple pratique résolu étape par étape et réviser les pièges classiques.
-                </p>
-              </div>
-              <div className="bg-white/95 p-3 rounded-xl border border-emerald-100 shadow-2xs space-y-1">
-                <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 font-extrabold text-[10px]">
-                  J + 7 (1 semaine)
-                </span>
-                <p className="text-stone-700 leading-relaxed font-medium">
-                  Se tester à haute voix sur les questions d'auto-évaluation active sans afficher les réponses.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* 5. Idées clés à retenir avec coches vertes ✅ (exactement comme dans l'image de référence) */}
+          {/* 8. Idées clés à retenir */}
           {keyTakeaways.length > 0 && (
-            <section className="space-y-2.5 pt-1">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#581c87] flex items-baseline gap-2">
+            <section id="resume-sec-takeaways" className="space-y-2.5 pt-1 scroll-mt-28">
+              <h2
+                className={`text-base sm:text-lg font-extrabold flex items-baseline gap-2 ${
+                  isDarkCard ? 'text-purple-300' : 'text-[#581c87]'
+                }`}
+              >
                 <span>{nextSecNum()}.</span>
                 <span>Idées clés à retenir</span>
               </h2>
 
-              <ul className="space-y-2 pl-0.5">
+              <ul className="space-y-2">
                 {keyTakeaways.map((kp, kidx) => (
-                  <li key={kidx} className="flex items-start gap-2.5 text-stone-800 text-xs sm:text-sm leading-relaxed">
-                    <span className="text-emerald-600 shrink-0 select-none">✅</span>
-                    <div className="flex-1 font-medium text-stone-800">
-                      <MathText text={kp} inline={true} />
+                  <li
+                    key={kidx}
+                    className={`flex items-start gap-2.5 text-xs sm:text-sm leading-relaxed ${
+                      isDarkCard ? 'text-slate-200' : 'text-stone-800'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <div className="flex-1 font-medium">
+                      <MathText text={kp.replace(/^✅\s*/, '')} inline={true} />
                     </div>
                   </li>
                 ))}
@@ -1393,30 +1561,15 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
             </section>
           )}
 
-          {/* Rendu Markdown propre de repli si aucune section structurée */}
-          {parsedSummary.markdown && parsedSummary.markdown.length > 50 && !parsedSummary.markdown.includes('```json') && !parsedSummary.markdown.startsWith('{') && parsedSummary.sections.length === 0 && parsedSummary.formulas.length === 0 && parsedSummary.keyDefinitions.length === 0 && (
-            <div className="space-y-4 text-stone-800 leading-relaxed text-sm sm:text-base">
-              <MathText text={parsedSummary.markdown} />
-            </div>
-          )}
-
-          {/* État vide si aucune donnée */}
-          {!hasDynamicData && (
-            <div
-              id="resume-empty-card"
-              className="w-full text-center py-16 space-y-4 bg-white rounded-2xl border border-stone-200"
-            >
-              <FileText className="w-12 h-12 text-stone-400 mx-auto" />
-              <div className="space-y-2">
-                <h3 className="text-lg font-bold text-stone-800">
-                  Fiche de Résumé non disponible
-                </h3>
-                <p className="text-stone-600 text-sm max-w-md mx-auto">
-                  La génération de la synthèse n'a pas pu être complétée. Veuillez relancer la création depuis le volet de droite ou dans le chat.
-                </p>
+          {/* Repli Markdown propre */}
+          {parsedSummary.markdown &&
+            parsedSummary.sections.length === 0 &&
+            parsedSummary.formulas.length === 0 &&
+            parsedSummary.keyDefinitions.length === 0 && (
+              <div className="space-y-4 leading-relaxed text-sm sm:text-base">
+                <MathText text={parsedSummary.markdown} />
               </div>
-            </div>
-          )}
+            )}
         </article>
       </div>
     </div>

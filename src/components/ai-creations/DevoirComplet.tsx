@@ -1,7 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Clock,
-  CheckCircle2,
   AlertCircle,
   RotateCcw,
   Printer,
@@ -14,7 +13,11 @@ import {
   Check,
   Sparkles,
   Loader2,
-  Download
+  Download,
+  Sun,
+  Moon,
+  Save,
+  GraduationCap
 } from 'lucide-react';
 
 import { exportDevoirCompletPdf, exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
@@ -23,17 +26,15 @@ import { MathText } from '../MathText';
 import { CertificatExcellence, CertificateData } from './CertificatExcellence';
 import { gradeExamPaper } from '../../services/api';
 import {
-  detectExamDomain,
-  getDomainExamTemplate,
   isGenericOrPlaceholderText,
   cleanExamTitle
 } from '../../services/examDomainTemplates';
 
 export { cleanExamTitle, isGenericOrPlaceholderText };
 
-// ==========================================
-// COMPOSANT LOGO STUDYCLOUD / DKD TECHNOLOGIES
-// ==========================================
+const THEME_STORAGE_KEY = 'studycloud-creation-theme';
+const MATH_SYMBOLS = ['²', '³', '√', '±', '×', '÷', '≤', '≥', '≠', '≈', '⇒', 'π', 'Δ', 'Ω', '°'];
+
 function StudyCloudLogo() {
   return (
     <div
@@ -55,11 +56,8 @@ function StudyCloudLogo() {
   );
 }
 
-// ==========================================
-// PARSEUR DE DURÉE D'EXAMEN FIXÉE PAR L'IA
-// ==========================================
 export function parseDurationToSeconds(dureeStr?: string | number): number {
-  if (!dureeStr) return 120 * 60; // 2h00 par défaut
+  if (!dureeStr) return 120 * 60;
   if (typeof dureeStr === 'number') return dureeStr * 60;
   const str = String(dureeStr).toLowerCase().trim();
 
@@ -67,9 +65,7 @@ export function parseDurationToSeconds(dureeStr?: string | number): number {
   let minutes = 0;
 
   const hMatch = str.match(/(\d+)\s*(?:h|heure)/i);
-  if (hMatch) {
-    hours = parseInt(hMatch[1], 10);
-  }
+  if (hMatch) hours = parseInt(hMatch[1], 10);
 
   const mMatch = str.match(/(\d+)\s*(?:m|min|minute)/i);
   if (mMatch) {
@@ -82,18 +78,13 @@ export function parseDurationToSeconds(dureeStr?: string | number): number {
     }
   } else {
     const numMatch = str.match(/^(\d+)/);
-    if (numMatch) {
-      minutes = parseInt(numMatch[1], 10);
-    }
+    if (numMatch) minutes = parseInt(numMatch[1], 10);
   }
 
   const total = hours * 3600 + minutes * 60;
   return total > 0 ? total : 120 * 60;
 }
 
-// ==========================================
-// TYPES DE DONNÉES NORMALISÉES
-// ==========================================
 export interface NormalizedQuestion {
   id: string;
   number: string;
@@ -118,10 +109,6 @@ export interface NormalizedSection {
   };
 }
 
-// ==========================================
-// NORMALISATION DYNAMIQUE DE L'ÉPREUVE
-// Supporte complete_exam.sections ET legacy exercice1..4
-// ==========================================
 export function extractCleanQuestionText(q: any): string {
   if (!q) return '';
   if (typeof q === 'string') return q.trim();
@@ -129,10 +116,6 @@ export function extractCleanQuestionText(q: any): string {
   return String(text).trim();
 }
 
-// ==========================================
-// NORMALISATION DYNAMIQUE DE L'ÉPREUVE
-// GARANTIT STRICTEMENT 3 EXERCICES PEUPLÉS ET ZÉRO PLACEHOLDER
-// ==========================================
 export function normalizeExamData(data: any, title?: string) {
   const source =
     data?.complete_exam ||
@@ -159,10 +142,6 @@ export function normalizeExamData(data: any, title?: string) {
 
   const discipline = cleanExamTitle(rawDiscipline);
 
-  // Détection du domaine scientifique (électronique AOP, mécanique, maths, etc.)
-  const domain = detectExamDomain(JSON.stringify(source) + ' ' + JSON.stringify(data || {}), discipline);
-  const domainDefaults = getDomainExamTemplate(domain, discipline);
-
   let rawDuree = source.duree || source.duration || data?.duree || data?.duration;
   if (!rawDuree && (source.duration_minutes || data?.duration_minutes)) {
     const mins = Number(source.duration_minutes || data?.duration_minutes);
@@ -171,98 +150,118 @@ export function normalizeExamData(data: any, title?: string) {
     rawDuree = h > 0 ? (m > 0 ? `${h}h${m.toString().padStart(2, '0')}` : `${h}h00`) : `${mins} min`;
   }
   const formattedDuree = rawDuree
-    ? (String(rawDuree).toLowerCase().startsWith("durée") ? String(rawDuree) : `Durée : ${rawDuree}`)
-    : "Durée : 2h00";
+    ? String(rawDuree).toLowerCase().startsWith('durée')
+      ? String(rawDuree)
+      : `Durée : ${rawDuree}`
+    : 'Durée : 2h00';
 
-  const durationSec = parseDurationToSeconds(rawDuree || "2h00");
+  const durationSec = parseDurationToSeconds(rawDuree || '2h00');
 
   const rawSections: any[] = Array.isArray(source.sections)
     ? source.sections
-    : (Array.isArray(source.parts)
-      ? source.parts
-      : (Array.isArray(source.exercices)
-        ? source.exercices
-        : (Array.isArray(data?.sections)
-          ? data.sections
-          : (Array.isArray(data?.parts)
-            ? data.parts
-            : (Array.isArray(source.children)
-              ? source.children
-              : (Array.isArray(source.root?.children) ? source.root.children : []))))));
+    : Array.isArray(source.parts)
+    ? source.parts
+    : Array.isArray(source.exercices)
+    ? source.exercices
+    : Array.isArray(data?.sections)
+    ? data.sections
+    : Array.isArray(data?.parts)
+    ? data.parts
+    : Array.isArray(source.children)
+    ? source.children
+    : Array.isArray(source.root?.children)
+    ? source.root.children
+    : [];
 
-  // Extraction d'exercices nommés si présents (exercice1, exercice2, etc.)
   const rawEx1 = source.exercice1 || source.problem || source.partie1 || (Array.isArray(source.exercices) && source.exercices[0]);
   const rawEx2 = source.exercice2 || source.qcm || source.partie2 || (Array.isArray(source.exercices) && source.exercices[1]);
   const rawEx3 = source.exercice3 || source.vraiOuFaux || source.vf || source.partie3 || (Array.isArray(source.exercices) && source.exercices[2]);
 
-  // Registre de déduplication pour éviter qu'une question n'apparaisse deux fois
   const seenQuestionTexts = new Set<string>();
   const normalizeKey = (str: string) => str.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
 
-  // ========================================================================
-  // 1. EXERCICE 1 : PROBLÈME MAJEUR & CALCULS RÉDIGÉS (Questions Ouvertes)
-  // ========================================================================
-  const s1Candidate = rawSections.find((s: any) => 
-    s?.title?.toLowerCase().includes('exercice 1') ||
-    s?.title?.toLowerCase().includes('fiche 1') || 
-    s?.title?.toLowerCase().includes('partie 1') || 
-    s?.title?.toLowerCase().includes('problème') ||
-    s?.section_id === 'sec_1'
-  ) || rawSections[0] || rawEx1;
+  // 1. EXERCICE 1 : Questions Ouvertes
+  const s1Candidate =
+    rawSections.find(
+      (s: any) =>
+        s?.title?.toLowerCase().includes('exercice 1') ||
+        s?.title?.toLowerCase().includes('fiche 1') ||
+        s?.title?.toLowerCase().includes('partie 1') ||
+        s?.title?.toLowerCase().includes('problème') ||
+        s?.section_id === 'sec_1'
+    ) ||
+    rawSections[0] ||
+    rawEx1;
 
-  const rawQ1Candidates = Array.isArray(s1Candidate?.questions) 
-    ? s1Candidate.questions 
-    : (Array.isArray(rawEx1?.questions) ? rawEx1.questions : []);
+  const rawQ1Candidates = Array.isArray(s1Candidate?.questions)
+    ? s1Candidate.questions
+    : Array.isArray(rawEx1?.questions)
+    ? rawEx1.questions
+    : [];
 
-  // Filtrer rigoureusement les questions : exclure tout placeholder générique
   const validQ1 = rawQ1Candidates.filter((q: any) => {
     const txt = extractCleanQuestionText(q);
     return txt.length >= 10 && !isGenericOrPlaceholderText(txt);
   });
 
-  // ZÉRO substitution par des examens factices hors-sujet : uniquement les vraies questions issues du document !
   const fiche1Questions: NormalizedQuestion[] = validQ1.slice(0, 3).map((q: any, i: number) => {
     const text = extractCleanQuestionText(q);
     seenQuestionTexts.add(normalizeKey(text));
     return {
-      id: (typeof q === 'object' && q.id) ? q.id : `p1_q${i + 1}`,
-      number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+      id: typeof q === 'object' && q.id ? q.id : `p1_q${i + 1}`,
+      number: typeof q === 'object' && q.number ? q.number : `${i + 1}.`,
       type: 'open' as const,
-      points: Number(q?.points) || (i === 0 ? 3 : (i === 1 ? 3 : 2)),
+      points: Number(q?.points) || (i === 0 ? 3 : i === 1 ? 3 : 2),
       texte: text,
-      sampleAnswer: (typeof q === 'object' ? (q.sampleAnswer || q.reponse || q.correction || q.answer || '') : '')
+      sampleAnswer:
+        typeof q === 'object' ? q.sampleAnswer || q.reponse || q.correction || q.answer || '' : ''
     };
   });
 
-  const rawProblemStatement = s1Candidate?.problem_statement || s1Candidate?.enonce || s1Candidate?.context || s1Candidate?.contexte || rawEx1?.enonce || rawEx1?.context || "";
-  const isStatementValid = rawProblemStatement && rawProblemStatement.trim().length >= 30 && !isGenericOrPlaceholderText(rawProblemStatement);
-  const fiche1Statement = isStatementValid ? rawProblemStatement.trim() : "";
+  const rawProblemStatement =
+    s1Candidate?.problem_statement ||
+    s1Candidate?.enonce ||
+    s1Candidate?.context ||
+    s1Candidate?.contexte ||
+    rawEx1?.enonce ||
+    rawEx1?.context ||
+    '';
+  const fiche1Statement =
+    rawProblemStatement && rawProblemStatement.trim().length >= 30 && !isGenericOrPlaceholderText(rawProblemStatement)
+      ? rawProblemStatement.trim()
+      : '';
 
-  const fiche1Correction = s1Candidate?.correction && typeof s1Candidate.correction === 'object' ? {
-    steps: s1Candidate.correction.steps || s1Candidate.correction.explication || '',
-    examples: Array.isArray(s1Candidate.correction.examples) ? s1Candidate.correction.examples : []
-  } : { steps: '', examples: [] };
+  const fiche1Correction =
+    s1Candidate?.correction && typeof s1Candidate.correction === 'object'
+      ? {
+          steps: s1Candidate.correction.steps || s1Candidate.correction.explication || '',
+          examples: Array.isArray(s1Candidate.correction.examples) ? s1Candidate.correction.examples : []
+        }
+      : { steps: '', examples: [] };
 
-  // ========================================================================
-  // 2. EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES (QCM à cocher)
-  // ========================================================================
-  const s2Candidate = rawSections.find((s: any) => 
-    s?.title?.toLowerCase().includes('exercice 2') ||
-    s?.title?.toLowerCase().includes('fiche 2') || 
-    s?.title?.toLowerCase().includes('partie 2') || 
-    s?.title?.toLowerCase().includes('qcm') ||
-    s?.section_id === 'sec_2'
-  ) || rawSections[1] || rawEx2;
+  // 2. EXERCICE 2 : QCM
+  const s2Candidate =
+    rawSections.find(
+      (s: any) =>
+        s?.title?.toLowerCase().includes('exercice 2') ||
+        s?.title?.toLowerCase().includes('fiche 2') ||
+        s?.title?.toLowerCase().includes('partie 2') ||
+        s?.title?.toLowerCase().includes('qcm') ||
+        s?.section_id === 'sec_2'
+    ) ||
+    rawSections[1] ||
+    rawEx2;
 
-  const rawQ2Candidates = Array.isArray(s2Candidate?.questions) 
-    ? s2Candidate.questions 
-    : (Array.isArray(rawEx2?.questions) ? rawEx2.questions : []);
+  const rawQ2Candidates = Array.isArray(s2Candidate?.questions)
+    ? s2Candidate.questions
+    : Array.isArray(rawEx2?.questions)
+    ? rawEx2.questions
+    : [];
 
   const validQ2 = rawQ2Candidates.filter((q: any) => {
     const txt = extractCleanQuestionText(q);
     const key = normalizeKey(txt);
-    if (txt.length < 10 || isGenericOrPlaceholderText(txt) || seenQuestionTexts.has(key)) return false;
-    return true;
+    return txt.length >= 10 && !isGenericOrPlaceholderText(txt) && !seenQuestionTexts.has(key);
   });
 
   const fiche2Questions: NormalizedQuestion[] = validQ2
@@ -271,234 +270,280 @@ export function normalizeExamData(data: any, title?: string) {
       const text = extractCleanQuestionText(q);
       seenQuestionTexts.add(normalizeKey(text));
 
-      const rawOpts = Array.isArray(q.options) && q.options.length >= 2
-        ? q.options
-        : (Array.isArray(q.choices) && q.choices.length >= 2 ? q.choices : null);
+      const rawOpts =
+        Array.isArray(q.options) && q.options.length >= 2
+          ? q.options
+          : Array.isArray(q.choices) && q.choices.length >= 2
+          ? q.choices
+          : null;
 
-      const hasPlaceholderOpts = !rawOpts || rawOpts.some((opt: any) => isGenericOrPlaceholderText(opt));
-      if (hasPlaceholderOpts) return null;
+      if (!rawOpts || rawOpts.some((opt: any) => isGenericOrPlaceholderText(opt))) return null;
 
       return {
-        id: (typeof q === 'object' && q.id) ? q.id : `p2_q${i + 1}`,
-        number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+        id: typeof q === 'object' && q.id ? q.id : `p2_q${i + 1}`,
+        number: typeof q === 'object' && q.number ? q.number : `${i + 1}.`,
         type: 'multiple_choice' as const,
         points: Number(q?.points) || 1.5,
         texte: text,
         options: rawOpts.map((opt: any) => String(opt).trim()),
-        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : (typeof q.correct_index === 'number' ? q.correct_index : (typeof q.bonne_reponse === 'number' ? q.bonne_reponse : 0)),
-        explication: q.explication || q.explanation || q.justification || ""
+        correctIndex:
+          typeof q.correctIndex === 'number'
+            ? q.correctIndex
+            : typeof q.correct_index === 'number'
+            ? q.correct_index
+            : typeof q.bonne_reponse === 'number'
+            ? q.bonne_reponse
+            : 0,
+        explication: q.explication || q.explanation || q.justification || ''
       };
     })
     .filter((item): item is NormalizedQuestion => Boolean(item));
 
-  const fiche2Correction = s2Candidate?.correction && typeof s2Candidate.correction === 'object' ? {
-    steps: s2Candidate.correction.steps || s2Candidate.correction.explication || '',
-    examples: Array.isArray(s2Candidate.correction.examples) ? s2Candidate.correction.examples : []
-  } : { steps: '', examples: [] };
+  const fiche2Correction =
+    s2Candidate?.correction && typeof s2Candidate.correction === 'object'
+      ? {
+          steps: s2Candidate.correction.steps || s2Candidate.correction.explication || '',
+          examples: Array.isArray(s2Candidate.correction.examples) ? s2Candidate.correction.examples : []
+        }
+      : { steps: '', examples: [] };
 
-  // ========================================================================
-  // 3. EXERCICE 3 : TEST DE DISCRIMINATION CONCEPTUELLE — VRAI OU FAUX
-  // ========================================================================
-  const s3Candidate = rawSections.find((s: any) => 
-    s?.title?.toLowerCase().includes('exercice 3') ||
-    s?.title?.toLowerCase().includes('fiche 3') || 
-    s?.title?.toLowerCase().includes('partie 3') || 
-    s?.title?.toLowerCase().includes('vrai') || 
-    s?.title?.toLowerCase().includes('faux') ||
-    s?.section_id === 'sec_3'
-  ) || rawSections[2] || rawEx3;
+  // 3. EXERCICE 3 : Vrai ou Faux
+  const s3Candidate =
+    rawSections.find(
+      (s: any) =>
+        s?.title?.toLowerCase().includes('exercice 3') ||
+        s?.title?.toLowerCase().includes('fiche 3') ||
+        s?.title?.toLowerCase().includes('partie 3') ||
+        s?.title?.toLowerCase().includes('vrai') ||
+        s?.title?.toLowerCase().includes('faux') ||
+        s?.section_id === 'sec_3'
+    ) ||
+    rawSections[2] ||
+    rawEx3;
 
-  const rawQ3Candidates = Array.isArray(s3Candidate?.questions) 
-    ? s3Candidate.questions 
-    : (Array.isArray(s3Candidate?.vraiOuFaux) 
-      ? s3Candidate.vraiOuFaux 
-      : (Array.isArray(rawEx3?.questions) 
-        ? rawEx3.questions 
-        : (Array.isArray(source.vraiOuFaux) ? source.vraiOuFaux : [])));
+  const rawQ3Candidates = Array.isArray(s3Candidate?.questions)
+    ? s3Candidate.questions
+    : Array.isArray(s3Candidate?.vraiOuFaux)
+    ? s3Candidate.vraiOuFaux
+    : Array.isArray(rawEx3?.questions)
+    ? rawEx3.questions
+    : Array.isArray(source.vraiOuFaux)
+    ? source.vraiOuFaux
+    : [];
 
   const validQ3 = rawQ3Candidates.filter((q: any) => {
     const txt = extractCleanQuestionText(q);
     const key = normalizeKey(txt);
-    if (txt.length < 10 || isGenericOrPlaceholderText(txt) || seenQuestionTexts.has(key)) return false;
-    return true;
+    return txt.length >= 10 && !isGenericOrPlaceholderText(txt) && !seenQuestionTexts.has(key);
   });
 
   const fiche3Questions: NormalizedQuestion[] = validQ3.slice(0, 4).map((q: any, i: number) => {
     const text = extractCleanQuestionText(q);
     seenQuestionTexts.add(normalizeKey(text));
     return {
-      id: (typeof q === 'object' && q.id) ? q.id : `p3_q${i + 1}`,
-      number: (typeof q === 'object' && q.number) ? q.number : `${i + 1}.`,
+      id: typeof q === 'object' && q.id ? q.id : `p3_q${i + 1}`,
+      number: typeof q === 'object' && q.number ? q.number : `${i + 1}.`,
       type: 'true_false' as const,
       points: Number(q?.points) || 1.5,
       texte: text,
-      correctValue: typeof q.correctValue === 'boolean'
-        ? q.correctValue
-        : (typeof q.correct_answer === 'boolean'
+      correctValue:
+        typeof q.correctValue === 'boolean'
+          ? q.correctValue
+          : typeof q.correct_answer === 'boolean'
           ? q.correct_answer
-          : (typeof q.isTrue === 'boolean'
-            ? q.isTrue
-            : (q.reponse === true || q.reponse === 'VRAI' || q.reponse === 'true' || (i % 2 === 0)))),
-      explication: q.explication || q.explanation || ""
+          : typeof q.isTrue === 'boolean'
+          ? q.isTrue
+          : q.reponse === true || q.reponse === 'VRAI' || q.reponse === 'true' || i % 2 === 0,
+      explication: q.explication || q.explanation || ''
     };
   });
 
-  const fiche3Correction = s3Candidate?.correction && typeof s3Candidate.correction === 'object' ? {
-    steps: s3Candidate.correction.steps || s3Candidate.correction.explication || '',
-    examples: Array.isArray(s3Candidate.correction.examples) ? s3Candidate.correction.examples : []
-  } : { steps: '', examples: [] };
+  const fiche3Correction =
+    s3Candidate?.correction && typeof s3Candidate.correction === 'object'
+      ? {
+          steps: s3Candidate.correction.steps || s3Candidate.correction.explication || '',
+          examples: Array.isArray(s3Candidate.correction.examples) ? s3Candidate.correction.examples : []
+        }
+      : { steps: '', examples: [] };
 
-  // N'inclure QUE les sections contenant de vraies questions issues du document (ZÉRO exercice factice)
   const sections: NormalizedSection[] = [
-    ...(fiche1Questions.length > 0 ? [{
-      id: 'sec_1',
-      title: s1Candidate?.title || "EXERCICE 1 : PROBLÈME MAJEUR & RÉDACTION (8 POINTS)",
-      problem_statement: fiche1Statement,
-      questions: fiche1Questions,
-      correction: fiche1Correction
-    }] : []),
-    ...(fiche2Questions.length > 0 ? [{
-      id: 'sec_2',
-      title: s2Candidate?.title || "EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES — QCM (6 POINTS)",
-      problem_statement: "",
-      questions: fiche2Questions,
-      correction: fiche2Correction
-    }] : []),
-    ...(fiche3Questions.length > 0 ? [{
-      id: 'sec_3',
-      title: s3Candidate?.title || "EXERCICE 3 : VRAI OU FAUX (6 POINTS)",
-      problem_statement: "",
-      questions: fiche3Questions,
-      correction: fiche3Correction
-    }] : [])
+    ...(fiche1Questions.length > 0
+      ? [
+          {
+            id: 'sec_1',
+            title: s1Candidate?.title || 'EXERCICE 1 : PROBLÈME MAJEUR & RÉDACTION (8 POINTS)',
+            problem_statement: fiche1Statement,
+            questions: fiche1Questions,
+            correction: fiche1Correction
+          }
+        ]
+      : []),
+    ...(fiche2Questions.length > 0
+      ? [
+          {
+            id: 'sec_2',
+            title: s2Candidate?.title || 'EXERCICE 2 : QUESTIONNAIRE À CHOIX MULTIPLES — QCM (6 POINTS)',
+            problem_statement: '',
+            questions: fiche2Questions,
+            correction: fiche2Correction
+          }
+        ]
+      : []),
+    ...(fiche3Questions.length > 0
+      ? [
+          {
+            id: 'sec_3',
+            title: s3Candidate?.title || 'EXERCICE 3 : VRAI OU FAUX (6 POINTS)',
+            problem_statement: '',
+            questions: fiche3Questions,
+            correction: fiche3Correction
+          }
+        ]
+      : [])
   ];
 
   const examHeader = {
-    institution: source.institution || data?.institution || "DKD School Numérique",
+    institution: source.institution || data?.institution || 'DKD School Numérique',
     sousTitre: source.sousTitre || source.subTitle || data?.sousTitre || "Évaluation Officielle d'Examen",
     duree: formattedDuree,
     durationSeconds: durationSec,
     matiere: discipline,
-    mention: "Cette épreuve comporte exactement 3 exercices structurés : Exercice 1 (Problème rédigé avec calculs), Exercice 2 (QCM), Exercice 3 (Vrai ou Faux).",
-    calculatrice: source.calculatrice || data?.calculatrice || "Tout modèle de calculatrice scientifique est autorisé.",
+    mention: `Cette épreuve comporte ${sections.length} exercice${sections.length > 1 ? 's' : ''} structuré${sections.length > 1 ? 's' : ''}.`,
+    calculatrice:
+      source.calculatrice || data?.calculatrice || 'Tout modèle de calculatrice scientifique est autorisé.',
     baremeTotal: Number(source.baremeTotal || data?.baremeTotal) || 20
   };
 
   return { examHeader, sections, exercice1: rawEx1, exercice2: rawEx2, exercice3: rawEx3 };
 }
 
+function hashExamKey(sections: NormalizedSection[], matiere: string): string {
+  const sig = `${matiere}|${sections.map((s) => s.questions.map((q) => q.texte.slice(0, 18)).join(',')).join('|')}`;
+  let h = 2166136261;
+  for (let i = 0; i < sig.length; i++) {
+    h ^= sig.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `studycloud-devoir-draft-v1-${(h >>> 0).toString(36)}`;
+}
+
 export default function DevoirComplet({ data, title }: { data?: any; title?: string }) {
-  // Données actives de l'examen normalisées (auto-guérison garantie)
-  const activeData = normalizeExamData(data, title);
+  // Mémoïsé : ne recalcule JAMAIS à chaque seconde du chronomètre !
+  const activeData = useMemo(() => normalizeExamData(data, title), [data, title]);
   const { examHeader, sections } = activeData;
+  const draftKey = useMemo(
+    () => (sections.length > 0 ? hashExamKey(sections, examHeader.matiere) : ''),
+    [sections, examHeader.matiere]
+  );
 
   const totalPages = Math.max(1, sections.length);
 
-  // Navigation entre les pages (parties)
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+    return 'dark';
+  });
   const [currentPage, setCurrentPage] = useState<number>(1);
-
-  // Minuteur d'examen dynamique initialisé selon le temps fixé par l'IA
   const [secondsLeft, setSecondsLeft] = useState<number>(() => examHeader.durationSeconds);
   const [isTimerRunning, setIsTimerRunning] = useState<boolean>(true);
 
-  // Réponses candidat
-  const [openAnswers, setOpenAnswers] = useState<Record<string, string[]>>(() => {
-    const init: Record<string, string[]> = {};
-    sections.forEach((sec) => {
-      sec.questions.forEach((q) => {
-        if (q.type === 'open') {
-          init[q.id] = ['', '', ''];
-        }
-      });
-    });
-    return init;
-  });
-
+  const [openAnswers, setOpenAnswers] = useState<Record<string, string[]>>({});
   const [choiceAnswers, setChoiceAnswers] = useState<Record<string, number>>({});
   const [booleanAnswers, setBooleanAnswers] = useState<Record<string, boolean>>({});
+  const [draftSavedFlag, setDraftSavedFlag] = useState<boolean>(false);
 
-  // État de soumission et correction
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
+  const [showResetModal, setShowResetModal] = useState<boolean>(false);
   const [isGrading, setIsGrading] = useState<boolean>(false);
   const [isSubmitted, setIsSubmitted] = useState<boolean>(false);
   const [showCorrectionDetail, setShowCorrectionDetail] = useState<boolean>(false);
   const [gradingResult, setGradingResult] = useState<any>(null);
-
-  // Modale du Certificat Officiel d'Excellence
   const [showCertificateModal, setShowCertificateModal] = useState<boolean>(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [downloadedPdf, setDownloadedPdf] = useState(false);
 
-  // Réinitialisation automatique lorsque data change
+  const activeFieldRef = useRef<{ qId: string; index: number } | null>(null);
+  const isDarkUi = theme === 'dark';
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  // Initialisation + restauration automatique du brouillon
   useEffect(() => {
     const initOpen: Record<string, string[]> = {};
     sections.forEach((sec) => {
       sec.questions.forEach((q) => {
-        if (q.type === 'open') {
-          initOpen[q.id] = ['', '', ''];
-        }
+        if (q.type === 'open') initOpen[q.id] = ['', '', ''];
       });
     });
-    setOpenAnswers(initOpen);
-    setChoiceAnswers({});
-    setBooleanAnswers({});
+
+    let restoredOpen = initOpen;
+    let restoredChoice: Record<string, number> = {};
+    let restoredBool: Record<string, boolean> = {};
+
+    if (draftKey) {
+      try {
+        const raw = window.localStorage.getItem(draftKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.openAnswers && typeof parsed.openAnswers === 'object') {
+            restoredOpen = { ...initOpen, ...parsed.openAnswers };
+          }
+          if (parsed?.choiceAnswers && typeof parsed.choiceAnswers === 'object') {
+            restoredChoice = parsed.choiceAnswers;
+          }
+          if (parsed?.booleanAnswers && typeof parsed.booleanAnswers === 'object') {
+            restoredBool = parsed.booleanAnswers;
+          }
+        }
+      } catch {}
+    }
+
+    setOpenAnswers(restoredOpen);
+    setChoiceAnswers(restoredChoice);
+    setBooleanAnswers(restoredBool);
     setSecondsLeft(examHeader.durationSeconds);
     setIsTimerRunning(true);
     setIsSubmitted(false);
     setShowCorrectionDetail(false);
     setGradingResult(null);
     setShowCertificateModal(false);
+    setShowConfirmModal(false);
+    setShowResetModal(false);
     setCurrentPage(1);
-  }, [data]);
+  }, [activeData, draftKey]);
 
-  // Gestion du chronomètre
+  // Sauvegarde automatique du brouillon d'examen
   useEffect(() => {
-    let interval: any = null;
-    if (isTimerRunning && secondsLeft > 0 && !isSubmitted) {
-      interval = setInterval(() => {
-        setSecondsLeft((prev) => {
-          if (prev <= 1) {
-            clearInterval(interval);
-            setIsTimerRunning(false);
-            triggerGradeExam();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [isTimerRunning, secondsLeft, isSubmitted]);
+    if (!draftKey || isSubmitted || sections.length === 0) return;
+    const hasAny =
+      Object.keys(choiceAnswers).length > 0 ||
+      Object.keys(booleanAnswers).length > 0 ||
+      Object.values(openAnswers).some((arr) => arr.some((l) => l.trim().length > 0));
+    if (!hasAny) return;
+    const t = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(
+          draftKey,
+          JSON.stringify({ openAnswers, choiceAnswers, booleanAnswers })
+        );
+        setDraftSavedFlag(true);
+        window.setTimeout(() => setDraftSavedFlag(false), 1600);
+      } catch {}
+    }, 550);
+    return () => window.clearTimeout(t);
+  }, [openAnswers, choiceAnswers, booleanAnswers, draftKey, isSubmitted, sections.length]);
 
-  const formatTime = (totalSec: number) => {
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    if (hrs > 0) {
-      return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    }
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  // Gestion des lignes pour les questions ouvertes
-  const updateOpenLine = (qId: string, index: number, val: string) => {
-    const current = [...(openAnswers[qId] || ['', '', ''])];
-    current[index] = val;
-    setOpenAnswers({ ...openAnswers, [qId]: current });
-  };
-
-  const addOpenLine = (qId: string) => {
-    const current = [...(openAnswers[qId] || ['', '', ''])];
-    current.push('');
-    setOpenAnswers({ ...openAnswers, [qId]: current });
-    setTimeout(() => {
-      const idx = current.length - 1;
-      document.getElementById(`input-open-${qId}-${idx}`)?.focus();
-    }, 40);
-  };
-
-  // Calcul local des scores de secours
-  const calculateScores = () => {
+  const calculateScores = useCallback(() => {
     let totalPointsEarned = 0;
     let totalPossible = 0;
 
@@ -513,33 +558,23 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
           else if (text.length >= 25) totalPointsEarned += Math.round(maxPts * 0.6 * 2) / 2;
           else if (text.length > 5) totalPointsEarned += Math.round(maxPts * 0.3 * 2) / 2 || 0.5;
         } else if (q.type === 'multiple_choice') {
-          if (choiceAnswers[q.id] === q.correctIndex) {
-            totalPointsEarned += maxPts;
-          }
+          if (choiceAnswers[q.id] === q.correctIndex) totalPointsEarned += maxPts;
         } else if (q.type === 'true_false') {
-          if (booleanAnswers[q.id] === q.correctValue) {
-            totalPointsEarned += maxPts;
-          }
+          if (booleanAnswers[q.id] === q.correctValue) totalPointsEarned += maxPts;
         }
       });
     });
 
-    const scaled = totalPossible > 0
-      ? Math.round((totalPointsEarned / totalPossible) * 20 * 2) / 2
-      : 15;
-    const finalScore = Math.min(20, Math.max(0, scaled));
-
+    const scaled =
+      totalPossible > 0 ? Math.round((totalPointsEarned / totalPossible) * 20 * 2) / 2 : 0;
     return {
-      total: finalScore,
+      total: Math.min(20, Math.max(0, scaled)),
       earned: totalPointsEarned,
       possible: totalPossible
     };
-  };
+  }, [sections, openAnswers, choiceAnswers, booleanAnswers]);
 
-  // ========================================================================
-  // SOUMISSION ET CORRECTION PAR L'IA + DÉLIVRANCE DU CERTIFICAT
-  // ========================================================================
-  const triggerGradeExam = async () => {
+  const triggerGradeExam = useCallback(async () => {
     setIsGrading(true);
     setShowConfirmModal(false);
     setIsTimerRunning(false);
@@ -571,29 +606,36 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
       if (res && typeof res.scoreTotal === 'number') {
         setGradingResult(res);
       } else {
-        throw new Error("Format de réponse non standard");
+        throw new Error('Format de réponse non standard');
       }
     } catch (err) {
-      console.warn("[Grade Exam Fallback]", err);
+      console.warn('[Grade Exam Fallback]', err);
       const local = calculateScores();
       setGradingResult({
         scoreTotal: local.total,
-        feedbackGlobal: local.total >= 16
-          ? "Excellente prestation académique ! Vos raisonnements sont rigoureux et bien articulés."
-          : "Bonne participation. Reprenez attentivement les points clés du corrigé officiel pour progresser.",
+        feedbackGlobal:
+          local.total >= 16
+            ? 'Excellente prestation académique ! Vos raisonnements sont rigoureux et bien articulés.'
+            : 'Bonne participation. Reprenez attentivement les points clés du corrigé officiel pour progresser.',
         certificateInfo: {
           eligible: local.total >= 16,
           awarded: local.total >= 16,
           alreadyIssued: false,
-          certificate: local.total >= 16 ? {
-            topic: examHeader.matiere,
-            score: local.total,
-            max_score: 20,
-            certificate_code: `CERT-DKD-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`,
-            student_name: userName,
-            issued_at: new Date().toISOString()
-          } : null,
-          message: local.total >= 16 ? "Félicitations pour votre certificat !" : ""
+          certificate:
+            local.total >= 16
+              ? {
+                  topic: examHeader.matiere,
+                  score: local.total,
+                  max_score: 20,
+                  certificate_code: `CERT-DKD-${new Date().getFullYear()}-${Math.random()
+                    .toString(36)
+                    .substring(2, 7)
+                    .toUpperCase()}`,
+                  student_name: userName,
+                  issued_at: new Date().toISOString()
+                }
+              : null,
+          message: local.total >= 16 ? 'Félicitations pour votre certificat !' : ''
         }
       });
     } finally {
@@ -601,41 +643,97 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
       setIsSubmitted(true);
       setShowCorrectionDetail(true);
     }
-  };
+  }, [activeData, openAnswers, choiceAnswers, booleanAnswers, data, examHeader.matiere, calculateScores]);
 
-  const handleConfirmSubmit = () => {
-    triggerGradeExam();
-  };
-
-  const handleResetExam = () => {
-    if (window.confirm("Voulez-vous recommencer l'épreuve à zéro ? Vos réponses seront effacées.")) {
-      const initOpen: Record<string, string[]> = {};
-      sections.forEach((sec) => {
-        sec.questions.forEach((q) => {
-          if (q.type === 'open') {
-            initOpen[q.id] = ['', '', ''];
-          }
-        });
+  // Chronomètre dégressif
+  useEffect(() => {
+    if (!isTimerRunning || secondsLeft <= 0 || isSubmitted || sections.length === 0) return;
+    const interval = window.setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          setIsTimerRunning(false);
+          triggerGradeExam();
+          return 0;
+        }
+        return prev - 1;
       });
-      setOpenAnswers(initOpen);
-      setChoiceAnswers({});
-      setBooleanAnswers({});
-      setSecondsLeft(examHeader.durationSeconds);
-      setIsTimerRunning(true);
-      setIsSubmitted(false);
-      setShowCorrectionDetail(false);
-      setGradingResult(null);
-      setShowCertificateModal(false);
-      setCurrentPage(1);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isTimerRunning, secondsLeft, isSubmitted, sections.length, triggerGradeExam]);
+
+  const formatTime = (totalSec: number) => {
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const handlePrint = () => {
-    window.print();
+  const updateOpenLine = (qId: string, index: number, val: string) => {
+    setOpenAnswers((prev) => {
+      const current = [...(prev[qId] || ['', '', ''])];
+      current[index] = val;
+      return { ...prev, [qId]: current };
+    });
   };
 
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
-  const [downloadedPdf, setDownloadedPdf] = useState(false);
+  const addOpenLine = (qId: string) => {
+    setOpenAnswers((prev) => {
+      const current = [...(prev[qId] || ['', '', '']), ''];
+      const idx = current.length - 1;
+      setTimeout(() => {
+        document.getElementById(`input-open-${qId}-${idx}`)?.focus();
+      }, 40);
+      return { ...prev, [qId]: current };
+    });
+  };
+
+  const insertSymbol = useCallback(
+    (sym: string) => {
+      if (isSubmitted) return;
+      const target = activeFieldRef.current;
+      if (!target) return;
+      const el = document.getElementById(`input-open-${target.qId}-${target.index}`) as HTMLInputElement | null;
+      setOpenAnswers((prev) => {
+        const lines = [...(prev[target.qId] || ['', '', ''])];
+        const cur = lines[target.index] || '';
+        const start = el?.selectionStart ?? cur.length;
+        const end = el?.selectionEnd ?? cur.length;
+        lines[target.index] = cur.slice(0, start) + sym + cur.slice(end);
+        return { ...prev, [target.qId]: lines };
+      });
+      setTimeout(() => el?.focus(), 20);
+    },
+    [isSubmitted]
+  );
+
+  const confirmResetExam = useCallback(() => {
+    const initOpen: Record<string, string[]> = {};
+    sections.forEach((sec) => {
+      sec.questions.forEach((q) => {
+        if (q.type === 'open') initOpen[q.id] = ['', '', ''];
+      });
+    });
+    setOpenAnswers(initOpen);
+    setChoiceAnswers({});
+    setBooleanAnswers({});
+    setSecondsLeft(examHeader.durationSeconds);
+    setIsTimerRunning(true);
+    setIsSubmitted(false);
+    setShowCorrectionDetail(false);
+    setGradingResult(null);
+    setShowCertificateModal(false);
+    setShowResetModal(false);
+    setCurrentPage(1);
+    if (draftKey) {
+      try {
+        window.localStorage.removeItem(draftKey);
+      } catch {}
+    }
+  }, [sections, examHeader.durationSeconds, draftKey]);
 
   const handleDownloadPdf = async () => {
     if (isExportingPdf) return;
@@ -665,7 +763,7 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
         choiceAnswers,
         booleanAnswers,
         gradingResult,
-        isSubmitted,
+        isSubmitted
       });
       setDownloadedPdf(true);
       setTimeout(() => setDownloadedPdf(false), 2500);
@@ -676,257 +774,374 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
     }
   };
 
-  const localScores = calculateScores();
+  // Compteurs d'avancement par exercice
+  const sectionStats = useMemo(
+    () =>
+      sections.map((sec) => {
+        const total = sec.questions.length;
+        const answered = sec.questions.filter((q) => {
+          if (q.type === 'open') return (openAnswers[q.id] || []).some((l) => l.trim().length > 0);
+          if (q.type === 'multiple_choice') return choiceAnswers[q.id] !== undefined;
+          return booleanAnswers[q.id] !== undefined;
+        }).length;
+        return { id: sec.id, answered, total };
+      }),
+    [sections, openAnswers, choiceAnswers, booleanAnswers]
+  );
+
+  const totalQuestionsAll = sectionStats.reduce((a, s) => a + s.total, 0);
+  const totalAnsweredAll = sectionStats.reduce((a, s) => a + s.answered, 0);
+  const totalUnansweredAll = totalQuestionsAll - totalAnsweredAll;
+
+  const localScores = useMemo(() => calculateScores(), [calculateScores]);
   const finalScore = gradingResult?.scoreTotal ?? localScores.total;
 
-  const effectiveCert: CertificateData | null =
-    gradingResult?.certificateInfo?.certificate ||
-    (finalScore >= 16
-      ? {
-          topic: examHeader.matiere,
-          score: finalScore,
-          max_score: 20,
-          certificate_code: `CERT-DKD-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`,
-          student_name: localStorage.getItem('unifolder_user_name') || 'Étudiant DKD School Numérique',
-          issued_at: new Date().toISOString()
-        }
-      : null);
+  const effectiveCert: CertificateData | null = useMemo(() => {
+    if (gradingResult?.certificateInfo?.certificate) return gradingResult.certificateInfo.certificate;
+    if (finalScore >= 16) {
+      return {
+        topic: examHeader.matiere,
+        score: finalScore,
+        max_score: 20,
+        certificate_code: `CERT-DKD-${new Date().getFullYear()}-${Math.random()
+          .toString(36)
+          .substring(2, 7)
+          .toUpperCase()}`,
+        student_name: localStorage.getItem('unifolder_user_name') || 'Étudiant DKD School Numérique',
+        issued_at: new Date().toISOString()
+      };
+    }
+    return null;
+  }, [gradingResult, finalScore, examHeader.matiere]);
 
   const activeSection = sections[Math.min(currentPage - 1, sections.length - 1)] || sections[0];
 
+  // États génération / vide
   if (!activeSection || sections.length === 0) {
+    const isGenerating = Boolean(
+      data?.status === 'generating' ||
+        data?.status === 'queued' ||
+        data?.content?.status === 'generating' ||
+        data?.content?.status === 'queued'
+    );
+
+    if (isGenerating) {
+      return (
+        <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-orange-500/35 p-8 text-center space-y-4 shadow-xl animate-pulse">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-orange-500/15 border border-orange-500/35 text-orange-400 flex items-center justify-center">
+              <RotateCcw className="w-7 h-7 animate-spin" />
+            </div>
+            <h3 className="text-lg font-bold text-white">Composition du devoir complet d'examen...</h3>
+            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              L'agent IA prépare votre sujet officiel complet (problème rédigé, QCM, Vrai/Faux et barème sur 20).
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+        <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-slate-700/80 p-8 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-800 border border-slate-700 text-orange-400 flex items-center justify-center">
+            <GraduationCap className="w-7 h-7" />
+          </div>
           <h3 className="text-lg font-bold text-white">Devoir complet non disponible</h3>
           <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-            Cette épreuve n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+            Aucune épreuve complète n'a encore été générée pour ce document.
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('trigger-creation-generate', { detail: { type: 'devoir-complet' } })
+              );
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold transition-all active:scale-95 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Générer le devoir complet</span>
+          </button>
         </div>
       </div>
     );
   }
 
+  const hasOpenInActive = activeSection.questions.some((q) => q.type === 'open');
+
   return (
-    <div id="module-devoir-complet" className="w-full min-h-screen bg-stone-200 relative overflow-x-hidden pb-28">
-      {/* 
-        BARRE D'OUTILS FIXE (STICKY) STYLE EXAMEN / PDF
-      */}
+    <div
+      id="module-devoir-complet"
+      data-theme={theme}
+      className={`w-full min-h-screen relative overflow-x-hidden pb-28 transition-colors ${
+        isDarkUi ? 'bg-[#0D1017]' : 'bg-stone-200'
+      }`}
+    >
+      {/* BARRE D'OUTILS STICKY D'EXAMEN */}
       <div
         id="devoir-sticky-toolbar"
-        className="sticky top-0 z-30 w-full bg-stone-900 text-stone-100 border-b border-stone-800 shadow-md px-3 sm:px-6 py-2.5 shrink-0"
+        className="sticky top-0 z-30 w-full bg-[#141824]/95 backdrop-blur-md text-slate-100 border-b border-slate-700/90 shadow-md px-3 sm:px-6 py-2.5 shrink-0 no-print"
       >
-        <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          {/* Chronomètre & Statut */}
-          <div className="flex items-center gap-2.5">
-            <div
-              className={`flex items-center gap-2 px-3 py-1 rounded-lg border font-mono font-bold text-xs sm:text-sm ${
-                secondsLeft < 300 && !isSubmitted
-                  ? 'bg-rose-950/80 border-rose-600 text-rose-300 animate-pulse'
-                  : 'bg-stone-800 border-stone-700 text-stone-200'
-              }`}
-            >
-              <Clock className="w-4 h-4 text-stone-400" />
-              <span>{formatTime(secondsLeft)}</span>
+        <div className="max-w-4xl mx-auto space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {/* Chronomètre & Brouillon */}
+            <div className="flex items-center gap-2">
+              <div
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-xl border font-mono font-bold text-xs sm:text-sm ${
+                  secondsLeft < 300 && !isSubmitted
+                    ? 'bg-rose-950/80 border-rose-500 text-rose-300 animate-pulse'
+                    : 'bg-[#1B2131] border-slate-700 text-slate-100'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5 text-orange-400" />
+                <span>{formatTime(secondsLeft)}</span>
+              </div>
+
+              {!isSubmitted && (
+                <button
+                  id="btn-timer-toggle"
+                  type="button"
+                  onClick={() => setIsTimerRunning(!isTimerRunning)}
+                  className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 border border-slate-700 text-slate-300 transition-colors cursor-pointer"
+                  title={isTimerRunning ? 'Suspendre le chronomètre' : 'Reprendre le chronomètre'}
+                >
+                  {isTimerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+                </button>
+              )}
+
+              {draftSavedFlag && !isSubmitted && (
+                <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                  <Save className="w-3 h-3" />
+                  Copie sauvée
+                </span>
+              )}
             </div>
 
-            {!isSubmitted && (
+            {/* Onglets d'exercices avec compteurs d'avancement */}
+            <div className="flex items-center gap-1">
               <button
-                id="btn-timer-toggle"
-                onClick={() => setIsTimerRunning(!isTimerRunning)}
-                className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 transition-colors cursor-pointer"
-                title={isTimerRunning ? "Suspendre le chronomètre" : "Démarrer le chronomètre"}
+                id="btn-prev-page"
+                type="button"
+                disabled={currentPage === 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 disabled:opacity-40 text-slate-200 transition-colors cursor-pointer"
+                title="Exercice précédent"
               >
-                {isTimerRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+                <ChevronLeft className="w-4 h-4" />
               </button>
-            )}
+
+              <div className="flex items-center gap-1 bg-[#0B0F1A] p-1 rounded-xl border border-slate-700">
+                {sectionStats.map((st, idx) => {
+                  const pNum = idx + 1;
+                  const isDone = st.answered === st.total && st.total > 0;
+                  return (
+                    <button
+                      key={st.id}
+                      id={`btn-page-tab-${pNum}`}
+                      type="button"
+                      onClick={() => setCurrentPage(pNum)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        currentPage === pNum
+                          ? 'bg-orange-500 text-white shadow-xs'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>Ex. {pNum}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                          currentPage === pNum
+                            ? 'bg-white/20 text-white'
+                            : isDone
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {st.answered}/{st.total}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                id="btn-next-page"
+                type="button"
+                disabled={currentPage === totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 disabled:opacity-40 text-slate-200 transition-colors cursor-pointer"
+                title="Exercice suivant"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Actions */}
+            <div className="flex items-center gap-1.5">
+              {!isSubmitted && (
+                <button
+                  id="btn-toolbar-submit-exam"
+                  type="button"
+                  disabled={isGrading}
+                  onClick={() => setShowConfirmModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold transition-all cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Soumettre</span>
+                </button>
+              )}
+
+              <button
+                id="btn-download-exam-pdf"
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isExportingPdf}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 border border-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                title="Télécharger l'épreuve complète en PDF A4"
+              >
+                {downloadedPdf ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : isExportingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">{downloadedPdf ? 'PDF prêt' : 'PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 border border-slate-700 text-amber-300 transition-colors cursor-pointer"
+                title={isDarkUi ? 'Afficher en papier blanc' : 'Passer en mode sombre Studio'}
+              >
+                {isDarkUi ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5 text-sky-300" />}
+              </button>
+
+              <button
+                id="btn-print-exam"
+                type="button"
+                onClick={() => window.print()}
+                className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 border border-slate-700 text-slate-300 transition-colors cursor-pointer"
+                title="Imprimer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                id="btn-reset-exam"
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="p-1.5 rounded-xl bg-[#1B2131] hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+                title="Recommencer l'épreuve"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
-          {/* Navigation des pages (Parties du devoir) */}
-          <div className="flex items-center gap-1 sm:gap-2">
-            <button
-              id="btn-prev-page"
-              disabled={currentPage === 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 disabled:opacity-40 disabled:hover:bg-stone-800 text-stone-200 transition-colors cursor-pointer"
-              title="Page précédente"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-
-            {/* Onglets pages dynamiques */}
-            <div className="flex items-center gap-1 bg-stone-800 p-1 rounded-lg border border-stone-700">
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
+          {/* Barre de symboles scientifiques lorsque l'exercice actif contient des questions ouvertes */}
+          {!isSubmitted && hasOpenInActive && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1 shrink-0">
+                Symboles :
+              </span>
+              {MATH_SYMBOLS.map((sym) => (
                 <button
-                  key={pNum}
-                  id={`btn-page-tab-${pNum}`}
-                  onClick={() => setCurrentPage(pNum)}
-                  className={`px-3 py-1 rounded text-xs font-serif font-bold transition-all cursor-pointer ${
-                    currentPage === pNum
-                      ? 'bg-amber-400 text-stone-950 shadow-xs'
-                      : 'text-stone-300 hover:text-white'
-                  }`}
+                  key={sym}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertSymbol(sym)}
+                  className="px-2 py-0.5 rounded-md border border-slate-700 bg-[#1B2131] text-slate-200 hover:border-orange-400 hover:text-orange-300 text-xs font-mono font-bold transition-colors shrink-0 cursor-pointer"
                 >
-                  Exercice {pNum}
+                  {sym}
                 </button>
               ))}
             </div>
-
-            <button
-              id="btn-next-page"
-              disabled={currentPage === totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 disabled:opacity-40 disabled:hover:bg-stone-800 text-stone-200 transition-colors cursor-pointer"
-              title="Page suivante"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Actions : Soumettre / Imprimer / Réinitialiser */}
-          <div className="flex items-center gap-2">
-            {!isSubmitted && (
-              <button
-                id="btn-toolbar-submit-exam"
-                type="button"
-                disabled={isGrading}
-                onClick={() => setShowConfirmModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
-                title="Déposer votre copie pour correction"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Soumettre</span>
-              </button>
-            )}
-            {/* Bouton Télécharger PDF */}
-            <button
-              id="btn-download-exam-pdf"
-              onClick={handleDownloadPdf}
-              disabled={isExportingPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 disabled:opacity-50 text-stone-200 text-xs font-semibold transition-colors shadow-2xs cursor-pointer"
-              title="Télécharger l'épreuve en format PDF"
-            >
-              {downloadedPdf ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Téléchargé en PDF</span>
-                </>
-              ) : isExportingPdf ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                  <span className="hidden sm:inline">Génération PDF...</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 text-stone-300" />
-                  <span className="hidden sm:inline">Télécharger (PDF)</span>
-                </>
-              )}
-            </button>
-            <button
-              id="btn-print-exam"
-              onClick={handlePrint}
-              className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 transition-colors shadow-2xs cursor-pointer"
-              title="Imprimer l'épreuve"
-            >
-              <Printer className="w-4 h-4" />
-            </button>
-            <button
-              id="btn-reset-exam"
-              onClick={handleResetExam}
-              className="p-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-400 hover:text-stone-200 transition-colors shadow-2xs cursor-pointer"
-              title="Recommencer l'épreuve"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* 
-        RÉSULTAT D'EXAMEN APRÈS SOUMISSION (Bannière officielle & Bouton Certificat)
-      */}
+      {/* BANNIÈRE DE RÉSULTAT & CERTIFICAT */}
       {isSubmitted && (
         <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6">
           <div
             id="exam-result-banner"
-            className={`p-5 sm:p-6 rounded-2xl border shadow-md flex flex-col gap-4 ${
-              finalScore >= 16
-                ? 'bg-gradient-to-r from-amber-50 via-white to-amber-50/80 border-amber-300'
-                : 'bg-white border-stone-300'
+            className={`p-5 sm:p-6 rounded-2xl border shadow-lg flex flex-col gap-4 ${
+              isDarkUi
+                ? finalScore >= 16
+                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-100'
+                  : 'bg-[#141824] border-slate-700 text-slate-100'
+                : finalScore >= 16
+                ? 'bg-gradient-to-r from-amber-50 via-white to-amber-50/80 border-amber-300 text-stone-900'
+                : 'bg-white border-stone-300 text-stone-900'
             }`}
           >
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
                 <div
-                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
                     finalScore >= 16
                       ? 'bg-gradient-to-br from-amber-400 to-amber-600 text-white'
-                      : 'bg-emerald-100 border border-emerald-300 text-emerald-800'
+                      : 'bg-emerald-600 text-white'
                   }`}
                 >
                   {finalScore >= 16 ? <Sparkles className="w-6 h-6" /> : <Award className="w-6 h-6" />}
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base sm:text-lg font-black font-serif text-stone-900">
-                      {finalScore >= 16
-                        ? `🎉 Félicitations ! Note d'Excellence : ${finalScore} / 20 points`
-                        : `Épreuve Déposée • Note Globale : ${finalScore} / 20 points`}
-                    </h3>
-                  </div>
+                  <h3 className="text-base sm:text-lg font-black font-serif">
+                    {finalScore >= 16
+                      ? `Félicitations ! Note d'Excellence : ${finalScore} / 20`
+                      : `Épreuve Déposée • Note Globale : ${finalScore} / 20`}
+                  </h3>
                   {gradingResult?.feedbackGlobal && (
-                    <p className="text-xs text-stone-700 italic mt-1.5 font-serif">
+                    <p className="text-xs italic mt-1 opacity-90 font-serif">
                       « {gradingResult.feedbackGlobal} »
                     </p>
                   )}
                   {gradingResult?.certificateInfo?.alreadyIssued && (
-                    <p className="text-[11px] text-amber-800 font-medium mt-1">
-                      ℹ️ Certificat officiel déjà délivré pour ce document. Chaque certificat ne peut être obtenu qu'une seule fois par fichier.
+                    <p className="text-[11px] text-amber-400 font-medium mt-1">
+                      Certificat officiel déjà délivré pour ce document.
                     </p>
                   )}
                 </div>
               </div>
 
-              {/* Actions Post-Évaluation : Bouton Certificat + Corrigé */}
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end">
+              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
                 {finalScore >= 16 && (
                   <button
                     id="btn-show-certificate"
+                    type="button"
                     onClick={() => setShowCertificateModal(true)}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 active:scale-95 text-stone-950 font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-black text-xs sm:text-sm shadow-md transition-all cursor-pointer"
                   >
-                    <Award className="w-4 h-4 text-stone-950" />
-                    <span>Afficher votre Certificat</span>
+                    <Award className="w-4 h-4" />
+                    <span>Certificat</span>
                   </button>
                 )}
 
                 <button
                   id="btn-toggle-correction-view"
+                  type="button"
                   onClick={() => setShowCorrectionDetail(!showCorrectionDetail)}
-                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-stone-900 text-white hover:bg-stone-800 text-xs font-semibold transition-colors cursor-pointer"
+                  className={`w-full sm:w-auto px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-slate-600 text-slate-100 hover:bg-slate-700'
+                      : 'bg-stone-900 border-stone-900 text-white hover:bg-stone-800'
+                  }`}
                 >
-                  {showCorrectionDetail ? "Masquer le corrigé type" : "Consulter le corrigé type complet"}
+                  {showCorrectionDetail ? 'Masquer le corrigé' : 'Voir le corrigé'}
                 </button>
 
                 <button
                   id="btn-banner-download-exam-pdf"
+                  type="button"
                   onClick={handleDownloadPdf}
                   disabled={isExportingPdf}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
-                  title="Télécharger votre copie d'examen en PDF"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-md transition-all cursor-pointer disabled:opacity-50"
                 >
-                  {isExportingPdf ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Génération PDF...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      <span>Télécharger la Copie (PDF)</span>
-                    </>
-                  )}
+                  {isExportingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  <span>Copie PDF</span>
                 </button>
               </div>
             </div>
@@ -934,298 +1149,367 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
         </div>
       )}
 
-      {/* 
-        FEUILLE D'EXAMEN OFFICIELLE STYLE BACCALAURÉAT / CONCOURS
-        Espaces 100% auto-extensibles s'adaptant à toute longueur de problème
-      */}
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6">
+      {/* FEUILLE D'EXAMEN ACTIVE */}
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 pt-6">
         <article
           id={`exam-sheet-page-${currentPage}`}
-          className="bg-white border border-stone-300 rounded-sm shadow-md p-6 sm:p-10 md:p-12 space-y-8 min-h-[850px] h-auto flex flex-col justify-between overflow-visible"
+          className={`border rounded-2xl shadow-xl p-5 sm:p-9 md:p-11 space-y-7 min-h-[780px] h-auto flex flex-col justify-between overflow-visible transition-colors ${
+            isDarkUi
+              ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+              : 'bg-white border-stone-300 text-stone-900'
+          }`}
         >
-          {/* ========================================================
-              EN-TÊTE OFFICIEL DKD SCHOOL NUMÉRIQUE & STUDYCLOUD
-              Format compact et équilibré : les questions sont directement visibles !
-              ======================================================== */}
           {currentPage === 1 ? (
-            <header className="border-b-2 border-stone-900 pb-3 space-y-2">
+            <header
+              className={`border-b-2 pb-3.5 space-y-2.5 ${
+                isDarkUi ? 'border-slate-600' : 'border-stone-900'
+              }`}
+            >
               <div className="flex items-center justify-between gap-3 text-left">
                 <div className="space-y-0.5">
-                  <h2 className="font-serif font-black text-xs sm:text-sm tracking-wide text-stone-900 uppercase">
+                  <h2 className="font-serif font-black text-xs sm:text-sm tracking-wide uppercase">
                     {examHeader.institution}
                   </h2>
-                  <p className="text-[10px] sm:text-[11px] font-serif text-stone-600">
+                  <p className={`text-[10px] sm:text-[11px] font-serif ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
                     {examHeader.sousTitre} • {examHeader.duree}
                   </p>
                 </div>
-
                 <div className="text-right shrink-0">
                   <StudyCloudLogo />
                 </div>
               </div>
 
               <div className="text-center py-0.5">
-                <div className="inline-block border border-stone-900 px-5 sm:px-8 py-1 bg-stone-50">
-                  <h1 className="text-sm sm:text-base md:text-lg font-serif font-black tracking-widest text-stone-900 uppercase break-words">
+                <div
+                  className={`inline-block border px-5 sm:px-8 py-1.5 rounded-lg ${
+                    isDarkUi ? 'border-orange-500/50 bg-orange-500/10' : 'border-stone-900 bg-stone-50'
+                  }`}
+                >
+                  <h1 className="text-sm sm:text-base md:text-lg font-serif font-black tracking-widest uppercase break-words">
                     {examHeader.matiere}
                   </h1>
                 </div>
               </div>
 
-              <div className="text-center text-[10px] sm:text-[11px] font-serif text-stone-600">
-                <span>{examHeader.calculatrice} • Barème officiel sur {examHeader.baremeTotal} points.</span>
+              <div
+                className={`text-center text-[10px] sm:text-[11px] font-serif ${
+                  isDarkUi ? 'text-slate-400' : 'text-stone-600'
+                }`}
+              >
+                <span>
+                  {examHeader.calculatrice} • Barème officiel sur {examHeader.baremeTotal} points.
+                </span>
               </div>
             </header>
           ) : (
-            <header className="border-b border-stone-300 pb-2.5 flex items-center justify-between gap-3 text-left">
+            <header
+              className={`border-b pb-2.5 flex items-center justify-between gap-3 text-left ${
+                isDarkUi ? 'border-slate-700' : 'border-stone-300'
+              }`}
+            >
               <div>
-                <span className="text-[10px] font-mono uppercase tracking-widest text-stone-500 font-bold block">
-                  DKD School Numérique • {examHeader.matiere}
+                <span className="text-[10px] font-mono uppercase tracking-widest text-orange-400 font-bold block">
+                  StudyCloud • {examHeader.matiere}
                 </span>
-                <span className="text-xs font-serif font-bold text-stone-800">
+                <span className="text-xs font-serif font-bold">
                   Exercice {currentPage} / {totalPages} • {examHeader.duree}
                 </span>
               </div>
-              <div className="text-right shrink-0">
-                <span className="text-xs font-serif font-bold text-stone-700 bg-stone-100 px-2.5 py-1 rounded border border-stone-200">
-                  Exercice {currentPage}/{totalPages}
-                </span>
-              </div>
+              <span
+                className={`text-xs font-serif font-bold px-2.5 py-1 rounded-lg border ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-slate-200'
+                    : 'bg-stone-100 border-stone-200 text-stone-700'
+                }`}
+              >
+                Page {currentPage}/{totalPages}
+              </span>
             </header>
           )}
 
-          {/* ========================================================
-              CONTENU DE LA PARTIE ACTIVE DU DEVOIR
-              ======================================================== */}
-          <div className="flex-1 space-y-8 pt-2">
+          {/* Contenu de la section active */}
+          <div className="flex-1 space-y-7 pt-1">
             <div id={`section-container-${activeSection.id}`} className="space-y-6">
-              {/* Titre de la partie */}
-              <div className="border-b border-stone-300 pb-2">
-                <div className="inline-block border border-stone-900 px-3 py-1 text-xs sm:text-sm font-serif font-extrabold uppercase tracking-wider text-stone-900">
+              <div className={`border-b pb-2 ${isDarkUi ? 'border-slate-700' : 'border-stone-300'}`}>
+                <div
+                  className={`inline-block border px-3 py-1 rounded-lg text-xs sm:text-sm font-serif font-extrabold uppercase tracking-wider ${
+                    isDarkUi ? 'border-orange-500/50 text-orange-300 bg-orange-500/10' : 'border-stone-900 text-stone-900'
+                  }`}
+                >
                   {activeSection.title}
                 </div>
               </div>
 
-              {/* Énoncé / Problème pratique si présent (s'étire dynamiquement) */}
               {activeSection.problem_statement && (
-                <div className="bg-stone-50/90 p-4 sm:p-5 border-l-4 border-stone-800 text-stone-900 text-xs sm:text-sm font-serif leading-relaxed space-y-2.5 h-auto break-words overflow-visible rounded-r-lg shadow-2xs">
-                  <span className="font-bold uppercase tracking-wider text-xs block text-stone-900">
-                    Énoncé de la situation & données du problème :
+                <div
+                  className={`p-4 sm:p-5 border-l-4 text-xs sm:text-sm font-serif leading-relaxed space-y-2 rounded-r-xl ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-orange-500 text-slate-200'
+                      : 'bg-stone-50 border-stone-800 text-stone-900'
+                  }`}
+                >
+                  <span className="font-bold uppercase tracking-wider text-xs block">
+                    Énoncé de la situation & données :
                   </span>
-                  <div className="text-stone-800 leading-relaxed break-words whitespace-pre-wrap font-sans text-xs sm:text-[13px] bg-white/70 p-3.5 rounded border border-stone-200">
+                  <div
+                    className={`leading-relaxed break-words whitespace-pre-wrap font-sans text-xs sm:text-[13px] p-3.5 rounded-lg border ${
+                      isDarkUi
+                        ? 'bg-[#141824] border-slate-700 text-slate-200'
+                        : 'bg-white border-stone-200 text-stone-800'
+                    }`}
+                  >
                     <MathText text={activeSection.problem_statement} />
                   </div>
                 </div>
               )}
 
-              {/* Questions de la partie */}
+              {/* Questions */}
               <div className="space-y-6">
-                <span className="font-serif font-bold text-xs uppercase tracking-wider text-stone-900 block">
-                  Questions à traiter :
-                </span>
-
-                <div className="space-y-6 pl-1">
-                  {activeSection.questions.map((q) => {
-                    return (
-                      <div key={q.id} id={`question-block-${q.id}`} className="space-y-3">
-                        {/* Énoncé de la question */}
-                        <div className="flex items-start gap-2.5 font-serif text-xs sm:text-sm text-stone-900 leading-relaxed">
-                          <span className="font-bold shrink-0">{q.number}</span>
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <MathText text={q.texte} className="font-medium break-words leading-relaxed text-stone-900" />
-                            <span className="text-xs text-stone-500 font-sans font-normal">
-                              ({q.points} {q.points > 1 ? 'points' : 'point'})
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Rendu spécifique selon le type de question */}
-                        {q.type === 'true_false' && (
-                          <div className="pl-5 pt-1 space-y-2">
-                            <div className="flex items-center gap-6">
-                              <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-serif font-bold text-stone-800 cursor-pointer">
-                                <input
-                                  type="radio"
-                                  name={`vf-${q.id}`}
-                                  disabled={isSubmitted}
-                                  checked={booleanAnswers[q.id] === true}
-                                  onChange={() => setBooleanAnswers({ ...booleanAnswers, [q.id]: true })}
-                                  className="accent-stone-900 cursor-pointer"
-                                />
-                                <span>VRAI</span>
-                              </label>
-
-                              <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-serif font-bold text-stone-800 cursor-pointer">
-                                <input
-                                  type="radio"
-                                  name={`vf-${q.id}`}
-                                  disabled={isSubmitted}
-                                  checked={booleanAnswers[q.id] === false}
-                                  onChange={() => setBooleanAnswers({ ...booleanAnswers, [q.id]: false })}
-                                  className="accent-stone-900 cursor-pointer"
-                                />
-                                <span>FAUX</span>
-                              </label>
-                            </div>
-
-                            {/* Correction type pour Vrai/Faux */}
-                            {showCorrectionDetail && (
-                              <div className="mt-2 text-xs font-sans text-stone-800 bg-emerald-50/70 p-3 rounded-lg border border-emerald-300 break-words h-auto leading-relaxed">
-                                <strong className="text-emerald-900 uppercase text-[11px] block mb-1">
-                                  Réponse attendue :{' '}
-                                  <span className={q.correctValue ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
-                                    {q.correctValue ? 'VRAI' : 'FAUX'}
-                                  </span>
-                                </strong>
-                                {q.explication && (
-                                  <div className="text-stone-800 mt-1">
-                                    <MathText text={`Justification : ${q.explication}`} />
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {q.type === 'multiple_choice' && (
-                          <div className="space-y-2 pl-5 sm:pl-6">
-                            {(q.options || []).map((opt, optIdx) => {
-                              const isChecked = choiceAnswers[q.id] === optIdx;
-                              const isCorrect = showCorrectionDetail && optIdx === q.correctIndex;
-                              const isWrong = showCorrectionDetail && isChecked && optIdx !== q.correctIndex;
-
-                              return (
-                                <label
-                                  key={optIdx}
-                                  className={`flex items-start gap-3 p-2.5 rounded cursor-pointer transition-colors text-xs sm:text-sm font-serif ${
-                                    isCorrect
-                                      ? 'bg-emerald-50 text-emerald-950 font-semibold'
-                                      : isWrong
-                                      ? 'bg-rose-50 text-rose-900'
-                                      : isChecked
-                                      ? 'bg-stone-100 text-stone-900 font-medium'
-                                      : 'hover:bg-stone-50 text-stone-800'
-                                  }`}
-                                >
-                                  <input
-                                    type="radio"
-                                    name={`mc-${q.id}`}
-                                    disabled={isSubmitted}
-                                    checked={isChecked}
-                                    onChange={() => setChoiceAnswers({ ...choiceAnswers, [q.id]: optIdx })}
-                                    className="mt-1 accent-stone-900 cursor-pointer"
-                                  />
-                                  <div className="flex-1 min-w-0">
-                                    <MathText text={opt} className="break-words leading-relaxed" />
-                                  </div>
-                                </label>
-                              );
-                            })}
-
-                            {showCorrectionDetail && q.explication && (
-                              <div className="mt-1 p-2.5 bg-stone-50 border-l-3 border-stone-700 text-stone-800 text-xs font-sans leading-relaxed break-words h-auto">
-                                <strong className="block text-[11px] uppercase tracking-wider text-stone-700 mb-0.5">
-                                  Justification officielle :
-                                </strong>
-                                <MathText text={q.explication} className="break-words leading-relaxed" />
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {q.type === 'open' && (
-                          <div className="space-y-2.5 pl-2 sm:pl-4">
-                            {/* Lignes d'écriture en pointillés extensibles */}
-                            <div className="space-y-2 pl-2">
-                              {(openAnswers[q.id] || ['', '', '']).map((lineText, lIdx) => {
-                                const lines = openAnswers[q.id] || ['', '', ''];
-                                const isLast = lIdx === lines.length - 1;
-
-                                return (
-                                  <div key={lIdx} className="w-full flex items-center gap-2">
-                                    <input
-                                      id={`input-open-${q.id}-${lIdx}`}
-                                      type="text"
-                                      value={lineText}
-                                      disabled={isSubmitted}
-                                      onChange={(e) => updateOpenLine(q.id, lIdx, (e.target as HTMLInputElement).value)}
-                                      placeholder={
-                                        lIdx === 0 && lineText === ''
-                                          ? 'Rédigez votre réponse ou calcul détaillé ici...'
-                                          : ''
-                                      }
-                                      className="w-full bg-transparent border-b-2 border-dotted border-stone-400 focus:border-stone-900 focus:border-solid focus:outline-hidden py-1.5 text-stone-900 text-xs sm:text-sm font-serif tracking-wide disabled:text-stone-700 placeholder:text-stone-400 placeholder:italic transition-colors"
-                                    />
-
-                                    {isLast && !isSubmitted && (
-                                      <button
-                                        id={`btn-add-line-${q.id}`}
-                                        type="button"
-                                        onClick={() => addOpenLine(q.id)}
-                                        className="w-6 h-6 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs cursor-pointer ml-1 transition-transform"
-                                        title="Ajouter une ligne supplémentaire"
-                                        aria-label="Ajouter une ligne"
-                                      >
-                                        <Plus className="w-4 h-4 stroke-[2.5]" />
-                                      </button>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {/* Corrigé type de la question */}
-                            {showCorrectionDetail && q.sampleAnswer && (
-                              <div className="mt-2.5 p-3.5 bg-emerald-50/90 border-l-4 border-emerald-600 text-emerald-950 text-xs font-sans leading-relaxed break-words h-auto rounded-r-lg space-y-1">
-                                <strong className="block text-[11px] uppercase tracking-wider text-emerald-800 font-bold">
-                                  Corrigé type de la question :
-                                </strong>
-                                <MathText text={q.sampleAnswer} className="break-words leading-relaxed text-emerald-950" />
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 
-                CORRECTION COMPLÈTE DE LA SECTION (AVEC LES 2 EXEMPLES CONCRETS OBLIGATOIRES)
-              */}
-              {showCorrectionDetail && activeSection.correction && (
-                <div className="mt-8 p-5 sm:p-6 bg-gradient-to-br from-emerald-50 via-teal-50/60 to-emerald-50/40 border-2 border-emerald-500/80 rounded-xl space-y-4 text-emerald-950">
-                  <div className="flex items-center gap-2 border-b border-emerald-300 pb-2.5">
-                    <Sparkles className="w-5 h-5 text-emerald-700 shrink-0" />
-                    <h4 className="font-serif font-black text-xs sm:text-sm uppercase tracking-wide text-emerald-900">
-                      Corrigé Type Officiel & Exemples Concrets — {activeSection.title}
-                    </h4>
-                  </div>
-
-                  {activeSection.correction.steps && (
-                    <div className="space-y-1.5">
-                      <strong className="block text-xs uppercase tracking-wider text-emerald-800 font-bold">
-                        Démonstration & Étapes de Résolution :
-                      </strong>
-                      <div className="text-xs sm:text-sm font-sans leading-relaxed text-emerald-950 bg-white/80 p-3.5 rounded-lg border border-emerald-200 break-words">
-                        <MathText text={activeSection.correction.steps} />
+                {activeSection.questions.map((q) => (
+                  <div key={q.id} id={`question-block-${q.id}`} className="space-y-3">
+                    <div className="flex items-start gap-2.5 font-serif text-xs sm:text-sm leading-relaxed">
+                      <span className="font-bold text-orange-400 shrink-0">{q.number}</span>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <MathText text={q.texte} className="font-medium break-words leading-relaxed" />
+                        <span
+                          className={`text-xs font-sans font-semibold ${
+                            isDarkUi ? 'text-slate-400' : 'text-stone-500'
+                          }`}
+                        >
+                          ({q.points} {q.points > 1 ? 'points' : 'point'})
+                        </span>
                       </div>
                     </div>
-                  )}
 
-                  {Array.isArray(activeSection.correction.examples) && activeSection.correction.examples.length > 0 && (
-                    <div className="space-y-2 pt-1">
-                      <strong className="block text-xs uppercase tracking-wider text-emerald-800 font-bold">
-                        Cas d'Usage Réels & Applications Pratiques (2 Exemples Concrets) :
-                      </strong>
-                      <div className="grid grid-cols-1 gap-2.5">
-                        {activeSection.correction.examples.map((exText: string, exIdx: number) => (
+                    {/* Vrai / Faux */}
+                    {q.type === 'true_false' && (
+                      <div className="pl-5 pt-1 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-3 max-w-xs">
+                          {([true, false] as const).map((val) => {
+                            const selected = booleanAnswers[q.id] === val;
+                            return (
+                              <button
+                                key={String(val)}
+                                type="button"
+                                disabled={isSubmitted}
+                                onClick={() => setBooleanAnswers((prev) => ({ ...prev, [q.id]: val }))}
+                                className={`py-2 px-4 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all ${
+                                  selected
+                                    ? val
+                                      ? 'border-emerald-500 bg-emerald-600 text-white'
+                                      : 'border-rose-500 bg-rose-600 text-white'
+                                    : isDarkUi
+                                    ? 'border-slate-700 bg-[#1B2131] hover:border-slate-500 text-slate-200'
+                                    : 'border-stone-300 bg-stone-50 hover:bg-stone-100 text-stone-800'
+                                } ${isSubmitted ? 'cursor-default opacity-90' : 'cursor-pointer'}`}
+                              >
+                                {val ? 'VRAI' : 'FAUX'}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {showCorrectionDetail && (
                           <div
-                            key={exIdx}
-                            className="p-3.5 bg-white/90 border border-emerald-300/80 rounded-lg shadow-2xs text-xs sm:text-sm text-emerald-950 leading-relaxed font-sans"
+                            className={`mt-2 text-xs font-sans p-3 rounded-xl border leading-relaxed ${
+                              isDarkUi
+                                ? 'bg-emerald-500/10 border-emerald-500/35 text-slate-200'
+                                : 'bg-emerald-50/70 border-emerald-300 text-stone-800'
+                            }`}
                           >
-                            <div className="flex items-start gap-2.5">
+                            <strong className="uppercase text-[11px] block mb-1">
+                              Réponse attendue :{' '}
+                              <span className={q.correctValue ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                                {q.correctValue ? 'VRAI' : 'FAUX'}
+                              </span>
+                            </strong>
+                            {q.explication && <MathText text={q.explication} />}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* QCM */}
+                    {q.type === 'multiple_choice' && (
+                      <div className="space-y-2 pl-4 sm:pl-6">
+                        {(q.options || []).map((opt, optIdx) => {
+                          const isChecked = choiceAnswers[q.id] === optIdx;
+                          const isCorrect = showCorrectionDetail && optIdx === q.correctIndex;
+                          const isWrong = showCorrectionDetail && isChecked && optIdx !== q.correctIndex;
+
+                          return (
+                            <label
+                              key={optIdx}
+                              className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors text-xs sm:text-sm font-serif ${
+                                isCorrect
+                                  ? isDarkUi
+                                    ? 'bg-emerald-500/15 border-emerald-500 text-emerald-100 font-semibold'
+                                    : 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold'
+                                  : isWrong
+                                  ? isDarkUi
+                                    ? 'bg-rose-500/15 border-rose-500 text-rose-100'
+                                    : 'bg-rose-50 border-rose-400 text-rose-900'
+                                  : isChecked
+                                  ? isDarkUi
+                                    ? 'bg-orange-500/15 border-orange-500 text-white font-medium'
+                                    : 'bg-stone-100 border-stone-900 text-stone-900 font-medium'
+                                  : isDarkUi
+                                  ? 'bg-[#1B2131] border-slate-700/80 hover:border-slate-500 text-slate-200'
+                                  : 'bg-stone-50/50 border-stone-200 hover:bg-stone-100 text-stone-800'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name={`mc-${q.id}`}
+                                disabled={isSubmitted}
+                                checked={isChecked}
+                                onChange={() => setChoiceAnswers((prev) => ({ ...prev, [q.id]: optIdx }))}
+                                className="mt-1 accent-orange-500 cursor-pointer"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <MathText text={opt} className="break-words leading-relaxed" />
+                              </div>
+                            </label>
+                          );
+                        })}
+
+                        {showCorrectionDetail && q.explication && (
+                          <div
+                            className={`mt-1 p-3 border-l-3 rounded-r-lg text-xs font-sans leading-relaxed ${
+                              isDarkUi
+                                ? 'bg-[#1B2131] border-orange-400 text-slate-200'
+                                : 'bg-stone-50 border-stone-700 text-stone-800'
+                            }`}
+                          >
+                            <strong className="block text-[11px] uppercase tracking-wider mb-0.5 text-orange-400">
+                              Justification :
+                            </strong>
+                            <MathText text={q.explication} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Question Ouverte */}
+                    {q.type === 'open' && (
+                      <div className="space-y-2.5 pl-2 sm:pl-4">
+                        <div className="space-y-2 pl-1">
+                          {(openAnswers[q.id] || ['', '', '']).map((lineText, lIdx) => {
+                            const lines = openAnswers[q.id] || ['', '', ''];
+                            const isLast = lIdx === lines.length - 1;
+                            return (
+                              <div key={lIdx} className="w-full flex items-center gap-2">
+                                <input
+                                  id={`input-open-${q.id}-${lIdx}`}
+                                  type="text"
+                                  value={lineText}
+                                  disabled={isSubmitted}
+                                  onFocus={() => {
+                                    activeFieldRef.current = { qId: q.id, index: lIdx };
+                                  }}
+                                  onChange={(e) => updateOpenLine(q.id, lIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !isSubmitted) {
+                                      e.preventDefault();
+                                      if (lIdx < lines.length - 1) {
+                                        document.getElementById(`input-open-${q.id}-${lIdx + 1}`)?.focus();
+                                      } else {
+                                        addOpenLine(q.id);
+                                      }
+                                    }
+                                  }}
+                                  placeholder={
+                                    lIdx === 0 && lineText === ''
+                                      ? 'Rédigez votre réponse ou démonstration ici...'
+                                      : ''
+                                  }
+                                  className={`w-full bg-transparent border-b-2 border-dotted focus:border-blue-500 focus:border-solid focus:outline-hidden py-1.5 text-xs sm:text-sm font-serif tracking-wide placeholder:italic transition-colors ${
+                                    isDarkUi
+                                      ? 'border-slate-600 text-slate-100 placeholder:text-slate-500 disabled:text-slate-300'
+                                      : 'border-stone-400 text-stone-900 placeholder:text-stone-400 disabled:text-stone-700'
+                                  }`}
+                                />
+                                {isLast && !isSubmitted && (
+                                  <button
+                                    id={`btn-add-line-${q.id}`}
+                                    type="button"
+                                    onClick={() => addOpenLine(q.id)}
+                                    className="w-6 h-6 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white flex items-center justify-center shrink-0 cursor-pointer ml-1"
+                                    title="Ajouter une ligne"
+                                  >
+                                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {showCorrectionDetail && q.sampleAnswer && (
+                          <div
+                            className={`mt-2.5 p-3.5 border-l-4 text-xs font-sans leading-relaxed rounded-r-xl space-y-1 ${
+                              isDarkUi
+                                ? 'bg-emerald-500/10 border-emerald-500 text-slate-200'
+                                : 'bg-emerald-50/90 border-emerald-600 text-emerald-950'
+                            }`}
+                          >
+                            <strong className="block text-[11px] uppercase tracking-wider text-emerald-400 font-bold">
+                              Corrigé type :
+                            </strong>
+                            <MathText text={q.sampleAnswer} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Correction complète de la section */}
+              {showCorrectionDetail &&
+                activeSection.correction &&
+                (activeSection.correction.steps || (activeSection.correction.examples?.length || 0) > 0) && (
+                  <div
+                    className={`mt-6 p-5 border-2 rounded-2xl space-y-4 ${
+                      isDarkUi
+                        ? 'bg-emerald-500/10 border-emerald-500/45 text-slate-100'
+                        : 'bg-gradient-to-br from-emerald-50 via-teal-50/60 to-emerald-50/40 border-emerald-500/80 text-emerald-950'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 border-b border-emerald-500/30 pb-2.5">
+                      <Sparkles className="w-5 h-5 text-emerald-400 shrink-0" />
+                      <h4 className="font-serif font-black text-xs sm:text-sm uppercase tracking-wide">
+                        Corrigé Type — {activeSection.title}
+                      </h4>
+                    </div>
+
+                    {activeSection.correction.steps && (
+                      <div
+                        className={`text-xs sm:text-sm font-sans leading-relaxed p-3.5 rounded-xl border break-words ${
+                          isDarkUi
+                            ? 'bg-[#141824] border-slate-700 text-slate-200'
+                            : 'bg-white/85 border-emerald-200 text-emerald-950'
+                        }`}
+                      >
+                        <MathText text={activeSection.correction.steps} />
+                      </div>
+                    )}
+
+                    {Array.isArray(activeSection.correction.examples) &&
+                      activeSection.correction.examples.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <strong className="block text-xs uppercase tracking-wider font-bold text-emerald-400">
+                            Applications concrètes :
+                          </strong>
+                          {activeSection.correction.examples.map((exText: string, exIdx: number) => (
+                            <div
+                              key={exIdx}
+                              className={`p-3 border rounded-xl text-xs sm:text-sm leading-relaxed flex items-start gap-2.5 ${
+                                isDarkUi
+                                  ? 'bg-[#141824] border-slate-700 text-slate-200'
+                                  : 'bg-white/90 border-emerald-300/80 text-emerald-950'
+                              }`}
+                            >
                               <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0 mt-0.5">
                                 {exIdx + 1}
                               </span>
@@ -1233,30 +1517,27 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                                 <MathText text={exText} />
                               </div>
                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
             </div>
           </div>
 
-          {/* ========================================================
-              PIED DE PAGE OFFICIEL STYLE BACCALAURÉAT (1/N, 2/N, etc.)
-              ======================================================== */}
-          <footer className="border-t border-stone-300 pt-4 text-center">
-            <span className="text-xs sm:text-sm font-serif font-bold text-stone-800 tracking-widest">
+          <footer
+            className={`border-t pt-4 text-center ${
+              isDarkUi ? 'border-slate-700 text-slate-400' : 'border-stone-300 text-stone-800'
+            }`}
+          >
+            <span className="text-xs sm:text-sm font-serif font-bold tracking-widest">
               {currentPage} / {totalPages}
             </span>
           </footer>
         </article>
       </div>
 
-      {/* ========================================================
-          ZONE HORS-PAGE EN BAS : NAVIGATION INTER-FICHES & SOUMISSION
-          ======================================================== */}
+      {/* Navigation bas de page */}
       <div
         id="exam-bottom-actions"
         className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-4 flex flex-col items-center justify-center gap-3 text-center"
@@ -1269,31 +1550,35 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                   id="btn-bottom-prev-fiche"
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 font-bold text-xs sm:text-sm border border-stone-300 transition-all cursor-pointer shadow-xs"
+                  className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm border transition-all cursor-pointer ${
+                    isDarkUi
+                      ? 'bg-[#141824] border-slate-700 text-slate-200 hover:bg-slate-800'
+                      : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-100'
+                  }`}
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  <span>Fiche précédente</span>
+                  <span>Exercice précédent</span>
                 </button>
               )}
 
-              {currentPage < totalPages ? (
+              {currentPage < totalPages && (
                 <button
                   id="btn-bottom-next-fiche"
                   type="button"
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs sm:text-sm transition-all cursor-pointer shadow-md active:scale-95"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs sm:text-sm transition-all cursor-pointer shadow-md"
                 >
-                  <span>Passer à la Fiche {currentPage + 1}</span>
+                  <span>Passer à l'Exercice {currentPage + 1}</span>
                   <ChevronRight className="w-4 h-4" />
                 </button>
-              ) : null}
+              )}
 
               <button
                 id="btn-submit-exam-paper"
                 type="button"
                 disabled={isGrading}
                 onClick={() => setShowConfirmModal(true)}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-98 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-md cursor-pointer transition-all"
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-md cursor-pointer transition-all"
               >
                 {isGrading ? (
                   <>
@@ -1303,27 +1588,29 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    <span>Soumettre le devoir à la correction</span>
+                    <span>Déposer ma copie ({totalAnsweredAll}/{totalQuestionsAll})</span>
                   </>
                 )}
               </button>
             </div>
 
-            <span className="text-xs text-stone-500 font-sans">
-              Temps restant : <strong>{formatTime(secondsLeft)}</strong> • Fiche {currentPage} sur {totalPages} • Vous pouvez soumettre à tout moment.
+            <span className={`text-xs ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
+              Temps restant : <strong>{formatTime(secondsLeft)}</strong> • {totalAnsweredAll}/{totalQuestionsAll}{' '}
+              questions complétées
             </span>
           </>
         ) : (
           <div className="text-center space-y-3">
-            <span className="inline-flex items-center gap-2 text-sm font-bold text-emerald-800 bg-emerald-100 px-4 py-1.5 rounded-full">
+            <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-4 py-1.5 rounded-full">
               <Check className="w-4 h-4" />
-              Copie d'examen déposée, notée par l'IA et enregistrée avec succès.
+              Copie d'examen déposée et corrigée avec succès.
             </span>
 
             {finalScore >= 16 && (
               <div>
                 <button
                   id="btn-bottom-view-certificate"
+                  type="button"
                   onClick={() => setShowCertificateModal(true)}
                   className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-black text-sm shadow-lg transition-all cursor-pointer"
                 >
@@ -1336,86 +1623,161 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
         )}
       </div>
 
-      {/* ========================================================
-          MODALE DE CONFIRMATION AVANT L'HEURE (Annuler / Soumettre)
-          ======================================================== */}
+      {/* Modale de confirmation avec bilan complet d'avancement */}
       {showConfirmModal && (
         <div
           id="confirm-submit-modal"
-          className="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-stone-200 space-y-5 animate-in fade-in zoom-in duration-150">
+          <div
+            className={`rounded-2xl max-w-md w-full p-6 shadow-2xl border space-y-5 ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700 text-slate-100'
+                : 'bg-white border-stone-200 text-stone-900'
+            }`}
+          >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                <AlertCircle className="w-6 h-6 text-amber-600" />
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-stone-900">
-                  Déposer définitivement la feuille ?
-                </h3>
-                <span className="text-xs text-stone-500">
+                <h3 className="text-base font-bold">Déposer définitivement votre copie ?</h3>
+                <span className={`text-xs ${isDarkUi ? 'text-slate-400' : 'text-stone-500'}`}>
                   Temps restant : {formatTime(secondsLeft)}
                 </span>
               </div>
             </div>
 
-            <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-              Il vous reste encore <strong>{formatTime(secondsLeft)}</strong> avant la fin de l'épreuve.
-              Voulez-vous vraiment déposer dès maintenant votre feuille d'examen pour la correction par l'IA ?
-            </p>
+            {/* Bilan par exercice */}
+            <div className="space-y-1.5">
+              {sectionStats.map((st, idx) => {
+                const complete = st.answered === st.total;
+                return (
+                  <div
+                    key={st.id}
+                    className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs font-semibold ${
+                      isDarkUi
+                        ? 'bg-[#1B2131] border-slate-700/80'
+                        : 'bg-stone-50 border-stone-200'
+                    }`}
+                  >
+                    <span>Exercice {idx + 1}</span>
+                    <div className="flex items-center gap-2">
+                      <span className={complete ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                        {st.answered} / {st.total} répondues
+                      </span>
+                      {!complete && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCurrentPage(idx + 1);
+                            setShowConfirmModal(false);
+                          }}
+                          className="text-orange-400 hover:underline cursor-pointer"
+                        >
+                          Compléter
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
+            {totalUnansweredAll > 0 && (
+              <p className="text-xs text-amber-400 font-medium">
+                Attention : {totalUnansweredAll} question{totalUnansweredAll > 1 ? 's' : ''} reste
+                {totalUnansweredAll > 1 ? 'nt' : ''} sans réponse.
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 id="btn-cancel-modal"
                 type="button"
                 onClick={() => setShowConfirmModal(false)}
-                className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                className={`px-4 py-2 rounded-xl border text-xs sm:text-sm font-semibold cursor-pointer ${
+                  isDarkUi
+                    ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    : 'border-stone-300 text-stone-700 hover:bg-stone-100'
+                }`}
               >
-                Annuler
+                Continuer la rédaction
               </button>
 
               <button
                 id="btn-confirm-modal"
                 type="button"
-                onClick={handleConfirmSubmit}
-                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer"
+                onClick={triggerGradeExam}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs sm:text-sm font-bold cursor-pointer"
               >
-                Soumettre
+                Soumettre la copie
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ========================================================
-          INDICATEUR DE CHARGEMENT DE LA CORRECTION PAR L'IA
-          (Cercle qui tourne avec animation fluide)
-          ======================================================== */}
+      {/* Modale propre de réinitialisation */}
+      {showResetModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`rounded-2xl max-w-sm w-full p-6 border shadow-2xl space-y-4 ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700 text-slate-100'
+                : 'bg-white border-stone-200 text-stone-900'
+            }`}
+          >
+            <h3 className="text-base font-bold">Recommencer l'épreuve à zéro ?</h3>
+            <p className={`text-xs leading-relaxed ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
+              Toutes vos réponses (rédaction, QCM, Vrai/Faux) et le chronomètre seront réinitialisés.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowResetModal(false)}
+                className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  isDarkUi ? 'border-slate-700 text-slate-300' : 'border-stone-300 text-stone-700'
+                }`}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={confirmResetExam}
+                className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Réinitialiser
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Overlay de correction IA */}
       {isGrading && (
-        <div className="fixed inset-0 z-50 bg-stone-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 sm:p-8 max-w-sm w-full text-center space-y-4 shadow-2xl border border-stone-200 animate-in fade-in zoom-in duration-150">
-            <div className="w-14 h-14 rounded-full bg-blue-50 text-blue-600 mx-auto flex items-center justify-center border border-blue-200">
-              <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`rounded-2xl p-6 sm:p-8 max-w-sm w-full text-center space-y-4 shadow-2xl border ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700 text-slate-100'
+                : 'bg-white border-stone-200 text-stone-900'
+            }`}
+          >
+            <div className="w-14 h-14 rounded-full bg-blue-500/15 text-blue-400 mx-auto flex items-center justify-center border border-blue-500/35">
+              <Loader2 className="w-8 h-8 animate-spin" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-stone-900 font-serif">
-                Correction par l'IA en cours...
-              </h3>
-              <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
-                Le jury examine la rigueur de vos calculs, analyse vos démonstrations et calcule votre note sur 20 points.
+              <h3 className="text-base sm:text-lg font-bold font-serif">Correction par l'IA en cours...</h3>
+              <p className={`text-xs mt-1.5 leading-relaxed ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
+                Le jury examine vos démonstrations, vérifie vos réponses et calcule votre note sur 20 points.
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* ========================================================
-          VUE DU CERTIFICAT D'EXCELLENCE ACADÉMIQUE
-          ======================================================== */}
-      {/* ========================================================
-          DOCUMENT D'EXAMEN OFFICIEL COMPLET HORS-ÉCRAN POUR EXPORT PDF A4 HAUTE DÉFINITION
-          Rendu fidèle à l'identique avec toutes les formules KaTeX réelles, énoncés, barème et corrigé
-          ======================================================== */}
+      {/* DOCUMENT D'EXAMEN HORS-ÉCRAN BLANC A4 POUR EXPORT PDF HAUTE DÉFINITION */}
       <div
         id="exam-printable-full-content"
         style={{
@@ -1426,12 +1788,11 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
           zIndex: -9999,
           opacity: 0,
           pointerEvents: 'none',
-          backgroundColor: '#ffffff',
+          backgroundColor: '#ffffff'
         }}
         className="p-8 space-y-8 text-stone-900 bg-white"
         aria-hidden="true"
       >
-        {/* En-tête officiel de l'examen */}
         <header className="border-b-2 border-stone-900 pb-4 space-y-3">
           <div className="flex items-center justify-between gap-3 text-left">
             <div className="space-y-0.5">
@@ -1439,7 +1800,7 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                 {examHeader.institution}
               </h2>
               <p className="text-xs font-serif text-stone-600">
-                {examHeader.sousTitre} • Durée : {examHeader.duree}
+                {examHeader.sousTitre} • {examHeader.duree}
               </p>
             </div>
             <div className="text-right shrink-0">
@@ -1453,10 +1814,6 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                 {examHeader.matiere}
               </h1>
             </div>
-          </div>
-
-          <div className="text-center text-xs font-serif text-stone-600">
-            <span>{examHeader.calculatrice} • Barème officiel sur {examHeader.baremeTotal} points.</span>
           </div>
 
           {isSubmitted && gradingResult && (
@@ -1473,7 +1830,6 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
           )}
         </header>
 
-        {/* Parcourir les 3 exercices complets */}
         {sections.map((sec) => (
           <section key={sec.id} className="space-y-6 pt-2 border-b border-stone-200 pb-8 last:border-b-0">
             <div className="border-b border-stone-900 pb-2">
@@ -1482,11 +1838,10 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
               </div>
             </div>
 
-            {/* Énoncé de l'exercice */}
             {sec.problem_statement && (
-              <div className="bg-stone-50 p-4 border-l-4 border-stone-800 text-stone-900 text-xs sm:text-sm font-serif leading-relaxed space-y-2 rounded-r-lg">
-                <span className="font-bold uppercase tracking-wider text-xs block text-stone-900">
-                  Énoncé de la situation & données du problème :
+              <div className="bg-stone-50 p-4 border-l-4 border-stone-800 text-stone-900 text-xs font-serif leading-relaxed space-y-2 rounded-r-lg">
+                <span className="font-bold uppercase tracking-wider text-xs block">
+                  Énoncé de la situation & données :
                 </span>
                 <div className="text-stone-800 leading-relaxed font-sans text-xs bg-white p-3 rounded border border-stone-200">
                   <MathText text={sec.problem_statement} />
@@ -1494,7 +1849,6 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
               </div>
             )}
 
-            {/* Questions de la section */}
             <div className="space-y-6">
               {sec.questions.map((q, qIdx) => (
                 <div key={q.id || qIdx} className="space-y-2.5">
@@ -1512,29 +1866,25 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                     </span>
                   </div>
 
-                  {/* Réponse candidat type ouverte */}
                   {q.type === 'open' && (
                     <div className="space-y-1.5 pl-2">
-                      <span className="text-[10px] font-sans font-bold uppercase tracking-wider text-stone-500">
-                        Réponse rédigée du candidat :
-                      </span>
                       {(openAnswers[q.id] || []).filter((l) => l && l.trim()).length > 0 ? (
                         <div className="p-3 bg-stone-50 border border-stone-200 rounded text-xs font-mono text-stone-800 space-y-1">
-                          {(openAnswers[q.id] || []).filter((l) => l && l.trim()).map((line, lIdx) => (
-                            <p key={lIdx}>• {line}</p>
-                          ))}
+                          {(openAnswers[q.id] || [])
+                            .filter((l) => l && l.trim())
+                            .map((line, lIdx) => (
+                              <p key={lIdx}>• {line}</p>
+                            ))}
                         </div>
                       ) : (
                         <div className="p-2.5 bg-stone-50/60 border border-dashed border-stone-300 rounded text-[11px] italic text-stone-400">
-                          [Espace de calcul et de démonstration du candidat]
+                          [Espace de rédaction du candidat]
                         </div>
                       )}
-
-                      {/* Corrigé type */}
                       {(isSubmitted || showCorrectionDetail) && q.sampleAnswer && (
                         <div className="p-3 bg-emerald-50 border-l-4 border-emerald-600 rounded-r text-xs text-emerald-950 space-y-1">
                           <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                            Corrigé type pas à pas :
+                            Corrigé type :
                           </strong>
                           <MathText text={q.sampleAnswer} />
                         </div>
@@ -1542,76 +1892,57 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                     </div>
                   )}
 
-                  {/* Question QCM */}
                   {q.type === 'multiple_choice' && (
                     <div className="space-y-1.5 pl-2">
-                      <div className="grid grid-cols-1 gap-1.5">
-                        {(q.options || []).map((opt, optIdx) => {
-                          const isChosen = choiceAnswers[q.id] === optIdx;
-                          const isCorrect = q.correctIndex === optIdx;
-                          return (
-                            <div
-                              key={optIdx}
-                              className={`p-2 rounded border text-xs flex items-center gap-2 ${
-                                isSubmitted
-                                  ? isCorrect
-                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold'
-                                    : isChosen
-                                    ? 'bg-rose-50 border-rose-300 text-rose-950 line-through'
-                                    : 'bg-white border-stone-200 text-stone-700'
+                      {(q.options || []).map((opt, optIdx) => {
+                        const isChosen = choiceAnswers[q.id] === optIdx;
+                        const isCorrect = q.correctIndex === optIdx;
+                        return (
+                          <div
+                            key={optIdx}
+                            className={`p-2 rounded border text-xs flex items-center gap-2 ${
+                              isSubmitted
+                                ? isCorrect
+                                  ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold'
                                   : isChosen
-                                  ? 'bg-blue-50 border-blue-400 font-semibold text-blue-950'
+                                  ? 'bg-rose-50 border-rose-300 text-rose-950 line-through'
                                   : 'bg-white border-stone-200 text-stone-700'
-                              }`}
-                            >
-                              <span className="font-mono font-bold text-[11px] shrink-0">
-                                {isChosen ? '[X]' : '[ ]'} {String.fromCharCode(65 + optIdx)}.
-                              </span>
-                              <div className="flex-1 min-w-0">
-                                <MathText text={opt} inline={true} />
-                              </div>
+                                : isChosen
+                                ? 'bg-blue-50 border-blue-400 font-semibold text-blue-950'
+                                : 'bg-white border-stone-200 text-stone-700'
+                            }`}
+                          >
+                            <span className="font-mono font-bold text-[11px] shrink-0">
+                              {isChosen ? '[X]' : '[ ]'} {String.fromCharCode(65 + optIdx)}.
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <MathText text={opt} inline={true} />
                             </div>
-                          );
-                        })}
-                      </div>
-
-                      {isSubmitted && q.explication && (
-                        <div className="p-2.5 bg-emerald-50 border-l-4 border-emerald-600 rounded-r text-xs text-emerald-950 space-y-0.5">
-                          <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                            Justification : Option {String.fromCharCode(65 + (q.correctIndex || 0))}
-                          </strong>
-                          <MathText text={q.explication} />
-                        </div>
-                      )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
-                  {/* Question Vrai ou Faux */}
                   {q.type === 'true_false' && (
-                    <div className="space-y-1.5 pl-2">
-                      <div className="flex items-center gap-3 text-xs">
-                        <span className="font-bold text-stone-700">Votre réponse :</span>
-                        <span className={`px-2 py-0.5 rounded font-bold ${
-                          booleanAnswers[q.id] === true
-                            ? 'bg-blue-100 text-blue-800'
+                    <div className="pl-2 text-xs text-stone-800 space-y-1">
+                      <div>
+                        Votre réponse :{' '}
+                        <strong>
+                          {booleanAnswers[q.id] === true
+                            ? 'VRAI'
                             : booleanAnswers[q.id] === false
-                            ? 'bg-stone-200 text-stone-800'
-                            : 'text-stone-400 italic'
-                        }`}>
-                          {booleanAnswers[q.id] === true ? 'VRAI' : booleanAnswers[q.id] === false ? 'FAUX' : 'Non répondu'}
-                        </span>
+                            ? 'FAUX'
+                            : 'Non répondu'}
+                        </strong>
                         {isSubmitted && (
-                          <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
-                            Attendu : {q.correctValue ? 'VRAI' : 'FAUX'}
+                          <span className="ml-2 text-emerald-800 font-bold">
+                            (Attendu : {q.correctValue ? 'VRAI' : 'FAUX'})
                           </span>
                         )}
                       </div>
-
                       {isSubmitted && q.explication && (
-                        <div className="p-2.5 bg-emerald-50 border-l-4 border-emerald-600 rounded-r text-xs text-emerald-950 space-y-0.5">
-                          <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                            Justification théorique :
-                          </strong>
+                        <div className="p-2 bg-emerald-50 border-l-4 border-emerald-600 rounded-r">
                           <MathText text={q.explication} />
                         </div>
                       )}
@@ -1620,51 +1951,6 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
                 </div>
               ))}
             </div>
-
-            {/* Corrigé type de la section & Exemples concrets */}
-            {isSubmitted && sec.correction && (
-              <div className="mt-4 p-4 bg-emerald-50/70 border border-emerald-300 rounded-lg space-y-3 text-emerald-950">
-                <div className="flex items-center gap-2 border-b border-emerald-200 pb-1.5">
-                  <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
-                  <h4 className="font-serif font-black text-xs uppercase tracking-wide text-emerald-900">
-                    Corrigé Type Officiel & Exemples Concrets — {sec.title}
-                  </h4>
-                </div>
-
-                {sec.correction.steps && (
-                  <div className="space-y-1">
-                    <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                      Démonstration & Étapes de Résolution :
-                    </strong>
-                    <div className="text-xs font-sans leading-relaxed text-emerald-950 bg-white/90 p-3 rounded border border-emerald-200">
-                      <MathText text={sec.correction.steps} />
-                    </div>
-                  </div>
-                )}
-
-                {Array.isArray(sec.correction.examples) && sec.correction.examples.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                      Cas d'Usage Réels (Exemples Concrets) :
-                    </strong>
-                    <div className="grid grid-cols-1 gap-2">
-                      {sec.correction.examples.map((exText: string, exIdx: number) => (
-                        <div key={exIdx} className="p-2.5 bg-white rounded border border-emerald-200 text-xs text-emerald-950">
-                          <div className="flex items-start gap-2">
-                            <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                              {exIdx + 1}
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <MathText text={exText} />
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </section>
         ))}
 
@@ -1673,9 +1959,7 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
         </footer>
       </div>
 
-      {/* ========================================================
-          VUE DU CERTIFICAT D'EXCELLENCE ACADÉMIQUE
-          ======================================================== */}
+      {/* Certificat d'Excellence */}
       {showCertificateModal && effectiveCert && (
         <CertificatExcellence
           certificate={effectiveCert}

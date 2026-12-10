@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Plus,
   RotateCcw,
@@ -7,17 +7,25 @@ import {
   Check,
   Sparkles,
   Award,
-  CheckCircle2,
   BookOpen,
   GraduationCap,
-  Lightbulb,
   PenLine,
   Loader2,
+  Sun,
+  Moon,
+  Clock,
+  Pause,
+  Play,
+  Copy,
+  Save,
   AlertCircle
 } from 'lucide-react';
 import { exportExercicesPdf } from '../../utils/exportStudyPdf';
 import { MathText } from '../MathText';
 import { gradeExamPaper, safeJsonParse } from '../../services/api';
+
+const THEME_STORAGE_KEY = 'studycloud-creation-theme';
+const MATH_SYMBOLS = ['²', '³', '√', '±', '×', '÷', '≤', '≥', '≠', '≈', '⇒', '⇔', 'π', 'Δ', 'Ω', '°'];
 
 export interface QuestionData {
   id: string;
@@ -38,63 +46,73 @@ export interface NormalizedExercise {
   isTemplate: boolean;
 }
 
-// Nettoie le titre pour retirer les extensions de fichiers (.pdf, .docx), les numéros de copie et préfixes techniques
+function hashExerciseKey(ex: NormalizedExercise): string {
+  const sig = `${ex.title}|${ex.questions.map((q) => q.text.slice(0, 20)).join('|')}`;
+  let h = 2166136261;
+  for (let i = 0; i < sig.length; i++) {
+    h ^= sig.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `studycloud-ex-draft-v1-${(h >>> 0).toString(36)}`;
+}
+
+function formatDuration(totalSec: number): string {
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export function cleanDisplayThemeTitle(raw?: string): string {
   if (!raw) return "Épreuve d'Exercices Écrits d'Application";
-  let t = raw
-    .replace(/\.(?:pdf|docx|pptx|txt|xlsx)\b/gi, "")
-    .replace(/\s*\(\d+\)/g, "")
-    .replace(/[_]/g, " ")
-    .replace(/^Exercices\s+[EÉ]crits\s*:\s*/i, "")
-    .replace(/^S[eé]rie\s+d['’]exercices\s*:\s*/i, "")
-    .replace(/^CH(?:\s*[0-9IVXLCDM]+)?\s*[:\s\-–—]\s*/i, "")
-    .replace(/^CHAPITRE\s*[0-9IVXLCDM]+\s*[:\s\-–—]\s*/i, "")
-    .replace(/^TD(?:\s*[0-9IVXLCDM]+)?\s*[:\s\-–—]\s*/i, "")
+  const t = raw
+    .replace(/\.(?:pdf|docx|pptx|txt|xlsx)\b/gi, '')
+    .replace(/\s*\(\d+\)/g, '')
+    .replace(/[_]/g, ' ')
+    .replace(/^Exercices\s+[EÉ]crits\s*:\s*/i, '')
+    .replace(/^S[eé]rie\s+d['’]exercices\s*:\s*/i, '')
+    .replace(/^CH(?:\s*[0-9IVXLCDM]+)?\s*[:\s\-–—]\s*/i, '')
+    .replace(/^CHAPITRE\s*[0-9IVXLCDM]+\s*[:\s\-–—]\s*/i, '')
+    .replace(/^TD(?:\s*[0-9IVXLCDM]+)?\s*[:\s\-–—]\s*/i, '')
     .trim();
   if (!t || t.length < 2) return "Épreuve d'Exercices Écrits d'Application";
   return t;
 }
 
-// Convertit les points en chaîne propre sans bug de virgule flottante (évite 2.4000000000000004)
 export function formatPoints(points: number): string {
   const rounded = Math.round(points * 10) / 10;
   return rounded % 1 === 0 ? rounded.toString() : rounded.toFixed(1);
 }
 
-// Nettoie le contexte pour retirer tout bavardage préliminaire de l'IA, le scratchpad ou l'anglais méta
-export function cleanExerciseContext(ctx?: string, fallbackTheme?: string): string {
-  if (!ctx) return "";
+export function cleanExerciseContext(ctx?: string, _fallbackTheme?: string): string {
+  if (!ctx) return '';
   let cleaned = ctx
-    .replace(/(?:```|""")(?:json)?[\s\S]*?(?:```|""")/gi, "")
-    .replace(/^(?:l['’]étudiant\s+a\s+dit[^\n]*\n*)/gi, "")
-    .replace(/^(?:le\s+système\s+me\s+demande[^\n]*\n*)/gi, "")
-    .replace(/^(?:l['’]utilisateur\s+(?:veut|demande|a\s+dit)[^\n]*\n*)/gi, "")
-    .replace(/^(?:j'ai\s+con[çc]u|voici\s+votre|j'ai\s+cr[ée][ée]|je\s+vous\s+propose)[^\n]*\n*/gi, "")
-    .replace(/^(?:the\s+user\s+wants\s+me\s+to[^\n]*\n*)/gi, "")
-    .replace(/^(?:i\s+need\s+to\s+create[^\n]*\n*)/gi, "")
-    .replace(/^(?:i\s+will\s+create[^\n]*\n*)/gi, "")
-    .replace(/^(?:based\s+on\s+the\s+document[^\n]*\n*)/gi, "")
-    .replace(/^(?:the\s+user\s+wants[\s\S]*?(?:exploiting|points[^\n:]*:)[:\s]*)/gi, "")
-    .replace(/(?:voulez-vous\s+que\s+je\s+continue|souhaitez-vous\s+la\s+suite)[^\n]*$/gi, "")
+    .replace(/(?:```|""")(?:json)?[\s\S]*?(?:```|""")/gi, '')
+    .replace(/^(?:l['’]étudiant\s+a\s+dit[^\n]*\n*)/gi, '')
+    .replace(/^(?:le\s+système\s+me\s+demande[^\n]*\n*)/gi, '')
+    .replace(/^(?:l['’]utilisateur\s+(?:veut|demande|a\s+dit)[^\n]*\n*)/gi, '')
+    .replace(/^(?:j'ai\s+con[çc]u|voici\s+votre|j'ai\s+cr[ée][ée]|je\s+vous\s+propose)[^\n]*\n*/gi, '')
+    .replace(/^(?:the\s+user\s+wants\s+me\s+to[^\n]*\n*)/gi, '')
+    .replace(/^(?:i\s+need\s+to\s+create[^\n]*\n*)/gi, '')
+    .replace(/^(?:i\s+will\s+create[^\n]*\n*)/gi, '')
+    .replace(/^(?:based\s+on\s+the\s+document[^\n]*\n*)/gi, '')
+    .replace(/^(?:the\s+user\s+wants[\s\S]*?(?:exploiting|points[^\n:]*:)[:\s]*)/gi, '')
+    .replace(/(?:voulez-vous\s+que\s+je\s+continue|souhaitez-vous\s+la\s+suite)[^\n]*$/gi, '')
     .trim();
 
-  if (/^the\s+user\s+wants/i.test(cleaned) || /^i\s+(?:need|will|must)\s+/i.test(cleaned) || /^here\s+is\s+a\s+complete/i.test(cleaned)) {
-    cleaned = "";
+  if (
+    /^the\s+user\s+wants/i.test(cleaned) ||
+    /^i\s+(?:need|will|must)\s+/i.test(cleaned) ||
+    /^here\s+is\s+a\s+complete/i.test(cleaned)
+  ) {
+    cleaned = '';
   }
 
-  if (cleaned.startsWith("{") && cleaned.endsWith("}")) return "";
-
-  if (!cleaned || cleaned.length < 20) {
-    const themeName = fallbackTheme && fallbackTheme.length > 2 ? `« ${fallbackTheme} »` : "ce domaine d'ingénierie";
-    return `Mise en situation d'évaluation : Étude technique et modélisation appliquée basée sur les lois fondamentales et les concepts directeurs de ${themeName}. Analysez les hypothèses, formulez vos démonstrations algébriques pas à pas et vérifiez la cohérence physique de vos résultats numériques.`;
-  }
-
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) return '';
   return cleaned;
 }
 
-// Nettoie l'énoncé d'une question pour corriger d'éventuels résidus de puces ou de pseudo-titres anglais
-function sanitizeQuestionText(rawText: string, index: number, fallbackTheme?: string): string {
-  let t = (rawText || "").trim();
+function sanitizeQuestionText(rawText: string): string {
+  const t = (rawText || '').trim();
   if (/^theory\s*:\s*/i.test(t)) {
     return "Définir les principes fondamentaux régissant ce problème et préciser leur cadre d'application.";
   }
@@ -107,38 +125,50 @@ function sanitizeQuestionText(rawText: string, index: number, fallbackTheme?: st
 function normalizeWrittenExercise(input: any, fallbackTitle?: string): NormalizedExercise {
   if (!input || (typeof input === 'object' && Object.keys(input).length === 0)) {
     return {
-      title: fallbackTitle || "Exercices Écrits",
-      context: "",
+      title: fallbackTitle || 'Exercices Écrits',
+      context: '',
       questions: [],
-      correction: { steps: "", examples: [] },
+      correction: { steps: '', examples: [] },
       isTemplate: true
     };
   }
 
-  // 0. Déballage récursif d'une chaîne JSON ou de wrappers imbriqués
   let actualData = input;
   if (typeof actualData === 'string') {
     const trimmed = actualData.trim();
-    if (trimmed.includes('{') || trimmed.includes('"""json') || trimmed.includes('```json') || trimmed.includes('"questions"') || trimmed.includes('"exercises"')) {
+    if (
+      trimmed.includes('{') ||
+      trimmed.includes('"""json') ||
+      trimmed.includes('```json') ||
+      trimmed.includes('"questions"') ||
+      trimmed.includes('"exercises"')
+    ) {
       const parsed = safeJsonParse(trimmed);
       if (parsed) actualData = parsed;
     }
   }
 
-  const root = actualData?.written_exercise || actualData?.creation_data?.written_exercise || actualData?.creation_data || actualData;
+  const root =
+    actualData?.written_exercise ||
+    actualData?.creation_data?.written_exercise ||
+    actualData?.creation_data ||
+    actualData;
 
   if (root?.written_exercise) {
     return normalizeWrittenExercise(root.written_exercise, fallbackTitle);
   }
 
-  const rawTitle = root?.title || root?.label || root?.root?.label || fallbackTitle || "Épreuve d'Exercices Écrits d'Application";
+  const rawTitle =
+    root?.title ||
+    root?.label ||
+    root?.root?.label ||
+    fallbackTitle ||
+    "Épreuve d'Exercices Écrits d'Application";
   const title = cleanDisplayThemeTitle(rawTitle);
-  const rawContext = root?.context || root?.enonce || root?.description || root?.overview || "";
+  const rawContext = root?.context || root?.enonce || root?.description || root?.overview || '';
   const context = cleanExerciseContext(rawContext, title);
 
-  // 2. Normalisation des questions
   let rawQuestions: any[] = [];
-
   if (Array.isArray(root?.questions)) {
     rawQuestions = root.questions;
   } else if (Array.isArray(root?.exercises) || Array.isArray(root?.exercices)) {
@@ -146,7 +176,6 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
   } else if (Array.isArray(root?.problem_sections)) {
     rawQuestions = root.problem_sections.flatMap((sec: any) => sec.questions || [sec]);
   } else if (Array.isArray(root?.children) || Array.isArray(root?.root?.children)) {
-    // Si l'IA a structuré en arborescence de piliers (comme la carte mentale)
     const branches = Array.isArray(root?.children) ? root.children : root.root.children;
     rawQuestions = branches.flatMap((pillar: any, pIdx: number) => {
       const pillarTitle = pillar.label || pillar.title || `Pilier ${pIdx + 1}`;
@@ -157,11 +186,13 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
       return subItems.map((sub: any, sIdx: number) => {
         const subTitle = sub.label || sub.title || `Question ${sIdx + 1}`;
         const subDetails = Array.isArray(sub.children)
-          ? sub.children.map((c: any) => typeof c === 'string' ? c : (c.label || c.title || '')).filter(Boolean).join('\n• ')
+          ? sub.children
+              .map((c: any) => (typeof c === 'string' ? c : c.label || c.title || ''))
+              .filter(Boolean)
+              .join('\n• ')
           : '';
-        const fullText = subDetails ? `${pillarTitle} — ${subTitle} :\n• ${subDetails}` : `${pillarTitle} — ${subTitle}`;
         return {
-          text: fullText,
+          text: subDetails ? `${pillarTitle} — ${subTitle} :\n• ${subDetails}` : `${pillarTitle} — ${subTitle}`,
           points: 0,
           sampleAnswer: sub.sampleAnswer || sub.correction || sub.description || ''
         };
@@ -170,43 +201,35 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
   }
 
   let questions: QuestionData[] = [];
-
   if (rawQuestions.length > 0) {
     questions = rawQuestions.map((q: any, idx: number) => {
       if (typeof q === 'string') {
-        return {
-          id: `q_${idx + 1}`,
-          number: idx + 1,
-          text: q,
-          points: 0,
-          sampleAnswer: ''
-        };
+        return { id: `q_${idx + 1}`, number: idx + 1, text: q, points: 0, sampleAnswer: '' };
       }
       return {
         id: q.id || `q_${idx + 1}`,
         number: typeof q.number === 'number' ? q.number : idx + 1,
-        text: sanitizeQuestionText(q.text || q.question || q.enonce || `Question ${idx + 1}`, idx, title),
+        text: sanitizeQuestionText(q.text || q.question || q.enonce || `Question ${idx + 1}`),
         points: Number(q.points) || 0,
         sampleAnswer: q.sampleAnswer || q.reponse || q.correction || q.answer || ''
       };
     });
   }
 
-  // ZÉRO fabrication de 8 questions d'électronique/Bode factices : retourner uniquement les vraies questions issues du document
   if (questions.length === 0) {
     return {
       title,
-      context: "",
+      context: '',
       questions: [],
-      correction: { steps: "", examples: [] },
+      correction: { steps: '', examples: [] },
       isTemplate: true
     };
   }
 
-  // 3. Répartition rigoureuse des points sur 20 au total sans glitch flottant
+  // Répartition propre sur 20 points
   const qCount = Math.max(1, questions.length);
   const totalExisting = questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
-  const hasValidPoints = questions.every((q) => typeof q.points === "number" && q.points > 0);
+  const hasValidPoints = questions.every((q) => typeof q.points === 'number' && q.points > 0);
 
   if (!hasValidPoints || Math.abs(totalExisting - 20) > 0.5) {
     const rawStep = 20 / qCount;
@@ -217,16 +240,10 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
     const currentSum = Math.round(basePts * qCount * 10) / 10;
     const remainder = Math.round((20 - currentSum) * 10) / 10;
 
-    questions = questions.map((q, idx) => {
-      let p = basePts;
-      if (idx === 0) {
-        p = Math.round((p + remainder) * 10) / 10;
-      }
-      return {
-        ...q,
-        points: p
-      };
-    });
+    questions = questions.map((q, idx) => ({
+      ...q,
+      points: idx === 0 ? Math.round((basePts + remainder) * 10) / 10 : basePts
+    }));
   } else {
     questions = questions.map((q) => ({
       ...q,
@@ -234,17 +251,16 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
     }));
   }
 
-  // 4. Normalisation de la correction (steps + 2 examples)
-  let steps = "";
+  let steps = '';
   let examples: string[] = [];
 
   if (root?.correction) {
     if (typeof root.correction === 'string') {
       steps = root.correction;
     } else if (typeof root.correction === 'object') {
-      steps = root.correction.steps || root.correction.explanation || root.correction.solution || "";
+      steps = root.correction.steps || root.correction.explanation || root.correction.solution || '';
       if (Array.isArray(root.correction.examples)) {
-        examples = root.correction.examples.map((ex: any) => String(ex || ''));
+        examples = root.correction.examples.map((ex: any) => String(ex || '')).filter(Boolean);
       }
     }
   } else if (root?.sampleAnswer) {
@@ -260,11 +276,8 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
     context,
     questions,
     correction: {
-      steps: steps || "Correction officielle détaillée étape par étape avec démonstration rigoureuse des formules.",
-      examples: examples.length > 0 ? examples : [
-        "Exemple 1 : Application directe en situation expérimentale standard.",
-        "Exemple 2 : Cas particulier et vérification des hypothèses limites."
-      ]
+      steps,
+      examples
     },
     isTemplate: false
   };
@@ -272,12 +285,28 @@ function normalizeWrittenExercise(input: any, fallbackTitle?: string): Normalize
 
 export default function ExercicesEcrits({ data, title }: { data?: any; title?: string }) {
   const exercise = useMemo(() => normalizeWrittenExercise(data, title), [data, title]);
+  const draftKey = useMemo(
+    () => (exercise.questions.length > 0 ? hashExerciseKey(exercise) : ''),
+    [exercise]
+  );
 
-  // Réponses rédigées par l'étudiant sous chaque question
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+    return 'dark';
+  });
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
   const [downloaded, setDownloaded] = useState(false);
+  const [copiedCorrection, setCopiedCorrection] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [forceLightForPdf, setForceLightForPdf] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [isTimerPaused, setIsTimerPaused] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [draftSavedFlag, setDraftSavedFlag] = useState(false);
 
-  // État de soumission et correction (JAMAIS affichée avant d'avoir soumis !)
   const [isGrading, setIsGrading] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [gradingResult, setGradingResult] = useState<{
@@ -286,37 +315,131 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     questionsFeedback?: Record<string, { points: number; maxPoints: number; feedback: string }>;
   } | null>(null);
 
+  const activeFieldRef = useRef<{ questionId: string; lineIndex: number } | null>(null);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  // Chargement ou restauration du brouillon
   useEffect(() => {
     const fresh: Record<string, string[]> = {};
-    if (exercise?.questions) {
-      exercise.questions.forEach((q) => {
-        fresh[q.id] = ['', '', ''];
-      });
+    exercise.questions.forEach((q) => {
+      fresh[q.id] = ['', '', ''];
+    });
+
+    if (draftKey) {
+      try {
+        const savedRaw = window.localStorage.getItem(draftKey);
+        if (savedRaw) {
+          const parsed = JSON.parse(savedRaw);
+          if (parsed && typeof parsed === 'object') {
+            exercise.questions.forEach((q) => {
+              if (Array.isArray(parsed[q.id]) && parsed[q.id].length > 0) {
+                fresh[q.id] = parsed[q.id].map((l: any) => String(l ?? ''));
+              }
+            });
+          }
+        }
+      } catch {}
     }
+
     setAnswers(fresh);
     setIsSubmitted(false);
     setIsGrading(false);
     setGradingResult(null);
-  }, [exercise]);
+    setElapsedSeconds(0);
+    setIsTimerPaused(false);
+    setShowResetConfirm(false);
+  }, [exercise, draftKey]);
 
-  const updateLine = (questionId: string, lineIndex: number, text: string) => {
-    if (isSubmitted) return;
-    const lines = [...(answers[questionId] || ['', '', ''])];
-    lines[lineIndex] = text;
-    setAnswers((prev) => ({ ...prev, [questionId]: lines }));
-  };
+  // Sauvegarde automatique du brouillon
+  useEffect(() => {
+    if (!draftKey || isSubmitted || exercise.questions.length === 0) return;
+    const hasContent = Object.values(answers).some((lines) =>
+      lines.some((l) => l.trim().length > 0)
+    );
+    if (!hasContent) return;
+    const t = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(draftKey, JSON.stringify(answers));
+        setDraftSavedFlag(true);
+        window.setTimeout(() => setDraftSavedFlag(false), 1600);
+      } catch {}
+    }, 500);
+    return () => window.clearTimeout(t);
+  }, [answers, draftKey, isSubmitted, exercise.questions.length]);
 
-  const addLine = (questionId: string) => {
-    if (isSubmitted) return;
-    const lines = [...(answers[questionId] || ['', '', ''])];
-    lines.push('');
-    setAnswers((prev) => ({ ...prev, [questionId]: lines }));
-    setTimeout(() => {
-      const newIndex = lines.length - 1;
-      const el = document.getElementById(`input-${questionId}-${newIndex}`);
-      if (el) el.focus();
-    }, 40);
-  };
+  // Chronomètre
+  useEffect(() => {
+    if (exercise.questions.length === 0 || isSubmitted || isTimerPaused) return;
+    const id = window.setInterval(() => {
+      setElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [exercise.questions.length, isSubmitted, isTimerPaused]);
+
+  const updateLine = useCallback(
+    (questionId: string, lineIndex: number, text: string) => {
+      if (isSubmitted) return;
+      setAnswers((prev) => {
+        const lines = [...(prev[questionId] || ['', '', ''])];
+        lines[lineIndex] = text;
+        return { ...prev, [questionId]: lines };
+      });
+    },
+    [isSubmitted]
+  );
+
+  const addLine = useCallback(
+    (questionId: string) => {
+      if (isSubmitted) return;
+      setAnswers((prev) => {
+        const lines = [...(prev[questionId] || ['', '', '']), ''];
+        const newIndex = lines.length - 1;
+        setTimeout(() => {
+          document.getElementById(`input-${questionId}-${newIndex}`)?.focus();
+        }, 40);
+        return { ...prev, [questionId]: lines };
+      });
+    },
+    [isSubmitted]
+  );
+
+  const insertSymbol = useCallback(
+    (sym: string) => {
+      if (isSubmitted || exercise.questions.length === 0) return;
+      const target = activeFieldRef.current || {
+        questionId: exercise.questions[0].id,
+        lineIndex: 0
+      };
+      const inputEl = document.getElementById(
+        `input-${target.questionId}-${target.lineIndex}`
+      ) as HTMLInputElement | null;
+
+      setAnswers((prev) => {
+        const lines = [...(prev[target.questionId] || ['', '', ''])];
+        const currentText = lines[target.lineIndex] || '';
+        const start = inputEl?.selectionStart ?? currentText.length;
+        const end = inputEl?.selectionEnd ?? currentText.length;
+        lines[target.lineIndex] = currentText.slice(0, start) + sym + currentText.slice(end);
+        return { ...prev, [target.questionId]: lines };
+      });
+
+      setTimeout(() => {
+        if (inputEl) {
+          inputEl.focus();
+        }
+      }, 20);
+    },
+    [isSubmitted, exercise.questions]
+  );
 
   const handleKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
@@ -344,9 +467,6 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     }
   };
 
-  // ========================================================================
-  // CALCUL LOCAL DU SCORE DE SECOURS (SUR 20 POINTS)
-  // ========================================================================
   const calculateLocalScore = () => {
     let earnedTotal = 0;
     const qFeedbacks: Record<string, { points: number; maxPoints: number; feedback: string }> = {};
@@ -357,20 +477,20 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
       const maxPts = q.points;
 
       let pts = 0;
-      let fb = "";
+      let fb = '';
 
       if (text.length >= 70) {
         pts = maxPts;
-        fb = "Démonstration solide, calculs posés avec rigueur et argumentation claire.";
+        fb = 'Rédaction solide, argumentation structurée et démarche rigoureuse.';
       } else if (text.length >= 30) {
         pts = Math.round(maxPts * 0.65 * 2) / 2;
-        fb = "Bonne démarche d'ensemble. Précisez les étapes intermédiaires ou les unités.";
+        fb = "Bonne démarche d'ensemble. Précisez davantage les étapes intermédiaires.";
       } else if (text.length > 5) {
         pts = Math.max(0.5, Math.round(maxPts * 0.3 * 2) / 2);
-        fb = "Réponse partielle. Étoffez votre raisonnement théorique.";
+        fb = 'Réponse partielle. Développez votre raisonnement.';
       } else {
         pts = 0;
-        fb = "Aucune réponse rédigée.";
+        fb = 'Aucune réponse rédigée.';
       }
 
       earnedTotal += pts;
@@ -380,30 +500,20 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     const finalScore = Math.min(20, Math.max(0, Math.round(earnedTotal * 2) / 2));
     const feedbackGlobal =
       finalScore >= 16
-        ? "Excellente copie ! Votre raisonnement est rigoureux, les démonstrations sont claires et les conclusions parfaitement argumentées."
+        ? 'Excellente copie ! Votre raisonnement est rigoureux, clair et bien argumenté.'
         : finalScore >= 12
-        ? "Bon travail d'analyse. Les concepts fondamentaux sont compris, continuez à soigner la précision des calculs."
+        ? "Bon travail d'analyse. Les notions clés sont comprises, peaufinez la précision."
         : finalScore >= 8
-        ? "Travail encourageant mais incomplet. Étudiez attentivement les étapes du corrigé officiel pour consolider votre démarche."
-        : "Résultats insuffisants. Reprenez pas à pas le corrigé officiel et refaites l'exercice pour assimiler la méthode.";
+        ? 'Travail encourageant mais incomplet. Comparez attentivement votre copie au corrigé.'
+        : "Résultats à consolider. Reprenez le corrigé officiel étape par étape puis refaites l'exercice.";
 
-    return {
-      scoreTotal: finalScore,
-      feedbackGlobal,
-      questionsFeedback: qFeedbacks
-    };
+    return { scoreTotal: finalScore, feedbackGlobal, questionsFeedback: qFeedbacks };
   };
 
-  // ========================================================================
-  // SOUMISSION À LA CORRECTION PAR L'IA (AVEC CERCLE QUI TOURNE)
-  // ========================================================================
   const handleSubmitForGrading = async () => {
     setIsGrading(true);
-
     const userName = localStorage.getItem('unifolder_user_name') || 'Étudiant StudyCloud';
     const userId = localStorage.getItem('unifolder_user_id') || 'default-user';
-
-    // Simulation minimale d'un délai d'analyse IA pour un retour visuel fluide
     const startTime = Date.now();
 
     try {
@@ -413,7 +523,7 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
           context: exercise.context,
           sections: [
             {
-              title: "Exercice Écrit",
+              title: 'Exercice Écrit',
               problem_statement: exercise.context,
               questions: exercise.questions.map((q) => ({
                 id: q.id,
@@ -437,14 +547,12 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
         topic: exercise.title
       });
 
-      // Garantir au moins 1.5s d'animation du cercle pour que l'utilisateur voie l'IA réfléchir
       const elapsed = Date.now() - startTime;
-      if (elapsed < 1400) {
-        await new Promise((r) => setTimeout(r, 1400 - elapsed));
+      if (elapsed < 1200) {
+        await new Promise((r) => setTimeout(r, 1200 - elapsed));
       }
 
       if (res && typeof res.scoreTotal === 'number') {
-        // Adaptation des feedbacks par question si fournis
         const local = calculateLocalScore();
         setGradingResult({
           scoreTotal: res.scoreTotal,
@@ -452,44 +560,51 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
           questionsFeedback: (res as any).questionsFeedback || local.questionsFeedback
         });
       } else {
-        throw new Error("Format de notation non standard");
+        throw new Error('Format de notation non standard');
       }
     } catch (err) {
-      console.warn("[Grade Written Exercise Fallback]", err);
+      console.warn('[Grade Written Exercise Fallback]', err);
       const elapsed = Date.now() - startTime;
-      if (elapsed < 1400) {
-        await new Promise((r) => setTimeout(r, 1400 - elapsed));
+      if (elapsed < 1000) {
+        await new Promise((r) => setTimeout(r, 1000 - elapsed));
       }
-      const local = calculateLocalScore();
-      setGradingResult(local);
+      setGradingResult(calculateLocalScore());
     } finally {
       setIsGrading(false);
       setIsSubmitted(true);
-      // Défilement doux vers la bannière de score
       setTimeout(() => {
         document.getElementById('exercise-score-banner')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 100);
     }
   };
 
-  const handleResetAll = () => {
-    if (window.confirm('Voulez-vous réinitialiser cet exercice et effacer vos réponses pour recommencer ?')) {
-      const cleared: Record<string, string[]> = {};
-      exercise.questions.forEach((q) => {
-        cleared[q.id] = ['', '', ''];
-      });
-      setAnswers(cleared);
-      setIsSubmitted(false);
-      setGradingResult(null);
+  const confirmResetAll = useCallback(() => {
+    const cleared: Record<string, string[]> = {};
+    exercise.questions.forEach((q) => {
+      cleared[q.id] = ['', '', ''];
+    });
+    setAnswers(cleared);
+    setIsSubmitted(false);
+    setGradingResult(null);
+    setElapsedSeconds(0);
+    setIsTimerPaused(false);
+    setShowResetConfirm(false);
+    if (draftKey) {
+      try {
+        window.localStorage.removeItem(draftKey);
+      } catch {}
     }
-  };
+  }, [exercise.questions, draftKey]);
 
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const isDarkUi = theme === 'dark';
+  const isDarkSheet = isDarkUi && !forceLightForPdf;
 
   const handleDownload = async () => {
     if (isExportingPdf) return;
     try {
       setIsExportingPdf(true);
+      if (isDarkUi) setForceLightForPdf(true);
+      await new Promise((r) => setTimeout(r, 120));
       await exportExercicesPdf({
         title: exercise.title,
         context: exercise.context,
@@ -497,241 +612,398 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
         answers,
         correction: exercise.correction,
         gradingResult,
-        isSubmitted,
+        isSubmitted
       });
       setDownloaded(true);
       setTimeout(() => setDownloaded(false), 2500);
     } catch (err) {
       console.error('Erreur export PDF exercice:', err);
     } finally {
+      setForceLightForPdf(false);
       setIsExportingPdf(false);
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const handleCopyCorrection = useCallback(() => {
+    const parts: string[] = [`CORRIGÉ OFFICIEL — ${exercise.title.toUpperCase()}\n`];
+    exercise.questions.forEach((q) => {
+      parts.push(`Question ${q.number} (${formatPoints(q.points)} pts) : ${q.text}`);
+      if (q.sampleAnswer) parts.push(`→ ${q.sampleAnswer}`);
+      parts.push('');
+    });
+    if (exercise.correction.steps) {
+      parts.push(`DÉMARCHE GLOBALE :\n${exercise.correction.steps}`);
+    }
+    navigator.clipboard.writeText(parts.join('\n'));
+    setCopiedCorrection(true);
+    setTimeout(() => setCopiedCorrection(false), 2000);
+  }, [exercise]);
 
+  // États génération / vide
   if (!exercise.questions || exercise.questions.length === 0) {
+    const isGenerating = Boolean(
+      data?.status === 'generating' ||
+        data?.status === 'queued' ||
+        data?.content?.status === 'generating' ||
+        data?.content?.status === 'queued'
+    );
+
+    if (isGenerating) {
+      return (
+        <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-orange-500/35 p-8 text-center space-y-4 shadow-xl animate-pulse">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-orange-500/15 border border-orange-500/35 text-orange-400 flex items-center justify-center">
+              <RotateCcw className="w-7 h-7 animate-spin" />
+            </div>
+            <h3 className="text-lg font-bold text-white">Rédaction des exercices écrits...</h3>
+            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              L'agent IA conçoit les questions d'application, le barème sur 20 et les corrigés détaillés.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+        <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-slate-700/80 p-8 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-800 border border-slate-700 text-orange-400 flex items-center justify-center">
+            <PenLine className="w-7 h-7" />
+          </div>
           <h3 className="text-lg font-bold text-white">Exercices écrits non disponibles</h3>
           <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-            Cette série d'exercices n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+            Aucune série d'exercices écrits n'a encore été générée pour ce document.
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('trigger-creation-generate', { detail: { type: 'exercices-ecrits' } })
+              );
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold transition-all active:scale-95 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Générer des exercices écrits</span>
+          </button>
         </div>
       </div>
     );
   }
 
+  const answeredQuestionsCount = exercise.questions.filter((q) =>
+    (answers[q.id] || []).some((line) => line.trim().length > 0)
+  ).length;
+
   return (
-    <div id="module-exercices-ecrits" className="w-full min-h-full bg-slate-100/70 flex flex-col pb-24 font-sans">
-      {/* 
-        Barre d'outils FIXE (sticky top-0) collée immédiatement au sommet sans espace vide
-      */}
+    <div
+      id="module-exercices-ecrits"
+      data-theme={theme}
+      className={`w-full min-h-full flex flex-col pb-24 font-sans transition-colors ${
+        isDarkUi ? 'bg-[#0D1017]' : 'bg-slate-100'
+      }`}
+    >
+      {/* Barre supérieure sticky */}
       <div
         id="exercices-fixed-toolbar"
-        className="sticky top-0 z-30 w-full bg-[#1e293b]/95 backdrop-blur-md border-b border-slate-700/80 px-4 sm:px-6 md:px-8 py-2.5 transition-all text-white shadow-md shrink-0"
+        className={`sticky top-0 z-30 w-full backdrop-blur-md border-b px-3 sm:px-6 py-2.5 shadow-md shrink-0 no-print ${
+          isDarkUi
+            ? 'bg-[#141824]/95 border-slate-700/90 text-slate-100'
+            : 'bg-white/95 border-stone-200 text-stone-900'
+        }`}
       >
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
-          {/* Titre et statut */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 font-bold shadow-xs">
-              <GraduationCap className="w-4 h-4" />
+        <div className="max-w-4xl mx-auto space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                <GraduationCap className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-xs sm:text-sm font-bold truncate max-w-[170px] sm:max-w-xs">
+                  {exercise.title}
+                </h2>
+                <div className="flex items-center gap-2 text-[11px] opacity-75">
+                  <span>
+                    {answeredQuestionsCount}/{exercise.questions.length} rédigée
+                    {answeredQuestionsCount > 1 ? 's' : ''}
+                  </span>
+                  {draftSavedFlag && !isSubmitted && (
+                    <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                      <Save className="w-3 h-3" />
+                      Brouillon sauvé
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-bold text-white truncate max-w-[220px] sm:max-w-sm">
-                {exercise.title}
-              </h2>
-              <span className="text-[11px] text-zinc-400 hidden sm:inline-block">
-                {isSubmitted
-                  ? `Copie corrigée • Note : ${gradingResult?.scoreTotal ?? 0} / 20 pts`
-                  : `Épreuve écrite • ${exercise.questions.length} question${exercise.questions.length > 1 ? 's' : ''} • Barème : 20 points`}
-              </span>
-            </div>
-          </div>
 
-          {/* Actions : Soumettre / Réinitialiser / Télécharger / Imprimer */}
-          <div className="flex items-center gap-2 shrink-0">
-            {!isSubmitted ? (
-              <button
-                id="btn-toolbar-submit-exercise"
-                type="button"
-                disabled={isGrading}
-                onClick={handleSubmitForGrading}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
-                title="Soumettre vos réponses pour correction"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Soumettre la copie</span>
-              </button>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/80 border border-emerald-600 text-emerald-300 text-xs font-bold">
-                <Check className="w-3.5 h-3.5" />
-                <span>Noté {gradingResult?.scoreTotal ?? 0}/20</span>
-              </span>
-            )}
-
-            {/* Bouton Télécharger */}
-            <button
-              id="btn-download-exercices"
-              onClick={handleDownload}
-              disabled={isExportingPdf}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 text-xs font-semibold transition-colors shadow-2xs cursor-pointer"
-              title="Télécharger la copie en format PDF"
-            >
-              {downloaded ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Téléchargé en PDF</span>
-                </>
-              ) : isExportingPdf ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                  <span className="hidden sm:inline">Génération PDF...</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 text-zinc-300" />
-                  <span className="hidden sm:inline">Télécharger (PDF)</span>
-                </>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {/* Chronomètre */}
+              {!isSubmitted && (
+                <button
+                  type="button"
+                  onClick={() => setIsTimerPaused((p) => !p)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-mono font-bold cursor-pointer ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-slate-700 text-slate-200'
+                      : 'bg-stone-100 border-stone-300 text-stone-800'
+                  }`}
+                  title={isTimerPaused ? 'Reprendre' : 'Mettre en pause'}
+                >
+                  <Clock className="w-3.5 h-3.5 text-orange-400" />
+                  <span>{formatDuration(elapsedSeconds)}</span>
+                  {isTimerPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3 opacity-60" />}
+                </button>
               )}
-            </button>
 
-            {/* Bouton Imprimer */}
-            <button
-              id="btn-print-exercices"
-              onClick={handlePrint}
-              className="p-1.5 rounded-lg bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 text-zinc-300 transition-colors shadow-2xs cursor-pointer"
-              title="Imprimer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-            </button>
+              {!isSubmitted ? (
+                <button
+                  id="btn-toolbar-submit-exercise"
+                  type="button"
+                  disabled={isGrading}
+                  onClick={handleSubmitForGrading}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Soumettre</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/45 text-emerald-400 text-xs font-bold">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{gradingResult?.scoreTotal ?? 0}/20</span>
+                </span>
+              )}
 
-            {/* Bouton Réinitialiser */}
-            <button
-              id="btn-reset-exercices"
-              onClick={handleResetAll}
-              className="p-1.5 rounded-lg bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-colors shadow-2xs cursor-pointer"
-              title="Recommencer et effacer les réponses"
-              aria-label="Réinitialiser"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
+              <button
+                id="btn-download-exercices"
+                type="button"
+                onClick={handleDownload}
+                disabled={isExportingPdf}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 hover:bg-slate-700 text-slate-200'
+                    : 'bg-white border-stone-300 hover:bg-stone-50 text-stone-800'
+                }`}
+                title="Télécharger en PDF A4"
+              >
+                {downloaded ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : isExportingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">{downloaded ? 'PDF prêt' : 'PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-amber-300'
+                    : 'bg-white border-stone-300 text-indigo-600'
+                }`}
+                title={isDarkUi ? 'Passer en papier clair' : 'Passer en mode sombre Studio'}
+              >
+                {isDarkUi ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                id="btn-print-exercices"
+                type="button"
+                onClick={() => window.print()}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-slate-300 hover:text-white'
+                    : 'bg-white border-stone-300 text-stone-700'
+                }`}
+                title="Imprimer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                id="btn-reset-exercices"
+                type="button"
+                onClick={() => setShowResetConfirm(true)}
+                className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  isDarkUi
+                    ? 'bg-[#1B2131] border-slate-700 text-slate-400 hover:text-rose-400'
+                    : 'bg-white border-stone-300 text-stone-500 hover:text-rose-600'
+                }`}
+                title="Réinitialiser la copie"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
+
+          {/* Barre de symboles scientifiques 1 clic (uniquement en mode rédaction) */}
+          {!isSubmitted && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <span className={`text-[10px] font-bold uppercase tracking-wider mr-1 shrink-0 ${isDarkUi ? 'text-slate-400' : 'text-stone-500'}`}>
+                Symboles :
+              </span>
+              {MATH_SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertSymbol(sym)}
+                  className={`px-2 py-0.5 rounded-md border text-xs font-mono font-bold transition-colors shrink-0 cursor-pointer active:scale-95 ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-slate-700 text-slate-200 hover:border-orange-400 hover:text-orange-300'
+                      : 'bg-stone-100 border-stone-300 text-stone-800 hover:bg-orange-50 hover:border-orange-400'
+                  }`}
+                  title={`Insérer « ${sym} » dans la ligne active`}
+                >
+                  {sym}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 
-        FEUILLE D'EXERCICE ACADÉMIQUE STANDARD CENTRÉE (Format Concours / Université)
-        Taille compacte et proportionnée : les questions sont directement visibles !
-      */}
-      <div className="flex-1 w-full flex justify-center py-4 sm:py-6 px-3 sm:px-6">
-        <div id="exercices-printable-sheet" className="w-full max-w-4xl bg-white rounded-xl sm:rounded-2xl shadow-xl border border-stone-300 text-stone-900 p-5 sm:p-8 md:p-10 space-y-6">
-
-          {/* En-tête officiel proportionné (compact, sobre, académique) */}
-          <header className="border-b-2 border-stone-800 pb-4 space-y-2.5">
+      {/* Feuille d'exercice académique */}
+      <div className="flex-1 w-full flex justify-center py-5 sm:py-7 px-3 sm:px-6">
+        <div
+          id="exercices-printable-sheet"
+          className={`w-full max-w-4xl rounded-2xl shadow-xl border p-5 sm:p-8 md:p-10 space-y-6 transition-colors ${
+            isDarkSheet
+              ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+              : 'bg-white border-stone-300 text-stone-900'
+          }`}
+        >
+          {/* En-tête officiel */}
+          <header
+            className={`border-b-2 pb-4 space-y-2.5 ${
+              isDarkSheet ? 'border-slate-600' : 'border-stone-800'
+            }`}
+          >
             <div className="flex items-center justify-between gap-3 text-left">
               <div>
-                <span className="text-[10px] sm:text-[11px] font-mono uppercase tracking-widest text-stone-500 block font-bold">
-                  DKD School Numérique • StudyCloud
+                <span
+                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-widest block font-bold ${
+                    isDarkSheet ? 'text-orange-400' : 'text-stone-500'
+                  }`}
+                >
+                  StudyCloud • DKD School Numérique
                 </span>
-                <span className="text-xs font-bold text-stone-800 uppercase tracking-wide">
+                <span className="text-xs font-bold uppercase tracking-wide">
                   Épreuve d'Exercice Écrit & Application
                 </span>
               </div>
-              <div className="text-right">
-                <span className="inline-block px-2.5 py-1 rounded bg-stone-100 border border-stone-300 text-stone-800 font-mono font-bold text-xs">
-                  Barème : 20 points
-                </span>
-              </div>
+              <span
+                className={`inline-block px-2.5 py-1 rounded-lg border font-mono font-bold text-xs ${
+                  isDarkSheet
+                    ? 'bg-[#1B2131] border-slate-700 text-orange-300'
+                    : 'bg-stone-100 border-stone-300 text-stone-800'
+                }`}
+              >
+                Barème : 20 points
+              </span>
             </div>
 
             <div className="pt-1 text-center">
-              <h1 className="text-base sm:text-xl font-serif font-black uppercase tracking-wide text-stone-900 leading-snug break-words">
+              <h1 className="text-base sm:text-xl font-serif font-black uppercase tracking-wide leading-snug break-words">
                 <MathText text={exercise.title} />
               </h1>
             </div>
 
-            <div className="text-center pt-0.5">
-              <p className="text-[11px] sm:text-xs text-stone-600 font-serif italic">
-                Consigne : Rédigez vos démonstrations et calculs pas à pas sur les lignes prévues. Cliquez sur le bouton « + » pour ajouter des lignes. Soumettez votre copie à la fin pour obtenir votre note sur 20 et le corrigé officiel.
-              </p>
-            </div>
+            <p
+              className={`text-center text-[11px] sm:text-xs font-serif italic ${
+                isDarkSheet ? 'text-slate-400' : 'text-stone-600'
+              }`}
+            >
+              Rédigez vos démonstrations étape par étape. Vos réponses sont sauvegardées automatiquement pendant la rédaction.
+            </p>
           </header>
 
-          {/* 
-            BANNIÈRE DE RÉSULTAT ET NOTE (Affichée UNIQUEMENT après soumission)
-          */}
+          {/* Bannière de résultat après soumission */}
           {isSubmitted && gradingResult && (
             <div
               id="exercise-score-banner"
-              className={`p-5 rounded-xl border shadow-sm space-y-3 animate-in fade-in zoom-in duration-200 ${
-                gradingResult.scoreTotal >= 16
-                  ? 'bg-gradient-to-r from-amber-50 via-white to-amber-50/80 border-amber-300'
-                  : gradingResult.scoreTotal >= 10
-                  ? 'bg-emerald-50/80 border-emerald-300'
-                  : 'bg-stone-50 border-stone-300'
+              className={`p-5 rounded-2xl border space-y-3 ${
+                isDarkSheet
+                  ? gradingResult.scoreTotal >= 14
+                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-100'
+                    : 'bg-orange-500/15 border-orange-500/45 text-orange-100'
+                  : gradingResult.scoreTotal >= 14
+                  ? 'bg-emerald-50 border-emerald-300 text-stone-900'
+                  : 'bg-amber-50 border-amber-300 text-stone-900'
               }`}
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-3">
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shrink-0 shadow-xs ${
-                      gradingResult.scoreTotal >= 16
-                        ? 'bg-amber-500'
-                        : gradingResult.scoreTotal >= 10
-                        ? 'bg-emerald-600'
-                        : 'bg-stone-700'
-                    }`}
-                  >
-                    <Award className="w-5 h-5" />
+                  <div className="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0">
+                    <Award className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="text-sm sm:text-base font-black text-stone-900 font-serif">
-                      Note Globale : {gradingResult.scoreTotal} / 20 points
+                    <h3 className="text-base sm:text-lg font-black font-serif">
+                      Note Globale : {gradingResult.scoreTotal} / 20 • Durée : {formatDuration(elapsedSeconds)}
                     </h3>
-                    <p className="text-xs text-stone-700 italic mt-0.5 font-serif">
-                      « {gradingResult.feedbackGlobal} »
-                    </p>
+                    <p className="text-xs italic mt-0.5 opacity-90">« {gradingResult.feedbackGlobal} »</p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleResetAll}
-                  className="px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 active:scale-95 text-white text-xs font-bold transition-all shadow-xs cursor-pointer ml-auto"
-                >
-                  Recommencer l'exercice
-                </button>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={handleCopyCorrection}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                      isDarkSheet
+                        ? 'bg-[#141824] border-slate-600 text-slate-200 hover:bg-slate-800'
+                        : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-50'
+                    }`}
+                  >
+                    {copiedCorrection ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCorrection ? 'Corrigé copié' : 'Copier le corrigé'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetConfirm(true)}
+                    className="px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold transition-all cursor-pointer"
+                  >
+                    Recommencer
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {/* Contexte / Énoncé du problème si présent */}
+          {/* Contexte / Énoncé si présent */}
           {exercise.context && (
-            <div className="w-full bg-stone-50/90 border-l-4 border-stone-800 rounded-r-xl p-4 sm:p-5 space-y-1.5 shadow-2xs">
-              <div className="flex items-center gap-2 text-stone-900 font-bold text-xs uppercase tracking-wider">
-                <BookOpen className="w-4 h-4 text-stone-700" />
-                <span>Énoncé & Contexte du Problème :</span>
+            <div
+              className={`w-full border-l-4 rounded-r-xl p-4 sm:p-5 space-y-1.5 ${
+                isDarkSheet
+                  ? 'bg-[#1B2131] border-orange-500 text-slate-200'
+                  : 'bg-stone-50 border-stone-800 text-stone-800'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider">
+                <BookOpen className="w-4 h-4 text-orange-400" />
+                <span>Énoncé & Contexte</span>
               </div>
-              <div className="text-stone-800 text-xs sm:text-sm font-medium leading-relaxed select-text break-words">
+              <div className="text-xs sm:text-sm font-medium leading-relaxed select-text break-words">
                 <MathText text={exercise.context} />
               </div>
             </div>
           )}
 
-          {/* ================================================================= */}
-          {/* QUESTIONS & LIGNES DE RÉDACTION DE L'ÉTUDIANT                     */}
-          {/* ================================================================= */}
-          <div className="space-y-7 pt-2">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-2">
-              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-stone-900 flex items-center gap-2">
-                <PenLine className="w-4 h-4 text-blue-600" />
-                <span>Questions à traiter & Espace de Rédaction</span>
+          {/* Questions & Rédaction */}
+          <div className="space-y-7 pt-1">
+            <div
+              className={`flex items-center justify-between border-b pb-2 ${
+                isDarkSheet ? 'border-slate-700' : 'border-stone-200'
+              }`}
+            >
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider flex items-center gap-2">
+                <PenLine className="w-4 h-4 text-blue-400" />
+                <span>Questions & Espace de Rédaction</span>
               </h3>
-              <span className="text-xs text-stone-500 font-medium">
+              <span className={`text-xs font-semibold ${isDarkSheet ? 'text-slate-400' : 'text-stone-500'}`}>
                 {exercise.questions.length} question{exercise.questions.length > 1 ? 's' : ''}
               </span>
             </div>
@@ -744,35 +1016,40 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
                 <section
                   key={q.id}
                   id={`question-card-${q.id}`}
-                  className="space-y-3.5 border-b border-stone-200/80 pb-7 last:border-b-0"
+                  className={`space-y-3.5 border-b pb-7 last:border-b-0 ${
+                    isDarkSheet ? 'border-slate-800' : 'border-stone-200/80'
+                  }`}
                 >
-                  {/* Énoncé de la question */}
-                  <div className="w-full bg-stone-50 border border-stone-200 rounded-xl p-3.5 sm:p-4 shadow-2xs">
+                  <div
+                    className={`w-full border rounded-xl p-3.5 sm:p-4 ${
+                      isDarkSheet
+                        ? 'bg-[#1B2131] border-slate-700/80'
+                        : 'bg-stone-50 border-stone-200'
+                    }`}
+                  >
                     <div className="flex items-start gap-2.5">
-                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-xs shrink-0 mt-0.5 shadow-2xs">
+                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-xs shrink-0 mt-0.5">
                         {q.number}
                       </span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-stone-900 text-xs sm:text-sm font-semibold leading-relaxed select-text break-words">
+                        <div className="text-xs sm:text-sm font-semibold leading-relaxed select-text break-words">
                           <MathText text={q.text} />
                         </div>
-                        <span className="text-[11px] text-stone-500 font-mono mt-0.5 block font-bold">
-                          Barème : {formatPoints(q.points)} {q.points > 1 ? "points" : "point"}
+                        <span
+                          className={`text-[11px] font-mono mt-1 block font-bold ${
+                            isDarkSheet ? 'text-orange-300' : 'text-stone-500'
+                          }`}
+                        >
+                          Barème : {formatPoints(q.points)} {q.points > 1 ? 'points' : 'point'}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Lignes d'écriture en pointillés avec bouton plus bleu toujours sur la dernière ligne */}
+                  {/* Lignes de rédaction */}
                   <div className="space-y-2 pt-1 pl-1 sm:pl-3">
-                    <div className="text-[11px] font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5 pb-0.5">
-                      <PenLine className="w-3.5 h-3.5 text-stone-600" />
-                      <span>Votre rédaction :</span>
-                    </div>
-
                     {lines.map((lineText, lineIdx) => {
                       const isLastLine = lineIdx === lines.length - 1;
-
                       return (
                         <div key={lineIdx} className="w-full flex items-center gap-2 group">
                           <div className="flex-1 relative flex items-center">
@@ -781,26 +1058,31 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
                               type="text"
                               value={lineText}
                               disabled={isSubmitted}
+                              onFocus={() => {
+                                activeFieldRef.current = { questionId: q.id, lineIndex: lineIdx };
+                              }}
                               onChange={(e) => updateLine(q.id, lineIdx, e.target.value)}
                               onKeyDown={(e) => handleKeyDown(e, q.id, lineIdx, lines.length)}
                               placeholder={
                                 lineIdx === 0 && lineText === ''
-                                  ? 'Rédigez votre réponse ou démonstration ici...'
+                                  ? 'Rédigez votre réponse ou démonstration ici (Entrée = ligne suivante)...'
                                   : ''
                               }
-                              className="w-full bg-transparent border-b-2 border-dotted border-stone-400 group-hover:border-stone-600 focus:border-blue-600 focus:border-solid focus:outline-hidden py-1.5 px-1 text-stone-900 text-xs sm:text-sm font-sans tracking-wide transition-colors placeholder:text-stone-400 placeholder:italic disabled:text-stone-700 disabled:border-stone-300"
+                              className={`w-full bg-transparent border-b-2 border-dotted focus:border-blue-500 focus:border-solid focus:outline-hidden py-1.5 px-1 text-xs sm:text-sm font-sans tracking-wide transition-colors placeholder:italic ${
+                                isDarkSheet
+                                  ? 'border-slate-600 text-slate-100 placeholder:text-slate-500 disabled:text-slate-300 disabled:border-slate-700'
+                                  : 'border-stone-400 text-stone-900 placeholder:text-stone-400 disabled:text-stone-700 disabled:border-stone-300'
+                              }`}
                             />
                           </div>
 
-                          {/* Petit bouton plus bleu toujours présent sur la dernière ligne */}
                           {isLastLine && !isSubmitted && (
                             <button
                               id={`btn-add-line-${q.id}`}
                               type="button"
                               onClick={() => addLine(q.id)}
-                              className="w-6 h-6 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs cursor-pointer transition-transform ml-1"
+                              className="w-6 h-6 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white flex items-center justify-center shrink-0 cursor-pointer transition-transform ml-1"
                               title="Ajouter une ligne supplémentaire"
-                              aria-label="Ajouter une ligne"
                             >
                               <Plus className="w-4 h-4 stroke-[2.5]" />
                             </button>
@@ -810,28 +1092,38 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
                     })}
                   </div>
 
-                  {/* 
-                    NOTE ET CORRIGÉ DE LA QUESTION (Affichés UNIQUEMENT après soumission)
-                  */}
+                  {/* Corrigé de la question après soumission */}
                   {isSubmitted && (
-                    <div className="mt-3 space-y-2.5 pt-1 pl-1 sm:pl-3 animate-in fade-in duration-200">
-                      {/* Points attribués à la question */}
+                    <div className="mt-3 space-y-2.5 pt-1 pl-1 sm:pl-3">
                       {qfb && (
-                        <div className="flex items-center justify-between text-xs font-bold bg-emerald-50 border border-emerald-200 text-emerald-950 px-3 py-1.5 rounded-lg shadow-2xs">
+                        <div
+                          className={`flex flex-wrap items-center justify-between gap-2 text-xs font-bold px-3.5 py-2 rounded-xl border ${
+                            isDarkSheet
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          }`}
+                        >
                           <span>
-                            Points attribués : <strong>{qfb.points} / {qfb.maxPoints} pts</strong>
+                            Points : <strong>{qfb.points} / {qfb.maxPoints} pts</strong>
                           </span>
-                          <span className="text-[11px] font-normal text-emerald-800 italic">
-                            {qfb.feedback}
-                          </span>
+                          <span className="text-[11px] font-normal italic opacity-90">{qfb.feedback}</span>
                         </div>
                       )}
 
-                      {/* Corrigé type de la question si disponible */}
                       {q.sampleAnswer && (
-                        <div className="p-3 bg-emerald-50/70 border-l-4 border-emerald-600 text-emerald-950 text-xs sm:text-sm rounded-r-lg space-y-1 shadow-2xs">
-                          <strong className="block text-[11px] uppercase tracking-wider text-emerald-800 font-bold">
-                            Corrigé officiel de la question {q.number} :
+                        <div
+                          className={`p-3.5 border-l-4 text-xs sm:text-sm rounded-r-xl space-y-1 ${
+                            isDarkSheet
+                              ? 'bg-[#1B2131] border-emerald-500 text-slate-200'
+                              : 'bg-emerald-50/70 border-emerald-600 text-emerald-950'
+                          }`}
+                        >
+                          <strong
+                            className={`block text-[11px] uppercase tracking-wider font-bold ${
+                              isDarkSheet ? 'text-emerald-400' : 'text-emerald-800'
+                            }`}
+                          >
+                            Corrigé officiel — Question {q.number}
                           </strong>
                           <MathText text={q.sampleAnswer} />
                         </div>
@@ -843,69 +1135,80 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
             })}
           </div>
 
-          {/* ================================================================= */}
-          {/* BOUTON DE SOUMISSION EN BAS DE LA FEUILLE (Avant Soumission)       */}
-          {/* ================================================================= */}
+          {/* Bouton Soumission ou Corrigé global */}
           {!isSubmitted ? (
-            <div className="pt-6 pb-2 flex flex-col items-center justify-center gap-2.5 border-t border-stone-200 text-center">
+            <div
+              className={`pt-6 pb-2 flex flex-col items-center justify-center gap-2.5 border-t text-center ${
+                isDarkSheet ? 'border-slate-700' : 'border-stone-200'
+              }`}
+            >
               <button
                 id="btn-submit-written-exercise-bottom"
                 type="button"
                 disabled={isGrading}
                 onClick={handleSubmitForGrading}
-                className="inline-flex items-center gap-2 px-8 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-98 disabled:opacity-50 text-white font-bold text-sm sm:text-base shadow-lg cursor-pointer transition-all"
+                className="inline-flex items-center gap-2 px-8 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 disabled:opacity-50 text-white font-bold text-sm sm:text-base shadow-lg cursor-pointer transition-all"
               >
                 <Sparkles className="w-5 h-5" />
-                <span>Soumettre à la correction</span>
+                <span>Soumettre ma copie à la correction IA</span>
               </button>
-
-              <span className="text-xs text-stone-500 font-sans">
-                L'IA corrigera l'ensemble de vos démonstrations et affichera votre note sur 20 ainsi que la correction détaillée.
+              <span className={`text-xs ${isDarkSheet ? 'text-slate-400' : 'text-stone-500'}`}>
+                L'IA évalue vos réponses, calcule votre note sur 20 et débloque le corrigé officiel.
               </span>
             </div>
           ) : (
-            /* ================================================================= */
-            /* CORRECTION OFFICIELLE COMPLÈTE & 2 EXEMPLES (Après Soumission)   */
-            /* ================================================================= */
-            <div className="pt-6 border-t-2 border-stone-300 space-y-6 animate-in fade-in duration-300">
-              <div className="w-full bg-gradient-to-br from-emerald-50 via-teal-50/60 to-emerald-50/40 border-2 border-emerald-500/80 rounded-2xl p-5 sm:p-7 space-y-5 text-emerald-950 shadow-md">
-                <div className="flex items-center gap-2.5 border-b border-emerald-300 pb-3">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-sm shadow-xs">
-                    <Check className="w-4 h-4" />
+            (exercise.correction.steps || exercise.correction.examples.length > 0) && (
+              <div
+                className={`pt-6 border-t-2 space-y-5 ${
+                  isDarkSheet ? 'border-slate-700' : 'border-stone-300'
+                }`}
+              >
+                <div
+                  className={`w-full border-2 rounded-2xl p-5 sm:p-7 space-y-5 ${
+                    isDarkSheet
+                      ? 'bg-emerald-500/10 border-emerald-500/45 text-slate-100'
+                      : 'bg-gradient-to-br from-emerald-50 via-teal-50/60 to-emerald-50/40 border-emerald-500/80 text-emerald-950'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 border-b border-emerald-500/30 pb-3">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
+                      <Check className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="font-serif font-black text-sm sm:text-base uppercase tracking-wide">
+                        Corrigé Officiel & Méthodologie
+                      </h3>
+                      <span className="text-[11px] opacity-80">Résolution détaillée étape par étape</span>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="font-serif font-black text-sm sm:text-base uppercase tracking-wide text-emerald-900">
-                      Corrigé Officiel Étape par Étape
-                    </h3>
-                    <span className="text-[11px] text-emerald-700">
-                      Résolution pas à pas & Exemples concrets d'application
-                    </span>
-                  </div>
-                </div>
 
-                {/* Étapes de résolution */}
-                <div className="space-y-1.5">
-                  <strong className="block text-xs uppercase tracking-wider text-emerald-800 font-bold">
-                    Démonstration & Démarche Analytique :
-                  </strong>
-                  <div className="text-xs sm:text-sm font-sans leading-relaxed text-emerald-950 bg-white/90 p-4 rounded-xl border border-emerald-200 break-words shadow-2xs">
-                    <MathText text={exercise.correction.steps} />
-                  </div>
-                </div>
+                  {exercise.correction.steps && (
+                    <div
+                      className={`text-xs sm:text-sm leading-relaxed p-4 rounded-xl border break-words ${
+                        isDarkSheet
+                          ? 'bg-[#141824] border-slate-700 text-slate-200'
+                          : 'bg-white/90 border-emerald-200 text-emerald-950'
+                      }`}
+                    >
+                      <MathText text={exercise.correction.steps} />
+                    </div>
+                  )}
 
-                {/* Deux exemples concrets d'application */}
-                {Array.isArray(exercise.correction.examples) && exercise.correction.examples.length > 0 && (
-                  <div className="space-y-2.5 pt-2">
-                    <strong className="block text-xs uppercase tracking-wider text-emerald-800 font-bold">
-                      Deux Exemples Concrets d'Application :
-                    </strong>
-                    <div className="grid grid-cols-1 gap-3">
-                      {exercise.correction.examples.map((ex, exIdx) => (
-                        <div
-                          key={exIdx}
-                          className="p-3.5 bg-white/90 border border-emerald-300/80 rounded-xl shadow-2xs text-xs sm:text-sm text-emerald-950 leading-relaxed font-sans"
-                        >
-                          <div className="flex items-start gap-2.5">
+                  {exercise.correction.examples.length > 0 && (
+                    <div className="space-y-2.5 pt-1">
+                      <strong className="block text-xs uppercase tracking-wider font-bold text-emerald-400">
+                        Exemples d'application
+                      </strong>
+                      <div className="grid grid-cols-1 gap-3">
+                        {exercise.correction.examples.map((ex, exIdx) => (
+                          <div
+                            key={exIdx}
+                            className={`p-3.5 border rounded-xl text-xs sm:text-sm leading-relaxed flex items-start gap-2.5 ${
+                              isDarkSheet
+                                ? 'bg-[#141824] border-slate-700 text-slate-200'
+                                : 'bg-white/90 border-emerald-300/80 text-emerald-950'
+                            }`}
+                          >
                             <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0 mt-0.5">
                               {exIdx + 1}
                             </span>
@@ -913,32 +1216,79 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
                               <MathText text={ex} />
                             </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
+            )
           )}
         </div>
       </div>
 
-      {/* =================================================================== */}
-      {/* INDICATEUR DE CHARGEMENT DE LA CORRECTION PAR L'IA (Cercle qui tourne) */}
-      {/* =================================================================== */}
+      {/* Modale propre de confirmation de réinitialisation */}
+      {showResetConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`rounded-2xl max-w-sm w-full p-6 border shadow-2xl space-y-4 ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700 text-slate-100'
+                : 'bg-white border-stone-200 text-stone-900'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold">Effacer votre copie ?</h3>
+                <p className={`text-xs ${isDarkUi ? 'text-slate-400' : 'text-stone-500'}`}>
+                  Toutes vos réponses rédigées et votre brouillon seront réinitialisés.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowResetConfirm(false)}
+                className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  isDarkUi
+                    ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    : 'border-stone-300 text-stone-700 hover:bg-stone-50'
+                }`}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={confirmResetAll}
+                className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Réinitialiser
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Overlay de correction IA */}
       {isGrading && (
-        <div className="fixed inset-0 z-50 bg-stone-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 sm:p-8 max-w-sm w-full text-center space-y-4 shadow-2xl border border-stone-200 animate-in fade-in zoom-in duration-150">
-            <div className="w-14 h-14 rounded-full bg-blue-50 text-blue-600 mx-auto flex items-center justify-center border border-blue-200">
-              <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`rounded-2xl p-6 sm:p-8 max-w-sm w-full text-center space-y-4 shadow-2xl border ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700 text-slate-100'
+                : 'bg-white border-stone-200 text-stone-900'
+            }`}
+          >
+            <div className="w-14 h-14 rounded-full bg-blue-500/15 text-blue-400 mx-auto flex items-center justify-center border border-blue-500/35">
+              <Loader2 className="w-8 h-8 animate-spin" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-stone-900 font-serif">
-                Correction par l'IA en cours...
-              </h3>
-              <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
-                L'intelligence artificielle analyse la rigueur de votre rédaction, vérifie vos calculs et vos démonstrations, et calcule vos points sur 20.
+              <h3 className="text-base sm:text-lg font-bold font-serif">Correction par l'IA en cours...</h3>
+              <p className={`text-xs mt-1.5 leading-relaxed ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
+                L'agent analyse vos démonstrations, vérifie vos réponses et calcule votre note sur 20.
               </p>
             </div>
           </div>
@@ -947,4 +1297,3 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     </div>
   );
 }
-
