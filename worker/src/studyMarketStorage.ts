@@ -389,6 +389,7 @@ export async function computeStudyMarketStorageUsage(
         'payment_status', 'payment_reference', 'approval_status', 'rejection_reason',
         'reviewed_by', 'reviewed_at', 'creative_headline', 'creative_subtitle',
         'creative_badge', 'creative_cta', 'creative_image_url', 'creative_theme',
+        'creative_flash_theme', 'creative_mode', 'per_product_overrides_json',
         'keywords', 'flash_end_at',
       ],
       where: 'seller_id = ?',
@@ -748,7 +749,9 @@ export async function computeStudyMarketStorageUsage(
     db.prepare('SELECT logo_url, banner_url FROM seller_stores WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
     db.prepare('SELECT video_url, thumbnail_url FROM seller_videos WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
     db.prepare('SELECT cover_url FROM seller_collections WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT creative_image_url, per_product_overrides_json FROM seller_ad_campaigns WHERE seller_id = ?').bind(userId).all().catch(() =>
+      db.prepare('SELECT creative_image_url FROM seller_ad_campaigns WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] }))
+    ),
     db.prepare('SELECT r2_key, file_url, size_bytes FROM seller_ai_files WHERE seller_id = ?').bind(userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT return_proof_url FROM marketplace_orders WHERE (seller_id = ? OR buyer_id = ?) AND COALESCE(return_proof_url, '') != ''").bind(userId, userId).all().catch(() => ({ results: [] })),
     db.prepare("SELECT media_urls_json FROM product_reviews WHERE (user_id = ? OR product_id IN (SELECT id FROM products WHERE seller_id = ?)) AND COALESCE(media_urls_json, '[]') != '[]'").bind(userId, userId).all().catch(() => ({ results: [] })),
@@ -792,6 +795,17 @@ export async function computeStudyMarketStorageUsage(
   }
   for (const a of adMediaRows?.results || []) {
     registerUrlOrKey(a.creative_image_url, 0);
+    if (a.per_product_overrides_json) {
+      try {
+        const ovMap = JSON.parse(String(a.per_product_overrides_json || '{}'));
+        if (ovMap && typeof ovMap === 'object') {
+          for (const ov of Object.values(ovMap)) {
+            const img = (ov as any)?.imageUrl ?? (ov as any)?.image_url;
+            if (img) registerUrlOrKey(img, 0);
+          }
+        }
+      } catch {}
+    }
   }
   for (const f of aiFileRows?.results || []) {
     const sz = Math.max(0, Number(f.size_bytes || 0));

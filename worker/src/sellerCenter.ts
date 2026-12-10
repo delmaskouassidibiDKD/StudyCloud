@@ -13,6 +13,7 @@
 import { FULL_MARKETPLACE_TAXONOMY } from './marketplaceTaxonomy';
 import {
   AD_CURRENCY_RATES_FROM_XOF,
+  ALLOWED_AD_THEMES,
   buildSellerAdsDashboardPayload,
   cleanAdText,
   computeAdExtraProductSurcharge,
@@ -20,9 +21,12 @@ import {
   ensureSellerAdWallet,
   ensureStudyMarketAdTables,
   ensureStudyMarketAppSeeded,
+  normalizeCreativeMode,
   readAdGlobalConfig,
   refundUnusedCampaignBudget,
   sanitizeAdImageUrl,
+  sanitizeAdOverrideEntry,
+  sanitizePerProductOverridesMap,
   syncProductBoostFlagsForSeller,
   syncSellerFlashSaleProducts,
   syncWalletReservedBalance,
@@ -4751,74 +4755,66 @@ export async function handleSellerCenterRoutes(
         : 'all',
     };
 
-    const creativeHeadline = cleanAdText(body.creative_headline || name, 90);
+    const creativeHeadline = cleanAdText(body.creative_headline || '', 90);
     const creativeSubtitle = cleanAdText(body.creative_subtitle || '', 150);
     const creativeBadge = cleanAdText(body.creative_badge || '', 32);
     const creativeCta = cleanAdText(body.creative_cta || '', 32);
     const creativeImageUrl = sanitizeAdImageUrl(body.creative_image_url);
-    const ALLOWED_AD_THEMES = [
-      'dark',
-      'orange',
-      'amber',
-      'flash',
-      'slate',
-      'xmas_countdown',
-      'xmas_emerald',
-      'xmas_midnight',
-      'flash_vip_black',
-      'flash_diagonal',
-      'flash_neon_pulse',
-      'minimal_white',
-      'promo_ticket',
-    ];
-    const creativeTheme = ALLOWED_AD_THEMES.includes(String(body.creative_theme || ''))
+    const creativeTheme = (ALLOWED_AD_THEMES as readonly string[]).includes(String(body.creative_theme || ''))
       ? String(body.creative_theme)
       : adFormat === 'flash_deal'
       ? 'flash'
       : 'dark';
     const creativeFlashTheme =
       adFormat === 'global_campaign'
-        ? ALLOWED_AD_THEMES.includes(String(body.creative_flash_theme || ''))
+        ? (ALLOWED_AD_THEMES as readonly string[]).includes(String(body.creative_flash_theme || ''))
           ? String(body.creative_flash_theme)
           : 'flash'
         : '';
 
-    // (excludedIds déjà résolu plus haut avant le calcul tarifaire par volume)
+    const creativeMode =
+      targetScope === 'shop' ? 'global' : normalizeCreativeMode(body.creative_mode);
 
-    // Personnalisation individuelle produit par produit (textes + prix flash réduit)
-    const sanitizePerProductOverrides = (raw: any): Record<string, any> => {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-      const out: Record<string, any> = {};
-      const entries = Object.entries(raw).slice(0, 200);
-      for (const [pidRaw, val] of entries) {
-        const pid = cleanAdText(pidRaw, 80);
-        if (!pid || !val || typeof val !== 'object') continue;
-        const v: any = val;
-        const headline = cleanAdText(v.headline, 90);
-        const subtitle = cleanAdText(v.subtitle, 140);
-        const badge = cleanAdText(v.badge, 32);
-        const cta = cleanAdText(v.cta, 32);
-        const orig = Math.max(0, Math.round(Number(v.flashOriginalPrice || 0) || 0));
-        const promo = Math.max(0, Math.round(Number(v.flashPromoPrice || 0) || 0));
-        let pct = Math.max(0, Math.min(95, Math.round(Number(v.flashDiscountPct || 0) || 0)));
-        if (orig > 0 && promo > 0 && promo < orig) {
-          pct = Math.max(1, Math.min(95, Math.round(((orig - promo) / orig) * 100)));
-        }
-        if (headline || subtitle || badge || cta || promo > 0 || pct > 0) {
-          out[pid] = {
-            ...(headline ? { headline } : {}),
-            ...(subtitle ? { subtitle } : {}),
-            ...(badge ? { badge } : {}),
-            ...(cta ? { cta } : {}),
-            ...(orig > 0 ? { flashOriginalPrice: orig } : {}),
-            ...(promo > 0 && (orig === 0 || promo < orig) ? { flashPromoPrice: promo } : {}),
-            ...(pct > 0 ? { flashDiscountPct: pct } : {}),
-          };
+    let perProductOverrides: Record<string, any> = {};
+    if (
+      creativeMode === 'per_product' &&
+      targetScope !== 'shop' &&
+      body.per_product_overrides &&
+      typeof body.per_product_overrides === 'object' &&
+      !Array.isArray(body.per_product_overrides)
+    ) {
+      let allowedOverrideIds: Set<string>;
+      if (targetScope === 'selected_products') {
+        allowedOverrideIds = new Set(verifiedProductIds);
+      } else {
+        const candidatePids = Object.keys(body.per_product_overrides)
+          .map((k) => cleanAdText(k, 80))
+          .filter((k) => k && !excludedSet.has(k))
+          .slice(0, 400);
+        allowedOverrideIds = new Set<string>();
+        for (let i = 0; i < candidatePids.length; i += 100) {
+          const chunk = candidatePids.slice(i, i + 100);
+          if (chunk.length === 0) continue;
+          const ph = chunk.map(() => '?').join(',');
+          const ownedChunk = await safeAll(
+            db,
+            `SELECT id FROM products WHERE seller_id = ? AND id IN (${ph})`,
+            [sellerId, ...chunk]
+          );
+          for (const r of ownedChunk) {
+            if (r?.id) allowedOverrideIds.add(String(r.id));
+          }
         }
       }
-      return out;
-    };
-    const perProductOverrides = sanitizePerProductOverrides(body.per_product_overrides);
+      const sanitizedOverrides = sanitizePerProductOverridesMap(
+        body.per_product_overrides,
+        allowedOverrideIds
+      );
+      if (sanitizedOverrides.error) {
+        return errorResponse(sanitizedOverrides.error, 400, origin);
+      }
+      perProductOverrides = sanitizedOverrides.map;
+    }
 
     const flashOriginalPrice = Math.max(0, Math.round(Number(body.flash_original_price || 0) || 0));
     const flashPromoPrice = Math.max(0, Math.round(Number(body.flash_promo_price || 0) || 0));
@@ -4955,14 +4951,14 @@ export async function handleSellerCenterRoutes(
     await safeExec(
       db,
       `INSERT INTO seller_ad_campaigns (
-        id, seller_id, name, promote_type, target_ids_json, excluded_ids_json, per_product_overrides_json,
+        id, seller_id, name, promote_type, target_ids_json, excluded_ids_json, per_product_overrides_json, creative_mode,
         objective, targeting_json, daily_budget, total_budget, duration_days, start_date, end_date, status,
         ad_format, target_scope, target_category, billing_model, plan_id, target_impressions,
         cpc_rate_fcfa, cpm_rate_fcfa, remaining_budget_fcfa, gift_used_fcfa, paid_used_fcfa,
         payment_status, approval_status, creative_headline, creative_subtitle, creative_badge,
         creative_cta, creative_image_url, creative_theme, creative_flash_theme, flash_discount_pct,
         flash_original_price, flash_promo_price, flash_end_at, is_free_privileged_ad, keywords_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
       [
         campaignId,
         sellerId,
@@ -4971,6 +4967,7 @@ export async function handleSellerCenterRoutes(
         JSON.stringify(verifiedProductIds),
         JSON.stringify(excludedIds),
         JSON.stringify(perProductOverrides),
+        creativeMode,
         objective,
         JSON.stringify(targetingObj),
         finalDailyBudget,
@@ -5164,13 +5161,14 @@ export async function handleSellerCenterRoutes(
   }
 
   if (path === '/api/seller/ads/update-products' && method === 'POST') {
+    await ensureStudyMarketAdTables(db);
     const id = cleanPlainText(body.id, 80);
     if (!id) {
       return errorResponse('Identifiant de campagne manquant.', 400, origin);
     }
     const camp = await safeFirst(
       db,
-      `SELECT id, seller_id, name, target_scope, target_ids_json, excluded_ids_json, per_product_overrides_json
+      `SELECT id, seller_id, name, target_scope, target_ids_json, excluded_ids_json, per_product_overrides_json, creative_mode
        FROM seller_ad_campaigns
        WHERE id = ? AND seller_id = ?
        LIMIT 1`,
@@ -5196,67 +5194,72 @@ export async function handleSellerCenterRoutes(
         ? parseJsonSafe<string[]>(camp.excluded_ids_json, []).map((x) => String(x || '').trim()).filter(Boolean)
         : []
     );
+    const rawStoredOverrides = parseJsonSafe<Record<string, any>>(camp.per_product_overrides_json, {});
     let overridesMap: Record<string, any> =
-      parseJsonSafe(camp.per_product_overrides_json, {}) &&
-      typeof parseJsonSafe(camp.per_product_overrides_json, {}) === 'object'
-        ? parseJsonSafe<Record<string, any>>(camp.per_product_overrides_json, {})
+      rawStoredOverrides && typeof rawStoredOverrides === 'object' && !Array.isArray(rawStoredOverrides)
+        ? { ...rawStoredOverrides }
         : {};
+
+    let nextCreativeMode =
+      String(camp.target_scope || '') === 'shop'
+        ? 'global'
+        : body.creative_mode !== undefined
+        ? normalizeCreativeMode(body.creative_mode)
+        : normalizeCreativeMode(camp.creative_mode, overridesMap);
 
     const excludeId = cleanPlainText(body.exclude_product_id, 80);
     const restoreId = cleanPlainText(body.restore_product_id, 80);
 
     if (excludeId) {
-      excludedSet.add(excludeId);
+      const ownExcl = await safeFirst(db, 'SELECT id FROM products WHERE seller_id = ? AND id = ? LIMIT 1', [sellerId, excludeId]);
+      if (ownExcl) excludedSet.add(excludeId);
     }
     if (restoreId) {
       excludedSet.delete(restoreId);
     }
 
     if (body.per_product_overrides && typeof body.per_product_overrides === 'object' && !Array.isArray(body.per_product_overrides)) {
+      const candidatePids = Object.keys(body.per_product_overrides)
+        .map((k) => cleanPlainText(k, 80))
+        .filter((k) => k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
+        .slice(0, 400);
+
+      const ownedSet = new Set<string>();
+      for (let i = 0; i < candidatePids.length; i += 100) {
+        const chunk = candidatePids.slice(i, i + 100);
+        if (chunk.length === 0) continue;
+        const ph = chunk.map(() => '?').join(',');
+        const ownedRows = await safeAll(
+          db,
+          `SELECT id FROM products WHERE seller_id = ? AND id IN (${ph})`,
+          [sellerId, ...chunk]
+        );
+        for (const r of ownedRows) {
+          if (r?.id) ownedSet.add(String(r.id));
+        }
+      }
+
       const nextOverrides: Record<string, any> = { ...overridesMap };
       for (const [rawPid, rawVal] of Object.entries(body.per_product_overrides)) {
         const pid = cleanPlainText(rawPid, 80);
-        if (!pid) continue;
+        if (!pid || !ownedSet.has(pid)) continue;
         if (rawVal === null) {
           delete nextOverrides[pid];
           continue;
         }
-        if (typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
-        const v = rawVal as any;
-        const origP = Math.max(0, Math.min(50_000_000, Math.round(Number(v.flash_original_price || 0))));
-        const promoP = Math.max(0, Math.min(50_000_000, Math.round(Number(v.flash_promo_price || 0))));
-        if (origP > 0 && promoP > 0 && promoP >= origP) {
-          return errorResponse(
-            'Le prix réduit Flash d’un produit doit être strictement inférieur à son prix normal.',
-            400,
-            origin
-          );
+        const { entry, error } = sanitizeAdOverrideEntry(rawVal);
+        if (error) {
+          return errorResponse(error, 400, origin);
         }
-        const computedPct =
-          origP > 0 && promoP > 0 && promoP < origP
-            ? Math.max(1, Math.min(95, Math.round(((origP - promoP) / origP) * 100)))
-            : Math.max(0, Math.min(95, Math.round(Number(v.flash_discount_pct || 0))));
-
-        const cleanEntry: Record<string, any> = {};
-        const h = cleanPlainText(v.headline, 120);
-        const s = cleanPlainText(v.subtitle, 160);
-        const b = cleanPlainText(v.badge, 40);
-        const c = cleanPlainText(v.cta, 40);
-        if (h) cleanEntry.headline = h;
-        if (s) cleanEntry.subtitle = s;
-        if (b) cleanEntry.badge = b;
-        if (c) cleanEntry.cta = c;
-        if (origP > 0) cleanEntry.flash_original_price = origP;
-        if (promoP > 0) cleanEntry.flash_promo_price = promoP;
-        if (computedPct > 0) cleanEntry.flash_discount_pct = computedPct;
-
-        if (Object.keys(cleanEntry).length > 0) {
-          nextOverrides[pid] = cleanEntry;
+        if (entry) {
+          nextOverrides[pid] = entry;
+          if (body.creative_mode === undefined && String(camp.target_scope || '') !== 'shop') {
+            nextCreativeMode = 'per_product';
+          }
         } else {
           delete nextOverrides[pid];
         }
       }
-      // Cap total stored overrides safely
       const capped: Record<string, any> = {};
       for (const [k, v] of Object.entries(nextOverrides).slice(0, 400)) {
         capped[k] = v;
@@ -5270,9 +5273,9 @@ export async function handleSellerCenterRoutes(
     await safeExec(
       db,
       `UPDATE seller_ad_campaigns
-       SET excluded_ids_json = ?, per_product_overrides_json = ?, updated_at = ?
+       SET creative_mode = ?, excluded_ids_json = ?, per_product_overrides_json = ?, updated_at = ?
        WHERE id = ? AND seller_id = ?`,
-      [JSON.stringify(finalExcluded), JSON.stringify(overridesMap), nowIso, id, sellerId]
+      [nextCreativeMode, JSON.stringify(finalExcluded), JSON.stringify(overridesMap), nowIso, id, sellerId]
     );
 
     await syncProductBoostFlagsForSeller(db, sellerId);
@@ -5284,7 +5287,7 @@ export async function handleSellerCenterRoutes(
         ? `Produit retiré de la campagne « ${camp.name || id} »`
         : restoreId
         ? `Produit réintégré dans la campagne « ${camp.name || id} »`
-        : `Personnalisation des produits mise à jour sur « ${camp.name || id} »`,
+        : `Personnalisation des cartes mise à jour sur « ${camp.name || id} »`,
       id,
       actorUserId,
       'ads'
@@ -5294,6 +5297,7 @@ export async function handleSellerCenterRoutes(
       {
         success: true,
         id,
+        creative_mode: nextCreativeMode,
         excluded_ids: finalExcluded,
         per_product_overrides: overridesMap,
         target_ids: targetIds,

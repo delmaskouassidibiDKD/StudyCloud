@@ -278,6 +278,7 @@ export const SellerCenterAPI = {
 
   updateAdCampaignProducts: (payload: {
     id: string;
+    creative_mode?: 'global' | 'per_product';
     exclude_product_id?: string;
     restore_product_id?: string;
     per_product_overrides?: Record<string, any>;
@@ -285,6 +286,7 @@ export const SellerCenterAPI = {
     sellerFetch<{
       success: boolean;
       id: string;
+      creative_mode?: 'global' | 'per_product';
       target_ids: string[];
       excluded_ids: string[];
       per_product_overrides: Record<string, any>;

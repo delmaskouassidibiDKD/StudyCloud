@@ -2427,6 +2427,8 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
         subtitle?: string;
         cta?: string;
         theme?: string;
+        imageUrl?: string;
+        creativeMode?: 'global' | 'per_product';
         keywords: string[];
         targetCategory: string;
         priorityRank?: number;
@@ -3069,6 +3071,7 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       (activeSponsor?.subtitle && activeSponsor.subtitle.trim()) ||
       '';
     const displayCardTitle = customProductHeadline || item.title;
+    const displayImgUrl = (activeSponsor?.imageUrl && activeSponsor.imageUrl.trim()) || imgUrl;
 
     const flashPromoPriceNum = activeFlash && activeFlash.promoPrice > 0 ? Math.round(activeFlash.promoPrice) : 0;
     const flashOriginalPriceNum =
@@ -3175,10 +3178,10 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
             </button>
 
             {/* Photo produit à apparition progressive */}
-            {imgUrl ? (
+            {displayImgUrl ? (
               <ProgressiveProductImage
-                src={imgUrl}
-                alt={item.title}
+                src={displayImgUrl}
+                alt={displayCardTitle}
                 className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
               />
             ) : (
@@ -3451,22 +3454,26 @@ export const MarketplaceStorefront: React.FC<MarketplaceStorefrontProps> = ({
       });
 
     const boostedAds: PromoCardEntry[] = productsList
-      .filter((p) => Boolean(liveAds.sponsoredProducts[p.id]) && getProductImage(p))
+      .filter((p) => {
+        const sp = liveAds.sponsoredProducts[p.id];
+        return Boolean(sp && (sp.imageUrl || getProductImage(p)));
+      })
       .filter((p) => !liveAds.carouselBanners.some((b) => b.productId === p.id))
       .sort((a, b) => getSponsoredProductRank(a) - getSponsoredProductRank(b))
       .slice(0, 6)
       .map((p) => {
         const sp = liveAds.sponsoredProducts[p.id];
+        const cardImg = (sp?.imageUrl && sp.imageUrl.trim()) || getProductImage(p);
         return {
           id: `ad-boost-${p.id}`,
           campaignId: sp?.campaignId || '',
           productId: p.id,
           targetCategory: sp?.targetCategory || p.category || '',
           badge: sp?.badge || 'SPONSORISÉ',
-          title: p.title,
-          subtitle: `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
-          cta: 'Voir le produit',
-          image: getProductImage(p),
+          title: (sp?.headline && sp.headline.trim()) || p.title,
+          subtitle: (sp?.subtitle && sp.subtitle.trim()) || `${p.price} • ${p.sellerName || p.seller_name || 'Boutique'}`,
+          cta: (sp?.cta && sp.cta.trim()) || 'Voir le produit',
+          image: cardImg,
           theme: sp?.theme || 'orange',
           adFormat: 'carousel_banner' as const,
           variant: 'boosted' as const,
