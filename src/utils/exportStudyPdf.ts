@@ -1640,10 +1640,49 @@ export async function exportPagesToPdf(
 }
 
 // ============================================================================
-// EXPORT SVG VERS PDF (POUR CARTES MENTALES & CONCEPTUELLES)
+// EXPORT SVG VERS PDF & PNG HD (POUR CARTES MENTALES & CONCEPTUELLES)
 // ============================================================================
 
-export async function exportSvgToPdf(svgElementId: string, docTitle: string): Promise<void> {
+export interface SvgExportOptions {
+  bounds?: { minX: number; minY: number; width: number; height: number };
+  isDarkCanvas?: boolean;
+  preserveDarkBackground?: boolean;
+}
+
+function wrapSvgLines(text: string, maxCharsPerLine: number, maxLines: number): string[] {
+  const cleaned = cleanLatexMathString(text).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const words = cleaned.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length <= maxCharsPerLine) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      if (lines.length >= maxLines) {
+        current = '';
+        break;
+      }
+      current = word.length > maxCharsPerLine ? `${word.slice(0, maxCharsPerLine - 1)}…` : word;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length + 2) {
+    const last = lines[maxLines - 1];
+    lines[maxLines - 1] = last.endsWith('…') ? last : `${last.slice(0, Math.max(1, maxCharsPerLine - 1))}…`;
+  }
+  return lines;
+}
+
+async function renderSvgElementToPngDataUrl(
+  svgElementId: string,
+  options?: SvgExportOptions
+): Promise<{ pngDataUrl: string; width: number; height: number }> {
   const svgEl = document.getElementById(svgElementId) as unknown as SVGSVGElement | null;
   if (!svgEl) {
     throw new Error(`SVG element with id '${svgElementId}' not found.`);
@@ -1657,6 +1696,232 @@ export async function exportSvgToPdf(svgElementId: string, docTitle: string): Pr
     }
   }
 
+  const keepDark = Boolean(options?.isDarkCanvas && options?.preserveDarkBackground);
+  const bgHex = keepDark ? '#0B0F1A' : '#FFFFFF';
+  const clone = svgEl.cloneNode(true) as SVGSVGElement;
+
+  // 1. Calcul de l'emprise réelle complète (indépendant du pan/zoom actuel !)
+  let minX = 0;
+  let minY = 0;
+  let width = 1400;
+  let height = 900;
+
+  const topGroup = clone.querySelector(':scope > g');
+  if (topGroup) {
+    topGroup.removeAttribute('transform');
+  }
+
+  if (options?.bounds && options.bounds.width > 10 && options.bounds.height > 10) {
+    const pad = 40;
+    minX = Math.floor(options.bounds.minX - pad);
+    minY = Math.floor(options.bounds.minY - pad);
+    width = Math.ceil(options.bounds.width + pad * 2);
+    height = Math.ceil(options.bounds.height + pad * 2);
+  } else {
+    try {
+      const liveTopGroup = svgEl.querySelector(':scope > g') as SVGGElement | null;
+      const bbox = liveTopGroup ? liveTopGroup.getBBox() : svgEl.getBBox();
+      if (bbox && bbox.width > 10 && bbox.height > 10) {
+        const pad = 45;
+        minX = Math.floor(bbox.x - pad);
+        minY = Math.floor(bbox.y - pad);
+        width = Math.ceil(bbox.width + pad * 2);
+        height = Math.ceil(bbox.height + pad * 2);
+      }
+    } catch {
+      if (svgEl.viewBox?.baseVal && svgEl.viewBox.baseVal.width > 0) {
+        width = svgEl.viewBox.baseVal.width;
+        height = svgEl.viewBox.baseVal.height;
+      } else if (svgEl.clientWidth > 0 && svgEl.clientHeight > 0) {
+        width = svgEl.clientWidth;
+        height = svgEl.clientHeight;
+      }
+    }
+  }
+
+  // 2. Si export papier blanc depuis un canevas sombre, convertir les cartes sombres en fond blanc net
+  if (options?.isDarkCanvas && !keepDark) {
+    const darkFills = new Set(['#111827', '#172033', '#151c2c', '#141824', '#151b2b', '#1e293b', '#0b0f1a']);
+    Array.from(clone.querySelectorAll('rect')).forEach((rect) => {
+      const fill = (rect.getAttribute('fill') || '').trim().toLowerCase();
+      if (darkFills.has(fill)) {
+        rect.setAttribute('fill', '#FFFFFF');
+      }
+    });
+    Array.from(clone.querySelectorAll('text')).forEach((t) => {
+      const fill = (t.getAttribute('fill') || '').trim().toLowerCase();
+      if (fill === '#f8fafc' || fill === '#f1f5f9' || fill === '#e2e8f0') {
+        t.setAttribute('fill', '#0F172A');
+      }
+    });
+    Array.from(clone.querySelectorAll('g[stroke], line')).forEach((el) => {
+      const st = (el.getAttribute('stroke') || '').trim().toLowerCase();
+      if (st === '#64748b' || st === '#475569') {
+        el.setAttribute('stroke', '#334155');
+      }
+    });
+  }
+
+  // 3. Remplacement intelligent des foreignObject par des <text> SVG multi-lignes (<tspan>) sans troncature brutale
+  const foreignObjects = Array.from(clone.querySelectorAll('foreignObject'));
+  foreignObjects.forEach((fo) => {
+    const x = parseFloat(fo.getAttribute('x') || '0');
+    const y = parseFloat(fo.getAttribute('y') || '0');
+    const w = Math.max(60, parseFloat(fo.getAttribute('width') || '160'));
+    const h = Math.max(24, parseFloat(fo.getAttribute('height') || '44'));
+    const rawText = (fo.textContent || '').trim().replace(/\s+/g, ' ');
+    const isLightTextInNode =
+      fo.innerHTML.includes('text-white') ||
+      (keepDark && (fo.innerHTML.includes('text-slate-100') || fo.innerHTML.includes('text-slate-200')));
+
+    // Détecter si le nœud parent a un fond coloré vif (ex: nœud central ou pilule colorée)
+    const parentGroup = fo.parentElement;
+    const siblingRect = parentGroup ? parentGroup.querySelector('rect') : null;
+    const siblingFill = (siblingRect?.getAttribute('fill') || '').toLowerCase();
+    const isOnDarkOrVividCard =
+      siblingFill === '#c2410c' ||
+      siblingFill === '#0f172a' ||
+      siblingFill === '#ea580c' ||
+      (fo.getAttribute('data-pill') === 'true') ||
+      (keepDark && (siblingFill === '#172033' || siblingFill === '#111827' || siblingFill === '#151c2c'));
+
+    const textColor = isOnDarkOrVividCard || (keepDark && isLightTextInNode) ? '#FFFFFF' : '#0F172A';
+    const fontSize = h <= 38 ? 11.5 : (w > 340 ? 12.5 : 12);
+    const maxChars = Math.max(12, Math.floor((w - 14) / (fontSize * 0.56)));
+    const lineHeight = fontSize * 1.32;
+    const maxLines = Math.max(1, Math.floor((h - 8) / lineHeight));
+    const lines = wrapSvgLines(rawText, maxChars, maxLines);
+
+    const textEl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    textEl.setAttribute('x', String(x + w / 2));
+    textEl.setAttribute('text-anchor', 'middle');
+    textEl.setAttribute('fill', textColor);
+    textEl.setAttribute('font-family', 'Inter, Segoe UI, Arial, sans-serif');
+    textEl.setAttribute('font-weight', h <= 46 || isOnDarkOrVividCard ? '700' : '600');
+    textEl.setAttribute('font-size', `${fontSize}px`);
+
+    const totalTextH = lines.length * lineHeight;
+    const startY = y + (h - totalTextH) / 2 + fontSize * 0.85;
+
+    lines.forEach((line, idx) => {
+      const tspan = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+      tspan.setAttribute('x', String(x + w / 2));
+      tspan.setAttribute('y', String(startY + idx * lineHeight));
+      tspan.textContent = line;
+      textEl.appendChild(tspan);
+    });
+
+    fo.parentNode?.replaceChild(textEl, fo);
+  });
+
+  clone.setAttribute('viewBox', `${minX} ${minY} ${width} ${height}`);
+  clone.setAttribute('width', String(width));
+  clone.setAttribute('height', String(height));
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.style.backgroundColor = bgHex;
+
+  const svgString = new XMLSerializer().serializeToString(clone);
+  const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+
+  const pngDataUrl = await new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+
+    img.onload = () => {
+      try {
+        // Plafonner la résolution canvas pour rester rapide et net sans saturer la RAM
+        const maxSide = 3200;
+        const baseScale = Math.min(2.2, maxSide / Math.max(width, height, 1));
+        const scale = Math.max(1, baseScale);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(900, Math.round(width * scale));
+        canvas.height = Math.max(600, Math.round(height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Cannot get canvas 2d context');
+
+        ctx.fillStyle = bgHex;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(svgUrl);
+
+        resolve(canvas.toDataURL('image/png'));
+      } catch (err) {
+        URL.revokeObjectURL(svgUrl);
+        reject(err);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(svgUrl);
+      reject(new Error("Erreur de conversion de l'image SVG vers le Canvas"));
+    };
+
+    img.src = svgUrl;
+  });
+
+  return { pngDataUrl, width, height };
+}
+
+export async function exportSvgToPng(
+  svgElementId: string,
+  docTitle: string,
+  options?: SvgExportOptions
+): Promise<void> {
+  const { pngDataUrl } = await renderSvgElementToPngDataUrl(svgElementId, {
+    ...options,
+    preserveDarkBackground: options?.preserveDarkBackground ?? options?.isDarkCanvas,
+  });
+
+  const link = document.createElement('a');
+  link.href = pngDataUrl;
+  const safeFilename = (docTitle || 'Schema_StudyCloud').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 48);
+  link.download = `${safeFilename}.png`;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    try {
+      document.body.removeChild(link);
+    } catch {}
+  }, 1000);
+}
+
+export async function exportElementToPng(
+  elementOrId: HTMLElement | string,
+  docTitle: string,
+  backgroundColor = '#ffffff'
+): Promise<void> {
+  const target =
+    typeof elementOrId === 'string' ? document.getElementById(elementOrId) : elementOrId;
+  if (!target) {
+    throw new Error('Élément HTML introuvable pour export PNG.');
+  }
+  const canvas = await html2canvas(target, {
+    scale: 2,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor,
+    logging: false,
+  });
+  const dataUrl = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  const safeFilename = (docTitle || 'Infographie_StudyCloud').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 48);
+  link.download = `${safeFilename}.png`;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    try {
+      document.body.removeChild(link);
+    } catch {}
+  }, 1000);
+}
+
+export async function exportSvgToPdf(
+  svgElementId: string,
+  docTitle: string,
+  options?: SvgExportOptions
+): Promise<void> {
   const renderA4LandscapePdf = async (pngDataUrl: string, srcWidth: number, srcHeight: number) => {
     const pdfDoc = await PDFDocument.create();
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -1771,84 +2036,11 @@ export async function exportSvgToPdf(svgElementId: string, docTitle: string): Pr
   };
 
   try {
-    const clone = svgEl.cloneNode(true) as SVGSVGElement;
-
-    // Remplacement des foreignObject par des éléments <text> SVG purs pour empêcher Chrome de bloquer l'image
-    const foreignObjects = Array.from(clone.querySelectorAll('foreignObject'));
-    foreignObjects.forEach((fo) => {
-      const x = parseFloat(fo.getAttribute('x') || '0');
-      const y = parseFloat(fo.getAttribute('y') || '0');
-      const w = parseFloat(fo.getAttribute('width') || '100');
-      const h = parseFloat(fo.getAttribute('height') || '40');
-      const rawText = (fo.textContent || '').trim().replace(/\s+/g, ' ');
-
-      const textEl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      textEl.setAttribute('x', String(x + w / 2));
-      textEl.setAttribute('y', String(y + h / 2));
-      textEl.setAttribute('text-anchor', 'middle');
-      textEl.setAttribute('dominant-baseline', 'central');
-      textEl.setAttribute('fill', '#0F172A');
-      textEl.setAttribute('font-family', 'sans-serif');
-      textEl.setAttribute('font-weight', '600');
-      textEl.setAttribute('font-size', '12px');
-      textEl.textContent = rawText.slice(0, 60);
-
-      fo.parentNode?.replaceChild(textEl, fo);
+    const { pngDataUrl, width, height } = await renderSvgElementToPngDataUrl(svgElementId, {
+      ...options,
+      preserveDarkBackground: false,
     });
-
-    let width = 1400;
-    let height = 900;
-
-    if (svgEl.viewBox?.baseVal && svgEl.viewBox.baseVal.width > 0 && svgEl.viewBox.baseVal.height > 0) {
-      width = svgEl.viewBox.baseVal.width;
-      height = svgEl.viewBox.baseVal.height;
-    } else if (svgEl.clientWidth > 0 && svgEl.clientHeight > 0) {
-      width = svgEl.clientWidth;
-      height = svgEl.clientHeight;
-    }
-
-    clone.setAttribute('width', String(width));
-    clone.setAttribute('height', String(height));
-    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    clone.style.backgroundColor = '#ffffff';
-
-    const svgString = new XMLSerializer().serializeToString(clone);
-    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-    const svgUrl = URL.createObjectURL(svgBlob);
-
-    await new Promise<void>((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-
-      img.onload = async () => {
-        try {
-          const scale = 2;
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(800, width * scale);
-          canvas.height = Math.max(600, height * scale);
-          const ctx = canvas.getContext('2d');
-          if (!ctx) throw new Error('Cannot get canvas 2d context');
-
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(svgUrl);
-
-          const pngDataUrl = canvas.toDataURL('image/png');
-          await renderA4LandscapePdf(pngDataUrl, width, height);
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      };
-
-      img.onerror = () => {
-        URL.revokeObjectURL(svgUrl);
-        reject(new Error("Erreur de conversion de l'image SVG vers le Canvas"));
-      };
-
-      img.src = svgUrl;
-    });
+    await renderA4LandscapePdf(pngDataUrl, width, height);
   } catch (svgErr) {
     console.warn('[exportSvgToPdf] Capture SVG directe échouée, repli vers export PDF vectoriel:', svgErr);
     await buildMultiPagePdfDocument({

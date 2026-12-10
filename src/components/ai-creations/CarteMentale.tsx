@@ -6,6 +6,7 @@ import {
   Minimize2,
   RotateCcw,
   Download,
+  Image as ImageIcon,
   Plus,
   Trash2,
   Eye,
@@ -17,11 +18,18 @@ import {
   Crosshair,
   Loader2,
   Sun,
-  Moon
+  Moon,
+  Search,
+  ChevronUp,
+  ChevronDown,
+  ListTree,
+  Network
 } from 'lucide-react';
-import { exportSvgToPdf } from '../../utils/exportStudyPdf';
+import { exportSvgToPdf, exportSvgToPng } from '../../utils/exportStudyPdf';
 import { MathText } from '../MathText';
 import { safeJsonParse } from '../../services/api';
+
+const THEME_STORAGE_KEY = 'studycloud-creation-theme';
 
 export interface MindNode {
   id: string;
@@ -39,10 +47,8 @@ export interface MindNode {
 }
 
 /**
- * Calcule dynamiquement et intelligemment la largeur et la hauteur optimales
- * d'un rectangle de nœud pour que TOUTES les informations (formules KaTeX complexes,
- * fractions superposées, fractions simples, textes descriptifs longs) s'affichent
- * parfaitement sans jamais être coupées ni serrées.
+ * Calcule dynamiquement la largeur et la hauteur optimales d'un nœud
+ * pour afficher nettement textes longs et formules KaTeX sans coupure.
  */
 export function computeNodeDimensions(
   rawText: string,
@@ -52,12 +58,11 @@ export function computeNodeDimensions(
   const text = (rawText || '').trim();
   if (!text) {
     return {
-      width: isCentral ? 260 : (level === 1 ? 210 : 170),
-      height: isCentral ? 72 : (level === 1 ? 54 : 48)
+      width: isCentral ? 260 : level === 1 ? 210 : 170,
+      height: isCentral ? 72 : level === 1 ? 54 : 48
     };
   }
 
-  // 1. Nœud central (Sujet principal)
   if (isCentral) {
     const lines = text.split(/\r?\n|\\{2,}(?![a-zA-Z])|\n/);
     const lineCount = lines.length;
@@ -66,77 +71,64 @@ export function computeNodeDimensions(
       .replace(/[\{\}\$\_^]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    const maxLineLen = Math.max(...lines.map(l => l.length), cleanChars.length);
+    const maxLineLen = Math.max(...lines.map((l) => l.length), cleanChars.length);
     const width = Math.min(540, Math.max(240, Math.round(maxLineLen * 9.8 + 64)));
     const height = Math.max(76, lineCount > 1 ? lineCount * 28 + 42 : 72);
     return { width, height };
   }
 
-  // 2. Analyse précise des formules LaTeX / KaTeX
   const totalFracMatches = text.match(/\\+(?:d?frac)/g) || [];
   const totalFracCount = totalFracMatches.length;
-  // Détection des fractions multi-étages / imbriquées (ex: \frac{... \frac ...} ou dénominateur complexe avec fraction)
   const nestedFracMatches = text.match(/\\+(?:d?frac)\s*\{[^{}]*\\+(?:d?frac)/g) || [];
   const nestedFracCount = nestedFracMatches.length;
   const sqrtMatches = text.match(/\\+sqrt/g) || [];
   const sqrtCount = sqrtMatches.length;
-  const bigMathMatches = text.match(/\\+(?:sum|int|prod|oint|bigcap|bigcup|matrix|pmatrix|bmatrix|cases)/g) || [];
+  const bigMathMatches =
+    text.match(/\\+(?:sum|int|prod|oint|bigcap|bigcup|matrix|pmatrix|bmatrix|cases)/g) || [];
   const bigMathCount = bigMathMatches.length;
 
-  // Analyse textuelle (sans les balises et commandes LaTeX pour quantifier la prose réelle)
   const cleanChars = text
     .replace(/\\+[a-zA-Z]+/g, ' ')
     .replace(/[\{\}\$\_^]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Découpage strict selon les retours à la ligne réels (en évitant de découper sur un simple antislash LaTeX !)
   const lines = text.split(/\r?\n|\\{2,}(?![a-zA-Z])|\n/);
   const explicitLineCount = lines.length;
 
-  // Largeur dynamique intelligente : s'adapte pour que les formules développées et les définitions respirent
   let width = 170;
   if (nestedFracCount >= 2 || (nestedFracCount >= 1 && cleanChars.length > 110) || cleanChars.length > 190) {
-    // Cas lourd : plusieurs formules d'ordre supérieur ou paragraphes explicatifs détaillés
     width = Math.min(620, Math.max(480, Math.round(cleanChars.length * 6.2 + 250)));
   } else if (nestedFracCount >= 1 || totalFracCount >= 2 || cleanChars.length > 85) {
-    // Cas intermédiaire : formule développée ou phrase d'explication de cours
     width = Math.min(540, Math.max(360, Math.round(cleanChars.length * 7.2 + 150)));
   } else if (totalFracCount >= 1 || sqrtCount >= 1 || cleanChars.length > 40) {
-    // Cas formule simple ou court descriptif
     width = Math.min(460, Math.max(280, Math.round(cleanChars.length * 8.0 + 80)));
   } else {
-    // Nœud court classique
-    width = level === 1
-      ? Math.min(360, Math.max(180, Math.round(cleanChars.length * 8.8 + 48)))
-      : Math.min(320, Math.max(150, Math.round(cleanChars.length * 8.4 + 38)));
+    width =
+      level === 1
+        ? Math.min(360, Math.max(180, Math.round(cleanChars.length * 8.8 + 48)))
+        : Math.min(320, Math.max(150, Math.round(cleanChars.length * 8.4 + 38)));
   }
 
-  // Calcul dynamique de la hauteur selon le volume réel et la hauteur intrinsèque des composants KaTeX
   const innerWidth = width - 32;
   const charsPerLine = Math.max(24, Math.floor(innerWidth / 7.2));
   const estimatedWrappedLines = Math.ceil(cleanChars.length / charsPerLine);
   const lineCount = Math.max(explicitLineCount, estimatedWrappedLines);
 
-  // Hauteur de base des lignes de texte (~22px par ligne)
   const baseTextH = lineCount * 22;
-
-  // Surcoût vertical des fractions imbriquées (chaque étage supplémentaire de fraction nécessite ~48px)
   const extraNestedH = nestedFracCount * 48;
-  // Surcoût des fractions simples (~22px en plus du texte de base)
   const simpleFracCount = Math.max(0, totalFracCount - nestedFracCount * 2);
   const extraSimpleFracH = simpleFracCount * 22;
-  // Surcoût des racines carrées et symboles mathématiques volumineux
   const extraSqrtH = sqrtCount * 28;
   const extraBigMathH = bigMathCount * 32;
-
-  // Marge de respiration interne (padding haut + bas + marge de sécurité)
   const paddingH = 36;
   const minH = level === 1 ? 54 : 48;
 
-  let calculatedH = baseTextH + extraNestedH + extraSimpleFracH + extraSqrtH + extraBigMathH + paddingH;
+  let calculatedH = Math.max(
+    minH,
+    baseTextH + extraNestedH + extraSimpleFracH + extraSqrtH + extraBigMathH + paddingH
+  );
 
-  // Planchers de sécurité selon les types de formules pour garantir un affichage 100% net sans coupure
   if (nestedFracCount >= 2) {
     calculatedH = Math.max(calculatedH, 215);
   } else if (nestedFracCount >= 1) {
@@ -147,155 +139,6 @@ export function computeNodeDimensions(
 
   return { width, height: Math.round(calculatedH) };
 }
-
-// Nodes with layout precisely matching Box / Card containers
-const RAW_INITIAL_NODES: Omit<MindNode, 'width' | 'height'>[] = [
-  // Nœud central dynamique neutre
-  {
-    id: 'root',
-    parentId: null,
-    text: 'Sujet Principal',
-    x: 1220,
-    y: 640,
-    color: '#334155',
-    side: 'center',
-    isCentral: true,
-    level: 0
-  },
-  // Branche 1 (Haut gauche)
-  {
-    id: 'b_l_0',
-    parentId: 'root',
-    text: 'Axe 1 : Notions Fondamentales',
-    x: 900,
-    y: 460,
-    color: '#0E5EBA',
-    side: 'left',
-    level: 1
-  },
-  {
-    id: 'b_l_0_sub_0',
-    parentId: 'b_l_0',
-    text: 'Définitions et principes clés',
-    x: 580,
-    y: 425,
-    color: '#0E5EBA',
-    side: 'left',
-    level: 2
-  },
-  {
-    id: 'b_l_0_sub_1',
-    parentId: 'b_l_0',
-    text: 'Hypothèses d’application',
-    x: 580,
-    y: 495,
-    color: '#0E5EBA',
-    side: 'left',
-    level: 2
-  },
-  // Branche 2 (Bas gauche)
-  {
-    id: 'b_l_1',
-    parentId: 'root',
-    text: 'Axe 2 : Méthodes & Formules',
-    x: 900,
-    y: 820,
-    color: '#D11928',
-    side: 'left',
-    level: 1
-  },
-  {
-    id: 'b_l_1_sub_0',
-    parentId: 'b_l_1',
-    text: 'Équations directrices',
-    x: 580,
-    y: 785,
-    color: '#D11928',
-    side: 'left',
-    level: 2
-  },
-  {
-    id: 'b_l_1_sub_1',
-    parentId: 'b_l_1',
-    text: 'Conditions de validité',
-    x: 580,
-    y: 855,
-    color: '#D11928',
-    side: 'left',
-    level: 2
-  },
-  // Branche 3 (Haut droite)
-  {
-    id: 'b_r_0',
-    parentId: 'root',
-    text: 'Axe 3 : Applications Pratiques',
-    x: 1540,
-    y: 460,
-    color: '#1E8238',
-    side: 'right',
-    level: 1
-  },
-  {
-    id: 'b_r_0_sub_0',
-    parentId: 'b_r_0',
-    text: 'Cas d’étude concret',
-    x: 1860,
-    y: 425,
-    color: '#1E8238',
-    side: 'right',
-    level: 2
-  },
-  {
-    id: 'b_r_0_sub_1',
-    parentId: 'b_r_0',
-    text: 'Exemple d’application',
-    x: 1860,
-    y: 495,
-    color: '#1E8238',
-    side: 'right',
-    level: 2
-  },
-  // Branche 4 (Bas droite)
-  {
-    id: 'b_r_1',
-    parentId: 'root',
-    text: 'Axe 4 : Limites & Synthèse',
-    x: 1540,
-    y: 820,
-    color: '#7B1FA2',
-    side: 'right',
-    level: 1
-  },
-  {
-    id: 'b_r_1_sub_0',
-    parentId: 'b_r_1',
-    text: 'Pièges fréquents à éviter',
-    x: 1860,
-    y: 785,
-    color: '#7B1FA2',
-    side: 'right',
-    level: 2
-  },
-  {
-    id: 'b_r_1_sub_1',
-    parentId: 'b_r_1',
-    text: 'Points à retenir pour examen',
-    x: 1860,
-    y: 855,
-    color: '#7B1FA2',
-    side: 'right',
-    level: 2
-  }
-];
-
-const INITIAL_NODES: MindNode[] = RAW_INITIAL_NODES.map((node) => {
-  const dims = computeNodeDimensions(node.text, node.level || 2, !!node.isCentral);
-  return {
-    ...node,
-    width: dims.width,
-    height: dims.height
-  };
-});
 
 const PRESET_COLORS = [
   '#008EB0',
@@ -332,30 +175,6 @@ function calculateMindMapBounds(nodeList: MindNode[]) {
     maxY: Number.isFinite(maxY) ? maxY : 1130,
     width: Number.isFinite(maxX - minX) ? Math.max(maxX - minX, 800) : 1840,
     height: Number.isFinite(maxY - minY) ? Math.max(maxY - minY, 500) : 980
-  };
-}
-
-function getInitialView() {
-  const winW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1000;
-  const winH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight - 64 : 700;
-
-  const bounds = calculateMindMapBounds(INITIAL_NODES);
-  const padX = winW < 640 ? 16 : 48;
-  const padY = winW < 640 ? 24 : 48;
-
-  const scaleX = (winW - padX * 2) / bounds.width;
-  const scaleY = (winH - padY * 2) / bounds.height;
-  const initialZoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.12), 1.2);
-
-  const centerX = (bounds.minX + bounds.maxX) / 2;
-  const centerY = (bounds.minY + bounds.maxY) / 2;
-
-  return {
-    zoom: initialZoom,
-    pan: {
-      x: winW / 2 - centerX * initialZoom,
-      y: winH / 2 - centerY * initialZoom
-    }
   };
 }
 
@@ -415,7 +234,6 @@ export function extractSubNodeText(sub: any, sIdx: number): string {
   if (typeof sub === 'number') return String(sub);
   if (!sub || typeof sub !== 'object') return `Sous-notion ${sIdx + 1}`;
 
-  // 1. Libellé / Notion / Concept principal
   const main = (
     sub.title ||
     sub.label ||
@@ -431,21 +249,12 @@ export function extractSubNodeText(sub: any, sIdx: number): string {
     ''
   ).trim();
 
-  // 2. Formule mathématique ou scientifique
-  const rawFormula = (
-    sub.formula ||
-    sub.formule ||
-    sub.math ||
-    sub.equation ||
-    ''
-  ).trim();
-
+  const rawFormula = (sub.formula || sub.formule || sub.math || sub.equation || '').trim();
   let formattedFormula = '';
   if (rawFormula) {
     formattedFormula = rawFormula.startsWith('$') ? rawFormula : `$${rawFormula}$`;
   }
 
-  // 3. Fusion notion + formule
   if (main && formattedFormula) {
     if (main.includes('$') || main.includes(rawFormula)) {
       return main;
@@ -453,17 +262,15 @@ export function extractSubNodeText(sub: any, sIdx: number): string {
     return `${main} : ${formattedFormula}`;
   }
 
-  if (formattedFormula) {
-    return formattedFormula;
-  }
+  if (formattedFormula) return formattedFormula;
+  if (main) return main;
 
-  if (main) {
-    return main;
-  }
-
-  // 4. Recherche de toute propriété textuelle signifiante (anti-placeholder "Sous-notion X")
   const anyStr = Object.entries(sub).find(
-    ([k, v]) => typeof v === 'string' && (v as string).trim() && !k.toLowerCase().includes('id') && !k.toLowerCase().includes('color')
+    ([k, v]) =>
+      typeof v === 'string' &&
+      (v as string).trim() &&
+      !k.toLowerCase().includes('id') &&
+      !k.toLowerCase().includes('color')
   )?.[1] as string;
 
   return anyStr ? anyStr.trim() : `Sous-notion ${sIdx + 1}`;
@@ -507,7 +314,7 @@ export function extractTreeItem(raw: any, defaultId: string): TreeItem {
 
 function measureSubtree(item: TreeItem, level: number = 2): number {
   const nodeDim = computeNodeDimensions(item.text, level, false);
-  const selfH = nodeDim.height + 26; // Hauteur dynamique réelle + espacement vertical
+  const selfH = nodeDim.height + 26;
   if (!item.children || item.children.length === 0) {
     return selfH;
   }
@@ -545,9 +352,11 @@ function layoutChildren(
     const childBoxH = childDim.height;
 
     const gapX = 85;
-    const childX = Math.round(side === 'right'
-      ? parentX + parentW / 2 + gapX + childW / 2
-      : parentX - parentW / 2 - gapX - childW / 2);
+    const childX = Math.round(
+      side === 'right'
+        ? parentX + parentW / 2 + gapX + childW / 2
+        : parentX - parentW / 2 - gapX - childW / 2
+    );
 
     const childId = child.id || `${parentId}_sub_${cIdx}`;
     resultNodes.push({
@@ -596,9 +405,14 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
   let actualData = data;
   if (typeof actualData === 'string') {
     const trimmed = actualData.trim();
-    if (trimmed.startsWith('{') || trimmed.includes('```json') || (trimmed.includes('{') && trimmed.includes('}'))) {
-      const jsonMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i) || trimmed.match(/(\{[\s\S]*\})/);
-      const parsed = safeJsonParse(jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : trimmed);
+    if (
+      trimmed.startsWith('{') ||
+      trimmed.includes('```json') ||
+      (trimmed.includes('{') && trimmed.includes('}'))
+    ) {
+      const jsonMatch =
+        trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i) || trimmed.match(/(\{[\s\S]*\})/);
+      const parsed = safeJsonParse(jsonMatch ? jsonMatch[1] || jsonMatch[0] : trimmed);
       if (parsed) actualData = parsed;
     }
     if (typeof actualData === 'string' && trimmed.includes('mindmap')) {
@@ -615,10 +429,24 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
     }
   }
 
-  const unnested = actualData?.mind_map || actualData?.mindmap || actualData?.mindMap || actualData?.creation_data || actualData;
+  const unnested =
+    actualData?.mind_map ||
+    actualData?.mindmap ||
+    actualData?.mindMap ||
+    actualData?.creation_data ||
+    actualData;
   if (!unnested) return [];
 
-  let rootText = unnested.label || unnested.root_title || unnested.rootTitle || unnested.title || unnested.root?.text || unnested.root?.label || unnested.root?.title || fallbackTitle || 'Carte Mentale';
+  let rootText =
+    unnested.label ||
+    unnested.root_title ||
+    unnested.rootTitle ||
+    unnested.title ||
+    unnested.root?.text ||
+    unnested.root?.label ||
+    unnested.root?.title ||
+    fallbackTitle ||
+    'Carte Mentale';
   let rawChildren: any[] = [];
 
   if (Array.isArray(unnested.children) && unnested.children.length > 0) {
@@ -637,9 +465,7 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
     rawChildren = unnested;
   }
 
-  if (rawChildren.length === 0) {
-    return [];
-  }
+  if (rawChildren.length === 0) return [];
 
   const treeBranches: TreeItem[] = rawChildren.map((item, idx) => extractTreeItem(item, `b_${idx}`));
 
@@ -664,14 +490,14 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
   });
 
   const branchColors = [
-    '#0E5EBA', // Cobalt Blue
-    '#D11928', // Crimson Red
-    '#F57C00', // Amber
-    '#1E8238', // Forest Green
-    '#00AEC7', // Cyan
-    '#7B1FA2', // Purple
-    '#008EB0', // Teal
-    '#C2185B'  // Magenta
+    '#0E5EBA',
+    '#D11928',
+    '#F57C00',
+    '#1E8238',
+    '#00AEC7',
+    '#7B1FA2',
+    '#008EB0',
+    '#C2185B'
   ];
 
   const leftBranches: { item: TreeItem; origIdx: number }[] = [];
@@ -687,9 +513,10 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
     }
   });
 
-  // Layout left branches & subtrees
   if (leftBranches.length > 0) {
-    const totalLeftH = leftBranches.reduce((acc, b) => acc + measureSubtree(b.item, 1), 0) + (leftBranches.length - 1) * 32;
+    const totalLeftH =
+      leftBranches.reduce((acc, b) => acc + measureSubtree(b.item, 1), 0) +
+      (leftBranches.length - 1) * 32;
     let currentLeftY = 640 - totalLeftH / 2;
 
     leftBranches.forEach(({ item, origIdx }) => {
@@ -734,9 +561,10 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
     });
   }
 
-  // Layout right branches & subtrees
   if (rightBranches.length > 0) {
-    const totalRightH = rightBranches.reduce((acc, b) => acc + measureSubtree(b.item, 1), 0) + (rightBranches.length - 1) * 32;
+    const totalRightH =
+      rightBranches.reduce((acc, b) => acc + measureSubtree(b.item, 1), 0) +
+      (rightBranches.length - 1) * 32;
     let currentRightY = 640 - totalRightH / 2;
 
     rightBranches.forEach(({ item, origIdx }) => {
@@ -801,10 +629,10 @@ function computeInitialCollapsed(nodeList: MindNode[]): Record<string, boolean> 
 
 export default function CarteMentale({ data, title }: { data?: any; title?: string }) {
   const dynamicNodes = useMemo(() => buildMindNodes(data, title), [data, title]);
-  const initialView = useMemo(() => getInitialView(), []);
+
   const [nodes, setNodes] = useState<MindNode[]>(dynamicNodes);
-  const [zoom, setZoom] = useState(initialView.zoom);
-  const [pan, setPan] = useState(initialView.pan);
+  const [zoom, setZoom] = useState(0.75);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>(() =>
     computeInitialCollapsed(dynamicNodes)
@@ -812,12 +640,18 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isDarkCanvas, setIsDarkCanvas] = useState(true);
-
-  useEffect(() => {
-    setNodes(dynamicNodes);
-    setCollapsedNodes(computeInitialCollapsed(dynamicNodes));
-  }, [dynamicNodes]);
+  const [isDarkCanvas, setIsDarkCanvas] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return window.localStorage.getItem(THEME_STORAGE_KEY) !== 'light';
+    }
+    return true;
+  });
+  const [viewMode, setViewMode] = useState<'canvas' | 'outline'>('canvas');
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingPng, setIsExportingPng] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const hasUserInteractedRef = useRef(false);
@@ -831,14 +665,38 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   const initialPinchDistRef = useRef<number | null>(null);
   const initialPinchZoomRef = useRef<number>(1);
 
-  // Map of nodes
+  const toggleCanvasTheme = useCallback(() => {
+    setIsDarkCanvas((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setNodes(dynamicNodes);
+    setCollapsedNodes(computeInitialCollapsed(dynamicNodes));
+    setSelectedNodeId(null);
+    setSearchQuery('');
+    setShowSearch(false);
+  }, [dynamicNodes]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   const nodeMap = useMemo(() => {
     const map = new Map<string, MindNode>();
     nodes.forEach((n) => map.set(n.id, n));
     return map;
   }, [nodes]);
 
-  // Children mapping
   const childrenMap = useMemo(() => {
     const map = new Map<string, MindNode[]>();
     nodes.forEach((n) => {
@@ -851,15 +709,12 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     return map;
   }, [nodes]);
 
-  // Visibility check
   const isNodeVisible = useCallback(
     (node: MindNode): boolean => {
       if (node.isCentral) return true;
       let curr = node;
       while (curr.parentId) {
-        if (collapsedNodes[curr.parentId]) {
-          return false;
-        }
+        if (collapsedNodes[curr.parentId]) return false;
         const parent = nodeMap.get(curr.parentId);
         if (!parent) break;
         curr = parent;
@@ -869,7 +724,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     [collapsedNodes, nodeMap]
   );
 
-  // Descendants
   const getDescendantIds = useCallback(
     (nodeId: string): string[] => {
       const result: string[] = [];
@@ -887,7 +741,63 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     [childrenMap]
   );
 
-  // Fit to screen calculation - Always keeps text crisp & readable (never blurry 10% micro-zoom)
+  const matchedNodeIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return nodes.filter((n) => n.text.toLowerCase().includes(q)).map((n) => n.id);
+  }, [nodes, searchQuery]);
+
+  const matchedSet = useMemo(() => new Set(matchedNodeIds), [matchedNodeIds]);
+
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      const target = nodeMap.get(nodeId);
+      if (!target) return;
+
+      // Déplier automatiquement tous les ancêtres du nœud trouvé
+      const ancestorsToOpen: Record<string, boolean> = {};
+      let curr: MindNode | undefined = target;
+      while (curr?.parentId) {
+        ancestorsToOpen[curr.parentId] = false;
+        curr = nodeMap.get(curr.parentId);
+      }
+      if (Object.keys(ancestorsToOpen).length > 0) {
+        setCollapsedNodes((prev) => ({ ...prev, ...ancestorsToOpen }));
+      }
+
+      setSelectedNodeId(nodeId);
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const targetZoom = Math.max(zoom, rect.width < 640 ? 0.65 : 0.85);
+      hasUserInteractedRef.current = true;
+      setZoom(targetZoom);
+      setPan({
+        x: rect.width / 2 - target.x * targetZoom,
+        y: rect.height / 2 - target.y * targetZoom + 16
+      });
+    },
+    [nodeMap, zoom]
+  );
+
+  useEffect(() => {
+    if (matchedNodeIds.length > 0) {
+      setActiveMatchIdx(0);
+      if (viewMode === 'canvas') {
+        focusNode(matchedNodeIds[0]);
+      }
+    }
+  }, [searchQuery]);
+
+  const cycleMatch = useCallback(
+    (dir: 1 | -1) => {
+      if (matchedNodeIds.length === 0) return;
+      const next = (activeMatchIdx + dir + matchedNodeIds.length) % matchedNodeIds.length;
+      setActiveMatchIdx(next);
+      focusNode(matchedNodeIds[next]);
+    },
+    [matchedNodeIds, activeMatchIdx, focusNode]
+  );
+
   const fitToScreen = useCallback(
     (
       force = false,
@@ -895,14 +805,14 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       collapsedOverride?: Record<string, boolean>,
       allowWideFit = false
     ) => {
-      if (!containerRef.current) return;
+      if (!containerRef.current || targetNodes.length === 0) return;
       if (!force && hasUserInteractedRef.current) return;
       if (force) {
         hasUserInteractedRef.current = false;
       }
       const rect = containerRef.current.getBoundingClientRect();
       const containerW = rect.width || window.innerWidth;
-      const containerH = rect.height || (window.innerHeight - 64);
+      const containerH = rect.height || window.innerHeight - 64;
       if (containerW <= 10 || containerH <= 10) return;
 
       const activeCollapsed = collapsedOverride ?? collapsedNodes;
@@ -933,27 +843,32 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       const scaleY = availableH / bounds.height;
       const idealZoom = Math.min(scaleX, scaleY);
 
-      // Plancher de lisibilité nette : jamais 10 % flou et illisible !
       const minReadableZoom = allowWideFit
-        ? (containerW < 640 ? 0.36 : 0.44)
-        : (containerW < 640 ? 0.46 : 0.58);
+        ? containerW < 640
+          ? 0.36
+          : 0.44
+        : containerW < 640
+        ? 0.46
+        : 0.58;
       const newZoom = Math.min(Math.max(idealZoom, minReadableZoom), 1.15);
 
       const rootNode = nodesToMeasure.find((n) => n.isCentral);
-      const centerX = idealZoom < minReadableZoom && rootNode ? rootNode.x : (bounds.minX + bounds.maxX) / 2;
-      const centerY = idealZoom < minReadableZoom && rootNode ? rootNode.y : (bounds.minY + bounds.maxY) / 2;
-
-      const newPanX = containerW / 2 - centerX * newZoom;
-      const newPanY = containerH / 2 - centerY * newZoom + 14;
+      const centerX =
+        idealZoom < minReadableZoom && rootNode ? rootNode.x : (bounds.minX + bounds.maxX) / 2;
+      const centerY =
+        idealZoom < minReadableZoom && rootNode ? rootNode.y : (bounds.minY + bounds.maxY) / 2;
 
       setZoom(newZoom);
-      setPan({ x: newPanX, y: newPanY });
+      setPan({
+        x: containerW / 2 - centerX * newZoom,
+        y: containerH / 2 - centerY * newZoom + 14
+      });
     },
     [nodes, collapsedNodes]
   );
 
-  // Initial fit without intrusive ResizeObserver that resets zoom on selection
   useEffect(() => {
+    if (viewMode !== 'canvas' || dynamicNodes.length === 0) return;
     const initCollapsed = computeInitialCollapsed(dynamicNodes);
     fitToScreen(true, dynamicNodes, initCollapsed, false);
 
@@ -967,15 +882,13 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     };
 
     window.addEventListener('resize', handleWindowResize);
-
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
       window.removeEventListener('resize', handleWindowResize);
     };
-  }, [dynamicNodes]);
+  }, [dynamicNodes, viewMode]);
 
-  // Zoom buttons with expanded max zoom to 3.5 (350%)
   const handleZoom = (delta: number) => {
     hasUserInteractedRef.current = true;
     if (!containerRef.current) return;
@@ -983,7 +896,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     const centerX = rect.width / 2;
     const centerY = rect.height / 2;
 
-    const nextZoom = Math.min(Math.max(zoom + delta, 0.20), 3.5);
+    const nextZoom = Math.min(Math.max(zoom + delta, 0.2), 3.5);
     const newPanX = centerX - (centerX - pan.x) * (nextZoom / zoom);
     const newPanY = centerY - (centerY - pan.y) * (nextZoom / zoom);
 
@@ -996,10 +909,9 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     const initCollapsed = computeInitialCollapsed(dynamicNodes);
     setNodes(dynamicNodes);
     setCollapsedNodes(initCollapsed);
-    setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 20);
+    setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 25);
   };
 
-  // Toggle collapse
   const handleToggleCollapse = (nodeId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setCollapsedNodes((prev) => ({
@@ -1025,7 +937,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     setTimeout(() => fitToScreen(true, nodes, {}, true), 30);
   };
 
-  // Mouse wheel zoom with preservation
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     hasUserInteractedRef.current = true;
@@ -1035,7 +946,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     const mouseY = e.clientY - rect.top;
 
     const zoomFactor = e.deltaY < 0 ? 1.15 : 0.88;
-    const nextZoom = Math.min(Math.max(zoom * zoomFactor, 0.10), 3.5);
+    const nextZoom = Math.min(Math.max(zoom * zoomFactor, 0.15), 3.5);
 
     const newPanX = mouseX - (mouseX - pan.x) * (nextZoom / zoom);
     const newPanY = mouseY - (mouseY - pan.y) * (nextZoom / zoom);
@@ -1044,19 +955,16 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     setPan({ x: newPanX, y: newPanY });
   };
 
-  // Pointer dragging
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (editingNodeId) return;
+    if (editingNodeId || viewMode !== 'canvas') return;
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Multi-touch pinch-to-zoom init
     if (activePointersRef.current.size === 2) {
       hasUserInteractedRef.current = true;
       isDraggingCanvasRef.current = false;
       isDraggingNodeRef.current = false;
-      const pts = Array.from(activePointersRef.current.values()) as { x: number; y: number }[];
-      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      initialPinchDistRef.current = dist;
+      const pts = Array.from(activePointersRef.current.values());
+      initialPinchDistRef.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       initialPinchZoomRef.current = zoom;
       return;
     }
@@ -1076,7 +984,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
     if (activePointersRef.current.size === 1) {
       isDraggingNodeRef.current = true;
-      isDraggingCanvasRef.current = false;
       draggedNodeIdRef.current = nodeId;
       dragStartPosRef.current = { x: e.clientX, y: e.clientY };
       initialNodesStateRef.current = [...nodes];
@@ -1087,26 +994,25 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   const handlePointerMove = (e: React.PointerEvent) => {
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Multi-touch pinch gesture
     if (activePointersRef.current.size === 2 && initialPinchDistRef.current) {
-      const pts = Array.from(activePointersRef.current.values()) as { x: number; y: number }[];
+      const pts = Array.from(activePointersRef.current.values());
       const currentDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       const ratio = currentDist / initialPinchDistRef.current;
-      const nextZoom = Math.min(Math.max(initialPinchZoomRef.current * ratio, 0.12), 2.5);
+      const nextZoom = Math.min(Math.max(initialPinchZoomRef.current * ratio, 0.15), 2.8);
 
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
         const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
         const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
-        const newPanX = midX - (midX - pan.x) * (nextZoom / zoom);
-        const newPanY = midY - (midY - pan.y) * (nextZoom / zoom);
         setZoom(nextZoom);
-        setPan({ x: newPanX, y: newPanY });
+        setPan({
+          x: midX - (midX - pan.x) * (nextZoom / zoom),
+          y: midY - (midY - pan.y) * (nextZoom / zoom)
+        });
       }
       return;
     }
 
-    // Canvas panning
     if (isDraggingCanvasRef.current) {
       const dx = e.clientX - dragStartPosRef.current.x;
       const dy = e.clientY - dragStartPosRef.current.y;
@@ -1117,14 +1023,12 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       return;
     }
 
-    // Node dragging
     if (isDraggingNodeRef.current && draggedNodeIdRef.current) {
       const dx = (e.clientX - dragStartPosRef.current.x) / zoom;
       const dy = (e.clientY - dragStartPosRef.current.y) / zoom;
 
       const targetId = draggedNodeIdRef.current;
-      const targetNode = nodeMap.get(targetId);
-      if (!targetNode) return;
+      if (!nodeMap.has(targetId)) return;
 
       const descendantIds = new Set(getDescendantIds(targetId));
       descendantIds.add(targetId);
@@ -1161,7 +1065,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     }
   };
 
-  // Node editing
   const startEditing = (node: MindNode) => {
     setEditingNodeId(node.id);
     setEditText(node.text);
@@ -1194,12 +1097,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     descendantIds.add(selectedNodeId);
 
     setNodes((prev) =>
-      prev.map((n) => {
-        if (descendantIds.has(n.id)) {
-          return { ...n, color };
-        }
-        return n;
-      })
+      prev.map((n) => (descendantIds.has(n.id) ? { ...n, color } : n))
     );
   };
 
@@ -1213,8 +1111,10 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     const parentW = parent.width || 180;
     const childLevel = (parent.level || 0) + 1;
     const dims = computeNodeDimensions('Nouvelle idée', childLevel, false);
-    const newW = dims.width;
-    const offsetX = side === 'left' ? -(parentW / 2 + 85 + newW / 2) : (parentW / 2 + 85 + newW / 2);
+    const offsetX =
+      side === 'left'
+        ? -(parentW / 2 + 85 + dims.width / 2)
+        : parentW / 2 + 85 + dims.width / 2;
     const newChild: MindNode = {
       id: newId,
       parentId: parent.id,
@@ -1223,7 +1123,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       y: parent.y + 40,
       color: parent.color,
       side,
-      width: newW,
+      width: dims.width,
       height: dims.height,
       level: childLevel
     };
@@ -1236,7 +1136,8 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
   const handleDeleteNode = () => {
     if (!selectedNodeId) return;
-    if (selectedNodeId === 'root') return;
+    const target = nodeMap.get(selectedNodeId);
+    if (!target || target.isCentral) return;
 
     const toDelete = new Set(getDescendantIds(selectedNodeId));
     toDelete.add(selectedNodeId);
@@ -1245,14 +1146,22 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     setSelectedNodeId(null);
   };
 
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const getVisibleBounds = useCallback(() => {
+    const visible = nodes.filter(isNodeVisible);
+    return calculateMindMapBounds(visible.length > 0 ? visible : nodes);
+  }, [nodes, isNodeVisible]);
 
   const handleExportPDF = async () => {
     if (isExportingPdf) return;
     try {
       setIsExportingPdf(true);
+      if (viewMode !== 'canvas') setViewMode('canvas');
+      await new Promise((r) => setTimeout(r, 80));
       const rootTitle = nodes.find((n) => n.isCentral)?.text || title || 'Carte_Mentale';
-      await exportSvgToPdf('mindmap-svg-canvas', rootTitle);
+      await exportSvgToPdf('mindmap-svg-canvas', rootTitle, {
+        bounds: getVisibleBounds(),
+        isDarkCanvas
+      });
     } catch (err) {
       console.error('Erreur export PDF carte mentale:', err);
     } finally {
@@ -1260,31 +1169,132 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     }
   };
 
+  const handleExportPNG = async () => {
+    if (isExportingPng) return;
+    try {
+      setIsExportingPng(true);
+      if (viewMode !== 'canvas') setViewMode('canvas');
+      await new Promise((r) => setTimeout(r, 80));
+      const rootTitle = nodes.find((n) => n.isCentral)?.text || title || 'Carte_Mentale';
+      await exportSvgToPng('mindmap-svg-canvas', rootTitle, {
+        bounds: getVisibleBounds(),
+        isDarkCanvas,
+        preserveDarkBackground: isDarkCanvas
+      });
+    } catch (err) {
+      console.error('Erreur export PNG carte mentale:', err);
+    } finally {
+      setIsExportingPng(false);
+    }
+  };
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      containerRef.current?.requestFullscreen();
-      setIsFullscreen(true);
+      containerRef.current?.requestFullscreen?.();
     } else {
-      document.exitFullscreen();
-      setIsFullscreen(false);
+      document.exitFullscreen?.();
     }
   };
 
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) : null;
   const hasCollapsedAny = Object.values(collapsedNodes).some(Boolean);
+  const rootNode = nodes.find((n) => n.isCentral) || nodes[0];
 
+  // État en cours de génération / vide
   if (nodes.length === 0) {
+    const isGenerating = Boolean(
+      data?.status === 'generating' ||
+        data?.status === 'queued' ||
+        data?.content?.status === 'generating' ||
+        data?.content?.status === 'queued'
+    );
+
+    if (isGenerating) {
+      return (
+        <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-orange-500/35 p-8 text-center space-y-4 shadow-xl animate-pulse">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-orange-500/15 border border-orange-500/35 text-orange-400 flex items-center justify-center">
+              <RotateCcw className="w-7 h-7 animate-spin" />
+            </div>
+            <h3 className="text-lg font-bold text-white">Construction de la carte mentale...</h3>
+            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+              L'agent IA hiérarchise les axes clés et sous-notions de votre document.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full h-full min-h-[420px] bg-[#0B0F1A] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-3xl bg-[#151B2B] border border-slate-700/80 p-8 text-center space-y-3 shadow-xl">
+        <div className="max-w-md w-full rounded-3xl bg-[#141824] border border-slate-700/80 p-8 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-800 border border-slate-700 text-orange-400 flex items-center justify-center">
+            <Network className="w-7 h-7" />
+          </div>
           <h3 className="text-lg font-bold text-white">Carte mentale non disponible</h3>
           <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-            Cette création n'a pas pu être générée à partir de votre document. Relancez la création depuis le Studio de Créations.
+            Cette création n'a pas encore été générée pour votre document.
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('trigger-creation-generate', { detail: { type: 'carte-mentale' } })
+              );
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold transition-all active:scale-95 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Générer la carte mentale</span>
+          </button>
         </div>
       </div>
     );
   }
+
+  // Rendu récursif pour le mode Plan (Outline View)
+  const renderOutlineBranch = (node: MindNode, depth: number) => {
+    const kids = childrenMap.get(node.id) || [];
+    const isMatch = matchedSet.has(node.id);
+    return (
+      <div key={node.id} className={depth > 1 ? 'ml-4 sm:ml-6 mt-2 border-l-2 pl-3' : 'mt-3'} style={{ borderColor: depth > 1 ? `${node.color}55` : undefined }}>
+        <div
+          className={`rounded-xl p-3.5 border transition-all ${
+            isMatch
+              ? isDarkCanvas
+                ? 'bg-amber-500/15 border-amber-400 text-white'
+                : 'bg-amber-50 border-amber-400 text-slate-900'
+              : isDarkCanvas
+              ? 'bg-[#151C2C] border-slate-700/80 text-slate-100'
+              : 'bg-white border-slate-200 text-slate-900'
+          }`}
+          style={{ borderLeft: `4px solid ${node.color}` }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className={`leading-relaxed break-words ${depth === 1 ? 'font-bold text-sm sm:text-base' : 'font-medium text-xs sm:text-sm'}`}>
+              <MathText text={node.text} inline />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('canvas');
+                setTimeout(() => focusNode(node.id), 90);
+              }}
+              className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                isDarkCanvas ? 'bg-slate-800 hover:bg-slate-700 text-orange-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
+              title="Voir ce nœud sur le schéma"
+            >
+              Voir
+            </button>
+          </div>
+        </div>
+        {kids.length > 0 && (
+          <div className="space-y-1.5">{kids.map((child) => renderOutlineBranch(child, depth + 1))}</div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -1292,25 +1302,24 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       ref={containerRef}
       className={`relative w-full overflow-hidden select-none transition-colors duration-200 ${
         isDarkCanvas ? 'bg-[#0B0F1A]' : 'bg-[#F8FAFC]'
-      } ${isFullscreen ? 'h-screen' : 'h-full min-h-[520px]'}`}
+      } ${isFullscreen ? 'h-screen' : 'h-full min-h-[540px]'}`}
       style={{
-        touchAction: 'none',
-        backgroundImage: isDarkCanvas
-          ? 'radial-gradient(rgba(148,163,184,0.22) 1.25px, transparent 1.25px)'
-          : 'radial-gradient(rgba(100,116,139,0.24) 1.25px, transparent 1.25px)',
-        backgroundSize: '24px 24px',
+        touchAction: viewMode === 'canvas' ? 'none' : 'auto',
+        backgroundImage:
+          viewMode === 'canvas'
+            ? isDarkCanvas
+              ? 'radial-gradient(rgba(148,163,184,0.22) 1.25px, transparent 1.25px)'
+              : 'radial-gradient(rgba(100,116,139,0.24) 1.25px, transparent 1.25px)'
+            : undefined,
+        backgroundSize: '24px 24px'
       }}
-      onWheel={handleWheel}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onWheel={viewMode === 'canvas' ? handleWheel : undefined}
+      onPointerDown={viewMode === 'canvas' ? handlePointerDown : undefined}
+      onPointerMove={viewMode === 'canvas' ? handlePointerMove : undefined}
+      onPointerUp={viewMode === 'canvas' ? handlePointerUp : undefined}
+      onPointerCancel={viewMode === 'canvas' ? handlePointerUp : undefined}
     >
-      {/* 
-        FIXED TOP CONTROLS: Elevated, stationary, never moves during panning/zooming.
-        Row 1: Main toolbar.
-        Row 2: Selected node action bar directly below it, disappearing when nothing is selected.
-      */}
+      {/* BARRE D'OUTILS SUPÉRIEURE FIXE */}
       <div
         id="mindmap-top-controls-wrapper"
         onPointerDown={(e) => e.stopPropagation()}
@@ -1318,7 +1327,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
         onMouseDown={(e) => e.stopPropagation()}
         className="absolute top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-auto max-w-[96%]"
       >
-        {/* Row 1: Main Toolbar */}
         <div
           id="mindmap-fixed-toolbar"
           className={`flex items-center gap-0.5 sm:gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl border shadow-xl overflow-x-auto max-w-full ${
@@ -1327,115 +1335,198 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               : 'bg-white/98 border-slate-300 text-slate-800'
           }`}
         >
-          {/* Zoom Out */}
-          <button
-            id="btn-mm-zoom-out"
-            onClick={() => handleZoom(-0.15)}
-            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
-              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+          {/* Switch Schéma / Plan */}
+          <div
+            className={`inline-flex items-center p-0.5 rounded-lg border mr-0.5 ${
+              isDarkCanvas ? 'bg-[#0B0F1A] border-slate-700' : 'bg-slate-100 border-slate-200'
             }`}
-            title="Zoom arrière"
           >
-            <ZoomOut className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('canvas')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'canvas'
+                  ? 'bg-orange-500 text-white'
+                  : isDarkCanvas
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Vue Schéma interactif"
+            >
+              <Network className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Schéma</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('outline')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'outline'
+                  ? 'bg-orange-500 text-white'
+                  : isDarkCanvas
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Vue Plan structuré (idéal mobile)"
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Plan</span>
+            </button>
+          </div>
 
-          {/* Zoom Level Indicator */}
-          <span
-            className={`text-xs font-mono font-bold px-1 min-w-[42px] text-center ${
-              isDarkCanvas ? 'text-orange-300' : 'text-slate-900'
-            }`}
-          >
-            {Math.round(zoom * 100)}%
-          </span>
+          {viewMode === 'canvas' && (
+            <>
+              <button
+                id="btn-mm-zoom-out"
+                type="button"
+                onClick={() => handleZoom(-0.15)}
+                className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+                  isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="Zoom arrière"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
 
-          {/* Zoom In */}
-          <button
-            id="btn-mm-zoom-in"
-            onClick={() => handleZoom(0.15)}
-            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
-              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
-            }`}
-            title="Zoom avant"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
+              <span
+                className={`text-xs font-mono font-bold px-1 min-w-[42px] text-center ${
+                  isDarkCanvas ? 'text-orange-300' : 'text-slate-900'
+                }`}
+              >
+                {Math.round(zoom * 100)}%
+              </span>
+
+              <button
+                id="btn-mm-zoom-in"
+                type="button"
+                onClick={() => handleZoom(0.15)}
+                className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+                  isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="Zoom avant"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+
+              <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
+
+              <button
+                id="btn-mm-fit"
+                type="button"
+                onClick={() => fitToScreen(true, nodes, collapsedNodes, true)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
+                  isDarkCanvas ? 'hover:bg-slate-800 text-slate-100' : 'hover:bg-slate-100 text-slate-800'
+                }`}
+                title="Recentrer et adapter la carte à l'écran"
+              >
+                <Crosshair className="w-3.5 h-3.5 text-orange-400" />
+                <span className="hidden sm:inline">Ajuster</span>
+              </button>
+
+              <button
+                id="btn-mm-reset"
+                type="button"
+                onClick={handleResetPositions}
+                className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+                  isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="Remettre la disposition d'origine"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+
+              <button
+                id="btn-mm-expand"
+                type="button"
+                onClick={hasCollapsedAny ? handleExpandAll : handleCollapseAll}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
+                  hasCollapsedAny
+                    ? 'bg-orange-500/20 text-orange-300 hover:bg-orange-500/30 border border-orange-500/40'
+                    : isDarkCanvas
+                    ? 'hover:bg-slate-800 text-slate-200'
+                    : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title={hasCollapsedAny ? 'Tout déplier' : 'Replier les sous-branches'}
+              >
+                {hasCollapsedAny ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                <span className="hidden lg:inline">{hasCollapsedAny ? 'Déplier' : 'Replier'}</span>
+              </button>
+            </>
+          )}
 
           <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
-          {/* Fit to Screen ("Ajuster") */}
+          {/* Recherche rapide */}
           <button
-            id="btn-mm-fit"
-            onClick={() => fitToScreen(true, nodes, collapsedNodes, true)}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
-              isDarkCanvas ? 'hover:bg-slate-800 text-slate-100' : 'hover:bg-slate-100 text-slate-800'
-            }`}
-            title="Recentrer et adapter la carte à l'écran"
-          >
-            <Crosshair className="w-3.5 h-3.5 text-orange-400" />
-            <span className="hidden sm:inline">Ajuster</span>
-          </button>
-
-          {/* Reset Positions */}
-          <button
-            id="btn-mm-reset"
-            onClick={handleResetPositions}
+            id="btn-mm-search"
+            type="button"
+            onClick={() => setShowSearch((s) => !s)}
             className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
-              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
-            }`}
-            title="Remettre les positions d'origine"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-
-          <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
-
-          {/* Expand / Collapse All (always accessible on mobile & desktop) */}
-          <button
-            id="btn-mm-expand"
-            onClick={hasCollapsedAny ? handleExpandAll : handleCollapseAll}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
-              hasCollapsedAny
-                ? 'bg-orange-500/20 text-orange-300 hover:bg-orange-500/30 border border-orange-500/40'
+              showSearch || searchQuery
+                ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
                 : isDarkCanvas
                 ? 'hover:bg-slate-800 text-slate-200'
                 : 'hover:bg-slate-100 text-slate-700'
             }`}
-            title={hasCollapsedAny ? 'Tout déplier' : 'Replier les sous-branches'}
+            title="Rechercher un concept dans la carte"
           >
-            {hasCollapsedAny ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{hasCollapsedAny ? 'Tout déplier' : 'Replier'}</span>
+            <Search className="w-4 h-4" />
           </button>
 
-          {/* Theme Toggle (Sombre Studio / Papier Clair) */}
+          {/* Thème Sombre / Clair */}
           <button
             id="btn-mm-theme"
-            onClick={() => setIsDarkCanvas((prev) => !prev)}
+            type="button"
+            onClick={toggleCanvasTheme}
             className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
               isDarkCanvas ? 'hover:bg-slate-800 text-amber-300' : 'hover:bg-slate-100 text-indigo-600'
             }`}
-            title={isDarkCanvas ? 'Passer en fond clair' : 'Passer en fond sombre haute netteté'}
+            title={isDarkCanvas ? 'Passer en mode clair' : 'Passer en mode sombre Studio'}
           >
             {isDarkCanvas ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
           <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
-          {/* Download PDF */}
+          {/* Export PNG HD */}
+          <button
+            id="btn-mm-export-png"
+            type="button"
+            onClick={handleExportPNG}
+            disabled={isExportingPng}
+            className={`p-1.5 rounded-lg disabled:opacity-50 transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title="Télécharger l'image PNG haute définition"
+          >
+            {isExportingPng ? (
+              <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
+            ) : (
+              <ImageIcon className="w-4 h-4" />
+            )}
+          </button>
+
+          {/* Export PDF A4 */}
           <button
             id="btn-mm-export"
+            type="button"
             onClick={handleExportPDF}
             disabled={isExportingPdf}
             className={`p-1.5 rounded-lg disabled:opacity-50 transition-colors active:scale-95 cursor-pointer ${
               isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
             }`}
-            title="Télécharger la carte mentale en PDF"
+            title="Télécharger la carte complète en PDF A4"
           >
-            {isExportingPdf ? <Loader2 className="w-4 h-4 animate-spin text-orange-400" /> : <Download className="w-4 h-4" />}
+            {isExportingPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
           </button>
 
-          {/* Fullscreen */}
+          {/* Plein écran */}
           <button
             id="btn-mm-fullscreen"
+            type="button"
             onClick={toggleFullscreen}
             className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
               isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
@@ -1445,14 +1536,14 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
-          {/* Delete selected branch */}
-          {selectedNode && !selectedNode.isCentral && (
+          {selectedNode && !selectedNode.isCentral && viewMode === 'canvas' && (
             <>
               <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
               <button
                 id="btn-node-delete"
+                type="button"
                 onClick={handleDeleteNode}
-                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 transition-colors active:scale-95 cursor-pointer animate-in fade-in zoom-in-95 duration-150"
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 transition-colors active:scale-95 cursor-pointer"
                 title="Supprimer cette branche"
               >
                 <Trash2 className="w-4 h-4" />
@@ -1461,31 +1552,104 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
           )}
         </div>
 
-        {/* Row 2: Selected Node Bar */}
-        {selectedNode && (
+        {/* Barre de recherche rapide */}
+        {showSearch && (
           <div
-            id="mindmap-selected-node-bar"
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-xl animate-in fade-in slide-in-from-top-1 duration-150 max-w-[95vw] overflow-x-auto ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border shadow-xl max-w-[92vw] ${
               isDarkCanvas
                 ? 'bg-[#151B2B]/98 border-slate-700 text-slate-100'
                 : 'bg-white/98 border-slate-300 text-slate-900'
             }`}
           >
-            <div className={`flex items-center gap-1.5 pr-2 border-r shrink-0 ${isDarkCanvas ? 'border-slate-700' : 'border-slate-200'}`}>
+            <Search className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') cycleMatch(1);
+                if (e.key === 'Escape') {
+                  setSearchQuery('');
+                  setShowSearch(false);
+                }
+              }}
+              placeholder="Rechercher un concept ou une formule..."
+              autoFocus
+              className={`bg-transparent text-xs font-medium outline-none w-44 sm:w-60 ${
+                isDarkCanvas ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'
+              }`}
+            />
+            {searchQuery.trim() && (
+              <span className="text-[11px] font-mono font-bold text-orange-400 px-1 shrink-0">
+                {matchedNodeIds.length > 0 ? `${activeMatchIdx + 1}/${matchedNodeIds.length}` : '0'}
+              </span>
+            )}
+            {matchedNodeIds.length > 1 && viewMode === 'canvas' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => cycleMatch(-1)}
+                  className="p-0.5 rounded hover:bg-slate-700/40 cursor-pointer"
+                  title="Résultat précédent"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cycleMatch(1)}
+                  className="p-0.5 rounded hover:bg-slate-700/40 cursor-pointer"
+                  title="Résultat suivant"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setShowSearch(false);
+              }}
+              className="p-0.5 rounded hover:bg-slate-700/40 text-slate-400 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Barre contextuelle du nœud sélectionné */}
+        {selectedNode && viewMode === 'canvas' && (
+          <div
+            id="mindmap-selected-node-bar"
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-xl max-w-[95vw] overflow-x-auto ${
+              isDarkCanvas
+                ? 'bg-[#151B2B]/98 border-slate-700 text-slate-100'
+                : 'bg-white/98 border-slate-300 text-slate-900'
+            }`}
+          >
+            <div
+              className={`flex items-center gap-1.5 pr-2 border-r shrink-0 ${
+                isDarkCanvas ? 'border-slate-700' : 'border-slate-200'
+              }`}
+            >
+              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: selectedNode.color }} />
               <span
-                className="w-3 h-3 rounded-full shrink-0"
-                style={{ backgroundColor: selectedNode.color }}
-              />
-              <span className={`text-xs sm:text-sm font-bold max-w-[130px] sm:max-w-[200px] truncate ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`}>
+                className={`text-xs sm:text-sm font-bold max-w-[130px] sm:max-w-[200px] truncate ${
+                  isDarkCanvas ? 'text-white' : 'text-slate-900'
+                }`}
+              >
                 {selectedNode.text.replace('\n', ' ')}
               </span>
             </div>
 
             <button
               id="btn-node-edit"
+              type="button"
               onClick={() => startEditing(selectedNode)}
               className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-lg transition-colors shrink-0 active:scale-95 cursor-pointer ${
-                isDarkCanvas ? 'bg-slate-800 hover:bg-slate-700 text-slate-100' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                isDarkCanvas
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
               }`}
             >
               <Edit2 className="w-3.5 h-3.5" />
@@ -1494,6 +1658,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
             <button
               id="btn-node-add-child"
+              type="button"
               onClick={handleAddChild}
               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-orange-500 hover:bg-orange-600 text-white transition-colors shrink-0 active:scale-95 cursor-pointer"
             >
@@ -1501,24 +1666,32 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               <span>Ajouter</span>
             </button>
 
-            <div className={`hidden sm:flex items-center gap-1 pl-1 border-r shrink-0 pr-1.5 ${isDarkCanvas ? 'border-slate-700' : 'border-slate-200'}`}>
+            <div
+              className={`hidden sm:flex items-center gap-1 pl-1 border-r shrink-0 pr-1.5 ${
+                isDarkCanvas ? 'border-slate-700' : 'border-slate-200'
+              }`}
+            >
               <Palette className="w-3 h-3 text-slate-400 mr-0.5" />
-              {PRESET_COLORS.slice(0, 4).map((c) => (
+              {PRESET_COLORS.slice(0, 5).map((c) => (
                 <button
                   key={c}
+                  type="button"
                   onClick={() => handleColorChange(c)}
                   className="w-3.5 h-3.5 rounded-full border border-slate-400 hover:scale-125 transition-transform cursor-pointer"
                   style={{ backgroundColor: c }}
-                  title="Changer couleur"
+                  title="Changer la couleur de la branche"
                 />
               ))}
             </div>
 
             <button
               id="btn-node-close"
+              type="button"
               onClick={() => setSelectedNodeId(null)}
               className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                isDarkCanvas ? 'hover:bg-slate-800 text-slate-400 hover:text-white' : 'hover:bg-slate-100 text-slate-400 hover:text-slate-600'
+                isDarkCanvas
+                  ? 'hover:bg-slate-800 text-slate-400 hover:text-white'
+                  : 'hover:bg-slate-100 text-slate-400 hover:text-slate-600'
               }`}
               title="Fermer"
             >
@@ -1528,30 +1701,45 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
         )}
       </div>
 
-      {/* Inline Text Editor Modal */}
+      {/* Modale d'édition d'un nœud */}
       {editingNodeId && (
-        <div className="absolute inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className={`rounded-2xl border p-5 shadow-2xl max-w-sm w-full space-y-3 ${isDarkCanvas ? 'bg-[#151B2B] border-slate-700' : 'bg-white border-slate-200'}`}>
-            <h4 className={`text-sm font-bold ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`}>Modifier le texte</h4>
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            className={`rounded-2xl border p-5 shadow-2xl max-w-sm w-full space-y-3 ${
+              isDarkCanvas ? 'bg-[#151B2B] border-slate-700' : 'bg-white border-slate-200'
+            }`}
+          >
+            <h4 className={`text-sm font-bold ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`}>
+              Modifier le nœud
+            </h4>
             <textarea
               value={editText}
               onChange={(e) => setEditText(e.target.value)}
               rows={3}
               className={`w-full p-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none font-medium ${
-                isDarkCanvas ? 'bg-[#0B0F1A] border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                isDarkCanvas
+                  ? 'bg-[#0B0F1A] border-slate-700 text-white'
+                  : 'bg-white border-slate-300 text-slate-900'
               }`}
               autoFocus
             />
             <div className="flex items-center justify-end gap-2">
               <button
+                type="button"
                 onClick={() => setEditingNodeId(null)}
                 className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                  isDarkCanvas ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                  isDarkCanvas
+                    ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    : 'border-slate-300 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 Annuler
               </button>
               <button
+                type="button"
                 onClick={saveEditing}
                 className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-orange-500 text-white text-xs font-semibold hover:bg-orange-600 cursor-pointer"
               >
@@ -1563,223 +1751,262 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
         </div>
       )}
 
-      {/* 
-        Main SVG Interactive Rendering Stage (Crisp vector rendering, ZERO raster feDropShadow blur!)
-      */}
-      <svg
-        id="mindmap-svg-canvas"
-        shapeRendering="geometricPrecision"
-        textRendering="geometricPrecision"
-        className="w-full h-full block cursor-grab active:cursor-grabbing select-none"
-      >
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          {/* Connecting Curved Bezier Branches */}
-          <g id="mindmap-connections-group">
-            {nodes.map((node) => {
-              if (!node.parentId) return null;
-              if (!isNodeVisible(node)) return null;
+      {/* VUE PLAN STRUCTURÉ (OUTLINE) */}
+      {viewMode === 'outline' ? (
+        <div className="w-full h-full overflow-y-auto pt-20 pb-12 px-4 sm:px-6 select-text">
+          <div className="max-w-3xl mx-auto space-y-4">
+            {rootNode && (
+              <div
+                className={`rounded-2xl p-5 border text-center shadow-lg ${
+                  isDarkCanvas
+                    ? 'bg-gradient-to-r from-orange-600/25 via-[#151C2C] to-orange-600/25 border-orange-500/40 text-white'
+                    : 'bg-white border-orange-300 text-slate-900'
+                }`}
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-orange-400 mb-1">
+                  Sujet Central • {nodes.length} notions
+                </div>
+                <h2 className="text-lg sm:text-xl font-extrabold">
+                  <MathText text={rootNode.text} inline />
+                </h2>
+              </div>
+            )}
 
-              const parent = nodeMap.get(node.parentId);
-              if (!parent) return null;
+            <div>
+              {(childrenMap.get(rootNode?.id || 'root') || []).map((branch) =>
+                renderOutlineBranch(branch, 1)
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* SCÈNE SVG VECTORIELLE HAUTE NETTETÉ */
+        <svg
+          id="mindmap-svg-canvas"
+          shapeRendering="geometricPrecision"
+          textRendering="geometricPrecision"
+          className="w-full h-full block cursor-grab active:cursor-grabbing select-none"
+        >
+          <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+            {/* Courbes de Bézier */}
+            <g id="mindmap-connections-group">
+              {nodes.map((node) => {
+                if (!node.parentId || !isNodeVisible(node)) return null;
+                const parent = nodeMap.get(node.parentId);
+                if (!parent) return null;
 
-              const isRight = node.side === 'right';
-              const parentW = parent.width || 180;
-              const nodeW = node.width || 150;
+                const isRight = node.side === 'right';
+                const parentW = parent.width || 180;
+                const nodeW = node.width || 150;
 
-              const startX = isRight ? parent.x + parentW / 2 : parent.x - parentW / 2;
-              const startY = parent.y;
+                const startX = isRight ? parent.x + parentW / 2 : parent.x - parentW / 2;
+                const startY = parent.y;
+                const endX = isRight ? node.x - nodeW / 2 : node.x + nodeW / 2;
+                const endY = node.y;
 
-              const endX = isRight ? node.x - nodeW / 2 : node.x + nodeW / 2;
-              const endY = node.y;
+                const dx = endX - startX;
+                const pathData = `M ${startX} ${startY} C ${startX + dx * 0.5} ${startY}, ${endX - dx * 0.5} ${endY}, ${endX} ${endY}`;
+                const strokeWidth = parent.isCentral ? 4.2 : 2.8;
 
-              const dx = endX - startX;
-              const ctrl1X = startX + dx * 0.5;
-              const ctrl1Y = startY;
-              const ctrl2X = endX - dx * 0.5;
-              const ctrl2Y = endY;
-
-              const pathData = `M ${startX} ${startY} C ${ctrl1X} ${ctrl1Y}, ${ctrl2X} ${ctrl2Y}, ${endX} ${endY}`;
-              const strokeWidth = parent.isCentral ? 4.2 : 2.8;
-
-              return (
-                <g key={`branch-${node.id}`}>
-                  <path
-                    d={pathData}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={18}
-                    className="cursor-pointer"
-                    onClick={() => setSelectedNodeId(node.id)}
-                  />
-                  <path
-                    d={pathData}
-                    fill="none"
-                    stroke={node.color}
-                    strokeWidth={strokeWidth}
-                    strokeOpacity={isDarkCanvas ? 0.92 : 0.95}
-                    strokeLinecap="round"
-                  />
-                </g>
-              );
-            })}
-          </g>
-
-          {/* Nodes and Container Boxes */}
-          <g id="mindmap-nodes-group">
-            {nodes.map((node) => {
-              if (!isNodeVisible(node)) return null;
-
-              const isSelected = selectedNodeId === node.id;
-              const children = childrenMap.get(node.id) || [];
-              const hasChildren = children.length > 0;
-              const isCollapsed = collapsedNodes[node.id];
-              const hiddenDescCount = isCollapsed ? getDescendantIds(node.id).length : 0;
-              const fallbackDims = computeNodeDimensions(node.text, node.level, !!node.isCentral);
-              const boxW = Math.max(node.width || 0, fallbackDims.width);
-              const boxH = Math.max(node.height || 0, fallbackDims.height);
-              const isRightSide = node.side === 'right';
-
-              const cardFill = node.isCentral
-                ? (isDarkCanvas ? '#C2410C' : '#0F172A')
-                : node.level === 1
-                ? (isDarkCanvas ? '#172033' : '#FFFFFF')
-                : (isDarkCanvas ? '#111827' : '#FFFFFF');
-
-              const cardStroke = isSelected
-                ? (isDarkCanvas ? '#FBBF24' : '#0F172A')
-                : node.isCentral
-                ? '#FB923C'
-                : node.color;
-
-              const cardStrokeW = isSelected ? 3.2 : (node.isCentral ? 3 : (node.level === 1 ? 2.6 : 1.9));
-
-              return (
-                <g
-                  key={node.id}
-                  id={`node-${node.id}`}
-                  transform={`translate(${node.x}, ${node.y})`}
-                  onPointerDown={(e) => handleNodePointerDown(node.id, e)}
-                  onDoubleClick={() => startEditing(node)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedNodeId(node.id);
-                  }}
-                  className="cursor-pointer select-none group"
-                >
-                  {/* Selection Outline Glow */}
-                  {isSelected && (
-                    <rect
-                      x={-boxW / 2 - 5}
-                      y={-boxH / 2 - 5}
-                      width={boxW + 10}
-                      height={boxH + 10}
-                      rx={node.isCentral ? 20 : (node.level === 1 ? 16 : 13)}
+                return (
+                  <g key={`branch-${node.id}`}>
+                    <path
+                      d={pathData}
                       fill="none"
-                      stroke={isDarkCanvas ? '#FBBF24' : (node.color || '#0F172A')}
-                      strokeWidth={2.2}
-                      strokeDasharray="5 3"
+                      stroke="transparent"
+                      strokeWidth={18}
+                      className="cursor-pointer"
+                      onClick={() => setSelectedNodeId(node.id)}
                     />
-                  )}
-
-                  {/* Crisp Solid High-Contrast Card Box */}
-                  <rect
-                    x={-boxW / 2}
-                    y={-boxH / 2}
-                    width={boxW}
-                    height={boxH}
-                    rx={node.isCentral ? 16 : (node.level === 1 ? 12 : 10)}
-                    fill={cardFill}
-                    stroke={cardStroke}
-                    strokeWidth={cardStrokeW}
-                  />
-
-                  {/* Vivid Colored Accent Strip for non-central nodes */}
-                  {!node.isCentral && (
-                    <rect
-                      x={isRightSide ? -boxW / 2 + 1 : boxW / 2 - (node.level === 1 ? 7 : 5)}
-                      y={-boxH / 2 + 3}
-                      width={node.level === 1 ? 6 : 4}
-                      height={boxH - 6}
-                      rx={3}
-                      fill={node.color}
+                    <path
+                      d={pathData}
+                      fill="none"
+                      stroke={node.color}
+                      strokeWidth={strokeWidth}
+                      strokeOpacity={isDarkCanvas ? 0.92 : 0.95}
+                      strokeLinecap="round"
                     />
-                  )}
+                  </g>
+                );
+              })}
+            </g>
 
-                  {/* Crisp High-Contrast Text & Math formula inside the Card Box */}
-                  <foreignObject
-                    x={-boxW / 2 + (node.level === 1 ? 12 : 9)}
-                    y={-boxH / 2 + 3}
-                    width={boxW - (node.level === 1 ? 24 : 18)}
-                    height={boxH - 6}
-                    className="pointer-events-none select-none"
-                    style={{ overflow: 'visible' }}
+            {/* Nœuds */}
+            <g id="mindmap-nodes-group">
+              {nodes.map((node) => {
+                if (!isNodeVisible(node)) return null;
+
+                const isSelected = selectedNodeId === node.id;
+                const isSearchHit = matchedSet.has(node.id);
+                const children = childrenMap.get(node.id) || [];
+                const hasChildren = children.length > 0;
+                const isCollapsed = collapsedNodes[node.id];
+                const hiddenDescCount = isCollapsed ? getDescendantIds(node.id).length : 0;
+                const fallbackDims = computeNodeDimensions(node.text, node.level, !!node.isCentral);
+                const boxW = Math.max(node.width || 0, fallbackDims.width);
+                const boxH = Math.max(node.height || 0, fallbackDims.height);
+                const isRightSide = node.side === 'right';
+
+                const cardFill = node.isCentral
+                  ? isDarkCanvas
+                    ? '#C2410C'
+                    : '#0F172A'
+                  : node.level === 1
+                  ? isDarkCanvas
+                    ? '#172033'
+                    : '#FFFFFF'
+                  : isDarkCanvas
+                  ? '#111827'
+                  : '#FFFFFF';
+
+                const cardStroke =
+                  isSelected || isSearchHit
+                    ? '#FBBF24'
+                    : node.isCentral
+                    ? '#FB923C'
+                    : node.color;
+
+                const cardStrokeW =
+                  isSelected || isSearchHit
+                    ? 3.4
+                    : node.isCentral
+                    ? 3
+                    : node.level === 1
+                    ? 2.6
+                    : 1.9;
+
+                return (
+                  <g
+                    key={node.id}
+                    id={`node-${node.id}`}
+                    transform={`translate(${node.x}, ${node.y})`}
+                    onPointerDown={(e) => handleNodePointerDown(node.id, e)}
+                    onDoubleClick={() => startEditing(node)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedNodeId(node.id);
+                    }}
+                    className="cursor-pointer select-none group"
                   >
-                    <div
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: boxH > 75 ? 'flex-start' : 'center',
-                        justifyContent: 'center',
-                        textAlign: 'center',
-                        padding: boxH > 75 ? '8px 6px 6px 6px' : '2px 4px',
-                        userSelect: 'none',
-                        boxSizing: 'border-box'
-                      }}
+                    {(isSelected || isSearchHit) && (
+                      <rect
+                        x={-boxW / 2 - 5}
+                        y={-boxH / 2 - 5}
+                        width={boxW + 10}
+                        height={boxH + 10}
+                        rx={node.isCentral ? 20 : node.level === 1 ? 16 : 13}
+                        fill="none"
+                        stroke={isSearchHit ? '#F59E0B' : isDarkCanvas ? '#FBBF24' : node.color || '#0F172A'}
+                        strokeWidth={2.4}
+                        strokeDasharray={isSearchHit ? undefined : '5 3'}
+                      />
+                    )}
+
+                    <rect
+                      x={-boxW / 2}
+                      y={-boxH / 2}
+                      width={boxW}
+                      height={boxH}
+                      rx={node.isCentral ? 16 : node.level === 1 ? 12 : 10}
+                      fill={cardFill}
+                      stroke={cardStroke}
+                      strokeWidth={cardStrokeW}
+                    />
+
+                    {!node.isCentral && (
+                      <rect
+                        x={isRightSide ? -boxW / 2 + 1 : boxW / 2 - (node.level === 1 ? 7 : 5)}
+                        y={-boxH / 2 + 3}
+                        width={node.level === 1 ? 6 : 4}
+                        height={boxH - 6}
+                        rx={3}
+                        fill={node.color}
+                      />
+                    )}
+
+                    <foreignObject
+                      x={-boxW / 2 + (node.level === 1 ? 12 : 9)}
+                      y={-boxH / 2 + 3}
+                      width={boxW - (node.level === 1 ? 24 : 18)}
+                      height={boxH - 6}
+                      className="pointer-events-none select-none"
+                      style={{ overflow: 'visible' }}
                     >
                       <div
-                        className={`w-full flex items-center justify-center flex-wrap break-words ${
-                          node.isCentral
-                            ? 'font-extrabold text-[15px] text-white tracking-tight'
-                            : node.level === 1
-                            ? `font-bold text-[13.5px] tracking-tight ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`
-                            : `font-semibold text-[12.5px] ${isDarkCanvas ? 'text-slate-100' : 'text-slate-800'}`
-                        }`}
-                        style={{ lineHeight: '1.35' }}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: boxH > 75 ? 'flex-start' : 'center',
+                          justifyContent: 'center',
+                          textAlign: 'center',
+                          padding: boxH > 75 ? '8px 6px 6px 6px' : '2px 4px',
+                          userSelect: 'none',
+                          boxSizing: 'border-box'
+                        }}
                       >
-                        <MathText text={node.text} inline />
+                        <div
+                          className={`w-full flex items-center justify-center flex-wrap break-words ${
+                            node.isCentral
+                              ? 'font-extrabold text-[15px] text-white tracking-tight'
+                              : node.level === 1
+                              ? `font-bold text-[13.5px] tracking-tight ${
+                                  isDarkCanvas ? 'text-white' : 'text-slate-900'
+                                }`
+                              : `font-semibold text-[12.5px] ${
+                                  isDarkCanvas ? 'text-slate-100' : 'text-slate-800'
+                                }`
+                          }`}
+                          style={{ lineHeight: '1.35' }}
+                        >
+                          <MathText text={node.text} inline />
+                        </div>
                       </div>
-                    </div>
-                  </foreignObject>
+                    </foreignObject>
 
-                  {/* Crisp Fold/Unfold Pill showing exact +N hidden children count */}
-                  {hasChildren && (
-                    <g
-                      transform={`translate(${isRightSide ? boxW / 2 + 15 : -boxW / 2 - 15}, 0)`}
-                      onClick={(e) => handleToggleCollapse(node.id, e)}
-                      className="cursor-pointer"
-                    >
-                      <rect
-                        x={isCollapsed ? -14 : -10}
-                        y={-10}
-                        width={isCollapsed ? 28 : 20}
-                        height={20}
-                        rx={10}
-                        fill={isCollapsed ? node.color : (isDarkCanvas ? '#1E293B' : '#FFFFFF')}
-                        stroke={node.color}
-                        strokeWidth={2}
-                      />
-                      <text
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        y={0}
-                        fill={isCollapsed ? '#FFFFFF' : (isDarkCanvas ? '#F8FAFC' : '#0F172A')}
-                        style={{ fontSize: isCollapsed ? '10.5px' : '12px', fontWeight: 800, pointerEvents: 'none', userSelect: 'none' }}
+                    {hasChildren && (
+                      <g
+                        transform={`translate(${isRightSide ? boxW / 2 + 15 : -boxW / 2 - 15}, 0)`}
+                        onClick={(e) => handleToggleCollapse(node.id, e)}
+                        className="cursor-pointer"
                       >
-                        {isCollapsed ? `+${hiddenDescCount}` : '−'}
-                      </text>
-                    </g>
-                  )}
-                </g>
-              );
-            })}
+                        <rect
+                          x={isCollapsed ? -14 : -10}
+                          y={-10}
+                          width={isCollapsed ? 28 : 20}
+                          height={20}
+                          rx={10}
+                          fill={isCollapsed ? node.color : isDarkCanvas ? '#1E293B' : '#FFFFFF'}
+                          stroke={node.color}
+                          strokeWidth={2}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          y={0}
+                          fill={isCollapsed ? '#FFFFFF' : isDarkCanvas ? '#F8FAFC' : '#0F172A'}
+                          style={{
+                            fontSize: isCollapsed ? '10.5px' : '12px',
+                            fontWeight: 800,
+                            pointerEvents: 'none',
+                            userSelect: 'none'
+                          }}
+                        >
+                          {isCollapsed ? `+${hiddenDescCount}` : '−'}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
           </g>
-        </g>
-      </svg>
+        </svg>
+      )}
 
-      {/* Bottom subtle hint bar for large collapsed trees */}
-      {hasCollapsedAny && (
+      {/* Indication discrète en bas lorsque des branches sont repliées */}
+      {viewMode === 'canvas' && hasCollapsedAny && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto"
