@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Globe, Send, ThumbsUp, ThumbsDown, Copy, Check, X, FileText, Sparkles, Loader2, Clock, Plus, Trash2, Search, MessageSquare, ChevronRight, Brain, Presentation, ChevronDown, ChevronUp, Layers, Zap, Palette, HelpCircle, Download, Square, WifiOff, RotateCw, AlertTriangle, Coins, ArrowRight, Menu, Pin } from 'lucide-react';
 import { DnaLogo } from './DnaLogo';
 import { DelmasRobot } from './DelmasRobot';
@@ -3838,23 +3839,34 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
 
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const modelDropdownMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     safeSetItem('studycloud_selected_ai_model', selectedModel);
   }, [selectedModel]);
 
-  // Fermer le dropdown des modèles au clic en dehors
+  // Fermer le dropdown des modèles au clic en dehors ou avec Échap
   useEffect(() => {
+    if (!isModelDropdownOpen) return;
     const handleOutsideClick = (event: MouseEvent | PointerEvent) => {
-      if (modelDropdownRef.current && !modelDropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        !modelDropdownRef.current?.contains(target) &&
+        !modelDropdownMenuRef.current?.contains(target)
+      ) {
         setIsModelDropdownOpen(false);
       }
     };
-    if (isModelDropdownOpen) {
-      document.addEventListener('pointerdown', handleOutsideClick);
-    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsModelDropdownOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('pointerdown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isModelDropdownOpen]);
 
@@ -7134,66 +7146,79 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
               <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform shrink-0 ${isModelDropdownOpen ? 'rotate-180' : ''}`} />
             </button>
 
-            {isModelDropdownOpen && (
-              <div className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-[270px] sm:w-80 max-w-[calc(100vw-32px)] bg-[#181a20] border border-zinc-700 rounded-xl shadow-2xl py-1.5 z-50 animate-fadeIn backdrop-blur-md">
-                <div className="px-3 py-1.5 border-b border-zinc-800/80 text-[10px] font-black text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-                  <span>Modèles IA</span>
-                  <span className="text-[9px] text-zinc-500 font-normal">Menu de création</span>
-                </div>
-                <div className="max-h-72 overflow-y-auto py-1">
-                  {isModelsLoading && availableModels.length === 0 ? (
-                    <div className="px-3 py-3 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-                      <div className="w-3 h-3 rounded-full border-2 border-orange-500 border-t-transparent animate-spin" />
-                      <span>Chargement des modèles...</span>
-                    </div>
-                  ) : availableModels.length === 0 ? (
-                    <div className="px-3 py-3 text-center text-xs text-zinc-500">
-                      Aucun modèle actif
-                    </div>
-                  ) : (
-                    availableModels.map((m) => {
-                      const modelIdStr = m.id || m.model_id || '';
-                      const isSelected = selectedModel === m.id || selectedModel === m.model_id;
-                      const isOpenRouter = m.provider === 'openrouter' || Boolean(m.requires_paid_credits);
-                      const providerColor =
-                        isOpenRouter ? 'bg-amber-400' :
-                          m.provider === 'google' ? 'bg-blue-400' :
-                            m.provider === 'cloudflare' ? 'bg-orange-400' :
-                              m.provider === 'anthropic' ? 'bg-amber-400' : 'bg-emerald-400';
-                      const displayName = stripWorkerAi(m.nickname || m.name || m.model_id || m.id);
+            {isModelDropdownOpen && typeof document !== 'undefined' && (() => {
+              const rect = modelDropdownRef.current?.getBoundingClientRect();
+              const vw = window.innerWidth;
+              const menuW = Math.min(vw >= 640 ? 310 : 270, vw - 24);
+              const leftPos = rect
+                ? Math.max(12, Math.min(rect.left, vw - menuW - 12))
+                : 12;
+              const topPos = rect ? Math.min(rect.bottom + 6, window.innerHeight - 180) : 56;
+              return createPortal(
+                <div
+                  ref={modelDropdownMenuRef}
+                  style={{ position: 'fixed', top: topPos, left: leftPos, width: menuW, zIndex: 999999 }}
+                  className="bg-[#181a20] border border-zinc-700 rounded-xl shadow-2xl py-1.5 animate-fadeIn backdrop-blur-md"
+                >
+                  <div className="px-3 py-1.5 border-b border-zinc-800/80 text-[10px] font-black text-zinc-400 uppercase tracking-wider flex items-center justify-between">
+                    <span>Modèles IA</span>
+                    <span className="text-[9px] text-zinc-500 font-normal">Menu de création</span>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto py-1">
+                    {isModelsLoading && availableModels.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
+                        <div className="w-3 h-3 rounded-full border-2 border-orange-500 border-t-transparent animate-spin" />
+                        <span>Chargement des modèles...</span>
+                      </div>
+                    ) : availableModels.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-zinc-500">
+                        Aucun modèle actif
+                      </div>
+                    ) : (
+                      availableModels.map((m) => {
+                        const isSelected = selectedModel === m.id || selectedModel === m.model_id;
+                        const isOpenRouter = m.provider === 'openrouter' || Boolean(m.requires_paid_credits);
+                        const providerColor =
+                          isOpenRouter ? 'bg-amber-400' :
+                            m.provider === 'google' ? 'bg-blue-400' :
+                              m.provider === 'cloudflare' ? 'bg-orange-400' :
+                                m.provider === 'anthropic' ? 'bg-amber-400' : 'bg-emerald-400';
+                        const displayName = stripWorkerAi(m.nickname || m.name || m.model_id || m.id);
 
-                      return (
-                        <button
-                          key={m.id || m.model_id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedModel(m.id || m.model_id);
-                            setIsModelDropdownOpen(false);
-                          }}
-                          className={`w-full flex flex-col gap-1 px-3 py-2 text-left text-xs transition-colors cursor-pointer border-b border-zinc-800/40 last:border-b-0 ${isSelected ? 'bg-orange-500/15 text-orange-400 font-bold' : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-white'
-                            }`}
-                        >
-                          <div className="w-full flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 truncate pr-1">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${providerColor}`} />
-                              <span className="truncate font-semibold">{displayName}</span>
+                        return (
+                          <button
+                            key={m.id || m.model_id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedModel(m.id || m.model_id);
+                              setIsModelDropdownOpen(false);
+                            }}
+                            className={`w-full flex flex-col gap-1 px-3 py-2 text-left text-xs transition-colors cursor-pointer border-b border-zinc-800/40 last:border-b-0 ${isSelected ? 'bg-orange-500/15 text-orange-400 font-bold' : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-white'
+                              }`}
+                          >
+                            <div className="w-full flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 truncate pr-1">
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${providerColor}`} />
+                                <span className="truncate font-semibold">{displayName}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isOpenRouter && (
+                                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap">
+                                    ⚡ Crédit acheté
+                                  </span>
+                                )}
+                                {isSelected && <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 ml-0.5" />}
+                              </div>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {isOpenRouter && (
-                                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 whitespace-nowrap">
-                                  ⚡ Crédit acheté
-                                </span>
-                              )}
-                              {isSelected && <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 ml-0.5" />}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>,
+                document.body
+              );
+            })()}
           </div>
         </div>
 

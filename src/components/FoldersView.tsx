@@ -2538,6 +2538,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
         onImportFile={onOpenUpload}
         setActivePreviewItem={setActivePreviewItem}
         onOpenCreateShareLink={onOpenCreateShareLink}
+        onOpenAddMatiere={() => setIsMatiereMenuOpen(true)}
         onPublishFiles={(files) => {
           try {
             const payload = files.map(f => ({
@@ -2561,6 +2562,7 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
           setActivePreviewItem={setActivePreviewItem}
           onOpenCreateShareLink={onOpenCreateShareLink}
           onImportFile={onOpenUpload}
+          onOpenAddMatiere={() => setIsMatiereMenuOpen(true)}
           onPublishFiles={(files) => {
             try {
               const payload = files.map(f => ({
