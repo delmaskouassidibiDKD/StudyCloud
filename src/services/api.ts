@@ -339,6 +339,7 @@ export async function sendChatMessageToAi(params: {
   isBackground?: boolean;
   runInBackground?: boolean;
   perceptionReport?: string;
+  sessionMemory?: string;
   [key: string]: any;
 }): Promise<{
   response: string;
@@ -361,6 +362,11 @@ export async function sendChatMessageToAi(params: {
     mode: string;
     steps: number;
     toolCalls: Array<{ step: number; tool: string; status: string; summary: string }>;
+  };
+  ingestion_cache?: {
+    fingerprint?: string;
+    visionCacheHit?: boolean;
+    blueprintCacheHit?: boolean;
   };
   perceptionReport?: string;
   async?: boolean;
@@ -406,7 +412,7 @@ export async function sendChatMessageToAi(params: {
         : params.model && params.model.includes('/') && !params.model.startsWith('@cf/')
         ? params.model
         : !params.model || params.model.includes('gemini')
-        ? '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+        ? 'agent-delmas'
         : params.model || params.selectedModel,
     powerMode: params.delmasMode === 'powerful',
     isPowerMode: params.delmasMode === 'powerful',

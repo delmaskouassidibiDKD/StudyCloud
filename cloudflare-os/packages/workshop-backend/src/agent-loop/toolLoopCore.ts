@@ -76,6 +76,11 @@ export interface ChatCompletionCallResponse {
     }>;
   };
   errorText?: string;
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
 }
 
 export type ChatCompletionRequester = (
@@ -119,6 +124,9 @@ export interface RunAgentToolLoopResult {
   toolTrace: AgentToolTraceEntry[];
   totalPromptChars: number;
   totalCompletionChars: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   error?: string;
 }
 
@@ -198,10 +206,16 @@ export function createCloudflareOpenAiRequester(params: {
       };
     }
 
+    const u = data?.usage;
+    const pTok = Math.max(0, Number(u?.prompt_tokens || 0));
+    const cTok = Math.max(0, Number(u?.completion_tokens || 0));
+    const tTok = Math.max(0, Number(u?.total_tokens || pTok + cTok));
+
     return {
       ok: true,
       status: res.status,
       message: msg,
+      usage: tTok > 0 ? { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok } : undefined,
     };
   };
 }
@@ -263,6 +277,9 @@ export async function runAgentToolLoop(
     0
   );
   let totalCompletionChars = 0;
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let totalTokens = 0;
   let correctionNudgesUsed = 0;
 
   for (let step = 1; step <= maxSteps; step++) {
@@ -323,12 +340,24 @@ export async function runAgentToolLoop(
     }
 
     activeModel = chosenModel;
+    if (res.usage) {
+      totalPromptTokens += res.usage.promptTokens || 0;
+      totalCompletionTokens += res.usage.completionTokens || 0;
+      totalTokens += res.usage.totalTokens || (res.usage.promptTokens || 0) + (res.usage.completionTokens || 0);
+    }
     const msg = res.message;
     const rawContent = typeof msg.content === "string" ? msg.content : "";
     const cleanContent = options.stripReasoning
       ? options.stripReasoning(rawContent)
       : rawContent.trim();
     totalCompletionChars += rawContent.length;
+    const toolCallsForChars = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    for (const tc of toolCallsForChars) {
+      totalCompletionChars +=
+        typeof tc?.function?.arguments === "string"
+          ? tc.function.arguments.length
+          : JSON.stringify(tc?.function?.arguments || "").length;
+    }
 
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls.filter((tc) => tc?.function?.name) : [];
 
@@ -448,6 +477,9 @@ export async function runAgentToolLoop(
             toolTrace,
             totalPromptChars,
             totalCompletionChars,
+            promptTokens: totalPromptTokens,
+            completionTokens: totalCompletionTokens,
+            totalTokens,
           };
         }
       }
@@ -480,6 +512,9 @@ export async function runAgentToolLoop(
       toolTrace,
       totalPromptChars,
       totalCompletionChars,
+      promptTokens: totalPromptTokens,
+      completionTokens: totalCompletionTokens,
+      totalTokens,
     };
   }
 
@@ -491,5 +526,8 @@ export async function runAgentToolLoop(
     toolTrace,
     totalPromptChars,
     totalCompletionChars,
+    promptTokens: totalPromptTokens,
+    completionTokens: totalCompletionTokens,
+    totalTokens,
   };
 }

@@ -38,6 +38,18 @@ import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import { getBasePedagogicalRules, getCreationSpecificRule, getCommonDeepCreationDirective } from "./creations/prompts";
 import { validateAndFormatCreation } from "./creations/validator";
 import { formatBlueprintForPrompt, getOrCreateDocumentBlueprint } from "./creations/documentBlueprint";
+import {
+  computeSha256DocumentFingerprint,
+  getCachedDocumentIngestion,
+  recordSavedVisionCall,
+  saveDocumentVisionOcrCache,
+} from "./creations/documentIngestionCache";
+import {
+  reserveCreditsAtomically,
+  settleCreditReservation,
+  refundCreditReservation,
+  type CreditReservation,
+} from "./billing/atomicCredits";
 import type { CreationResult } from "./creations/types";
 import { isChefModel, orchestrateMultiAgentTeam } from "./ai-team/orchestrator";
 import {
@@ -1528,6 +1540,7 @@ export default {
 
     // Endpoint officiel de discussion IA pour l'espace d'étude StudyCloud (Robot Rouge)
     if ((url.pathname === "/api/ai/chat" || url.pathname === "/api/ai/async-create") && req.method === "POST") {
+      let activeCreditReservation: CreditReservation | null = null;
       try {
         const body: any = await req.json().catch(() => ({}));
         const isAsync = Boolean(body.async || body.isBackground || body.runInBackground || url.pathname === "/api/ai/async-create");
@@ -1776,6 +1789,38 @@ export default {
           }
         }
 
+        // Réservation atomique de crédits AVANT toute exécution IA (zéro solde négatif / zéro course sur 3 créations parallèles)
+        if (db && userId && userId !== "default-user") {
+          const reserveRes = await reserveCreditsAtomically({
+            db,
+            userId,
+            creationId: creationId || null,
+            actionType: isTeacherGradebookTop ? "assistant_delmas" : (body.requested_type || requestedType || "chat"),
+            isAgentCreationTask,
+            purchasedOnly: useOpenRouterPowerPath,
+          });
+          if (!reserveRes.ok && reserveRes.reason === "INSUFFICIENT_CREDITS") {
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: useOpenRouterPowerPath
+                  ? "Votre solde de crédits IA achetés est insuffisant pour lancer cette requête en parallèle."
+                  : "Votre solde de crédits IA est insuffisant pour lancer cette requête (une autre génération utilise déjà vos derniers crédits).",
+                code: useOpenRouterPowerPath ? "PURCHASED_CREDITS_REQUIRED" : "INSUFFICIENT_CREDITS",
+                credits_balance: reserveRes.remainingBalance ?? 0,
+                remaining_credits: reserveRes.remainingBalance ?? 0,
+              }),
+              {
+                status: 402,
+                headers: { "Content-Type": "application/json", ...corsHeaders },
+              }
+            );
+          }
+          if (reserveRes.ok && reserveRes.reservation) {
+            activeCreditReservation = reserveRes.reservation;
+          }
+        }
+
         if (isAsync && db && userId && userId !== "default-user") {
           try {
             await db.prepare(`
@@ -1853,25 +1898,35 @@ export default {
             /^(?:oui\s*,?\s*)?(?:continue|la suite|poursuis|poursuivre|encha[îi]ne|suite\s+s'il\s+te\s+pla[îi]t)/i.test(effectivePrompt)
           );
 
-          // Construction du system prompt : distinction stricte entre Agent de Création (JSON) et IA sélectionnée de Chat (Discussion & Orchestration)
+          // Construction du system prompt (Source unique côté serveur : zéro double prompt, zéro contradiction JSON vs Tool-Calling)
           const clientSystemMsg = Array.isArray(history)
             ? (history.find((h: any) => h && h.role === "system")?.content || "")
             : "";
 
+          // Extraction compacte de la mémoire de non-répétition (si fournie via body.sessionMemory ou ancien client)
+          const explicitSessionMemory = String(body.sessionMemory || "").trim();
+          let compactSessionMemory = explicitSessionMemory;
+          if (!compactSessionMemory && clientSystemMsg) {
+            const memMatch = String(clientSystemMsg).match(
+              /\[MÉMOIRE DES CRÉATIONS ENREGISTRÉES DANS CETTE CONVERSATION[\s\S]*?(?=\n\nDOCUMENT FOURNI|\n\n═{10,}\n\[CONTENU TEXTUEL|$)/
+            );
+            if (memMatch) compactSessionMemory = memMatch[0].trim().slice(0, 3500);
+          }
+
           let systemPrompt = "";
           if (isAgentCreationTask) {
-            systemPrompt = getBasePedagogicalRules();
-            if (clientSystemMsg) {
-              systemPrompt += "\n\n" + String(clientSystemMsg).trim();
+            // Source unique de vérité : uniquement les règles de création profonde + le format cible (ZÉRO chat rules, ZÉRO duplication front)
+            systemPrompt = getCommonDeepCreationDirective(docName);
+            if (body.requested_type || requestedType) {
+              systemPrompt += "\n\n" + getCreationSpecificRule(body.requested_type || requestedType);
             }
-            systemPrompt += "\n\n" + getCommonDeepCreationDirective(docName);
-            if (body.requested_type) {
-              systemPrompt += "\n\n" + getCreationSpecificRule(body.requested_type);
+            if (compactSessionMemory) {
+              systemPrompt += "\n\n" + compactSessionMemory;
             }
             systemPrompt += `\n\n[MISSION AGENT SPÉCIALISÉ DE CRÉATION STUDYCLOUD] :
-Tu es l'un des 3 Agents de Création spécialisés travaillant en arrière-plan pour concevoir le support « ${body.requested_type || requestedType} » (${creationTitle}).
-Exploite 100 % du document joint (toutes les sections, toutes les formules avec \\dfrac{}{}, toutes les démonstrations, la logique profonde et toutes les zones d'ombre / subtilités d'examen).
-RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entouré de \`\`\`json et \`\`\` contenant "decision": "creation", "mode": "creation", "creation_type": "${body.requested_type || requestedType}", "creation_title": "${creationTitle}", "chat_response": "Création terminée", et "creation_data": { ... } avec l'intégralité des données pédagogiques. N'écris AUCUN texte avant ou après le bloc JSON.`;
+Tu conçois le support interactif « ${body.requested_type || requestedType} » (${creationTitle}).
+Exploite 100 % du document fourni (concepts, définitions, formules/règles exactes de la vraie discipline, démonstrations, cas pratiques/TD et zones d'ombre d'examen).
+LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zéro méta-texte ("L'étudiant a demandé...", "The user wants...").`;
           } else {
             systemPrompt = clientSystemMsg
               ? String(clientSystemMsg).trim()
@@ -1887,10 +1942,31 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
           const mediaDesc = getFileDescriptorBackend(docName, mimeType, Boolean(imageBase64), Boolean(videoBase64 || videoFrames.length > 0), Boolean(audioBase64));
           const hasActiveFile = Boolean(hasMedia || (docContent && docContent.trim().length > 0) || (docName && docName.trim().length > 0));
 
-          // Extraction visuelle proactive en Mode Moyen/Standard pour TOUS les menus (Moyenne, Création, Chat, Vendeur) :
-          // Lit les images ET les pages visuelles rendues des PDF scannés/illustrés en parallèle via Cloudflare Vision !
-          // (En Mode Puissant natif, OpenRouter reçoit directement les images/pages haute résolution.)
+          // Phase 1 — Empreinte SHA-256 & Cache d'Ingestion Universel (OCR Vision + Blueprint partagés, création toujours unique !)
+          const docFingerprint = await computeSha256DocumentFingerprint({
+            docName,
+            docContent,
+            imageBase64,
+            documentImages,
+          });
+          const cachedIngestion =
+            db && docFingerprint && !skipPreExtractionForOpenRouter
+              ? await getCachedDocumentIngestion(db, docFingerprint)
+              : null;
+          let visionCacheHit = false;
+          let blueprintCacheHit = false;
+
+          // Extraction visuelle proactive en Mode Moyen/Standard (avec court-circuit instantané si déjà en cache SHA-256 !)
           let extractedVisionReport = "";
+          if (
+            cachedIngestion?.vision_ocr_text &&
+            ((imageBase64 && imageBase64.length > 50) || documentImages.length > 0)
+          ) {
+            extractedVisionReport = cachedIngestion.vision_ocr_text;
+            visionCacheHit = true;
+            recordSavedVisionCall(db, docFingerprint);
+          }
+
           const runParallelPayloadVision = async (includeSingleImageForAllContexts = false) => {
             if (extractedVisionReport || !cfToken || !accountId) return;
             const visionTasks: Array<Promise<string>> = [];
@@ -1932,6 +2008,15 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
             if (visionTasks.length > 0) {
               const settled = await Promise.all(visionTasks);
               extractedVisionReport = settled.filter(Boolean).join("\n\n");
+              if (extractedVisionReport && db && docFingerprint) {
+                await saveDocumentVisionOcrCache({
+                  db,
+                  fingerprint: docFingerprint,
+                  docName: docName || creationTitle,
+                  docCharLen: docContent.length,
+                  visionOcrText: extractedVisionReport,
+                });
+              }
             }
           };
 
@@ -1957,7 +2042,7 @@ RÈGLE ABSOLUE : Ta réponse DOIT ÊTRE EXCLUSIVEMENT un objet JSON strict entou
 ${combinedSellerFileContent}
 ══════════════════════════════════════════════════════════════════════════════`;
             }
-          } else if (hasActiveFile && !isTeacherGradebook) {
+          } else if (hasActiveFile && !isTeacherGradebook && !isAgentCreationTask) {
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
 [FICHIER D'ÉTUDE ACTIF : ${mediaDesc.label.toUpperCase()} « ${docName || "Fichier joint"} »]
 Type exact de ce fichier : ${mediaDesc.label} (${mediaDesc.article}).
@@ -1998,7 +2083,7 @@ CONSIGNES STRICTES POUR LE TUTEUR :
 ${combinedTeacherFileContent}
 ══════════════════════════════════════════════════════════════════════════════`;
             }
-          } else if (!isTeacherGradebook && !isSellerCenter) {
+          } else if (!isTeacherGradebook && !isSellerCenter && !isAgentCreationTask) {
             systemPrompt += `\n\n══════════════════════════════════════════════════════════════════════════════
 [AUCUN FICHIER NI IMAGE JOINT DANS CETTE DEMANDE] :
 - L'étudiant N'A JOINT AUCUN FICHIER (aucune image, aucune photo, aucun document PDF, aucune vidéo, aucun audio).
@@ -2037,7 +2122,7 @@ ${combinedTeacherFileContent}
 
             if (combinedSourceForRouting.length >= 3500) {
               try {
-                const docBlueprint = await getOrCreateDocumentBlueprint({
+                const bpRes = await getOrCreateDocumentBlueprint({
                   db,
                   userId,
                   docName: docName || creationTitle,
@@ -2045,9 +2130,16 @@ ${combinedTeacherFileContent}
                   cfToken,
                   accountId,
                   roleConfig: delmasRoleConfig,
+                  fingerprint: docFingerprint,
                 });
-                if (docBlueprint) {
-                  systemPrompt += `\n\n${formatBlueprintForPrompt(docBlueprint)}`;
+                if (bpRes.blueprint) {
+                  blueprintCacheHit = bpRes.fromCache;
+                  systemPrompt += `\n\n${formatBlueprintForPrompt(bpRes.blueprint)}`;
+                  // Lorsque le Blueprint couvre déjà l'intégralité du cours (>28K chars), on réduit le texte brut à 30K
+                  // pour diviser les jetons d'entrée par 2 sans perdre aucun détail (ni les TD de fin de cours !)
+                  if (combinedSourceForRouting.length > 28000) {
+                    routedMaxCtxChars = Math.min(routedMaxCtxChars, 32000);
+                  }
                 }
               } catch (bpErr) {
                 logger.warn("Document blueprint extraction skipped", { event: "blueprint_error", error: bpErr });
@@ -2574,6 +2666,11 @@ CONSIGNES STRICTES DE CONTINUATION :
                       if (creationLoop.modelUsed) {
                         actualBackendModel = creationLoop.modelUsed;
                       }
+                      if (creationLoop.totalTokens > 0 || creationLoop.promptTokens > 0 || creationLoop.completionTokens > 0) {
+                        cfUsagePromptTokens = creationLoop.promptTokens;
+                        cfUsageCompletionTokens = creationLoop.completionTokens;
+                        cfUsageTotalTokens = creationLoop.totalTokens || (creationLoop.promptTokens + creationLoop.completionTokens);
+                      }
                       effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
                       agentLoopMeta = {
                         enabled: true,
@@ -2593,6 +2690,17 @@ CONSIGNES STRICTES DE CONTINUATION :
                 let cfRes: Response | null = null;
                 let directModelUsed = targetModel;
                 if (!answerText) {
+                  // Protocole JSON strict ajouté UNIQUEMENT en repli hors tool-calling (zéro contradiction avec submit_creation_module)
+                  const fallbackCfMessages = isAgentCreationTask
+                    ? cfMessages.map((msg: any, idx: number) =>
+                        idx === 0 && msg.role === "system"
+                          ? {
+                              ...msg,
+                              content: `${msg.content}\n\nRÈGLE FORMAT REPLI : Réponds EXCLUSIVEMENT par un objet JSON valide entouré de \`\`\`json et \`\`\` contenant "decision": "creation", "mode": "creation", "creation_type": "${body.requested_type || requestedType}", "creation_title": "${creationTitle}", "chat_response": "Création terminée", et "creation_data": { ... }.`,
+                            }
+                          : msg
+                      )
+                    : cfMessages;
                   for (const modelCandidate of candidateWorkerModels) {
                     cfRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`, {
                       method: "POST",
@@ -2602,7 +2710,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                       },
                       body: JSON.stringify({
                         model: modelCandidate,
-                        messages: cfMessages,
+                        messages: fallbackCfMessages,
                         max_tokens: 8192,
                       }),
                     });
@@ -2803,8 +2911,10 @@ CONSIGNES STRICTES DE CONTINUATION :
             }
           }
 
-          // Secours final gracieux
+          // Secours final gracieux (remboursement automatique 100 % si aucun modèle n'a répondu)
+          let usedGracefulFallback = false;
           if (!answerText) {
+            usedGracefulFallback = true;
             answerText = "Bonjour ! Je suis Agent Delmas, votre assistant d'étude StudyCloud. Les services d'IA sont momentanément saturés. N'hésitez pas à relancer votre demande dans un instant.";
             effectiveModelUsed = AGENT_DELMAS_PUBLIC_NAME;
           }
@@ -2974,62 +3084,93 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             }
           }
 
-          // Déduction différenciée :
-          // - OpenRouter (Mode Puissant) : déduit EXCLUSIVEMENT du crédit acheté (purchased_remaining), le crédit gratuit reste intact !
-          // - Cloudflare Workers AI (Mode Standard & autres IA) : utilise tout (FIFO : gratuit d'abord, puis acheté).
+          // Règlement atomique des crédits :
+          // - Si repli saturé ou création vide -> REMBOURSEMENT 100 % AUTOMATIQUE (0.00 crédit prélevé !)
+          // - Sinon -> Règlement exact de la pré-réservation atomique (`settleCreditReservation`) ou déduction classique
+          const failedWithoutDeliverable =
+            usedGracefulFallback || (isAgentCreationTask && !creationRes.creation_data);
+
           let giftRem = Math.max(0, Number(userBilling?.gift_remaining !== undefined ? userBilling.gift_remaining : (userBilling?.credits_balance || 50)));
           let paidRem = Math.max(0, Number(userBilling?.purchased_remaining || 0));
-
-          if (usedOpenRouterPower) {
-            paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
-          } else if (giftRem > 0) {
-            if (giftRem >= creditsDeducted) {
-              giftRem = +(giftRem - creditsDeducted).toFixed(2);
-            } else {
-              const leftover = +(creditsDeducted - giftRem).toFixed(2);
-              giftRem = 0;
-              paidRem = Math.max(0, +(paidRem - leftover).toFixed(2));
-            }
-          } else {
-            paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
-          }
           let remainingCredits = Math.max(0, +(giftRem + paidRem).toFixed(2));
 
-          if (db && userId && userId !== "default-user") {
-            try {
-              await db.prepare(`
-              UPDATE user_ai_credits
-              SET
-                credits_balance = ?,
-                remaining_credits = ?,
-                gift_remaining = ?,
-                purchased_remaining = ?,
-                total_tokens_consumed = total_tokens_consumed + ?,
-                total_credits_consumed = ROUND(total_credits_consumed + ?, 2),
-                last_usage_at = datetime('now'),
-                updated_at = datetime('now')
-              WHERE user_id = ?
-            `).bind(remainingCredits, remainingCredits, giftRem, paidRem, calculatedTokens, creditsDeducted, userId).run().catch(() => { });
+          if (failedWithoutDeliverable) {
+            creditsDeducted = 0;
+            if (db && activeCreditReservation) {
+              await refundCreditReservation(
+                db,
+                activeCreditReservation,
+                usedGracefulFallback ? "models_saturated" : "empty_creation_data"
+              );
+            }
+          } else if (db && userId && userId !== "default-user" && activeCreditReservation) {
+            const settled = await settleCreditReservation({
+              db,
+              reservation: activeCreditReservation,
+              actualCredits: creditsDeducted,
+              totalTokens: calculatedTokens,
+              promptTokens: loggedPromptTokens,
+              completionTokens: loggedCompletionTokens,
+              actionType: isTeacherGradebook ? "assistant_delmas" : (creationRes.creation_type || requestedType || "chat"),
+              modelLabel: effectiveModelUsed,
+            });
+            if (settled.settled) {
+              remainingCredits = settled.remainingCredits;
+              giftRem = settled.giftRemaining;
+              paidRem = settled.purchasedRemaining;
+            }
+          } else {
+            if (usedOpenRouterPower) {
+              paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
+            } else if (giftRem > 0) {
+              if (giftRem >= creditsDeducted) {
+                giftRem = +(giftRem - creditsDeducted).toFixed(2);
+              } else {
+                const leftover = +(creditsDeducted - giftRem).toFixed(2);
+                giftRem = 0;
+                paidRem = Math.max(0, +(paidRem - leftover).toFixed(2));
+              }
+            } else {
+              paidRem = Math.max(0, +(paidRem - creditsDeducted).toFixed(2));
+            }
+            remainingCredits = Math.max(0, +(giftRem + paidRem).toFixed(2));
 
-              const logId = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-              await db.prepare(`
-              INSERT INTO ai_usage_logs (
-                id, user_id, action_type, prompt_tokens, completion_tokens, total_tokens, credits_deducted, balance_after, model_used, created_at
-              )
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-            `).bind(
-                logId,
-                userId,
-                isTeacherGradebook ? 'assistant_delmas' : (creationRes.creation_type || requestedType || 'chat'),
-                loggedPromptTokens,
-                loggedCompletionTokens,
-                calculatedTokens,
-                creditsDeducted,
-                remainingCredits,
-                effectiveModelUsed
-              ).run().catch(() => { });
-            } catch (deductErr) {
-              logger.warn("Erreur mise à jour crédits D1", { event: "ai.billing.deduct_error", error: deductErr });
+            if (db && userId && userId !== "default-user") {
+              try {
+                await db.prepare(`
+                UPDATE user_ai_credits
+                SET
+                  credits_balance = ?,
+                  remaining_credits = ?,
+                  gift_remaining = ?,
+                  purchased_remaining = ?,
+                  total_tokens_consumed = total_tokens_consumed + ?,
+                  total_credits_consumed = ROUND(total_credits_consumed + ?, 2),
+                  last_usage_at = datetime('now'),
+                  updated_at = datetime('now')
+                WHERE user_id = ?
+              `).bind(remainingCredits, remainingCredits, giftRem, paidRem, calculatedTokens, creditsDeducted, userId).run().catch(() => { });
+
+                const logId = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+                await db.prepare(`
+                INSERT INTO ai_usage_logs (
+                  id, user_id, action_type, prompt_tokens, completion_tokens, total_tokens, credits_deducted, balance_after, model_used, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+              `).bind(
+                  logId,
+                  userId,
+                  isTeacherGradebook ? 'assistant_delmas' : (creationRes.creation_type || requestedType || 'chat'),
+                  loggedPromptTokens,
+                  loggedCompletionTokens,
+                  calculatedTokens,
+                  creditsDeducted,
+                  remainingCredits,
+                  effectiveModelUsed
+                ).run().catch(() => { });
+              } catch (deductErr) {
+                logger.warn("Erreur mise à jour crédits D1", { event: "ai.billing.deduct_error", error: deductErr });
+              }
             }
           }
 
@@ -3192,6 +3333,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             structuredDelmasActions,
             agentLoopMeta,
             calculatedTokens,
+            loggedPromptTokens,
+            loggedCompletionTokens,
             creditsDeducted,
             remainingCredits,
             giftRemaining: giftRem,
@@ -3201,6 +3344,11 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             powerModeFallbackReason,
             openRouterModelId: usedOpenRouterPower && orModelCfg ? orModelCfg.model_id : undefined,
             openRouterUsage: usedOpenRouterPower ? orUsageAcc : undefined,
+            ingestionCache: {
+              fingerprint: docFingerprint || undefined,
+              visionCacheHit,
+              blueprintCacheHit,
+            },
           };
         };
 
@@ -3208,6 +3356,9 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           // OPTION 2 : Le worker répond en ~150ms au mobile et continue l'exécution + écriture D1 via ctx.waitUntil
           const bgPromise = executeGenerationAndPersist().catch(async (bgErr) => {
             logger.error("Erreur génération arrière-plan ctx.waitUntil", { event: "ai.creation.bg_error", error: bgErr });
+            if (db && activeCreditReservation) {
+              await refundCreditReservation(db, activeCreditReservation, "bg_exception").catch(() => {});
+            }
             const isInsufficient = bgErr?.code === 'INSUFFICIENT_CREDITS' || String(bgErr?.message || '').includes('INSUFFICIENT_CREDITS') || String(bgErr?.message || '').toLowerCase().includes('crédit');
             if (db && creationId) {
               await db.prepare(`
@@ -3258,6 +3409,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           answerText,
           effectiveModelUsed,
           calculatedTokens,
+          loggedPromptTokens: returnedPromptTokens,
+          loggedCompletionTokens: returnedCompletionTokens,
           creditsDeducted,
           remainingCredits,
           giftRemaining: returnedGiftRemaining,
@@ -3270,6 +3423,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           powerModeFallbackReason: returnedPowerFallbackReason,
           openRouterModelId: returnedOpenRouterModelId,
           openRouterUsage: returnedOpenRouterUsage,
+          ingestionCache: returnedIngestionCache,
         } = await executeGenerationAndPersist();
 
         return new Response(JSON.stringify({
@@ -3290,6 +3444,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               ? returnedStructuredActions
               : undefined,
           agent_loop: returnedAgentLoopMeta || undefined,
+          ingestion_cache: returnedIngestionCache || undefined,
           perceptionReport: returnedPerceptionReport || undefined,
           model: effectiveModelUsed,
           power_mode_used: Boolean(returnedUsedPower),
@@ -3303,8 +3458,8 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           purchased_remaining: returnedPurchasedRemaining,
           usage: {
             totalTokens: calculatedTokens,
-            promptTokens: returnedOpenRouterUsage?.promptTokens,
-            completionTokens: returnedOpenRouterUsage?.completionTokens,
+            promptTokens: returnedOpenRouterUsage?.promptTokens ?? returnedPromptTokens,
+            completionTokens: returnedOpenRouterUsage?.completionTokens ?? returnedCompletionTokens,
             cachedTokens: returnedOpenRouterUsage?.cachedTokens,
             reasoningTokens: returnedOpenRouterUsage?.reasoningTokens,
             creditsDeducted,
@@ -3319,6 +3474,12 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         });
       } catch (err: any) {
         logger.error("Erreur appel /api/ai/chat", { event: "chat_api_error", error: err });
+        try {
+          const errDb = getD1Database();
+          if (errDb && activeCreditReservation) {
+            await refundCreditReservation(errDb, activeCreditReservation, "sync_exception");
+          }
+        } catch {}
         return new Response(JSON.stringify({
           success: false,
           error: err?.message || "Erreur lors de la génération de réponse IA",

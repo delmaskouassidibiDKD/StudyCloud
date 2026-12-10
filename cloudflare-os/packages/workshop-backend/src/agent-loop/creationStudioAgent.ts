@@ -64,6 +64,9 @@ export interface RunCreationStudioAgentResult {
   toolTrace: AgentToolTraceEntry[];
   totalPromptChars: number;
   totalCompletionChars: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
 }
 
 function detectExplicitItemCount(userPrompt: string): number | null {
@@ -521,6 +524,9 @@ export async function runCreationStudioAgentLoop(
   let allToolTrace: AgentToolTraceEntry[] = [];
   let accPromptChars = 0;
   let accCompletionChars = 0;
+  let accPromptTokens = 0;
+  let accCompletionTokens = 0;
+  let accTotalTokens = 0;
 
   for (let gIdx = 0; gIdx < escalationGroups.length; gIdx++) {
     const groupModels = escalationGroups[gIdx];
@@ -564,6 +570,9 @@ export async function runCreationStudioAgentLoop(
     allToolTrace = [...allToolTrace, ...loopRes.toolTrace];
     accPromptChars += loopRes.totalPromptChars;
     accCompletionChars += loopRes.totalCompletionChars;
+    accPromptTokens += loopRes.promptTokens || 0;
+    accCompletionTokens += loopRes.completionTokens || 0;
+    accTotalTokens += loopRes.totalTokens || 0;
 
     // Si on a une création 100 % vérifiée (ou une réponse chat valide), on s'arrête immédiatement !
     if (verifiedCreation || (!isAgentCreationTask && loopRes.supported && loopRes.finalText)) {
@@ -582,5 +591,8 @@ export async function runCreationStudioAgentLoop(
     toolTrace: allToolTrace,
     totalPromptChars: accPromptChars,
     totalCompletionChars: accCompletionChars,
+    promptTokens: accPromptTokens,
+    completionTokens: accCompletionTokens,
+    totalTokens: accTotalTokens,
   };
 }

@@ -19,6 +19,10 @@
 
 import { OPTION_B_MODELS, type AgentDelmasRoleConfig } from "../ai-team/delmasRouter.js";
 import { safeJsonParse } from "./validator.js";
+import {
+  getCachedDocumentIngestion,
+  saveDocumentBlueprintCache,
+} from "./documentIngestionCache.js";
 
 export interface DocumentBlueprint {
   discipline: string;
@@ -102,18 +106,32 @@ export async function getOrCreateDocumentBlueprint(params: {
   cfToken: string;
   accountId: string;
   roleConfig: AgentDelmasRoleConfig;
-}): Promise<DocumentBlueprint | null> {
-  const { db, userId, docName, docContent, cfToken, accountId, roleConfig } = params;
+  fingerprint?: string;
+}): Promise<{ blueprint: DocumentBlueprint | null; fromCache: boolean }> {
+  const { db, userId, docName, docContent, cfToken, accountId, roleConfig, fingerprint = "" } = params;
   const trimmed = String(docContent || "").trim();
   // Pas besoin d'un appel Blueprint séparé si le texte est court (< 3500 chars) :
   // il est déjà lu intégralement mot pour mot en une seule passe sans aucune perte !
-  if (trimmed.length < 3500 || !cfToken || !accountId) return null;
+  if (trimmed.length < 3500 || !cfToken || !accountId) {
+    return { blueprint: null, fromCache: false };
+  }
+
+  // 1. Lecture prioritaire dans le cache d'ingestion universel SHA-256 (`ai_document_ingestions`, TTL 30j)
+  // Partage UNIQUEMENT la Carte Maîtresse neutre du document (chaque création reste 100 % unique par étudiant !)
+  if (db && fingerprint) {
+    try {
+      const ing = await getCachedDocumentIngestion(db, fingerprint);
+      if (ing?.blueprint) {
+        return { blueprint: ing.blueprint, fromCache: true };
+      }
+    } catch {}
+  }
 
   const docHash = computeFastDocHash(docName || "doc", trimmed);
   const blueprintKey = `${userId || "anon"}:${docHash}`;
   const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-  // 1. Lecture cache D1 instantanée
+  // 1b. Rétro-compatibilité avec l'ancienne table par utilisateur `ai_document_blueprints`
   if (db) {
     try {
       await ensureBlueprintTable(db);
@@ -126,7 +144,16 @@ export async function getOrCreateDocumentBlueprint(params: {
       if (cached?.blueprint_json && Date.now() - Number(cached.updated_at || 0) < TTL_MS) {
         const parsed = safeJsonParse(String(cached.blueprint_json));
         if (parsed && parsed.clean_title && Array.isArray(parsed.core_pillars) && parsed.core_pillars.length >= 2) {
-          return parsed as DocumentBlueprint;
+          if (fingerprint) {
+            saveDocumentBlueprintCache({
+              db,
+              fingerprint,
+              docName: docName || "Document",
+              docCharLen: trimmed.length,
+              blueprint: parsed as DocumentBlueprint,
+            }).catch(() => {});
+          }
+          return { blueprint: parsed as DocumentBlueprint, fromCache: true };
         }
       }
     } catch {
@@ -134,20 +161,19 @@ export async function getOrCreateDocumentBlueprint(params: {
     }
   }
 
-  // 2. Extraction profonde rapide :
-  // - Cours > 105K chars : Gemma 4 26B en priorité (fenêtre géante 256K contexte)
-  // - Cours 3.5K – 105K chars : GPT-OSS 120B (4-6s) -> Llama 4 Scout (7s, 131K) -> Gemma 4 26B
+  // 2. Extraction profonde ultra-rapide sans surcharge de réflexion (benchmark Cloudflare réel) :
+  // - Cours <= 115K chars : Llama 4 Scout 17B en priorité (~10-14s, 131K ctx, 0 jeton thinking, ~900 tokens)
+  // - Cours > 115K chars : Gemma 4 26B en priorité (fenêtre géante 256K contexte)
   const candidateModels = Array.from(
     new Set(
-      trimmed.length > 105000
+      trimmed.length > 115000
         ? [
             roleConfig.role_tutor_model || OPTION_B_MODELS.TUTOR_VISION,
             roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
-            roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
           ]
         : [
-            roleConfig.role_reasoning_model || OPTION_B_MODELS.REASONING_CODE,
             roleConfig.role_fallback_model || OPTION_B_MODELS.FALLBACK_MULTIMODAL,
+            OPTION_B_MODELS.LEGACY_SAFE_BACKUP,
             roleConfig.role_tutor_model || OPTION_B_MODELS.TUTOR_VISION,
           ]
     )
@@ -207,7 +233,7 @@ SCHÉMA JSON EXACT :
   for (const model of candidateModels) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 24_000);
+      const timeout = setTimeout(() => controller.abort(), 22_000);
       const res = await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
         {
@@ -222,7 +248,7 @@ SCHÉMA JSON EXACT :
               { role: "system", content: systemPrompt },
               { role: "user", content: userMsg },
             ],
-            max_tokens: 4096,
+            max_tokens: 2600,
             temperature: 0.2,
           }),
           signal: controller.signal,
@@ -280,6 +306,15 @@ SCHÉMA JSON EXACT :
         };
 
         if (db) {
+          if (fingerprint) {
+            await saveDocumentBlueprintCache({
+              db,
+              fingerprint,
+              docName: docName || "Document",
+              docCharLen: trimmed.length,
+              blueprint: normalized,
+            }).catch(() => {});
+          }
           const now = Date.now();
           await db
             .prepare(`
@@ -305,14 +340,14 @@ SCHÉMA JSON EXACT :
             .catch(() => {});
         }
 
-        return normalized;
+        return { blueprint: normalized, fromCache: false };
       }
     } catch {
       // Essaye le modèle suivant dans la chaîne Option B
     }
   }
 
-  return null;
+  return { blueprint: null, fromCache: false };
 }
 
 /**

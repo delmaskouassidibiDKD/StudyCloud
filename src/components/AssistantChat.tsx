@@ -4805,27 +4805,9 @@ export function AssistantChat({ onClose, onHasMessagesChange, activePreviewItem,
     const activeChatLangCode = safeGetItem('studycloud_chat_language', 'fr');
     const activeCreationLang = SUPPORTED_CHAT_LANGUAGES.find(l => l.code === activeChatLangCode) || SUPPORTED_CHAT_LANGUAGES[0];
 
-    let systemContent = `Tu es l'intelligence pédagogique centrale autonome de StudyCloud (${params.currentModelDisplay || 'IA'}).
-${getAgentRoleDescription(params.explicitToolType)}
-Tu es en mission de conception officielle StudyCloud pour fabriquer le support : "${params.explicitToolType}".
-
-${getCommonDeepCreationDirective(params.mainDocName)}
-
-${getTargetJsonInstructions(params.explicitToolType, params.mainDocName, params.creationTitle)}
-
-RÈGLES D'EXCELLENCE POUR LA MISE EN PAGE, LES TITRES ET LES FRACTIONS :
-0. LANGUE OBLIGATOIRE DU SUPPORT CRÉÉ ET ZÉRO MONOLOGUE INTERNE (ANTI-SCRATCHPAD) :
-   - ${activeCreationLang.promptInstruction}
-   - LANGUE DU SUPPORT INTERACTIF : ${activeCreationLang.name} (${activeCreationLang.nativeName}). L'étudiant a sélectionné cette langue : TOUTES les données de ce support interactif "${normTypeEarly}" (titre, énoncé, questions, options, flashcards, corrigé et explications) DOIVENT être 100% rédigées dans cette langue (${activeCreationLang.name}).
-   - IL EST STRICTEMENT INTERDIT D'AFFICHER UN MONOLOGUE DE RÉFLEXION INTERNE ('Let's think', 'Waitcheck', 'Hmm', etc.).
-1. INTERDICTION FORMELLE D'ÉCRIRE DES FRACTIONS AVEC LE SLASH '/' :
-   - TOUTE fraction mathématique ou scientifique DOIT IMPÉRATIVEMENT être écrite avec \\dfrac{numérateur}{dénominateur} : $$ \\omega_0 = \\dfrac{1}{\\sqrt{LC}} $$.
-2. POSITION ALÉATOIRE ET DIVERSITÉ (15 À 18 ITEMS POUR QUESTIONNAIRES ET VRAI OU FAUX, 18 MAXIMUM) :
-   - Génère entre 15 et 18 questions/affirmations riches couvrant tout le document (sans jamais dépasser 18).
-   - Bonne réponse répartie de façon équitable et aléatoire entre A, B, C, D (ne jamais la mettre toujours au début).
-   - Distracteurs plausibles ciblant les erreurs classiques et zones d'ombre.`;
-
-    // Mémoire des créations de cette conversation pour anti-répétition
+    // Mémoire compacte des créations déjà enregistrées dans cette conversation (anti-répétition uniquement).
+    // Source unique côté serveur : on n'envoie PLUS de méga-prompt ni de copie en double du document dans messages[0]
+    // -> -65 % de jetons d'entrée, zéro contradiction JSON vs Tool-Calling !
     let relevantCreations: AiCreation[] = params.sessionCreations;
     if (!relevantCreations || relevantCreations.length === 0) {
       try {
@@ -4837,34 +4819,14 @@ RÈGLES D'EXCELLENCE POUR LA MISE EN PAGE, LES TITRES ET LES FRACTIONS :
       } catch { }
     }
 
+    let compactSessionMemory = '';
     if (relevantCreations && relevantCreations.length > 0) {
       const formattedCreationsContext = formatCreationsSummaryForPrompt(relevantCreations);
-      systemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
-[MÉMOIRE DES CRÉATIONS ENREGISTRÉES DANS CETTE CONVERSATION (SESSION : ${params.targetConvId})] :
-Tu as un accès exclusif aux modules et contenus pédagogiques déjà générés et enregistrés dans la base de données au cours de CETTE session :
+      compactSessionMemory = `[MÉMOIRE DES CRÉATIONS ENREGISTRÉES DANS CETTE CONVERSATION (SESSION : ${params.targetConvId})] :
 ${formattedCreationsContext}
 
 DIRECTIVES STRICTES DE NON-RÉPÉTITION :
-- INTERDICTION FORMELLE DE RÉPÉTER LES MÊMES QUESTIONS OU ITEMS.
-- Formule des questions sous de nouveaux angles (max 1-2 questions de révision pour la mémorisation espacée).
-══════════════════════════════════════════════════════════════════════════════`;
-    }
-
-    if (params.mainDocName) {
-      systemContent += `\n\nDOCUMENT FOURNI PAR L'ÉTUDIANT : "${params.mainDocName}". Tu as un accès direct et intégral au contenu textuel et visuel de ce document.`;
-    }
-    if (resolvedAttachedText && resolvedAttachedText.trim().length > 0) {
-      systemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
-[CONTENU TEXTUEL INTÉGRAL DU OU DES DOCUMENTS JOINTS (« ${params.mainDocName || "Document d'étude"} »)] :
-Exploite 100 % de ce document (tous les chapitres, toutes les formules avec \\dfrac{}{}, toutes les démonstrations, la logique physique/mathématique, les zones d'ombre et les TD) :
-${resolvedAttachedText.slice(0, 65000)}
-══════════════════════════════════════════════════════════════════════════════`;
-    }
-    if (agentPerception && agentPerception.trim().length > 0 && agentPerception.trim() !== resolvedAttachedText.trim()) {
-      systemContent += `\n\n══════════════════════════════════════════════════════════════════════════════
-[DOSSIER D'OBSERVATION VISUELLE & SCHÉMAS DU DOCUMENT (« ${params.mainDocName || "Document d'étude"} »)] :
-${agentPerception.slice(0, 30000)}
-══════════════════════════════════════════════════════════════════════════════`;
+- Ne répète JAMAIS les mêmes questions ou items déjà générés ci-dessus ; formule des angles nouveaux.`;
     }
 
     const formatDisplayTitle = CREATION_NAME_MAP[normTypeEarly] || CREATION_FORMAT_LABELS[normTypeEarly] || normTypeEarly;
@@ -4884,33 +4846,26 @@ ${agentPerception.slice(0, 30000)}
       .trim();
     const effectiveThemeTitle = cleanDocTitle && cleanDocTitle.length > 2 ? cleanDocTitle : 'Cours et Synthèse';
 
-    let specificCreationInstructions = "";
-    if (normTypeEarly === 'exercices-ecrits') {
-      specificCreationInstructions = `
-DIRECTIVES PARTICULIÈRES POUR L'ÉPREUVE D'EXERCICES ÉCRITS :
-1. LANGUE 100% FRANÇAISE : Tous les champs ('context', 'text', 'sampleAnswer', 'steps') DOIVENT être intégralement en français. Interdiction absolue de l'anglais et du méta-texte ("The user wants me to...", "I need to...", "Theory: ...").
-2. NOUVEAU SUJET ORIGINAL ET SÉRIEUX : Ne recopie JAMAIS un exercice déjà existant du document de l'utilisateur. Conçois un SUJET D'EXAMEN TOTALEMENT INÉDIT ET SÉRIEUX (mise en situation d'un cas réel ou technique avec données chiffrées, composants ou paramètres, hypothèses claires).
-3. 8 QUESTIONS D'EXAMEN PROGRESSIVES SUR 20 POINTS (exactement 2.5 pts par question). Chaque question est une véritable consigne académique (ex: "1. Définir les grandeurs...", "2. Établir l'expression littérale...", "3. Mettre sous forme canonique...", "4. Calculer la fréquence de coupure à -3 dB...").
-4. CORRIGÉ PAS À PAS OFFICIEL DANS 'sampleAnswer' avec formules LaTeX \\dfrac{}{} et résultat encadré \\boxed{}.`;
-    } else if (normTypeEarly === 'devoir-complet') {
-      specificCreationInstructions = `
-DIRECTIVES PARTICULIÈRES POUR LE DEVOIR COMPLET :
-1. LANGUE 100% FRANÇAISE : Zéro anglais, zéro texte méta.
-2. NOUVEAU DEVOIR D'EXAMEN INÉDIT : Sujet original structuré en 3 parties (Problème 8 pts, QCM 6 pts, Vrai/Faux 6 pts = 20 pts au total).`;
-    }
+    // Fusionner proprement le texte extrait et l'éventuelle perception locale sans doublon
+    const combinedCleanAttachedText = [
+      resolvedAttachedText && resolvedAttachedText.trim() ? resolvedAttachedText.trim() : '',
+      agentPerception && agentPerception.trim() && agentPerception.trim() !== (resolvedAttachedText || '').trim()
+        ? `[OBSERVATIONS VISUELLES COMPLÉMENTAIRES] :\n${agentPerception.trim().slice(0, 20000)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
-    const agentExplicitPrompt = `Conçois immédiatement le module interactif complet, exhaustif et d'une richesse académique impressionnante de type "${normTypeEarly}" (${formatDisplayTitle}) sur le thème « ${effectiveThemeTitle} » ${params.mainDocName ? `(document source : « ${params.mainDocName} »)` : ''}.
-LANGUE OBLIGATOIRE DE RÉDACTION : ${activeCreationLang.name} (${activeCreationLang.nativeName}). Tout le contenu textuel de ce support doit être rédigé à 100% dans cette langue.
-Exploite l'intégralité du contenu (tous les chapitres, toutes les formules en LaTeX avec \\dfrac{}{}, la logique profonde, les démonstrations, toutes les zones d'ombre/pièges d'examen et les TD).
-${studentInstructionPrompt}
-CONSIGNES STRICTES DE RÉDACTION :
-1. LE TITRE ('title') ET LE THÈME ('theme') DOIVENT ÊTRE LE VRAI THÈME DU COURS (ex: "Structure et Dynamique de la Terre", "Mécanique Newtonienne"), JAMAIS un nom de fichier brut avec extension .pdf ou parenthèses (1).
-2. INTERDICTION FORMELLE DE RÉDIGER DU TEXTE MÉTA : Ne commence JAMAIS l'overview ou le context par des phrases comme "L'étudiant a dit...", "Le système me demande...", "The user wants me to...", "J'ai conçu...". Rédige DIRECTEMENT le sujet pédagogique pour l'étudiant.
-${specificCreationInstructions}
-Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normTypeEarly}" entouré de \`\`\`json et \`\`\`.`;
+    const agentExplicitPrompt = [
+      `Conçois le support interactif « ${formatDisplayTitle} » (format : "${normTypeEarly}") sur le thème « ${effectiveThemeTitle} »${params.mainDocName ? ` à partir du document « ${params.mainDocName} »` : ''}.`,
+      `LANGUE OBLIGATOIRE : ${activeCreationLang.name} (${activeCreationLang.nativeName}) — ${activeCreationLang.promptInstruction}`,
+      studentInstructionPrompt,
+      `Rédige directement un contenu pédagogique original, profond et fidèle à la vraie discipline du document (titre thématique propre, zéro texte méta).`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const chatHistory = [
-      { role: 'system', content: systemContent },
       { role: 'user', content: agentExplicitPrompt }
     ];
 
@@ -4918,6 +4873,7 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
       messages: chatHistory,
       prompt: agentExplicitPrompt,
       message: agentExplicitPrompt,
+      sessionMemory: compactSessionMemory || undefined,
       userId: params.targetUserId,
       sessionId: params.targetConvId,
       conversationId: params.targetConvId,
@@ -4933,8 +4889,8 @@ Réponds EXCLUSIVEMENT avec l'objet JSON complet pour CE SEUL format "${normType
       isAgentCreationTask: true,
       mode: 'agent_creation',
       attachedFileName: params.mainDocName,
-      attachedFileContent: resolvedAttachedText,
-      perceptionReport: agentPerception || undefined,
+      attachedFileContent: combinedCleanAttachedText,
+      perceptionReport: undefined,
       imageBase64: activeImageInfo?.base64,
       mimeType: activeImageInfo?.mimeType,
       documentBase64: activeDocumentInfo?.documentBase64,
