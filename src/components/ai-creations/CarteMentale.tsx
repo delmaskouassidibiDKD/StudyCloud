@@ -15,7 +15,9 @@ import {
   X,
   Palette,
   Crosshair,
-  Loader2
+  Loader2,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { exportSvgToPdf } from '../../utils/exportStudyPdf';
 import { MathText } from '../MathText';
@@ -782,6 +784,21 @@ export function buildMindNodes(data: any, fallbackTitle?: string): MindNode[] {
   return result;
 }
 
+function computeInitialCollapsed(nodeList: MindNode[]): Record<string, boolean> {
+  if (!Array.isArray(nodeList) || nodeList.length <= 22) return {};
+  const parentHasChildren = new Set<string>();
+  nodeList.forEach((n) => {
+    if (n.parentId) parentHasChildren.add(n.parentId);
+  });
+  const collapsed: Record<string, boolean> = {};
+  nodeList.forEach((n) => {
+    if (!n.isCentral && (n.level ?? 0) >= 2 && parentHasChildren.has(n.id)) {
+      collapsed[n.id] = true;
+    }
+  });
+  return collapsed;
+}
+
 export default function CarteMentale({ data, title }: { data?: any; title?: string }) {
   const dynamicNodes = useMemo(() => buildMindNodes(data, title), [data, title]);
   const initialView = useMemo(() => getInitialView(), []);
@@ -789,13 +806,17 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   const [zoom, setZoom] = useState(initialView.zoom);
   const [pan, setPan] = useState(initialView.pan);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>(() =>
+    computeInitialCollapsed(dynamicNodes)
+  );
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDarkCanvas, setIsDarkCanvas] = useState(true);
 
   useEffect(() => {
     setNodes(dynamicNodes);
+    setCollapsedNodes(computeInitialCollapsed(dynamicNodes));
   }, [dynamicNodes]);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -866,46 +887,78 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     [childrenMap]
   );
 
-  // Fit to screen calculation - Only fits when forced or before user interaction
-  const fitToScreen = useCallback((force = false, targetNodes: MindNode[] = nodes) => {
-    if (!containerRef.current) return;
-    if (!force && hasUserInteractedRef.current) return;
-    if (force) {
-      hasUserInteractedRef.current = false;
-    }
-    const rect = containerRef.current.getBoundingClientRect();
-    const containerW = rect.width || window.innerWidth;
-    const containerH = rect.height || (window.innerHeight - 64);
-    if (containerW <= 10 || containerH <= 10) return;
+  // Fit to screen calculation - Always keeps text crisp & readable (never blurry 10% micro-zoom)
+  const fitToScreen = useCallback(
+    (
+      force = false,
+      targetNodes: MindNode[] = nodes,
+      collapsedOverride?: Record<string, boolean>,
+      allowWideFit = false
+    ) => {
+      if (!containerRef.current) return;
+      if (!force && hasUserInteractedRef.current) return;
+      if (force) {
+        hasUserInteractedRef.current = false;
+      }
+      const rect = containerRef.current.getBoundingClientRect();
+      const containerW = rect.width || window.innerWidth;
+      const containerH = rect.height || (window.innerHeight - 64);
+      if (containerW <= 10 || containerH <= 10) return;
 
-    const bounds = calculateMindMapBounds(targetNodes);
-    const padX = containerW < 640 ? 16 : 48;
-    const padY = containerW < 640 ? 24 : 48;
+      const activeCollapsed = collapsedOverride ?? collapsedNodes;
+      const localMap = new Map<string, MindNode>();
+      targetNodes.forEach((n) => localMap.set(n.id, n));
 
-    const availableW = Math.max(containerW - padX * 2, 200);
-    const availableH = Math.max(containerH - padY * 2, 200);
+      const visibleNodes = targetNodes.filter((node) => {
+        if (node.isCentral) return true;
+        let curr = node;
+        while (curr.parentId) {
+          if (activeCollapsed[curr.parentId]) return false;
+          const p = localMap.get(curr.parentId);
+          if (!p) break;
+          curr = p;
+        }
+        return true;
+      });
 
-    const scaleX = availableW / bounds.width;
-    const scaleY = availableH / bounds.height;
-    const idealZoom = Math.min(scaleX, scaleY);
-    const newZoom = Math.min(Math.max(idealZoom, 0.12), 1.3);
+      const nodesToMeasure = visibleNodes.length > 0 ? visibleNodes : targetNodes;
+      const bounds = calculateMindMapBounds(nodesToMeasure);
+      const padX = containerW < 640 ? 20 : 44;
+      const padY = containerW < 640 ? 58 : 72;
 
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
+      const availableW = Math.max(containerW - padX * 2, 220);
+      const availableH = Math.max(containerH - padY * 2, 220);
 
-    const newPanX = containerW / 2 - centerX * newZoom;
-    const newPanY = containerH / 2 - centerY * newZoom;
+      const scaleX = availableW / bounds.width;
+      const scaleY = availableH / bounds.height;
+      const idealZoom = Math.min(scaleX, scaleY);
 
-    setZoom(newZoom);
-    setPan({ x: newPanX, y: newPanY });
-  }, [nodes]);
+      // Plancher de lisibilité nette : jamais 10 % flou et illisible !
+      const minReadableZoom = allowWideFit
+        ? (containerW < 640 ? 0.36 : 0.44)
+        : (containerW < 640 ? 0.46 : 0.58);
+      const newZoom = Math.min(Math.max(idealZoom, minReadableZoom), 1.15);
+
+      const rootNode = nodesToMeasure.find((n) => n.isCentral);
+      const centerX = idealZoom < minReadableZoom && rootNode ? rootNode.x : (bounds.minX + bounds.maxX) / 2;
+      const centerY = idealZoom < minReadableZoom && rootNode ? rootNode.y : (bounds.minY + bounds.maxY) / 2;
+
+      const newPanX = containerW / 2 - centerX * newZoom;
+      const newPanY = containerH / 2 - centerY * newZoom + 14;
+
+      setZoom(newZoom);
+      setPan({ x: newPanX, y: newPanY });
+    },
+    [nodes, collapsedNodes]
+  );
 
   // Initial fit without intrusive ResizeObserver that resets zoom on selection
   useEffect(() => {
-    fitToScreen(true);
+    const initCollapsed = computeInitialCollapsed(dynamicNodes);
+    fitToScreen(true, dynamicNodes, initCollapsed, false);
 
-    const t1 = setTimeout(() => fitToScreen(true), 80);
-    const t2 = setTimeout(() => fitToScreen(true), 280);
+    const t1 = setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 90);
+    const t2 = setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 280);
 
     const handleWindowResize = () => {
       if (!hasUserInteractedRef.current) {
@@ -930,7 +983,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
     const centerX = rect.width / 2;
     const centerY = rect.height / 2;
 
-    const nextZoom = Math.min(Math.max(zoom + delta, 0.10), 3.5);
+    const nextZoom = Math.min(Math.max(zoom + delta, 0.20), 3.5);
     const newPanX = centerX - (centerX - pan.x) * (nextZoom / zoom);
     const newPanY = centerY - (centerY - pan.y) * (nextZoom / zoom);
 
@@ -940,9 +993,10 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
   const handleResetPositions = () => {
     hasUserInteractedRef.current = false;
-    setNodes(INITIAL_NODES);
-    setCollapsedNodes({});
-    setTimeout(() => fitToScreen(true, INITIAL_NODES), 20);
+    const initCollapsed = computeInitialCollapsed(dynamicNodes);
+    setNodes(dynamicNodes);
+    setCollapsedNodes(initCollapsed);
+    setTimeout(() => fitToScreen(true, dynamicNodes, initCollapsed, false), 20);
   };
 
   // Toggle collapse
@@ -963,10 +1017,12 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       }
     });
     setCollapsedNodes(next);
+    setTimeout(() => fitToScreen(true, nodes, next, false), 30);
   };
 
   const handleExpandAll = () => {
     setCollapsedNodes({});
+    setTimeout(() => fitToScreen(true, nodes, {}, true), 30);
   };
 
   // Mouse wheel zoom with preservation
@@ -1215,15 +1271,22 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
   };
 
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) : null;
+  const hasCollapsedAny = Object.values(collapsedNodes).some(Boolean);
 
   return (
     <div
       id="module-carte-mentale-view"
       ref={containerRef}
-      className={`relative w-full overflow-hidden select-none bg-[#DFE7ED] ${
-        isFullscreen ? 'h-screen' : 'h-[calc(100vh-64px)] min-h-[520px]'
-      }`}
-      style={{ touchAction: 'none' }}
+      className={`relative w-full overflow-hidden select-none transition-colors duration-200 ${
+        isDarkCanvas ? 'bg-[#0B0F1A]' : 'bg-[#F8FAFC]'
+      } ${isFullscreen ? 'h-screen' : 'h-full min-h-[520px]'}`}
+      style={{
+        touchAction: 'none',
+        backgroundImage: isDarkCanvas
+          ? 'radial-gradient(rgba(148,163,184,0.22) 1.25px, transparent 1.25px)'
+          : 'radial-gradient(rgba(100,116,139,0.24) 1.25px, transparent 1.25px)',
+        backgroundSize: '24px 24px',
+      }}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -1233,32 +1296,42 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       {/* 
         FIXED TOP CONTROLS: Elevated, stationary, never moves during panning/zooming.
         Row 1: Main toolbar.
-        Row 2: Selected node action bar directly below it, on the same line, disappearing when nothing is selected.
+        Row 2: Selected node action bar directly below it, disappearing when nothing is selected.
       */}
       <div
         id="mindmap-top-controls-wrapper"
         onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
-        className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-auto"
+        className="absolute top-2.5 sm:top-3 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 pointer-events-auto max-w-[96%]"
       >
         {/* Row 1: Main Toolbar */}
         <div
           id="mindmap-fixed-toolbar"
-          className="flex items-center gap-1 bg-white/95 backdrop-blur-md px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl border border-slate-300/80 shadow-md"
+          className={`flex items-center gap-0.5 sm:gap-1 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl border shadow-xl overflow-x-auto max-w-full ${
+            isDarkCanvas
+              ? 'bg-[#151B2B]/95 border-slate-700/90 text-slate-100'
+              : 'bg-white/98 border-slate-300 text-slate-800'
+          }`}
         >
           {/* Zoom Out */}
           <button
             id="btn-mm-zoom-out"
             onClick={() => handleZoom(-0.15)}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors active:scale-95"
+            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
             title="Zoom arrière"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
 
           {/* Zoom Level Indicator */}
-          <span className="text-xs font-mono font-semibold px-1 text-slate-700 min-w-[42px] text-center">
+          <span
+            className={`text-xs font-mono font-bold px-1 min-w-[42px] text-center ${
+              isDarkCanvas ? 'text-orange-300' : 'text-slate-900'
+            }`}
+          >
             {Math.round(zoom * 100)}%
           </span>
 
@@ -1266,22 +1339,26 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
           <button
             id="btn-mm-zoom-in"
             onClick={() => handleZoom(0.15)}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors active:scale-95"
+            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
             title="Zoom avant"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
 
-          <div className="h-4 w-px bg-slate-200 mx-0.5" />
+          <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
           {/* Fit to Screen ("Ajuster") */}
           <button
             id="btn-mm-fit"
-            onClick={() => fitToScreen(true)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors active:scale-95"
+            onClick={() => fitToScreen(true, nodes, collapsedNodes, true)}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-100' : 'hover:bg-slate-100 text-slate-800'
+            }`}
             title="Recentrer et adapter la carte à l'écran"
           >
-            <Crosshair className="w-3.5 h-3.5" />
+            <Crosshair className="w-3.5 h-3.5 text-orange-400" />
             <span className="hidden sm:inline">Ajuster</span>
           </button>
 
@@ -1289,63 +1366,80 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
           <button
             id="btn-mm-reset"
             onClick={handleResetPositions}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors active:scale-95"
+            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
             title="Remettre les positions d'origine"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
 
-          <div className="h-4 w-px bg-slate-200 mx-0.5" />
+          <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
-          {/* Expand / Collapse All */}
+          {/* Expand / Collapse All (always accessible on mobile & desktop) */}
           <button
             id="btn-mm-expand"
-            onClick={handleExpandAll}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors hidden sm:flex active:scale-95"
-            title="Tout déplier"
+            onClick={hasCollapsedAny ? handleExpandAll : handleCollapseAll}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold transition-colors active:scale-95 cursor-pointer ${
+              hasCollapsedAny
+                ? 'bg-orange-500/20 text-orange-300 hover:bg-orange-500/30 border border-orange-500/40'
+                : isDarkCanvas
+                ? 'hover:bg-slate-800 text-slate-200'
+                : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title={hasCollapsedAny ? 'Tout déplier' : 'Replier les sous-branches'}
           >
-            <Eye className="w-4 h-4" />
-          </button>
-          <button
-            id="btn-mm-collapse"
-            onClick={handleCollapseAll}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors hidden sm:flex active:scale-95"
-            title="Tout replier"
-          >
-            <EyeOff className="w-4 h-4" />
+            {hasCollapsedAny ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            <span className="hidden md:inline">{hasCollapsedAny ? 'Tout déplier' : 'Replier'}</span>
           </button>
 
-          <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+          {/* Theme Toggle (Sombre Studio / Papier Clair) */}
+          <button
+            id="btn-mm-theme"
+            onClick={() => setIsDarkCanvas((prev) => !prev)}
+            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-amber-300' : 'hover:bg-slate-100 text-indigo-600'
+            }`}
+            title={isDarkCanvas ? 'Passer en fond clair' : 'Passer en fond sombre haute netteté'}
+          >
+            {isDarkCanvas ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
 
           {/* Download PDF */}
           <button
             id="btn-mm-export"
             onClick={handleExportPDF}
             disabled={isExportingPdf}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 disabled:opacity-50 transition-colors active:scale-95 cursor-pointer"
+            className={`p-1.5 rounded-lg disabled:opacity-50 transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
             title="Télécharger la carte mentale en PDF"
           >
-            {isExportingPdf ? <Loader2 className="w-4 h-4 animate-spin text-blue-600" /> : <Download className="w-4 h-4" />}
+            {isExportingPdf ? <Loader2 className="w-4 h-4 animate-spin text-orange-400" /> : <Download className="w-4 h-4" />}
           </button>
 
           {/* Fullscreen */}
           <button
             id="btn-mm-fullscreen"
             onClick={toggleFullscreen}
-            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-700 transition-colors active:scale-95"
+            className={`p-1.5 rounded-lg transition-colors active:scale-95 cursor-pointer ${
+              isDarkCanvas ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-700'
+            }`}
             title={isFullscreen ? 'Quitter plein écran' : 'Plein écran'}
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
-          {/* Delete selected branch - positioned at the end of top bar as requested */}
+          {/* Delete selected branch */}
           {selectedNode && !selectedNode.isCentral && (
             <>
-              <div className="h-4 w-px bg-slate-200 mx-0.5" />
+              <div className={`h-4 w-px mx-0.5 ${isDarkCanvas ? 'bg-slate-700' : 'bg-slate-200'}`} />
               <button
                 id="btn-node-delete"
                 onClick={handleDeleteNode}
-                className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-600 transition-colors active:scale-95 animate-in fade-in zoom-in-95 duration-150"
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 transition-colors active:scale-95 cursor-pointer animate-in fade-in zoom-in-95 duration-150"
                 title="Supprimer cette branche"
               >
                 <Trash2 className="w-4 h-4" />
@@ -1354,18 +1448,22 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
           )}
         </div>
 
-        {/* Row 2: Selected Node Bar - Appears on the same line just under the toolbar block, disappears when nothing is selected */}
+        {/* Row 2: Selected Node Bar */}
         {selectedNode && (
           <div
             id="mindmap-selected-node-bar"
-            className="flex items-center gap-2 bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-300/90 shadow-lg animate-in fade-in slide-in-from-top-1 duration-150 max-w-[95vw] overflow-x-auto"
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-xl animate-in fade-in slide-in-from-top-1 duration-150 max-w-[95vw] overflow-x-auto ${
+              isDarkCanvas
+                ? 'bg-[#151B2B]/98 border-slate-700 text-slate-100'
+                : 'bg-white/98 border-slate-300 text-slate-900'
+            }`}
           >
-            <div className="flex items-center gap-1.5 pr-2 border-r border-slate-200 shrink-0">
+            <div className={`flex items-center gap-1.5 pr-2 border-r shrink-0 ${isDarkCanvas ? 'border-slate-700' : 'border-slate-200'}`}>
               <span
                 className="w-3 h-3 rounded-full shrink-0"
                 style={{ backgroundColor: selectedNode.color }}
               />
-              <span className="text-xs sm:text-sm font-bold text-slate-900 max-w-[130px] sm:max-w-[200px] truncate">
+              <span className={`text-xs sm:text-sm font-bold max-w-[130px] sm:max-w-[200px] truncate ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`}>
                 {selectedNode.text.replace('\n', ' ')}
               </span>
             </div>
@@ -1373,7 +1471,9 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
             <button
               id="btn-node-edit"
               onClick={() => startEditing(selectedNode)}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors shrink-0 active:scale-95"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-lg transition-colors shrink-0 active:scale-95 cursor-pointer ${
+                isDarkCanvas ? 'bg-slate-800 hover:bg-slate-700 text-slate-100' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+              }`}
             >
               <Edit2 className="w-3.5 h-3.5" />
               <span>Modifier</span>
@@ -1382,19 +1482,19 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
             <button
               id="btn-node-add-child"
               onClick={handleAddChild}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors shrink-0 active:scale-95"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-orange-500 hover:bg-orange-600 text-white transition-colors shrink-0 active:scale-95 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Ajouter</span>
             </button>
 
-            <div className="hidden sm:flex items-center gap-1 pl-1 border-r border-slate-200 shrink-0 pr-1.5">
+            <div className={`hidden sm:flex items-center gap-1 pl-1 border-r shrink-0 pr-1.5 ${isDarkCanvas ? 'border-slate-700' : 'border-slate-200'}`}>
               <Palette className="w-3 h-3 text-slate-400 mr-0.5" />
               {PRESET_COLORS.slice(0, 4).map((c) => (
                 <button
                   key={c}
                   onClick={() => handleColorChange(c)}
-                  className="w-3.5 h-3.5 rounded-full border border-slate-300 hover:scale-125 transition-transform"
+                  className="w-3.5 h-3.5 rounded-full border border-slate-400 hover:scale-125 transition-transform cursor-pointer"
                   style={{ backgroundColor: c }}
                   title="Changer couleur"
                 />
@@ -1404,7 +1504,9 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
             <button
               id="btn-node-close"
               onClick={() => setSelectedNodeId(null)}
-              className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors shrink-0"
+              className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                isDarkCanvas ? 'hover:bg-slate-800 text-slate-400 hover:text-white' : 'hover:bg-slate-100 text-slate-400 hover:text-slate-600'
+              }`}
               title="Fermer"
             >
               <X className="w-3.5 h-3.5" />
@@ -1415,26 +1517,30 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
 
       {/* Inline Text Editor Modal */}
       {editingNodeId && (
-        <div className="absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xl max-w-sm w-full space-y-3">
-            <h4 className="text-sm font-bold text-slate-900">Modifier le texte</h4>
+        <div className="absolute inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className={`rounded-2xl border p-5 shadow-2xl max-w-sm w-full space-y-3 ${isDarkCanvas ? 'bg-[#151B2B] border-slate-700' : 'bg-white border-slate-200'}`}>
+            <h4 className={`text-sm font-bold ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`}>Modifier le texte</h4>
             <textarea
               value={editText}
               onChange={(e) => setEditText(e.target.value)}
               rows={3}
-              className="w-full p-2.5 rounded-xl border border-slate-300 text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900 resize-none font-medium"
+              className={`w-full p-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none font-medium ${
+                isDarkCanvas ? 'bg-[#0B0F1A] border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+              }`}
               autoFocus
             />
             <div className="flex items-center justify-end gap-2">
               <button
                 onClick={() => setEditingNodeId(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium"
+                className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                  isDarkCanvas ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
               >
                 Annuler
               </button>
               <button
                 onClick={saveEditing}
-                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-orange-500 text-white text-xs font-semibold hover:bg-orange-600 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>Enregistrer</span>
@@ -1445,20 +1551,14 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       )}
 
       {/* 
-        Main SVG Interactive Rendering Stage:
-        Uses an inner <g transform="..."> for transforms.
-        Avoids CSS transform issues on the root <svg> element in mobile browsers.
+        Main SVG Interactive Rendering Stage (Crisp vector rendering, ZERO raster feDropShadow blur!)
       */}
       <svg
         id="mindmap-svg-canvas"
+        shapeRendering="geometricPrecision"
+        textRendering="geometricPrecision"
         className="w-full h-full block cursor-grab active:cursor-grabbing select-none"
       >
-        <defs>
-          <filter id="soft-card-shadow" x="-15%" y="-15%" width="130%" height="135%">
-            <feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.07" />
-          </filter>
-        </defs>
-
         <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
           {/* Connecting Curved Bezier Branches */}
           <g id="mindmap-connections-group">
@@ -1473,7 +1573,6 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               const parentW = parent.width || 180;
               const nodeW = node.width || 150;
 
-              // Connecteurs ancrés directement sur les bords des boîtes
               const startX = isRight ? parent.x + parentW / 2 : parent.x - parentW / 2;
               const startY = parent.y;
 
@@ -1487,7 +1586,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               const ctrl2Y = endY;
 
               const pathData = `M ${startX} ${startY} C ${ctrl1X} ${ctrl1Y}, ${ctrl2X} ${ctrl2Y}, ${endX} ${endY}`;
-              const strokeWidth = parent.isCentral ? 3.8 : 2.6;
+              const strokeWidth = parent.isCentral ? 4.2 : 2.8;
 
               return (
                 <g key={`branch-${node.id}`}>
@@ -1504,6 +1603,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
                     fill="none"
                     stroke={node.color}
                     strokeWidth={strokeWidth}
+                    strokeOpacity={isDarkCanvas ? 0.92 : 0.95}
                     strokeLinecap="round"
                   />
                 </g>
@@ -1520,10 +1620,25 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
               const children = childrenMap.get(node.id) || [];
               const hasChildren = children.length > 0;
               const isCollapsed = collapsedNodes[node.id];
+              const hiddenDescCount = isCollapsed ? getDescendantIds(node.id).length : 0;
               const fallbackDims = computeNodeDimensions(node.text, node.level, !!node.isCentral);
               const boxW = Math.max(node.width || 0, fallbackDims.width);
               const boxH = Math.max(node.height || 0, fallbackDims.height);
               const isRightSide = node.side === 'right';
+
+              const cardFill = node.isCentral
+                ? (isDarkCanvas ? '#C2410C' : '#0F172A')
+                : node.level === 1
+                ? (isDarkCanvas ? '#172033' : '#FFFFFF')
+                : (isDarkCanvas ? '#111827' : '#FFFFFF');
+
+              const cardStroke = isSelected
+                ? (isDarkCanvas ? '#FBBF24' : '#0F172A')
+                : node.isCentral
+                ? '#FB923C'
+                : node.color;
+
+              const cardStrokeW = isSelected ? 3.2 : (node.isCentral ? 3 : (node.level === 1 ? 2.6 : 1.9));
 
               return (
                 <g
@@ -1541,50 +1656,47 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
                   {/* Selection Outline Glow */}
                   {isSelected && (
                     <rect
-                      x={-boxW / 2 - 4}
-                      y={-boxH / 2 - 4}
-                      width={boxW + 8}
-                      height={boxH + 8}
+                      x={-boxW / 2 - 5}
+                      y={-boxH / 2 - 5}
+                      width={boxW + 10}
+                      height={boxH + 10}
                       rx={node.isCentral ? 20 : (node.level === 1 ? 16 : 13)}
                       fill="none"
-                      stroke={node.color || '#0F172A'}
-                      strokeWidth={2}
-                      strokeDasharray="4 3"
-                      opacity={0.85}
+                      stroke={isDarkCanvas ? '#FBBF24' : (node.color || '#0F172A')}
+                      strokeWidth={2.2}
+                      strokeDasharray="5 3"
                     />
                   )}
 
-                  {/* Card Background Container Box (Rectangle arrondi fermé) */}
+                  {/* Crisp Solid High-Contrast Card Box */}
                   <rect
                     x={-boxW / 2}
                     y={-boxH / 2}
                     width={boxW}
                     height={boxH}
-                    rx={node.isCentral ? 16 : (node.level === 1 ? 12 : 9)}
-                    fill="#FFFFFF"
-                    stroke={isSelected ? '#0F172A' : (node.isCentral ? '#334155' : node.color)}
-                    strokeWidth={isSelected ? 3 : (node.isCentral ? 2.5 : 2)}
-                    filter="url(#soft-card-shadow)"
-                    className="transition-all duration-150"
+                    rx={node.isCentral ? 16 : (node.level === 1 ? 12 : 10)}
+                    fill={cardFill}
+                    stroke={cardStroke}
+                    strokeWidth={cardStrokeW}
                   />
 
-                  {/* Visual Accent Strip for Level 1 branch boxes */}
-                  {node.level === 1 && !node.isCentral && (
+                  {/* Vivid Colored Accent Strip for non-central nodes */}
+                  {!node.isCentral && (
                     <rect
-                      x={isRightSide ? -boxW / 2 : boxW / 2 - 5}
+                      x={isRightSide ? -boxW / 2 + 1 : boxW / 2 - (node.level === 1 ? 7 : 5)}
                       y={-boxH / 2 + 3}
-                      width={5}
+                      width={node.level === 1 ? 6 : 4}
                       height={boxH - 6}
-                      rx={2.5}
+                      rx={3}
                       fill={node.color}
                     />
                   )}
 
-                  {/* Text & Math formula inside the Card Box */}
+                  {/* Crisp High-Contrast Text & Math formula inside the Card Box */}
                   <foreignObject
-                    x={-boxW / 2 + (node.level === 1 ? 10 : 8)}
+                    x={-boxW / 2 + (node.level === 1 ? 12 : 9)}
                     y={-boxH / 2 + 3}
-                    width={boxW - (node.level === 1 ? 20 : 16)}
+                    width={boxW - (node.level === 1 ? 24 : 18)}
                     height={boxH - 6}
                     className="pointer-events-none select-none"
                     style={{ overflow: 'visible' }}
@@ -1598,7 +1710,7 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
                         alignItems: boxH > 75 ? 'flex-start' : 'center',
                         justifyContent: 'center',
                         textAlign: 'center',
-                        padding: boxH > 75 ? '10px 8px 6px 8px' : '2px 4px',
+                        padding: boxH > 75 ? '8px 6px 6px 6px' : '2px 4px',
                         userSelect: 'none',
                         boxSizing: 'border-box'
                       }}
@@ -1606,39 +1718,43 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
                       <div
                         className={`w-full flex items-center justify-center flex-wrap break-words ${
                           node.isCentral
-                            ? 'font-bold text-[14.5px] text-slate-800 tracking-tight'
+                            ? 'font-extrabold text-[15px] text-white tracking-tight'
                             : node.level === 1
-                            ? 'font-bold text-[13px] text-slate-900 tracking-tight'
-                            : 'font-semibold text-[12px] text-slate-800'
+                            ? `font-bold text-[13.5px] tracking-tight ${isDarkCanvas ? 'text-white' : 'text-slate-900'}`
+                            : `font-semibold text-[12.5px] ${isDarkCanvas ? 'text-slate-100' : 'text-slate-800'}`
                         }`}
-                        style={{ lineHeight: '1.38' }}
+                        style={{ lineHeight: '1.35' }}
                       >
                         <MathText text={node.text} inline />
                       </div>
                     </div>
                   </foreignObject>
 
-                  {/* Fold/unfold pill button directly on the outer anchor handle */}
+                  {/* Crisp Fold/Unfold Pill showing exact +N hidden children count */}
                   {hasChildren && (
                     <g
-                      transform={`translate(${isRightSide ? boxW / 2 + 10 : -boxW / 2 - 10}, 0)`}
+                      transform={`translate(${isRightSide ? boxW / 2 + 15 : -boxW / 2 - 15}, 0)`}
                       onClick={(e) => handleToggleCollapse(node.id, e)}
-                      className="cursor-pointer hover:scale-125 transition-transform"
+                      className="cursor-pointer"
                     >
-                      <circle
-                        r={8}
-                        fill="#FFFFFF"
+                      <rect
+                        x={isCollapsed ? -14 : -10}
+                        y={-10}
+                        width={isCollapsed ? 28 : 20}
+                        height={20}
+                        rx={10}
+                        fill={isCollapsed ? node.color : (isDarkCanvas ? '#1E293B' : '#FFFFFF')}
                         stroke={node.color}
-                        strokeWidth={1.8}
-                        filter="url(#soft-card-shadow)"
+                        strokeWidth={2}
                       />
                       <text
                         textAnchor="middle"
                         dominantBaseline="central"
-                        y={-0.5}
-                        className="text-[11px] font-black fill-slate-700 select-none pointer-events-none"
+                        y={0}
+                        fill={isCollapsed ? '#FFFFFF' : (isDarkCanvas ? '#F8FAFC' : '#0F172A')}
+                        style={{ fontSize: isCollapsed ? '10.5px' : '12px', fontWeight: 800, pointerEvents: 'none', userSelect: 'none' }}
                       >
-                        {isCollapsed ? '+' : '−'}
+                        {isCollapsed ? `+${hiddenDescCount}` : '−'}
                       </text>
                     </g>
                   )}
@@ -1648,6 +1764,27 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
           </g>
         </g>
       </svg>
+
+      {/* Bottom subtle hint bar for large collapsed trees */}
+      {hasCollapsedAny && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto"
+        >
+          <button
+            type="button"
+            onClick={handleExpandAll}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold border shadow-lg transition-all cursor-pointer active:scale-95 ${
+              isDarkCanvas
+                ? 'bg-[#151B2B]/95 border-orange-500/40 text-orange-200 hover:bg-orange-500/20'
+                : 'bg-white/95 border-slate-300 text-slate-800 hover:bg-slate-100'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5 text-orange-400" />
+            <span>Cliquez sur +N pour explorer une branche ou tout déplier</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

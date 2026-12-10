@@ -744,7 +744,7 @@ export function RightMenu({
 
   // Déclenchement de la création lors de l'appui sur une carte
   const handleSelectCard = (card: CreationProposalCard) => {
-    // 0. Si pas de connexion Internet : le menu reste normal avec les 12 prompts
+    // 0. Si pas de connexion Internet : le menu reste normal avec les cartes
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setCreationPhase('idle');
       setActiveCreation(null);
@@ -754,19 +754,19 @@ export function RightMenu({
     const promptToSend = card.getPrompt(resolvedDocName);
     const hasDoc = Boolean(resolvedDocName && resolvedDocName.trim().length > 0);
 
-    // Ouvrir immédiatement le menu de chat pour montrer en temps réel ce qui se passe
-    window.dispatchEvent(new CustomEvent('open-assistant-chat'));
-    window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
-
     // Cas spécial 'pdf' :
     // On bascule dans le chat pour que l'IA engage la proposition interactive avec [QUESTIONS_SUGGÉRÉES]
     if (card.id === 'pdf') {
+      window.dispatchEvent(new CustomEvent('open-assistant-chat'));
+      window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
       setCreationPhase('idle');
       window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
         detail: {
           prompt: promptToSend,
-          toolType: undefined, // Ne pas forcer le mode création direct afin de converser dans le chat
+          toolType: undefined,
+          cardTitle: card.title,
+          docName: resolvedDocName,
           isCreation: false,
           hasDocument: hasDoc,
           source: 'right-menu-cards'
@@ -775,36 +775,44 @@ export function RightMenu({
       return;
     }
 
-    // Si aucun document n'est ouvert : mode conversation (les 12 cartes restent affichées)
+    // Si aucun document n'est ouvert : mode conversation (on ouvre le chat pour demander le sujet/cours)
     if (!hasDoc) {
+      window.dispatchEvent(new CustomEvent('open-assistant-chat'));
+      window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
       setActiveCreation(null);
       setCreationPhase('idle');
       window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
         detail: {
           prompt: promptToSend,
           toolType: card.toolType,
+          cardTitle: card.title,
+          docName: '',
           isCreation: false,
-          hasDocument: hasDoc,
+          hasDocument: false,
           source: 'right-menu-cards'
         }
       }));
       return;
     }
 
-    // Si un document est présent : passage immédiat en phase "thinking" (Réflexion en cours...)
-    // CE N'EST PAS ENCORE LA CRÉATION ! C'est l'IA qui décidera d'activer l'écran de chargement de création habituel.
+    // Document actif détecté : déclenchement DIRECT et INSTANTANÉ de l'agent de création
+    // Sans basculer l'onglet mobile vers le chat, afin que l'utilisateur voie immédiatement la progression 4 étapes !
     setActiveCreation(null);
-    setCreationPhase('thinking');
+    setCreationPhase('creating');
     setGeneratingToolTitle(card.title);
-    setLiveStatusText("Réflexion en cours...");
+    setLiveStage(1);
+    setLivePercent(14);
+    setLiveStatusText("Étape 1/4 • Analyse du document et lancement de l'agent...");
 
-    // Envoi du prompt à l'IA
     window.dispatchEvent(new CustomEvent('studycloud-trigger-creation', {
       detail: {
         prompt: promptToSend,
         toolType: card.toolType,
-        isCreation: hasDoc,
-        hasDocument: hasDoc,
+        cardTitle: card.title,
+        docName: resolvedDocName,
+        isCreation: true,
+        hasDocument: true,
+        directLaunch: true,
         source: 'right-menu-cards'
       }
     }));
@@ -1236,10 +1244,10 @@ export function RightMenu({
               data: finalContent || prev.data,
               status: 'ready',
             };
-          } else if (status === 'error') {
+          } else if (status === 'error' || status === 'insufficient_credits') {
             setCreationPhase('idle');
-            setLiveStatusText(errorText || 'Erreur lors de la création');
-            return { ...prev, status: 'error', progressText: errorText };
+            setLiveStatusText(errorText || (status === 'insufficient_credits' ? 'Crédit IA insuffisant' : 'Erreur lors de la création'));
+            return null;
           }
         } else if (status === 'ready' && creation && creation.content && !prev) {
           // Si aucune autre création n'était ouverte à l'écran, afficher celle qui vient de se terminer
@@ -1477,8 +1485,8 @@ export function RightMenu({
 
       {/* Zone principale */}
       <div className="flex-1 w-full h-full min-h-0 overflow-hidden relative bg-[#131417]">
-        {/* Fond animé WebGL2 avec les petits points */}
-        <div className="absolute inset-0 z-0 w-full h-full">
+        {/* Fond animé WebGL2 avec les petits points (non-bloquant pour les clics) */}
+        <div className="absolute inset-0 z-0 w-full h-full pointer-events-none">
           <DotField
             gradientFrom="#ea580c"
             gradientTo="#f59e0b"
@@ -1700,9 +1708,9 @@ export function RightMenu({
           </div>
         )}
 
-        {/* Si une création est active : UniversalContentRenderer au premier plan */}
+        {/* Si une création est active : UniversalContentRenderer sur fond opaque net (zéro flou DotField) */}
         {activeCreation && creationPhase === 'idle' && (
-          <div className="absolute inset-0 z-20 overflow-hidden flex flex-col bg-[#141518]/90 backdrop-blur-sm animate-fadeIn">
+          <div className="absolute inset-0 z-20 overflow-hidden flex flex-col bg-[#0D1017] animate-fadeIn">
             <UniversalContentRenderer
               item={activeCreation}
               onClose={() => setActiveCreation(null)}

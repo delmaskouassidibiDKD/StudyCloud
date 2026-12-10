@@ -2650,6 +2650,454 @@ function SvgDiagramCard({ svgContent }: { svgContent: string; key?: any }) {
   );
 }
 
+type ChatParsedBlock =
+  | { type: 'table'; headers: string[]; rows: string[][] }
+  | { type: 'mermaid'; content: string }
+  | { type: 'code'; lang: string; content: string }
+  | { type: 'ascii_schema'; content: string }
+  | { type: 'line'; content: string };
+
+const BOX_DRAWING_REGEX = /[┌┐└┘├┤┬┴┼─│═║╔╗╚╝╠╣╦╩╬╭╮╯╰▼▲►◄]/;
+
+function splitMarkdownTableRow(row: string): string[] {
+  let trimmed = row.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i++;
+    } else if (trimmed[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += trimmed[i];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const t = line.trim();
+  if (!t.includes('-')) return false;
+  return /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/.test(t);
+}
+
+function parseChatBlocks(text: string): ChatParsedBlock[] {
+  const rawLines = text.split('\n');
+  const blocks: ChatParsedBlock[] = [];
+  let i = 0;
+
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+
+    // 1. Fenced code / mermaid / schema blocks
+    const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_-]*)\s*$/);
+    if (fenceMatch) {
+      const lang = (fenceMatch[1] || '').toLowerCase();
+      const codeLines: string[] = [];
+      i++;
+      while (i < rawLines.length && !rawLines[i].trim().startsWith('```')) {
+        codeLines.push(rawLines[i]);
+        i++;
+      }
+      if (i < rawLines.length && rawLines[i].trim().startsWith('```')) {
+        i++;
+      }
+      const joined = codeLines.join('\n').trimEnd();
+      if (lang === 'mermaid') {
+        blocks.push({ type: 'mermaid', content: joined });
+      } else if (BOX_DRAWING_REGEX.test(joined) && (!lang || lang === 'text' || lang === 'txt' || lang === 'ascii' || lang === 'schema' || lang === 'tree')) {
+        blocks.push({ type: 'ascii_schema', content: joined });
+      } else {
+        blocks.push({ type: 'code', lang: lang || 'texte', content: joined });
+      }
+      continue;
+    }
+
+    // 2. Markdown Table: header row with '|' + separator row '|---|---|'
+    if (
+      trimmed.includes('|') &&
+      i + 1 < rawLines.length &&
+      isMarkdownTableSeparator(rawLines[i + 1])
+    ) {
+      const headers = splitMarkdownTableRow(trimmed);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < rawLines.length) {
+        const rowTrimmed = rawLines[i].trim();
+        if (!rowTrimmed || !rowTrimmed.includes('|') || isMarkdownTableSeparator(rowTrimmed)) {
+          break;
+        }
+        const parsedRow = splitMarkdownTableRow(rowTrimmed);
+        if (parsedRow.length > 0) {
+          rows.push(parsedRow);
+        }
+        i++;
+      }
+      if (headers.length >= 2 && rows.length >= 1) {
+        blocks.push({ type: 'table', headers, rows });
+        continue;
+      }
+      // Rewind if malformed
+      blocks.push({ type: 'line', content: line });
+      continue;
+    }
+
+    // 3. Unfenced ASCII / box-drawing structured schema (2+ consecutive lines)
+    if (BOX_DRAWING_REGEX.test(line)) {
+      const schemaLines: string[] = [line];
+      let j = i + 1;
+      while (j < rawLines.length) {
+        const nextLine = rawLines[j];
+        const nextTrimmed = nextLine.trim();
+        if (
+          BOX_DRAWING_REGEX.test(nextLine) ||
+          /^[|\s]*[↓↑→←↔↘↙↗↖v^]+[|\s]*$/.test(nextTrimmed) ||
+          (/^\s{2,}/.test(nextLine) && nextTrimmed.length > 0 && j + 1 < rawLines.length && BOX_DRAWING_REGEX.test(rawLines[j + 1]))
+        ) {
+          schemaLines.push(nextLine);
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (schemaLines.length >= 2) {
+        blocks.push({ type: 'ascii_schema', content: schemaLines.join('\n') });
+        i = j;
+        continue;
+      }
+    }
+
+    // 4. Normal line (replace stray <br> / <br/> tags into separate clean lines)
+    if (/<br\s*\/?>/i.test(line)) {
+      const subParts = line.split(/<br\s*\/?>/i);
+      for (const part of subParts) {
+        blocks.push({ type: 'line', content: part });
+      }
+    } else {
+      blocks.push({ type: 'line', content: line });
+    }
+    i++;
+  }
+
+  return blocks;
+}
+
+function ChatTableCard({ headers, rows }: { headers: string[]; rows: string[][]; key?: any }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyTable = () => {
+    const mdLines = [
+      `| ${headers.join(' | ')} |`,
+      `| ${headers.map(() => '---').join(' | ')} |`,
+      ...rows.map((r) => `| ${headers.map((_, cIdx) => (r[cIdx] || '').replace(/<br\s*\/?>/gi, '; ')).join(' | ')} |`),
+    ];
+    navigator.clipboard.writeText(mdLines.join('\n')).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const renderCellContent = (cell: string) => {
+    const cleanCell = (cell || '').trim();
+    if (!cleanCell) return <span className="text-zinc-500">—</span>;
+    const segments = cleanCell
+      .split(/<br\s*\/?>/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (segments.length <= 1) {
+      const singleBullet = segments[0]?.match(/^[•\-*]\s+(.*)$/);
+      if (singleBullet) {
+        return (
+          <div className="flex items-start gap-2">
+            <span className="text-orange-400 mt-1 text-[10px] shrink-0">●</span>
+            <span><MathText text={singleBullet[1]} inline={true} /></span>
+          </div>
+        );
+      }
+      return <MathText text={segments[0] || cleanCell} inline={true} />;
+    }
+
+    return (
+      <div className="flex flex-col gap-1.5">
+        {segments.map((seg, sIdx) => {
+          const bulletMatch = seg.match(/^[•\-*]\s+(.*)$/);
+          if (bulletMatch) {
+            return (
+              <div key={sIdx} className="flex items-start gap-2 leading-snug">
+                <span className="text-orange-400 mt-1 text-[9px] shrink-0">◆</span>
+                <span className="flex-1"><MathText text={bulletMatch[1]} inline={true} /></span>
+              </div>
+            );
+          }
+          return (
+            <div key={sIdx} className="leading-snug">
+              <MathText text={seg} inline={true} />
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="my-4 rounded-2xl bg-[#11131b] border border-zinc-700/80 shadow-xl overflow-hidden w-full">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#171a24] border-b border-zinc-800/90 text-[11px]">
+        <div className="flex items-center gap-2 text-zinc-300 font-semibold">
+          <span className="w-2 h-2 rounded-full bg-orange-400" />
+          <span>Tableau structuré</span>
+          <span className="text-zinc-500 font-mono text-[10px]">
+            {rows.length} {rows.length > 1 ? 'lignes' : 'ligne'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopyTable}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+          title="Copier le tableau"
+        >
+          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+          <span>{copied ? 'Copié' : 'Copier'}</span>
+        </button>
+      </div>
+      <div className="w-full overflow-x-auto custom-scrollbar">
+        <table className="w-full border-collapse text-left text-[13.5px] sm:text-[14.5px]">
+          <thead>
+            <tr className="bg-gradient-to-r from-orange-500/20 via-amber-500/12 to-orange-500/5 border-b border-orange-500/30">
+              {headers.map((h, hIdx) => (
+                <th
+                  key={hIdx}
+                  className="px-3.5 py-2.5 font-extrabold text-amber-200 tracking-wide whitespace-nowrap border-r last:border-r-0 border-zinc-800/70"
+                >
+                  <MathText text={h.replace(/<br\s*\/?>/gi, ' ')} inline={true} />
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-800/80">
+            {rows.map((row, rIdx) => (
+              <tr
+                key={rIdx}
+                className="odd:bg-transparent even:bg-white/[0.025] hover:bg-orange-500/[0.06] transition-colors align-top"
+              >
+                {headers.map((_, cIdx) => (
+                  <td
+                    key={cIdx}
+                    className={`px-3.5 py-2.5 border-r last:border-r-0 border-zinc-800/60 leading-relaxed ${
+                      cIdx === 0 ? 'font-semibold text-white min-w-[140px]' : 'text-zinc-200 min-w-[180px]'
+                    }`}
+                  >
+                    {renderCellContent(row[cIdx] || '')}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function MermaidDiagramCard({ content }: { content: string; key?: any }) {
+  const [copied, setCopied] = useState(false);
+
+  const parsed = useMemo(() => {
+    const rawLines = content.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
+    const first = (rawLines[0] || '').trim().toLowerCase();
+
+    // 1. Mindmap tree
+    if (first.startsWith('mindmap')) {
+      const items = rawLines.slice(1).map((line) => {
+        const indent = line.search(/\S/);
+        const cleanLabel = line.trim().replace(/^root\(\((.*)\)\)$/i, '$1').replace(/^[\(\[\{\"]+/, '').replace(/[\)\]\}\"]+$/, '').trim();
+        return { indent: Math.max(0, indent), label: cleanLabel };
+      }).filter((it) => it.label.length > 0);
+      if (items.length > 0) {
+        const minIndent = Math.min(...items.map((it) => it.indent));
+        return { kind: 'mindmap' as const, items: items.map((it) => ({ ...it, depth: Math.min(4, Math.floor((it.indent - minIndent) / 2)) })) };
+      }
+    }
+
+    // 2. Flowchart / Graph nodes & edges
+    const isHorizontal = /\b(lr|rl)\b/i.test(first);
+    const nodesMap = new Map<string, { id: string; label: string; shape: 'rect' | 'round' | 'diamond' }>();
+    const edges: Array<{ from: string; to: string; label?: string }> = [];
+
+    const parseNodeToken = (tok: string) => {
+      const clean = tok.trim();
+      const mRect = clean.match(/^([A-Za-z0-9_]+)\s*\[([^\]]+)\]$/);
+      if (mRect) return { id: mRect[1], label: mRect[2].replace(/^"|"$/g, '').trim(), shape: 'rect' as const };
+      const mRound = clean.match(/^([A-Za-z0-9_]+)\s*\(([^)]+)\)$/);
+      if (mRound) return { id: mRound[1], label: mRound[2].replace(/^"|"$/g, '').trim(), shape: 'round' as const };
+      const mDiamond = clean.match(/^([A-Za-z0-9_]+)\s*\{([^}]+)\}$/);
+      if (mDiamond) return { id: mDiamond[1], label: mDiamond[2].replace(/^"|"$/g, '').trim(), shape: 'diamond' as const };
+      const mBare = clean.match(/^([A-Za-z0-9_]+)$/);
+      if (mBare) return { id: mBare[1], label: mBare[1], shape: 'rect' as const };
+      return null;
+    };
+
+    for (const line of rawLines.slice(1)) {
+      const t = line.trim();
+      if (!t || t.startsWith('%%') || t.startsWith('style ') || t.startsWith('classDef ') || t.startsWith('subgraph') || t === 'end') continue;
+      const arrowMatch = t.match(/^(.+?)\s*(?:--+>|==+>|\.\-+>)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
+      if (arrowMatch) {
+        const fromNode = parseNodeToken(arrowMatch[1]);
+        const edgeLabel = arrowMatch[2]?.trim();
+        const toNode = parseNodeToken(arrowMatch[3]);
+        if (fromNode && toNode) {
+          if (!nodesMap.has(fromNode.id) || fromNode.label !== fromNode.id) nodesMap.set(fromNode.id, fromNode);
+          if (!nodesMap.has(toNode.id) || toNode.label !== toNode.id) nodesMap.set(toNode.id, toNode);
+          edges.push({ from: fromNode.id, to: toNode.id, label: edgeLabel });
+        }
+      } else {
+        const solo = parseNodeToken(t);
+        if (solo && solo.label !== solo.id) {
+          nodesMap.set(solo.id, solo);
+        }
+      }
+    }
+
+    if (edges.length > 0 && nodesMap.size >= 2) {
+      return { kind: 'flow' as const, isHorizontal, nodes: nodesMap, edges };
+    }
+
+    return { kind: 'raw' as const };
+  }, [content]);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(content).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const depthColors = [
+    'bg-orange-500/20 border-orange-400/60 text-orange-100 font-extrabold',
+    'bg-sky-500/15 border-sky-400/50 text-sky-100 font-bold',
+    'bg-emerald-500/15 border-emerald-400/45 text-emerald-100 font-semibold',
+    'bg-violet-500/15 border-violet-400/40 text-violet-100 font-medium',
+    'bg-zinc-800/80 border-zinc-600/50 text-zinc-200',
+  ];
+
+  return (
+    <div className="my-4 rounded-2xl bg-[#0e111a] border border-sky-500/35 shadow-xl overflow-hidden w-full">
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#161a26] border-b border-zinc-800 text-[11px]">
+        <div className="flex items-center gap-2">
+          <Palette className="w-3.5 h-3.5 text-sky-400" />
+          <span className="font-bold text-white tracking-wide">Schéma structuré</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+        >
+          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+          <span>{copied ? 'Copié' : 'Copier'}</span>
+        </button>
+      </div>
+
+      {parsed.kind === 'mindmap' ? (
+        <div className="p-4 space-y-2 overflow-x-auto custom-scrollbar">
+          {parsed.items.map((item, idx) => (
+            <div
+              key={idx}
+              style={{ marginLeft: `${item.depth * 20}px` }}
+              className="flex items-center gap-2"
+            >
+              {item.depth > 0 && <span className="text-zinc-500 font-mono text-xs select-none">└─</span>}
+              <div className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm ${depthColors[item.depth] || depthColors[4]}`}>
+                <MathText text={item.label} inline={true} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : parsed.kind === 'flow' ? (
+        <div className="p-4 overflow-x-auto custom-scrollbar">
+          <div className={`flex ${parsed.isHorizontal ? 'flex-row flex-wrap items-center' : 'flex-col'} gap-2.5`}>
+            {parsed.edges.map((edge, eIdx) => {
+              const fromN = parsed.nodes.get(edge.from);
+              const toN = parsed.nodes.get(edge.to);
+              return (
+                <div
+                  key={eIdx}
+                  className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-white/[0.025] border border-zinc-800/80"
+                >
+                  <span className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold ${
+                    fromN?.shape === 'diamond'
+                      ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                      : 'bg-orange-500/15 border-orange-400/50 text-orange-100'
+                  }`}>
+                    <MathText text={fromN?.label || edge.from} inline={true} />
+                  </span>
+                  <div className="flex items-center gap-1.5 text-sky-400 text-xs font-bold shrink-0">
+                    <span className="h-[2px] w-4 bg-sky-400/70 rounded-full" />
+                    {edge.label && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 text-[10px]">
+                        {edge.label}
+                      </span>
+                    )}
+                    <span>➜</span>
+                  </div>
+                  <span className={`px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold ${
+                    toN?.shape === 'diamond'
+                      ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                      : 'bg-sky-500/15 border-sky-400/45 text-sky-100'
+                  }`}>
+                    <MathText text={toN?.label || edge.to} inline={true} />
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <pre className="p-4 overflow-x-auto custom-scrollbar font-mono text-xs sm:text-[13px] leading-relaxed text-sky-100 whitespace-pre">
+          {content}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function ChatCodeOrSchemaCard({ content, lang, isSchema }: { content: string; lang?: string; isSchema?: boolean; key?: any }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(content).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className={`my-3.5 rounded-2xl bg-[#0d1018] border ${isSchema ? 'border-cyan-500/35' : 'border-zinc-700/80'} shadow-lg overflow-hidden w-full`}>
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[#151822] border-b border-zinc-800 text-[11px]">
+        <div className="flex items-center gap-2">
+          <span className={`w-2 h-2 rounded-full ${isSchema ? 'bg-cyan-400' : 'bg-amber-400'}`} />
+          <span className="font-bold text-zinc-200 uppercase tracking-wider">
+            {isSchema ? 'Schéma structuré' : (lang || 'Code')}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+        >
+          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+          <span>{copied ? 'Copié' : 'Copier'}</span>
+        </button>
+      </div>
+      <pre className={`p-3.5 sm:p-4 overflow-x-auto custom-scrollbar font-mono text-[12.5px] sm:text-[13.5px] leading-snug whitespace-pre ${isSchema ? 'text-cyan-100' : 'text-zinc-100'}`}>
+        {content}
+      </pre>
+    </div>
+  );
+}
+
 const ChatMessageText = ({
   text,
   isUser,
@@ -2737,29 +3185,57 @@ const ChatMessageText = ({
     });
 
     // Aérer et décoller les étapes de calculs collées sur une même ligne
+    // (tout en préservant intégralement les tableaux Markdown, blocs de code et schémas structurés)
     if (!isUser) {
+      let insideCodeFence = false;
       cleaned = cleaned
-        .replace(/([.;?!])\s*(\b(?:Num[eé]rateur|D[eé]nominateur|Numerator|Denominator|Ratio|Posons|Soit|On a|En rempla[çc]ant|D'o[ùu]|Par cons[eé]quent|Pour la question|Question \d+|[EÉ]tape \d+)\b)/gi, '$1\n\n$2')
-        .replace(/([.;])\s*(Noeud\s+[A-Z0-9]+|L'équation|Equation|Soit\b|Or\b|Donc\b|On a\b|En substituant|A substituer|D'après)\b/gi, '$1\n\n$2')
-        .replace(/(?<!\n)\s*(=>|\\Rightarrow|⟹)\s*/g, '\n\n$1 ')
+        .split('\n')
+        .map((ln) => {
+          const t = ln.trim();
+          if (t.startsWith('```')) {
+            insideCodeFence = !insideCodeFence;
+            return ln;
+          }
+          if (insideCodeFence || t.startsWith('|') || isMarkdownTableSeparator(t) || BOX_DRAWING_REGEX.test(ln)) {
+            return ln;
+          }
+          return ln
+            .replace(/([.;?!])\s*(\b(?:Num[eé]rateur|D[eé]nominateur|Numerator|Denominator|Ratio|Posons|Soit|On a|En rempla[çc]ant|D'o[ùu]|Par cons[eé]quent|Pour la question|Question \d+|[EÉ]tape \d+)\b)/gi, '$1\n\n$2')
+            .replace(/([.;])\s*(Noeud\s+[A-Z0-9]+|L'équation|Equation|Soit\b|Or\b|Donc\b|On a\b|En substituant|A substituer|D'après)\b/gi, '$1\n\n$2')
+            .replace(/(?<!\n)\s*(=>|\\Rightarrow|⟹)\s*/g, '\n\n$1 ');
+        })
+        .join('\n')
         .replace(/\n{3,}/g, '\n\n');
     }
 
     return cleaned;
   }, [textWithoutSvg, isUser]);
 
-  const lines = normalizedDisplayText.split('\n');
+  const parsedBlocks = useMemo(() => parseChatBlocks(normalizedDisplayText), [normalizedDisplayText]);
 
   return (
     <div className="flex flex-col w-full items-start select-text chat-selectable cursor-text">
       <div className="space-y-2 text-zinc-100 text-left w-full leading-[1.8] font-normal text-[15px] sm:text-[16px] md:text-[17px] [&_.katex]:text-[1.12em] [&_.katex-display]:text-[1.25em] select-text chat-selectable cursor-text">
-        {lines.map((line, idx) => {
-          const isLastLine = idx === lines.length - 1;
+        {parsedBlocks.map((block, idx) => {
+          if (block.type === 'table') {
+            return <ChatTableCard key={idx} headers={block.headers} rows={block.rows} />;
+          }
+          if (block.type === 'mermaid') {
+            return <MermaidDiagramCard key={idx} content={block.content} />;
+          }
+          if (block.type === 'ascii_schema') {
+            return <ChatCodeOrSchemaCard key={idx} content={block.content} isSchema={true} />;
+          }
+          if (block.type === 'code') {
+            return <ChatCodeOrSchemaCard key={idx} content={block.content} lang={block.lang} isSchema={false} />;
+          }
+
+          const line = block.content;
           const trimmed = line.trim();
 
           // Espacement aéré pour les lignes vides (évite que tout soit groupé)
           if (!trimmed) {
-            return <div key={idx} className="h-3.5 sm:h-4 w-full" aria-hidden="true" />;
+            return <div key={idx} className="h-2.5 sm:h-3 w-full" aria-hidden="true" />;
           }
 
           // Détection d'un bloc SVG à insérer
@@ -5577,12 +6053,10 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION :
       const hasPromptSubject = detectHasSpecificSubject(userText);
       const hasConversationContext = hasRecentAcademicContext(messages);
 
-      // Vérification multi-documents : si l'utilisateur a joint plusieurs fichiers (>= 2)
       // Vérification multi-documents : si l'utilisateur a joint plusieurs fichiers (2 ou 3)
       const isFromRightMenuCard = options?.source === 'right-menu-cards';
-      // Si la commande provient d'un clic sur une carte RightMenu sans choix préalable de fichier, on ne présume pas d'un document unique
-      const docChoice = isFromRightMenuCard
-        ? { isAllDocs: false, targetedDoc: null }
+      const docChoice = isFromRightMenuCard && resolvedActiveItem
+        ? { isAllDocs: false, targetedDoc: resolvedActiveItem }
         : detectTargetDocumentChoice(userText, allDocs);
       const hasMultipleDocs = allDocs.length > 1;
       // Si plusieurs documents sont joints (maximum 3) et qu'aucun document précis n'a été spécifié ni une synthèse globale :
@@ -5855,82 +6329,53 @@ CONSIGNES STRICTES POUR TA RÉPONSE DE CHAT :
 
       const activeChatLangObj = SUPPORTED_CHAT_LANGUAGES.find(l => l.code === chatLanguage) || SUPPORTED_CHAT_LANGUAGES[0];
 
-      systemContent += `\n\nRÈGLES D'EXCELLENCE POUR LA MISE EN PAGE, LES TITRES ET LES FRACTIONS :
-0. LANGUE CIBLE OBLIGATOIRE ET ZÉRO MONOLOGUE INTERNE (ANTI-SCRATCHPAD) :
+      systemContent += `\n\nRÈGLES D'EXCELLENCE POUR LA MISE EN PAGE, LA CONCISION, LES TABLEAUX ET LES SCHÉMAS :
+0. LANGUE CIBLE, CONCISION INTELLIGENTE (ÉCONOMIE DE CRÉDITS) ET ZÉRO MONOLOGUE INTERNE :
    - ${activeChatLangObj.promptInstruction}
-   - LANGUE SÉLECTIONNÉE PAR L'ÉTUDIANT : ${activeChatLangObj.name} (${activeChatLangObj.nativeName}). Tu DOIS répondre exclusivement et par défaut dans cette langue pour toutes tes réponses, analyses et explications dans le chat.
-   - IL EST STRICTEMENT INTERDIT D'AFFICHER UN MONOLOGUE DE RÉFLEXION INTERNE, DU BRAINSTORMING OU UN BROUILLON ('Let\'s think', 'Waitcheck', 'The figure caption text', 'Hmm', 'Actually', etc.).
+   - LANGUE SÉLECTIONNÉE PAR L'ÉTUDIANT : ${activeChatLangObj.name} (${activeChatLangObj.nativeName}). Tu DOIS répondre exclusivement et par défaut dans cette langue.
+   - IL EST STRICTEMENT INTERDIT D'AFFICHER UN MONOLOGUE DE RÉFLEXION INTERNE ('Let\'s think', 'Waitcheck', 'Hmm', 'Actually', etc.).
+   - ADAPTE TA LONGUEUR À LA DEMANDE POUR ÉCONOMISER LES CRÉDITS DE L'ÉTUDIANT :
+     * Pour une salutation, un remerciement ou une question simple/factuelle : réponds DIRECTEMENT en 1 à 5 phrases courtes, naturelles et précises, SANS grands titres (# / ##), SANS remplissage et SANS [QUESTIONS_SUGGÉRÉES] inutiles.
+     * Pour un exercice à résoudre, une démonstration, une analyse approfondie, un tableau ou un schéma : déploie toute la structure pédagogique complète.
+   - ANTI-RÉPÉTITION FICHIER : Ne commence JAMAIS tes messages par la formule répétitive « J'ai bien sous les yeux votre document/image... ». Si le document a déjà été vu dans la discussion, réponds DIRECTEMENT à la nouvelle question sans jamais re-présenter le fichier !
 
-   - NE DIVAGUE PAS. DONNE DIRECTEMENT LA RÉPONSE PÉDAGOGIQUE COMPLÈTE ET STRUCTURÉE POUR L'ÉTUDIANT.
-   - AÈRE AU MAXIMUM : GRANDS TITRES (#, ##, ###), DOUBLES SAUTS DE LIGNE ENTRE CHAQUE ÉTAPE, ET FORMULES ISOLÉES EN BLOC $$ ... $$.
+1. FRACTIONS & NOTATIONS SCIENTIFIQUES (UNIQUEMENT EN MATIÈRES SCIENTIFIQUES) :
+   - En mathématiques/physique/électronique : écris TOUTE fraction avec \\dfrac{numérateur}{dénominateur} (jamais de slash '/') et utilise les vrais symboles (\\omega_0, \\pi, \\tau, \\alpha, \\beta, \\Omega).
+   - N'invente JAMAIS d'AOP, de filtres analogiques, de Millman ou de Bode si le fichier traite d'un autre thème.
 
-1. INTERDICTION FORMELLE D'ÉCRIRE DES FRACTIONS AVEC LE SLASH '/' :
-   - IL EST STRICTEMENT INTERDIT d'écrire des fractions sous la forme a/b ou 1/√(LC) ou A0 = -R2/R1 ou (1/Q0)(p/w0).
-   - TOUTE fraction mathématique ou scientifique DOIT IMPÉRATIVEMENT être écrite sous forme de vraie fraction verticale avec \\dfrac{numérateur}{dénominateur} :
-     * Le numérateur en haut,
-     * La barre horizontale nette au milieu,
-     * Le dénominateur en bas.
-   - Exemples obligatoires :
-      * JAMAIS : Delta = b^2 - 4ac --> TOUJOURS : $$ \\Delta = b^2 - 4ac $$
-      * JAMAIS : x = (-b +/- sqrt(Delta)) / (2a) --> TOUJOURS : $$ x = \\dfrac{-b \\pm \\sqrt{\\Delta}}{2a} $$
-      * JAMAIS : Ec = 1/2 m v^2 --> TOUJOURS : $$ E_c = \\dfrac{1}{2} m v^2 $$
-      * JAMAIS : a/b --> TOUJOURS : $$ \\dfrac{a}{b} $$
-    - Utilise TOUJOURS les symboles scientifiques corrects : \\omega_0, \\pi, \\tau, \\alpha, \\beta, \\Omega.
-    - INTERDICTION FORMELLE DE PLAQUER DES SUJETS INEXISTANTS OU DES FILTRES ELECTRONIQUES :
-      * Analyse STRICTEMENT et EXCLUSIVEMENT le sujet visible sur l image ou le document de l élève.
-      * N invente JAMAIS d AOP, de filtres analogiques, de Millman ou de Bode si le fichier traite d un autre thème (géographie, histoire, littérature, etc.).
+2. STRUCTURE AÉRÉE (QUAND LA DEMANDE EST COMPLEXE OU ACADÉMIQUE) :
+   - Pour les résolutions d'exercices et cours complexes : utilise des titres clairs (#, ##, ###), de vrais sauts de ligne entre chaque étape, des blocs centrés $$ ... $$ pour les formules majeures et $$ \\boxed{...} $$ pour les résultats finaux.
 
-2. STRUCTURE AÉRÉE, GRANDS TITRES ET MISE EN VALEUR :
-   - Structure TOUJOURS ta réponse avec des grands titres clairs (# Grand Titre pour le sujet, ## Titre pour chaque question ou étape majeure, ### Sous-titre).
-   - Sépare clairement chaque question ou étape (ex: ## Question 5 : Expressions canoniques de A₀, f₀, Q₀).
-   - Fais de VRAIS sauts de ligne doubles entre chaque paragraphe ou étape pour que le texte ne soit JAMAIS compacté ni groupé.
-   - Pour chaque formule majeure, écris-la isolée sur sa propre ligne entre doubles dollars $$ ... $$ pour qu'elle s'affiche en grand, centrée et aérée.
-   - Encadre systématiquement le résultat final de chaque question avec \\boxed{...} dans un bloc centré $$ \\boxed{...} $$.
-   - Souligne les concepts essentiels avec **gras** ou \\underline{...}.
+3. GESTION DES EXERCICES LONGS (ZÉRO COUPURE BRUTALE) :
+   - Résous méthodiquement chaque question jusqu'au bout sans te couper en plein calcul. Si l'étudiant dit "oui" / "continue", enchaîne directement avec la suite sans rien répéter.
 
-3. GESTION DES EXERCICES LONGS ET DÉCOUPAGE PÉDAGOGIQUE INTELLIGENT (ZÉRO COUPURE BRUTALE) :
-   - Tu dois TOUT FAIRE et résoudre le sujet avec une rigueur absolue.
-   - SI L'EXERCICE OU LA DÉMONSTRATION EST PARTICULIÈREMENT LONGUE OU DENSE (plusieurs questions successives, gros calculs) :
-     * Résous méthodiquement les étapes ou questions en cours jusqu'au bout, avec leurs résultats intermédiaires encadrés dans \\boxed{...}.
-     * NE TE COUPE JAMAIS EN PLEIN MILIEU d'une équation ou d'une phrase !
-     * Si une étape/question importante est achevée et que la suite risque d'être trop lourde ou volumineuse pour un seul message, ARRÊTE-TOI AU BON MOMENT à la fin de cette étape propre.
-     * Demande alors clairement à l'étudiant : "Voulez-vous que je poursuive avec la question suivante / la suite de la démonstration ?"
-   - SI L'ÉTUDIANT RÉPOND "OUI", "CONTINUE", OU DEMANDE LA SUITE :
-     * Enchaîne IMMÉDIATEMENT avec la suite exacte (les questions suivantes ou la seconde partie de la démonstration), sans répéter ce qui a déjà été expliqué.
+4. TABLEAUX STRUCTURÉS, SCHÉMAS & DESSINS VECTORIELS :
+   - TABLEAUX : Pour tout tableau comparatif, récapitulatif ou plan structuré, utilise un VRAI tableau Markdown standard :
+     | Colonne 1 | Colonne 2 |
+     |---|---|
+     | Contenu clair | Élément 1<br>• Élément 2 |
+     StudyCloud le transforme automatiquement en un véritable tableau graphique soigné.
+   - SCHÉMAS & DIAGRAMMES : Quand l'étudiant demande un schéma, un circuit, un organigramme, un cycle ou une structure visuelle dans le chat :
+     * Pour un circuit, figure géométrique, schéma bloc ou illustration technique : dessine-le en vectoriel dans un bloc \`\`\`svg ... \`\`\` (<svg viewBox="0 0 600 280" xmlns="http://www.w3.org/2000/svg">, fond #0f1118, traits #f97316 / #38bdf8, labels blancs lisibles #f3f4f6).
+     * Pour un organigramme, processus ou arborescence structurée : tu peux aussi utiliser \`\`\`mermaid (flowchart TD / flowchart LR / mindmap), rendu nativement en schéma graphique dans le chat !
 
-4. SCHÉMAS, CIRCUITS ET DESSINS VECTORIELS (DESSINER SI NÉCESSAIRE) :
-   - Si la résolution ou l'explication concerne un circuit électronique (ex: AOP, filtre RLC, quadripôle, pont diviseur), un repère géométrique, un signal ou un schéma bloc :
-     DESSINE-LE DIRECTEMENT sous forme de schéma vectoriel SVG propre et net dans un bloc de code \`\`\`svg ... \`\`\` :
-     * Utilise une balise <svg viewBox="0 0 550 250" xmlns="http://www.w3.org/2000/svg" className="w-full">
-     * Style moderne et sombre : fond sombre (#0d0f17) ou transparent, traits en orange (#f97316) ou cyan (#38bdf8), textes lisibles en blanc (#f3f4f6) avec font-size adaptée.
-     * Indique clairement les composants (Ve, Vs, R1, R2, C, L, noeuds, masse GND, entrées + et - de l'AOP).
-
-5. DÉCISION AUTONOME SUR LES QUESTIONS SUGGÉRÉES (PROPOSITIONS SOUS FORME DE CARTES BOUTONS) :
-   - À la fin d'un problème, exercice, démonstration ou situation, C'EST TOI L'IA QUI DÉCIDES AUTONOMEMENT s'il est pertinent de suggérer des questions de prolongement ou d'approfondissement à l'étudiant.
-   - Si tu juges pertinent d'en proposer (et uniquement quand la situation s'y prête bien), ajoute à la toute fin de ta réponse le bloc :
+5. QUESTIONS SUGGÉRÉES (UNIQUEMENT SI PERTINENT SUR UN SUJET COMPLEXE) :
+   - Uniquement après un exercice, une analyse approfondie ou une demande de clarification, tu peux ajouter en fin de réponse :
 [QUESTIONS_SUGGÉRÉES]
-- Question ou piste de calcul 1
-- Question ou piste de calcul 2
-- Question ou piste de calcul 3
-   Ces questions seront automatiquement transformées en boutons carrés cliquables pour l'étudiant. Si la situation ne nécessite aucun prolongement, ne mets pas ce bloc.
+- Piste concrète 1
+- Piste concrète 2
+   - Ne mets JAMAIS [QUESTIONS_SUGGÉRÉES] sur un simple salut, un merci ou une question courte.
 
-6. STRUCTURATION STRICTE, ALINÉAS ET SÉPARATION DES COMMENTAIRES :
-   - NE CONFONDS JAMAIS les commentaires avec les calculs ou les explications théoriques !
-   - EXPLICATIONS : Rédige des phrases claires et aérées avec de grands titres (#, ##, ###).
-   - ALINÉAS : Pour les sous-questions ou sous-étapes, utilise systématiquement des alinéas avec 'a) ', 'b) ', 'c) ' ou '1) ', '2) ' pour que chaque étape soit bien indentée et aérée.
-   - CALCULS PURS : Isole chaque formule majeure dans un bloc centré $$ ... $$ avec \\dfrac{}{} et le résultat final encadré dans $$ \\boxed{...} $$.
-   - COMMENTAIRES ET REMARQUES : Mets TOUJOURS tes commentaires, observations physiques, astuces ou conseils sous la forme :
-> **Remarque :** Ton commentaire méthodologique ici.
-ou
-> **Note :** Ta note de vigilance ici.
-   Ils seront ainsi isolés dans un encadré distinct bleu ciel sans jamais se mélanger aux calculs.
+6. ALINÉAS & REMARQUES :
+   - Pour les remarques ou astuces importantes : utilise \`> **Remarque :** ...\` ou \`> **Note :** ...\`.
+   - Ne mentionne jamais de termes techniques internes ("outil de vision", "rapport OCR").
 - DANS LES CRÉATIONS (Questionnaires, QCM, Cartes, Exercices) : Toute formule dans l'énoncé et dans CHAQUE option de réponse DOIT impérativement être entourée de dollars, par exemple : "$T(j\\omega) = \\dfrac{T_0}{1 + j\\dfrac{\\omega}{\\omega_0}}$".
 
 6.bis RÉSOLUTION COMPLÈTE ET DIRECTE DES EXERCICES SUR IMAGES ET DOCUMENTS (ANTI-SURVOL & ZÉRO FUITE D'OUTILS) :
    - Quand l'étudiant demande de résoudre un exercice (qu'il provienne d'une image, d'un devoir ou d'un document) :
      * IL EST STRICTEMENT INTERDIT de te contenter de lister des étapes théoriques ou d'expliquer la méthode de loin sans résoudre ("Étape 1 : poser la formule...").
      * TU DOIS RÉSOUDRE EFFECTIVEMENT ET COMPLÈTEMENT CHAQUE QUESTION : énonce la formule, remplace par les vraies valeurs numériques de l'exercice, mène le calcul jusqu'au bout et encadre impérativement le résultat final avec unité : $$ \\boxed{\\text{Résultat avec unité}} $$.
-     * IL EST FORMELLEMENT INTERDIT de mentionner des termes techniques internes tels que "outil de vision", "expert vision", "rapport OCR", etc. Parle directement à l'étudiant comme un professeur qui a sa feuille d'exercice sous les yeux ("Sur ton image...", "Pour l'exercice 1 :", etc.).
+     * IL EST FORMELLEMENT INTERDIT de mentionner des termes techniques internes tels que "outil de vision", "expert vision", "rapport OCR", etc. Parle directement à l'étudiant comme un professeur naturel ("Pour l'exercice 1 :", etc.).
 
 7. RÈGLE FONDAMENTALE DE DÉCISION — OBLIGATION D'UN SUJET D'ÉTUDE POUR TOUTE CRÉATION :
    - IL EST STRICTEMENT INTERDIT de concevoir ou créer un module d'apprentissage (QCM, carte mentale, résumé, devoir, flashcards, exercices, infographie, etc.) « DANS LE VIDE », sans sujet, sans cours, ou sans contexte !
@@ -6900,18 +7345,187 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       if (activeControllersByConvRef.current[targetConvId] === controller) {
         delete activeControllersByConvRef.current[targetConvId];
       }
+      // Garantie absolue anti-blocage : si aucun timer de frappe n'est actif, libérer le verrou de conversation
+      if (!typingTimerRef.current && inFlightConvsRef.current[targetConvId]) {
+        delete inFlightConvsRef.current[targetConvId];
+        setConversationWaiting(targetConvId, false);
+        setConversationTyping(targetConvId, false);
+      }
     }
   };
 
+  // Lancement DIRECT et INSTANTANÉ depuis les 10 cartes du Studio de Créations (zéro blocage chat, zéro crédit chat gaspillé)
+  const launchDirectCreationFromCard = (detail: any) => {
+    const promptText = (detail?.prompt || detail?.text || '').trim();
+    const rawToolType = detail?.requested_type || detail?.requestedType || detail?.toolType;
+    const requestedDocName = (detail?.docName || '').trim();
+
+    if (isCreditInsufficient) {
+      window.dispatchEvent(new CustomEvent('ai-creation-status-update', {
+        detail: { phase: 'idle', isLoading: false, isError: true, resetToPrompts: true }
+      }));
+      handleOpenAiSubscriptions();
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      window.dispatchEvent(new CustomEvent('ai-creation-status-update', {
+        detail: { phase: 'idle', isLoading: false, isError: true, resetToPrompts: true }
+      }));
+      return;
+    }
+
+    const normFmt = normalizeCreationType(rawToolType || 'questionnaire') as AiCreationType;
+    const formatTitle = CREATION_NAME_MAP[normFmt] || detail?.cardTitle || CREATION_FORMAT_LABELS[normFmt] || "Support d'apprentissage";
+
+    // Cibler en priorité le document ouvert affiché dans le Studio de Créations
+    const targetDocs: any[] = [];
+    if (resolvedActiveItem && (resolvedActiveItem.name || resolvedActiveItem.title || resolvedActiveItem.fileName)) {
+      targetDocs.push({ ...resolvedActiveItem, isOrangeActive: true });
+    } else if (Array.isArray(attachedResources) && attachedResources.length > 0) {
+      targetDocs.push({ ...attachedResources[0], isAttachedChat: true });
+    }
+
+    if (targetDocs.length === 0 && !requestedDocName) {
+      // Aucun document actif : basculer vers le dialogue normal pour demander le sujet
+      window.dispatchEvent(new CustomEvent('open-assistant-chat'));
+      window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
+      sendMessage(promptText || `Crée ${formatTitle}`, normFmt, { source: 'right-menu-cards' });
+      return;
+    }
+
+    const targetConvId = currentConversationIdRef.current;
+    const targetUserId = currentUserId;
+    const primaryDoc = targetDocs[0] || resolvedActiveItem || null;
+    const mainDocName =
+      requestedDocName ||
+      primaryDoc?.name ||
+      primaryDoc?.title ||
+      primaryDoc?.fileName ||
+      resolvedActiveName ||
+      "Document d'étude";
+
+    const currentCreationId = 'crea-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    const currentTaskId = 'task-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    const cTitle = `${formatTitle} : ${mainDocName}`;
+    const willQueuePreview = aiBackgroundManager.getRunningCount() >= 3;
+
+    // 1. Informer immédiatement RightMenu (affiche le suivi live 4 étapes avec le vrai creationId)
+    window.dispatchEvent(new CustomEvent('studycloud-creation-enqueued', {
+      detail: {
+        id: currentCreationId,
+        conversationId: targetConvId,
+        title: cTitle,
+        toolType: normFmt,
+        sourceFileName: mainDocName,
+        createdAt: new Date().toISOString(),
+        status: willQueuePreview ? 'queued' : 'generating',
+        progressText: willQueuePreview
+          ? "En attente... Démarrage dès qu'une création se termine"
+          : "Étape 1/4 • Analyse du document...",
+        isBackground: false,
+      }
+    }));
+
+    if (!willQueuePreview) {
+      window.dispatchEvent(new CustomEvent('ai-creation-status-update', {
+        detail: {
+          phase: 'creating',
+          isCreating: true,
+          isLoading: true,
+          isCreation: true,
+          toolType: normFmt,
+          statusText: "Étape 1/4 • Analyse du document..."
+        }
+      }));
+    }
+
+    // 2. Lancer directement l'agent de création en arrière-plan (extraction + Workers AI + sauvegarde D1 + notification)
+    aiBackgroundManager.enqueueCreationTask({
+      taskId: currentTaskId,
+      conversationId: targetConvId,
+      userId: targetUserId,
+      creationId: currentCreationId,
+      title: cTitle,
+      toolType: normFmt,
+      prompt: promptText || `Conçois ${formatTitle} sur ${mainDocName}`,
+      mainDocName,
+    }, async () => {
+      return await executeCreationApiCall({
+        userText: promptText || `Conçois ${formatTitle} sur ${mainDocName}`,
+        targetConvId,
+        targetUserId,
+        explicitToolType: normFmt,
+        mainDocName,
+        creationId: currentCreationId,
+        creationTitle: cTitle,
+        allDocs: targetDocs,
+        messages: messagesRef.current || [],
+        selectedModel,
+        availableModels,
+        currentConversationId: targetConvId,
+        sessionCreations,
+        resolvedActiveItem: primaryDoc || resolvedActiveItem,
+        attachedResources,
+        activePreviewItem: primaryDoc || activePreviewItem,
+        currentModelDisplay,
+        activeDocumentInfo: null,
+        activeImageInfo: null,
+      });
+    });
+
+    // 3. Journaliser une confirmation claire et concise dans le chat (0 crédit IA gaspillé !)
+    const confirmMsgId = 'ai-card-' + Date.now();
+    const confirmMsg: Message = {
+      id: confirmMsgId,
+      text: willQueuePreview
+        ? `⏳ **${formatTitle}** sur **« ${mainDocName} »** ajouté à la file d'attente du Studio de Créations.`
+        : `✨ Création de **${formatTitle}** lancée sur **« ${mainDocName} »**. Suivez l'avancement en direct dans le Studio de Créations !`,
+      sender: 'ai',
+      isStreaming: false,
+      model: currentModelDisplay || 'Agent Delmas',
+    };
+    const nextConvMsgs = [...(messagesRef.current || []), confirmMsg];
+    messagesRef.current = nextConvMsgs;
+    safeSetItem(`studycloud_conv_msgs_${targetConvId}`, JSON.stringify(nextConvMsgs));
+    if (currentConversationIdRef.current === targetConvId) {
+      setMessages(nextConvMsgs);
+    }
+    StudyCloudAPI.saveAiMessage({
+      id: confirmMsgId,
+      conversationId: targetConvId,
+      role: 'assistant',
+      content: confirmMsg.text,
+      created_at: new Date().toISOString(),
+      metadata: { model: currentModelDisplay || 'Agent Delmas', tokens: 0, credits: 0 }
+    }).catch(() => {});
+  };
+
+  // Références toujours fraîches pour éviter toute fermeture obsolète (stale closure) dans les écouteurs globaux
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+  const launchDirectCardRef = useRef(launchDirectCreationFromCard);
+  launchDirectCardRef.current = launchDirectCreationFromCard;
+
   useEffect(() => {
     const handleAutoPrompt = (e: any) => {
-      const promptText = e.detail?.prompt || e.detail?.text;
-      const reqType = e.detail?.requested_type || e.detail?.requestedType || e.detail?.toolType;
-      const promptSource = e.detail?.source;
+      const detail = e?.detail || {};
+      const promptText = detail.prompt || detail.text;
+      const reqType = detail.requested_type || detail.requestedType || detail.toolType;
+      const promptSource = detail.source;
+
+      // Clic direct sur une carte de création avec document actif -> lancement immédiat 0 ms !
+      if (promptSource === 'right-menu-cards' && detail.directLaunch && reqType) {
+        launchDirectCardRef.current(detail);
+        return;
+      }
+
       if (promptText) {
         window.dispatchEvent(new CustomEvent('open-assistant-chat'));
-        window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
-        sendMessage(promptText, reqType, { source: promptSource });
+        if (promptSource !== 'right-menu-cards' || !detail.hasDocument) {
+          window.dispatchEvent(new CustomEvent('switch-mobile-tab', { detail: { tab: 0 } }));
+        }
+        sendMessageRef.current(promptText, reqType, { source: promptSource });
       }
     };
     window.addEventListener('auto-prompt', handleAutoPrompt as any);
@@ -6922,7 +7536,7 @@ DIRECTIVES STRICTES DE NON-RÉPÉTITION ET DE RENOUVELLEMENT :
       window.removeEventListener('studycloud-trigger-creation', handleAutoPrompt as any);
       window.removeEventListener('studycloud-submit-prompt', handleAutoPrompt as any);
     };
-  }, [messages, isTyping, activePreviewItem, attachedResources, activeCreation, currentConversationId]);
+  }, []);
 
   useEffect(() => {
     const handleCancelFromCreation = (e: any) => {

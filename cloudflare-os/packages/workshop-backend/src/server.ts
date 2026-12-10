@@ -67,7 +67,12 @@ import {
   type CreditReservation,
 } from "./billing/atomicCredits";
 import type { CreationResult, CreationType } from "./creations/types";
-import { isChefModel, orchestrateMultiAgentTeam } from "./ai-team/orchestrator";
+import {
+  classifyChatConciseness,
+  isChefModel,
+  orchestrateMultiAgentTeam,
+  sanitizePedagogicalOutput,
+} from "./ai-team/orchestrator";
 import {
   AGENT_DELMAS_PUBLIC_NAME,
   OPTION_B_MODELS,
@@ -2022,6 +2027,18 @@ LANGUE : Rédige à 100 % dans la langue demandée (français par défaut). Zér
             await runParallelPayloadVision(isAgentCreationTask);
           }
 
+          const incomingMsgsForTurnCheck = Array.isArray(body.messages) ? body.messages : [];
+          const hasPriorAssistantTurn = incomingMsgsForTurnCheck.some(
+            (m: any) =>
+              m &&
+              (m.role === "assistant" || m.sender === "ai") &&
+              String(m.content || m.text || "").trim().length > 0
+          );
+          const chatConciseness =
+            !isAgentCreationTask && !isTeacherGradebook && !isSellerCenter
+              ? classifyChatConciseness(effectivePrompt)
+              : null;
+
           if (hasActiveFile && isSellerCenter) {
             const maxCtxChars = orGlobalCfg.max_context_chars || 80000;
             const docExcerptAlreadyInSys =
@@ -2050,17 +2067,16 @@ ${audioTranscript ? `Transcription de l'enregistrement audio :\n${audioTranscrip
 
 CONSIGNES STRICTES POUR LE TUTEUR :
 1. DÉTECTION DU TYPE EXACT :
-   - Désigne TOUJOURS ce fichier par son type réel : ${mediaDesc.article} (ou "${mediaDesc.label}").
-   - Ne qualifie JAMAIS tout de simple "document" lorsqu'il s'agit d'une image, d'une vidéo ou d'un fichier audio.
-2. CONFIRMATION VISUELLE OU TEXTUELLE IMMÉDIATE (1 À 2 PHRASES EN DÉBUT DE RÉPONSE) :
-   - Dès ton tout premier retour ou lorsque l'étudiant te pose une question sur son fichier, commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou des éléments réels que tu observes dans ${mediaDesc.article} (ex: "J'ai bien sous les yeux ${mediaDesc.article} « ${docName || ''} » qui porte sur [résumé fidèle en quelques mots du sujet réel]").
-   - Cela prouve immédiatement et de façon rassurante à l'étudiant que tu as bel et bien vu le contenu exact de son fichier.
+   - Désigne ce fichier par son type réel (${mediaDesc.article}) uniquement lorsque c'est utile.
+2. ANTI-RÉPÉTITION & STYLE NATUREL :
+   ${hasPriorAssistantTurn
+     ? `- Tu as DÉJÀ vu et analysé ${mediaDesc.article} dans les messages précédents. INTERDICTION ABSOLUE de redire « J'ai bien sous les yeux... », « Je vois votre document... », « Dans votre fichier... » ou de ré-introduire le document. Réponds DIRECTEMENT à la nouvelle question !`
+     : `- Réponds directement et naturellement à la question en t'appuyant sur le contenu réel de ${mediaDesc.article}, SANS formule mécanique du type « J'ai bien sous les yeux... ».`}
 3. BASER 100% DES RÉPONSES SUR CE CONTENU RÉEL :
-   - Réponds rigoureusement aux questions en te basant sur ce qui figure réellement dans ${mediaDesc.article}.
-   - INTERDICTION STRICTE D'INVENTER : N'invente AUCUNE formule, AUCUN circuit, AUCUN filtre analogique, AUCUN AOP ($Q_0$, $R_1, R_2$, Millman, etc.) s'ils ne sont pas réellement présents dans ce fichier !
+   - Réponds rigoureusement en te basant sur ce qui figure réellement dans ${mediaDesc.article}. N'invente AUCUNE formule ni aucun circuit absent du fichier.
 4. CHANGEMENT DE FICHIER DANS LA CONVERSATION :
-   - Si les échanges précédents dans la discussion traitaient d'un autre fichier (par exemple un ancien exercice d'électronique ou un ancien document), IGNORE TOTALEMENT l'ancien fichier et concentre-toi à 100% sur le NOUVEAU fichier actuel (${mediaDesc.article} « ${docName || ''} »).
-5. RÈGLE D'OR : Ne mentionne JAMAIS aucun outil technique externe (ne dis pas "d'après le rapport de perception", "l'outil d'analyse indique"). Parle naturellement : "Sur votre image...", "Dans l'exercice...", "Le schéma montre...".
+   - Si les échanges précédents traitaient d'un autre fichier, concentre-toi à 100% sur le nouveau fichier actuel (${mediaDesc.article} « ${docName || ''} »).
+5. RÈGLE D'OR : Ne mentionne JAMAIS d'outils techniques internes ("rapport de perception", "outil de vision", "OCR").
 ══════════════════════════════════════════════════════════════════════════════`;
           } else if (hasActiveFile && isTeacherGradebook) {
             // Anti-duplication stricte : si systemPrompt contient déjà le contenu textuel du fichier (via buildPersistentConversationFilesBlock), on ne le ré-injecte JAMAIS une 2e fois !
@@ -2091,6 +2107,10 @@ ${combinedTeacherFileContent}
   2. INTERDICTION FORMELLE DE SIMULER OU D'INVENTER : Ne fais AUCUNE supposition de fichier imaginaire. N'évoque JAMAIS de formules de filtres analogiques, de circuits avec AOP ($Q_0$, $R_1, R_2$, Millman, Bode) ou d'autres documents sortis de nulle part !
   3. Si la question de l'élève est générale, théorique ou conversationnelle, réponds-y directement avec clarté et bienveillance.
 ══════════════════════════════════════════════════════════════════════════════`;
+          }
+
+          if (chatConciseness && chatConciseness.mode !== "detailed") {
+            systemPrompt += `\n\n${chatConciseness.directive}`;
           }
 
           // Configuration des rôles internes Agent Delmas (Option B — 100 % actifs Free+Paid, pilotables depuis le Tableau de bord)
@@ -2593,7 +2613,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                         : "";
                       const textHeader = isAgentCreationTask
                         ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} »]${extraVisionInfo}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                        : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} » (${mediaDesc.article})]${extraVisionInfo}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant te pose une question sur cette image (« ${docName || "Image jointe"} »).\n1. Décris brièvement en 1 à 2 phrases ce que tu observes réellement dans l'image.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur l'image.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`;
+                        : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Image jointe"} » (${mediaDesc.article})]${extraVisionInfo}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu cette image dans les messages précédents. Ne la ré-introduis PAS et ne dis PAS « J'ai bien sous les yeux... ». Réponds directement à la nouvelle question.]" : "[CONSIGNE : Réponds directement et naturellement à la question d'après le contenu réel de l'image, sans formule robotique « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`;
 
                       cfMessages.push({
                         role: "user",
@@ -2619,7 +2639,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                         role: "user",
                         content: isAgentCreationTask
                           ? `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} »] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n[MISSION STRICTE DE L'AGENT DE CRÉATION] :\n${m.content}`
-                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n[CONSIGNE PÉDAGOGIQUE POUR LE TUTEUR] :\nL'étudiant travaille sur ${mediaDesc.article} (« ${docName || "Fichier joint"} ») et pose la question : « ${m.content} ».\n1. Commence impérativement par une brève confirmation (1 à 2 phrases) du sujet ou contenu réel que tu observes dans ${mediaDesc.article}.\n2. Réponds directement, chaleureusement et précisément à sa question en t'appuyant rigoureusement sur ${mediaDesc.article}.\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
+                          : `[${mediaDesc.label.toUpperCase()} ACTIF DE L'ÉTUDIANT : « ${docName || "Fichier joint"} » (${mediaDesc.article})] :\n${activeInfo ? activeInfo.slice(0, routedMaxCtxChars) : "Fichier joint par l'étudiant."}\n\n${hasPriorAssistantTurn ? "[CONSIGNE : Tu as DÉJÀ vu ce fichier plus haut dans la discussion. Interdiction absolue de redire « J'ai bien sous les yeux... » ou de résumer à nouveau le fichier. Réponds DIRECTEMENT à la nouvelle question.]" : "[CONSIGNE : Appuie-toi directement sur le contenu réel du fichier pour répondre de façon naturelle, sans dire « J'ai bien sous les yeux... ».]"}\n\n[MESSAGE DE L'ÉTUDIANT] :\n${m.content}`,
                       });
                     } else {
                       cfMessages.push({ role: m.role, content: m.content });
@@ -2802,7 +2822,7 @@ CONSIGNES STRICTES DE CONTINUATION :
                       body: JSON.stringify({
                         model: modelCandidate,
                         messages: fallbackCfMessages,
-                        max_tokens: 8192,
+                        max_tokens: chatConciseness ? chatConciseness.maxTokens : 8192,
                       }),
                     });
                     if (cfRes.ok) {
@@ -2852,14 +2872,18 @@ CONSIGNES STRICTES DE CONTINUATION :
                 if (cfRes && cfRes.ok) {
                   const cfData: any = await cfRes.json();
                   const msg = cfData?.choices?.[0]?.message;
-                  const rawAns = msg?.content || msg?.reasoning_content || "";
+                  const rawAns = typeof msg?.content === "string" && msg.content.trim() ? msg.content : "";
                   if (cfData?.usage) {
                     cfUsagePromptTokens = Math.max(0, Number(cfData.usage.prompt_tokens || 0));
                     cfUsageCompletionTokens = Math.max(0, Number(cfData.usage.completion_tokens || 0));
                     cfUsageTotalTokens = Math.max(0, Number(cfData.usage.total_tokens || 0));
                   }
                   if (rawAns) {
-                    answerText = stripAiReasoningScratchpad(rawAns);
+                    const strippedAns = stripAiReasoningScratchpad(rawAns);
+                    answerText =
+                      !isAgentCreationTask && !isTeacherGradebook && !isSellerCenter
+                        ? sanitizePedagogicalOutput(strippedAns, hasPriorAssistantTurn)
+                        : strippedAns;
                     actualBackendModel = directModelUsed;
                     effectiveModelUsed =
                       isTeacherGradebook || isSellerCenter

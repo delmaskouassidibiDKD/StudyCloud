@@ -734,13 +734,14 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
     const scaleX = (containerW - padX * 2) / bounds.width;
     const scaleY = (containerH - padY * 2) / bounds.height;
     const idealZoom = Math.min(scaleX, scaleY);
-    const newZoom = Math.min(Math.max(idealZoom, 0.2), 1.25);
+    const minReadableZoom = containerW < 640 ? 0.38 : 0.48;
+    const newZoom = Math.min(Math.max(idealZoom, minReadableZoom), 1.2);
 
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
+    const centerX = idealZoom < minReadableZoom ? rootBox.x : (bounds.minX + bounds.maxX) / 2;
+    const centerY = idealZoom < minReadableZoom ? rootBox.y + 120 : (bounds.minY + bounds.maxY) / 2;
 
     const newPanX = containerW / 2 - centerX * newZoom;
-    const newPanY = containerH / 2 - centerY * newZoom;
+    const newPanY = containerH / 2 - centerY * newZoom + 16;
 
     setZoom(newZoom);
     setPan({ x: newPanX, y: newPanY });
@@ -1076,10 +1077,14 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
     <div
       id="module-carte-mentale-conceptuelle"
       ref={containerRef}
-      className={`relative w-full overflow-hidden select-none bg-[#F4F6F8] font-sans ${
+      className={`relative w-full overflow-hidden select-none bg-[#F8FAFC] font-sans ${
         isFullscreen ? 'h-screen' : 'h-[calc(100vh-64px)] min-h-[560px]'
       }`}
-      style={{ touchAction: 'none' }}
+      style={{
+        touchAction: 'none',
+        backgroundImage: 'radial-gradient(rgba(100,116,139,0.22) 1.2px, transparent 1.2px)',
+        backgroundSize: '24px 24px',
+      }}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

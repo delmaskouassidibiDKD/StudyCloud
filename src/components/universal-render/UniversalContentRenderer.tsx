@@ -216,9 +216,9 @@ export function UniversalContentRenderer({ item, onClose }: UniversalContentRend
   const isWhiteDoc = ['resume', 'summary'].includes(detectedType);
 
   return (
-    <div className={`w-full h-full flex flex-col ${isWhiteDoc ? 'bg-white text-stone-900' : 'bg-transparent text-zinc-100'} overflow-hidden relative`}>
+    <div className={`w-full h-full flex flex-col ${isWhiteDoc ? 'bg-white text-stone-900' : 'bg-[#0D1017] text-zinc-100'} overflow-hidden relative`}>
       {/* Barre d'en-tête de la création avec bouton de fermeture */}
-      <div className={`w-full flex items-center justify-between px-4 py-2 ${isWhiteDoc ? 'bg-white border-b border-stone-200 text-stone-900' : 'bg-[#1a1c22]/90 border-b border-zinc-800/80 text-zinc-100'} backdrop-blur-md shrink-0 z-10`}>
+      <div className={`w-full flex items-center justify-between px-4 py-2 ${isWhiteDoc ? 'bg-white border-b border-stone-200 text-stone-900' : 'bg-[#141824] border-b border-zinc-800 text-zinc-100'} shrink-0 z-10`}>
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className={`w-3.5 h-3.5 ${isWhiteDoc ? 'text-indigo-600' : 'text-orange-400'} shrink-0`} />
           <span className={`text-xs font-bold ${isWhiteDoc ? 'text-stone-900' : 'text-zinc-200'} truncate`}>
