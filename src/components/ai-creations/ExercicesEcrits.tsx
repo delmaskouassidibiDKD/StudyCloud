@@ -603,8 +603,7 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     if (isExportingPdf) return;
     try {
       setIsExportingPdf(true);
-      if (isDarkUi) setForceLightForPdf(true);
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 60));
       await exportExercicesPdf({
         title: exercise.title,
         context: exercise.context,
@@ -619,7 +618,6 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
     } catch (err) {
       console.error('Erreur export PDF exercice:', err);
     } finally {
-      setForceLightForPdf(false);
       setIsExportingPdf(false);
     }
   };
@@ -1138,6 +1136,7 @@ export default function ExercicesEcrits({ data, title }: { data?: any; title?: s
           {/* Bouton Soumission ou Corrigé global */}
           {!isSubmitted ? (
             <div
+              data-no-print="true"
               className={`pt-6 pb-2 flex flex-col items-center justify-center gap-2.5 border-t text-center ${
                 isDarkSheet ? 'border-slate-700' : 'border-stone-200'
               }`}

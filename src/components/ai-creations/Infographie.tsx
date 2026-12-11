@@ -255,17 +255,15 @@ export default function Infographie({ data, title }: { data?: any; title?: strin
     try {
       setIsExportingPdf(true);
       setZoomLevel(100);
-      if (isDarkUi) {
-        setForceLightForPdf(true);
-      }
-      await new Promise((r) => setTimeout(r, 120));
-      await exportHtmlElementToPdf('infographie-printable-card', dynamicInfo.title || 'Infographie');
+      await new Promise((r) => setTimeout(r, 60));
+      await exportHtmlElementToPdf('infographie-printable-card', dynamicInfo.title || 'Infographie', {
+        backgroundColor: isDarkUi ? '#141824' : '#ffffff',
+      });
       setDownloadedType('pdf');
       setTimeout(() => setDownloadedType(null), 2500);
     } catch (err) {
       console.error('Erreur export PDF infographie:', err);
     } finally {
-      setForceLightForPdf(false);
       setZoomLevel(prevZoom);
       setIsExportingPdf(false);
     }

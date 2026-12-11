@@ -739,6 +739,8 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
     if (isExportingPdf) return;
     try {
       setIsExportingPdf(true);
+      // Laisser le temps au document complet d'examen (exercices 1, 2, 3) de monter avec KaTeX
+      await new Promise((r) => setTimeout(r, 110));
       const printableEl =
         document.getElementById('exam-printable-full-content') ||
         document.getElementById(`exam-sheet-page-${currentPage}`) ||
@@ -747,7 +749,8 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
       if (printableEl) {
         await exportHtmlElementToPdf(
           printableEl as HTMLElement,
-          title || examHeader.sousTitre || 'Devoir_Complet_Examen'
+          title || examHeader.sousTitre || 'Devoir_Complet_Examen',
+          { backgroundColor: isDarkUi ? '#0B0F1A' : '#ffffff' }
         );
         setDownloadedPdf(true);
         setTimeout(() => setDownloadedPdf(false), 2500);
@@ -1777,187 +1780,360 @@ export default function DevoirComplet({ data, title }: { data?: any; title?: str
         </div>
       )}
 
-      {/* DOCUMENT D'EXAMEN HORS-ÉCRAN BLANC A4 POUR EXPORT PDF HAUTE DÉFINITION */}
-      <div
-        id="exam-printable-full-content"
-        style={{
-          position: 'fixed',
-          left: '-99999px',
-          top: 0,
-          width: '840px',
-          zIndex: -9999,
-          opacity: 0,
-          pointerEvents: 'none',
-          backgroundColor: '#ffffff'
-        }}
-        className="p-8 space-y-8 text-stone-900 bg-white"
-        aria-hidden="true"
-      >
-        <header className="border-b-2 border-stone-900 pb-4 space-y-3">
-          <div className="flex items-center justify-between gap-3 text-left">
-            <div className="space-y-0.5">
-              <h2 className="font-serif font-black text-sm tracking-wide text-stone-900 uppercase">
-                {examHeader.institution}
-              </h2>
-              <p className="text-xs font-serif text-stone-600">
-                {examHeader.sousTitre} • {examHeader.duree}
-              </p>
-            </div>
-            <div className="text-right shrink-0">
-              <StudyCloudLogo />
-            </div>
-          </div>
-
-          <div className="text-center py-1">
-            <div className="inline-block border border-stone-900 px-8 py-1.5 bg-stone-50">
-              <h1 className="text-base sm:text-lg font-serif font-black tracking-widest text-stone-900 uppercase break-words">
-                {examHeader.matiere}
-              </h1>
-            </div>
-          </div>
-
-          {isSubmitted && gradingResult && (
-            <div className="mt-2 p-3 bg-stone-100 border border-stone-300 rounded text-center">
-              <span className="font-serif font-black text-sm text-stone-900">
-                NOTE OBTENUE : {finalScore} / 20 POINTS
-              </span>
-              {gradingResult.feedbackGlobal && (
-                <p className="text-xs font-serif text-stone-700 italic mt-1">
-                  « {gradingResult.feedbackGlobal} »
+      {/* DOCUMENT D'EXAMEN COMPLET (EXERCICES 1, 2, 3) FIDÈLE AU THÈME UI — MONTÉ UNIQUEMENT PENDANT L'EXPORT PDF */}
+      {isExportingPdf && (
+        <div
+          id="exam-printable-full-content"
+          style={{
+            position: 'fixed',
+            left: '-99999px',
+            top: 0,
+            width: '860px',
+            zIndex: -9999,
+            pointerEvents: 'none',
+            backgroundColor: isDarkUi ? '#0B0F1A' : '#ffffff'
+          }}
+          className={`p-8 space-y-7 ${
+            isDarkUi ? 'bg-[#0B0F1A] text-slate-100' : 'bg-white text-stone-900'
+          }`}
+          aria-hidden="true"
+        >
+          <header
+            data-pdf-block="true"
+            className={`rounded-2xl p-6 border space-y-3 ${
+              isDarkUi
+                ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+                : 'bg-stone-50 border-stone-300 text-stone-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 text-left">
+              <div className="space-y-0.5">
+                <h2
+                  className={`font-serif font-black text-sm tracking-wide uppercase ${
+                    isDarkUi ? 'text-orange-400' : 'text-stone-900'
+                  }`}
+                >
+                  {examHeader.institution}
+                </h2>
+                <p className={`text-xs font-serif ${isDarkUi ? 'text-slate-400' : 'text-stone-600'}`}>
+                  {examHeader.sousTitre} • Durée : {examHeader.duree}
                 </p>
-              )}
-            </div>
-          )}
-        </header>
-
-        {sections.map((sec) => (
-          <section key={sec.id} className="space-y-6 pt-2 border-b border-stone-200 pb-8 last:border-b-0">
-            <div className="border-b border-stone-900 pb-2">
-              <div className="inline-block border border-stone-900 px-3.5 py-1 text-sm font-serif font-extrabold uppercase tracking-wider text-stone-900">
-                {sec.title}
+              </div>
+              <div className="text-right shrink-0">
+                <StudyCloudLogo />
               </div>
             </div>
 
-            {sec.problem_statement && (
-              <div className="bg-stone-50 p-4 border-l-4 border-stone-800 text-stone-900 text-xs font-serif leading-relaxed space-y-2 rounded-r-lg">
-                <span className="font-bold uppercase tracking-wider text-xs block">
-                  Énoncé de la situation & données :
+            <div className="text-center py-1">
+              <div
+                className={`inline-block border px-8 py-1.5 rounded-xl ${
+                  isDarkUi
+                    ? 'border-orange-500/40 bg-orange-500/10 text-white'
+                    : 'border-stone-900 bg-white text-stone-900'
+                }`}
+              >
+                <h1 className="text-base sm:text-lg font-serif font-black tracking-widest uppercase break-words">
+                  {examHeader.matiere}
+                </h1>
+              </div>
+            </div>
+
+            {isSubmitted && gradingResult && (
+              <div
+                className={`mt-2 p-3.5 rounded-xl border text-center ${
+                  isDarkUi
+                    ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                }`}
+              >
+                <span className="font-serif font-black text-sm block">
+                  NOTE OBTENUE : {finalScore} / 20 POINTS
                 </span>
-                <div className="text-stone-800 leading-relaxed font-sans text-xs bg-white p-3 rounded border border-stone-200">
-                  <MathText text={sec.problem_statement} />
-                </div>
+                {gradingResult.feedbackGlobal && (
+                  <p className={`text-xs font-serif italic mt-1 ${isDarkUi ? 'text-slate-300' : 'text-stone-700'}`}>
+                    « {gradingResult.feedbackGlobal} »
+                  </p>
+                )}
               </div>
             )}
+          </header>
 
-            <div className="space-y-6">
-              {sec.questions.map((q, qIdx) => (
-                <div key={q.id || qIdx} className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <span className="font-serif font-bold text-xs uppercase tracking-wide text-stone-900 block mb-1">
-                        Question {q.number || `${qIdx + 1}.`}
-                      </span>
-                      <div className="text-xs sm:text-sm font-serif leading-relaxed text-stone-950 font-bold">
-                        <MathText text={q.texte} />
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono font-bold text-stone-600 bg-stone-100 px-2 py-0.5 rounded border border-stone-200 shrink-0">
-                      {q.points || 1} pt{(q.points || 1) > 1 ? 's' : ''}
-                    </span>
+          {sections.map((sec) => (
+            <section
+              key={sec.id}
+              className={`rounded-2xl p-6 border space-y-5 ${
+                isDarkUi
+                  ? 'bg-[#141824] border-slate-700/80'
+                  : 'bg-white border-stone-200'
+              }`}
+            >
+              <div
+                data-pdf-block="true"
+                className={`border-b pb-3 ${isDarkUi ? 'border-slate-700/80' : 'border-stone-300'}`}
+              >
+                <div
+                  className={`inline-block border px-3.5 py-1.5 rounded-xl text-sm font-serif font-extrabold uppercase tracking-wider ${
+                    isDarkUi
+                      ? 'border-orange-500/40 bg-orange-500/15 text-orange-300'
+                      : 'border-stone-900 bg-stone-50 text-stone-900'
+                  }`}
+                >
+                  {sec.title}
+                </div>
+              </div>
+
+              {sec.problem_statement && (
+                <div
+                  data-pdf-block="true"
+                  className={`p-4 border-l-4 rounded-r-xl space-y-2 ${
+                    isDarkUi
+                      ? 'bg-[#1B2131] border-orange-500 text-slate-200'
+                      : 'bg-stone-50 border-stone-800 text-stone-900'
+                  }`}
+                >
+                  <span
+                    className={`font-bold uppercase tracking-wider text-xs block ${
+                      isDarkUi ? 'text-orange-300' : 'text-stone-800'
+                    }`}
+                  >
+                    Énoncé de la situation & données :
+                  </span>
+                  <div className="leading-relaxed text-xs sm:text-sm">
+                    <MathText text={sec.problem_statement} />
                   </div>
+                </div>
+              )}
 
-                  {q.type === 'open' && (
-                    <div className="space-y-1.5 pl-2">
-                      {(openAnswers[q.id] || []).filter((l) => l && l.trim()).length > 0 ? (
-                        <div className="p-3 bg-stone-50 border border-stone-200 rounded text-xs font-mono text-stone-800 space-y-1">
-                          {(openAnswers[q.id] || [])
-                            .filter((l) => l && l.trim())
-                            .map((line, lIdx) => (
-                              <p key={lIdx}>• {line}</p>
-                            ))}
-                        </div>
-                      ) : (
-                        <div className="p-2.5 bg-stone-50/60 border border-dashed border-stone-300 rounded text-[11px] italic text-stone-400">
-                          [Espace de rédaction du candidat]
-                        </div>
-                      )}
-                      {(isSubmitted || showCorrectionDetail) && q.sampleAnswer && (
-                        <div className="p-3 bg-emerald-50 border-l-4 border-emerald-600 rounded-r text-xs text-emerald-950 space-y-1">
-                          <strong className="block text-[10px] uppercase tracking-wider text-emerald-800 font-bold">
-                            Corrigé type :
-                          </strong>
-                          <MathText text={q.sampleAnswer} />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {q.type === 'multiple_choice' && (
-                    <div className="space-y-1.5 pl-2">
-                      {(q.options || []).map((opt, optIdx) => {
-                        const isChosen = choiceAnswers[q.id] === optIdx;
-                        const isCorrect = q.correctIndex === optIdx;
-                        return (
-                          <div
-                            key={optIdx}
-                            className={`p-2 rounded border text-xs flex items-center gap-2 ${
-                              isSubmitted
-                                ? isCorrect
-                                  ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold'
-                                  : isChosen
-                                  ? 'bg-rose-50 border-rose-300 text-rose-950 line-through'
-                                  : 'bg-white border-stone-200 text-stone-700'
-                                : isChosen
-                                ? 'bg-blue-50 border-blue-400 font-semibold text-blue-950'
-                                : 'bg-white border-stone-200 text-stone-700'
+              <div className="space-y-5">
+                {sec.questions.map((q, qIdx) => {
+                  const qFeedback = gradingResult?.questionsFeedback?.[q.id];
+                  return (
+                    <div
+                      key={q.id || qIdx}
+                      data-pdf-block="true"
+                      className={`rounded-xl p-4 border space-y-3 ${
+                        isDarkUi
+                          ? 'bg-[#0F1420] border-slate-700/70'
+                          : 'bg-stone-50/60 border-stone-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex-1 min-w-0">
+                          <span
+                            className={`font-bold text-xs uppercase tracking-wide block mb-1 ${
+                              isDarkUi ? 'text-orange-300' : 'text-stone-700'
                             }`}
                           >
-                            <span className="font-mono font-bold text-[11px] shrink-0">
-                              {isChosen ? '[X]' : '[ ]'} {String.fromCharCode(65 + optIdx)}.
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <MathText text={opt} inline={true} />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {q.type === 'true_false' && (
-                    <div className="pl-2 text-xs text-stone-800 space-y-1">
-                      <div>
-                        Votre réponse :{' '}
-                        <strong>
-                          {booleanAnswers[q.id] === true
-                            ? 'VRAI'
-                            : booleanAnswers[q.id] === false
-                            ? 'FAUX'
-                            : 'Non répondu'}
-                        </strong>
-                        {isSubmitted && (
-                          <span className="ml-2 text-emerald-800 font-bold">
-                            (Attendu : {q.correctValue ? 'VRAI' : 'FAUX'})
+                            Question {q.number || `${qIdx + 1}.`}
                           </span>
-                        )}
+                          <div
+                            className={`text-sm font-bold leading-relaxed ${
+                              isDarkUi ? 'text-white' : 'text-stone-950'
+                            }`}
+                          >
+                            <MathText text={q.texte} />
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-lg border shrink-0 ${
+                            isDarkUi
+                              ? 'text-orange-300 bg-orange-500/15 border-orange-500/30'
+                              : 'text-stone-700 bg-white border-stone-300'
+                          }`}
+                        >
+                          {qFeedback?.score !== undefined ? `${qFeedback.score} / ` : ''}
+                          {q.points || 1} pt{(q.points || 1) > 1 ? 's' : ''}
+                        </span>
                       </div>
-                      {isSubmitted && q.explication && (
-                        <div className="p-2 bg-emerald-50 border-l-4 border-emerald-600 rounded-r">
-                          <MathText text={q.explication} />
+
+                      {q.type === 'open' && (
+                        <div className="space-y-2">
+                          {(openAnswers[q.id] || []).filter((l) => l && l.trim()).length > 0 ? (
+                            <div
+                              className={`p-3 rounded-xl border text-xs font-mono space-y-1 ${
+                                isDarkUi
+                                  ? 'bg-[#141824] border-slate-700 text-slate-200'
+                                  : 'bg-white border-stone-200 text-stone-800'
+                              }`}
+                            >
+                              {(openAnswers[q.id] || [])
+                                .filter((l) => l && l.trim())
+                                .map((line, lIdx) => (
+                                  <p key={lIdx} className="whitespace-pre-wrap">
+                                    • {line}
+                                  </p>
+                                ))}
+                            </div>
+                          ) : (
+                            <div
+                              className={`p-2.5 rounded-xl border border-dashed text-[11px] italic ${
+                                isDarkUi
+                                  ? 'bg-[#141824]/60 border-slate-700 text-slate-500'
+                                  : 'bg-white border-stone-300 text-stone-400'
+                              }`}
+                            >
+                              [Espace de rédaction du candidat]
+                            </div>
+                          )}
+                          {(isSubmitted || showCorrectionDetail) && q.sampleAnswer && (
+                            <div
+                              className={`p-3.5 rounded-xl border-l-4 text-xs space-y-1.5 ${
+                                isDarkUi
+                                  ? 'bg-emerald-500/10 border-emerald-500 text-emerald-100'
+                                  : 'bg-emerald-50 border-emerald-600 text-emerald-950'
+                              }`}
+                            >
+                              <strong
+                                className={`block text-[10px] uppercase tracking-wider font-bold ${
+                                  isDarkUi ? 'text-emerald-300' : 'text-emerald-800'
+                                }`}
+                              >
+                                Corrigé officiel pas à pas :
+                              </strong>
+                              {qFeedback?.comment && (
+                                <p className="italic opacity-90">{qFeedback.comment}</p>
+                              )}
+                              <MathText text={q.sampleAnswer} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {q.type === 'multiple_choice' && (
+                        <div className="space-y-2">
+                          {(q.options || []).map((opt, optIdx) => {
+                            const isChosen = choiceAnswers[q.id] === optIdx;
+                            const isCorrect = q.correctIndex === optIdx;
+                            let optCls = isDarkUi
+                              ? 'bg-[#141824] border-slate-700/80 text-slate-200'
+                              : 'bg-white border-stone-200 text-stone-700';
+                            if (isSubmitted || showCorrectionDetail) {
+                              if (isCorrect) {
+                                optCls = isDarkUi
+                                  ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-100 font-semibold'
+                                  : 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold';
+                              } else if (isChosen) {
+                                optCls = isDarkUi
+                                  ? 'bg-rose-500/15 border-rose-500/60 text-rose-200 line-through'
+                                  : 'bg-rose-50 border-rose-300 text-rose-950 line-through';
+                              }
+                            } else if (isChosen) {
+                              optCls = isDarkUi
+                                ? 'bg-blue-500/15 border-blue-500/60 text-blue-100 font-semibold'
+                                : 'bg-blue-50 border-blue-400 text-blue-950 font-semibold';
+                            }
+                            return (
+                              <div
+                                key={optIdx}
+                                className={`p-2.5 rounded-xl border text-xs flex items-center gap-2.5 ${optCls}`}
+                              >
+                                <span className="font-mono font-bold text-[11px] shrink-0">
+                                  {isChosen ? '[X]' : '[ ]'} {String.fromCharCode(65 + optIdx)}.
+                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <MathText text={opt} inline={true} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {(isSubmitted || showCorrectionDetail) && q.explication && (
+                            <div
+                              className={`p-3 rounded-xl border-l-4 text-xs ${
+                                isDarkUi
+                                  ? 'bg-emerald-500/10 border-emerald-500 text-emerald-100'
+                                  : 'bg-emerald-50 border-emerald-600 text-emerald-950'
+                              }`}
+                            >
+                              <strong className="block text-[10px] uppercase tracking-wider font-bold mb-1">
+                                Explication :
+                              </strong>
+                              <MathText text={q.explication} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && (
+                        <div className="space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={isDarkUi ? 'text-slate-300' : 'text-stone-700'}>
+                              Votre réponse :{' '}
+                              <strong className={isDarkUi ? 'text-white' : 'text-stone-950'}>
+                                {booleanAnswers[q.id] === true
+                                  ? 'VRAI'
+                                  : booleanAnswers[q.id] === false
+                                  ? 'FAUX'
+                                  : 'Non répondu'}
+                              </strong>
+                            </span>
+                            {(isSubmitted || showCorrectionDetail) && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-bold ${
+                                  isDarkUi
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                Attendu : {q.correctValue ? 'VRAI' : 'FAUX'}
+                              </span>
+                            )}
+                          </div>
+                          {(isSubmitted || showCorrectionDetail) && q.explication && (
+                            <div
+                              className={`p-3 rounded-xl border-l-4 ${
+                                isDarkUi
+                                  ? 'bg-emerald-500/10 border-emerald-500 text-emerald-100'
+                                  : 'bg-emerald-50 border-emerald-600 text-emerald-950'
+                              }`}
+                            >
+                              <MathText text={q.explication} />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
+                  );
+                })}
+              </div>
 
-        <footer className="border-t border-stone-300 pt-3 text-center text-xs text-stone-500 font-serif">
-          <span>Document officiel généré par StudyCloud • Plateforme d'Étude & d'Évaluation Certifiée</span>
-        </footer>
-      </div>
+              {(isSubmitted || showCorrectionDetail) &&
+                sec.correction &&
+                (sec.correction.steps || (sec.correction.examples && sec.correction.examples.length > 0)) && (
+                  <div
+                    data-pdf-block="true"
+                    className={`p-4 rounded-xl border text-xs space-y-2 ${
+                      isDarkUi
+                        ? 'bg-[#1B2131] border-slate-700 text-slate-200'
+                        : 'bg-sky-50 border-sky-200 text-sky-950'
+                    }`}
+                  >
+                    <strong className="uppercase tracking-wider text-[11px] block">
+                      Méthodologie & repères de correction :
+                    </strong>
+                    {sec.correction.steps && <MathText text={sec.correction.steps} />}
+                    {Array.isArray(sec.correction.examples) && sec.correction.examples.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-1">
+                        {sec.correction.examples.map((ex, i) => (
+                          <li key={i}>
+                            <MathText text={ex} inline />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+            </section>
+          ))}
+
+          <footer
+            className={`border-t pt-3 text-center text-xs font-serif ${
+              isDarkUi ? 'border-slate-800 text-slate-400' : 'border-stone-300 text-stone-500'
+            }`}
+          >
+            <span>Document officiel généré par StudyCloud • Plateforme d'Étude & d'Évaluation Certifiée</span>
+          </footer>
+        </div>
+      )}
 
       {/* Certificat d'Excellence */}
       {showCertificateModal && effectiveCert && (

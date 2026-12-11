@@ -12,8 +12,12 @@ import {
   Moon,
   AlertTriangle,
   Sparkles,
-  Keyboard
+  Keyboard,
+  Download,
+  Check,
+  Loader2
 } from 'lucide-react';
+import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
 import { QuestionQCM } from './types';
 import { MathText } from '../MathText';
 import {
@@ -253,6 +257,28 @@ export default function Questionnaire({ data }: { data?: any }) {
 
   const [activeIds, setActiveIds] = useState<string[] | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [downloadedPdf, setDownloadedPdf] = useState(false);
+
+  const handleDownloadPdf = useCallback(async () => {
+    if (isExportingPdf || allQuestions.length === 0) return;
+    try {
+      setIsExportingPdf(true);
+      await new Promise((r) => setTimeout(r, 90));
+      const el = document.getElementById('questionnaire-printable-sheet');
+      if (el) {
+        await exportHtmlElementToPdf(el, data?.title || 'Questionnaire_QCM', {
+          backgroundColor: theme === 'dark' ? '#0B0F1A' : '#ffffff',
+        });
+        setDownloadedPdf(true);
+        setTimeout(() => setDownloadedPdf(false), 2500);
+      }
+    } catch (err) {
+      console.error('Erreur export PDF QCM:', err);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [isExportingPdf, allQuestions.length, data?.title, theme]);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [showResult, setShowResult] = useState(false);
   const [answersMap, setAnswersMap] = useState<Record<string, number>>({});
@@ -562,6 +588,31 @@ export default function Questionnaire({ data }: { data?: any }) {
               </span>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={isExportingPdf}
+            title="Télécharger toutes les questions et corrections en PDF"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-all cursor-pointer"
+          >
+            {downloadedPdf ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-300" />
+                <span>PDF prêt</span>
+              </>
+            ) : isExportingPdf ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Export...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -961,6 +1012,137 @@ export default function Questionnaire({ data }: { data?: any }) {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* FEUILLE COMPLÈTE 1..N FIDÈLE À L'UI — MONTÉE UNIQUEMENT PENDANT L'EXPORT PDF */}
+      {isExportingPdf && (
+        <div
+          id="questionnaire-printable-sheet"
+          style={{
+            position: 'fixed',
+            left: '-99999px',
+            top: 0,
+            width: '860px',
+            zIndex: -9999,
+            pointerEvents: 'none',
+            backgroundColor: isDark ? '#0B0F1A' : '#ffffff'
+          }}
+          className={`p-7 space-y-5 ${
+            isDark ? 'bg-[#0B0F1A] text-slate-100' : 'bg-white text-stone-900'
+          }`}
+          aria-hidden="true"
+        >
+          <header
+            data-pdf-block="true"
+            className={`rounded-2xl p-6 border space-y-2 ${
+              isDark
+                ? 'bg-[#141824] border-slate-700/80 text-white'
+                : 'bg-stone-50 border-stone-200 text-stone-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                  isDark
+                    ? 'bg-orange-500/15 text-orange-300 border-orange-500/35'
+                    : 'bg-orange-50 text-orange-700 border-orange-200'
+                }`}
+              >
+                Questionnaire QCM • {allQuestions.length} questions
+              </span>
+              {answeredSoFar > 0 && (
+                <span
+                  className={`text-xs font-extrabold px-3 py-1 rounded-full border ${
+                    isDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  Score : {score} / {answeredSoFar} ({accuracy}%)
+                </span>
+              )}
+            </div>
+            <h1 className="text-xl font-black tracking-tight">
+              <MathText text={data?.title || 'Questionnaire QCM'} inline />
+            </h1>
+          </header>
+
+          {allQuestions.map((q, qIdx) => {
+            const userAns = answersMap[q.id];
+            const isAnsweredQ = userAns !== undefined;
+            const revealAnswer = isFinished || isAnsweredQ;
+            return (
+              <div
+                key={q.id}
+                data-pdf-block="true"
+                className={`rounded-2xl p-5 border space-y-3.5 ${
+                  isDark
+                    ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+                    : 'bg-white border-stone-200 text-stone-900'
+                }`}
+              >
+                <div className="space-y-1">
+                  <span
+                    className={`text-[11px] font-bold uppercase tracking-wider ${
+                      isDark ? 'text-orange-300' : 'text-orange-600'
+                    }`}
+                  >
+                    Question {qIdx + 1} / {allQuestions.length}
+                  </span>
+                  <div className="text-sm sm:text-base font-bold leading-snug">
+                    <MathText text={q.question} />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {q.options.map((opt, optIdx) => {
+                    const isChosen = userAns === optIdx;
+                    const isCorrectOpt = optIdx === q.correctIndex;
+                    let cls = isDark
+                      ? 'bg-[#0F1420] border-slate-700/70 text-slate-200'
+                      : 'bg-stone-50 border-stone-200 text-stone-800';
+                    if (revealAnswer) {
+                      if (isCorrectOpt) {
+                        cls = isDark
+                          ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-100 font-semibold'
+                          : 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold';
+                      } else if (isChosen) {
+                        cls = isDark
+                          ? 'bg-rose-500/15 border-rose-500/60 text-rose-200 line-through'
+                          : 'bg-rose-50 border-rose-300 text-rose-950 line-through';
+                      }
+                    }
+                    return (
+                      <div key={optIdx} className={`p-3 rounded-xl border text-xs sm:text-sm flex items-start gap-2.5 ${cls}`}>
+                        <span className="font-mono font-bold shrink-0">
+                          {LETTERS[optIdx] || optIdx + 1}.
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <MathText text={opt} inline />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {q.explanation && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs leading-relaxed ${
+                      isDark
+                        ? 'bg-[#1B2131] border-slate-700/80 text-slate-200'
+                        : 'bg-stone-100 border-stone-200 text-stone-800'
+                    }`}
+                  >
+                    <strong className={`block text-[10px] uppercase tracking-wider mb-1 ${isDark ? 'text-emerald-300' : 'text-emerald-800'}`}>
+                      Réponse {LETTERS[q.correctIndex] || q.correctIndex + 1} • Explication
+                    </strong>
+                    <MathText text={q.explanation} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

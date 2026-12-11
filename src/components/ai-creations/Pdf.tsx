@@ -247,8 +247,7 @@ export default function Pdf({ data, title }: { data?: any; title?: string }) {
     setIsExporting(true);
     try {
       setZoomLevel(100);
-      if (paperNightMode) setForceWhiteForPdf(true);
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 60));
       await exportStudyDocumentPdf(dynamicDoc);
       setDownloaded(true);
       setTimeout(() => setDownloaded(false), 2500);
@@ -256,7 +255,6 @@ export default function Pdf({ data, title }: { data?: any; title?: string }) {
       console.warn('[PDF Export Native Fallback]', err);
       window.print();
     } finally {
-      setForceWhiteForPdf(false);
       setZoomLevel(prevZoom);
       setIsExporting(false);
     }

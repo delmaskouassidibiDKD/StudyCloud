@@ -1160,7 +1160,8 @@ export default function CarteMentale({ data, title }: { data?: any; title?: stri
       const rootTitle = nodes.find((n) => n.isCentral)?.text || title || 'Carte_Mentale';
       await exportSvgToPdf('mindmap-svg-canvas', rootTitle, {
         bounds: getVisibleBounds(),
-        isDarkCanvas
+        isDarkCanvas,
+        preserveDarkBackground: isDarkCanvas
       });
     } catch (err) {
       console.error('Erreur export PDF carte mentale:', err);

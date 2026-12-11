@@ -980,7 +980,8 @@ export default function CarteMentaleConceptuelle({ data, title }: { data?: any; 
       await new Promise((r) => setTimeout(r, 80));
       await exportSvgToPdf('concept-map-svg-stage', dataset.rootTitle || title || 'Carte_Conceptuelle', {
         bounds: calculateBounds(),
-        isDarkCanvas
+        isDarkCanvas,
+        preserveDarkBackground: isDarkCanvas
       });
     } catch (err) {
       console.error('Erreur export PDF carte conceptuelle:', err);

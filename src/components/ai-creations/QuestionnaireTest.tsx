@@ -21,7 +21,7 @@ import {
   Sparkles,
   Keyboard
 } from 'lucide-react';
-import { exportQuestionnaireTestPdf } from '../../utils/exportStudyPdf';
+import { exportHtmlElementToPdf, exportQuestionnaireTestPdf } from '../../utils/exportStudyPdf';
 import { QuestionQCM } from './types';
 import { MathText } from '../MathText';
 import {
@@ -435,17 +435,27 @@ export default function QuestionnaireTest({ data, title }: { data?: any; title?:
     if (isExportingPdf || questions.length === 0) return;
     try {
       setIsExportingPdf(true);
-      const indexedAnswers: Record<number, number> = {};
-      questions.forEach((q, idx) => {
-        if (answers[q.id] !== undefined) indexedAnswers[idx] = answers[q.id];
-      });
-      await exportQuestionnaireTestPdf({
-        title: title || data?.title || 'Questionnaire Test QCM',
-        questions,
-        userAnswers: indexedAnswers,
-        score: totalScore,
-        isSubmitted
-      });
+      await new Promise((r) => setTimeout(r, 100));
+      const sheetEl = document.getElementById('questionnaire-test-printable-sheet');
+      if (sheetEl) {
+        await exportHtmlElementToPdf(
+          sheetEl,
+          title || data?.title || 'Questionnaire_Test_QCM',
+          { backgroundColor: isDark ? '#0B0F1A' : '#ffffff' }
+        );
+      } else {
+        const indexedAnswers: Record<number, number> = {};
+        questions.forEach((q, idx) => {
+          if (answers[q.id] !== undefined) indexedAnswers[idx] = answers[q.id];
+        });
+        await exportQuestionnaireTestPdf({
+          title: title || data?.title || 'Questionnaire Test QCM',
+          questions,
+          userAnswers: indexedAnswers,
+          score: totalScore,
+          isSubmitted
+        });
+      }
       setDownloadedPdf(true);
       setTimeout(() => setDownloadedPdf(false), 2500);
     } catch (err) {
@@ -453,7 +463,7 @@ export default function QuestionnaireTest({ data, title }: { data?: any; title?:
     } finally {
       setIsExportingPdf(false);
     }
-  }, [isExportingPdf, questions, answers, title, data?.title, totalScore, isSubmitted]);
+  }, [isExportingPdf, questions, answers, title, data?.title, totalScore, isSubmitted, isDark]);
 
   // Affichage en cas d'erreur, génération ou vide
   if (allQuestions.length === 0) {
@@ -1285,6 +1295,157 @@ export default function QuestionnaireTest({ data, title }: { data?: any; title?:
             )}
           </div>
         </motion.div>
+      )}
+
+      {/* FEUILLE COMPLÈTE 1..N FIDÈLE À L'UI — MONTÉE UNIQUEMENT PENDANT L'EXPORT PDF */}
+      {isExportingPdf && (
+        <div
+          id="questionnaire-test-printable-sheet"
+          style={{
+            position: 'fixed',
+            left: '-99999px',
+            top: 0,
+            width: '860px',
+            zIndex: -9999,
+            pointerEvents: 'none',
+            backgroundColor: isDark ? '#0B0F1A' : '#ffffff'
+          }}
+          className={`p-7 space-y-5 ${
+            isDark ? 'bg-[#0B0F1A] text-slate-100' : 'bg-white text-stone-900'
+          }`}
+          aria-hidden="true"
+        >
+          <header
+            data-pdf-block="true"
+            className={`rounded-2xl p-6 border space-y-2 ${
+              isDark
+                ? 'bg-[#141824] border-slate-700/80 text-white'
+                : 'bg-stone-50 border-stone-200 text-stone-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                  isDark
+                    ? 'bg-orange-500/15 text-orange-300 border-orange-500/35'
+                    : 'bg-orange-50 text-orange-700 border-orange-200'
+                }`}
+              >
+                Questionnaire Test QCM • {questions.length} questions
+              </span>
+              {isSubmitted && (
+                <span
+                  className={`text-xs font-extrabold px-3 py-1 rounded-full border ${
+                    isDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  Score : {totalScore} / {questions.length} ({Math.round((totalScore / Math.max(1, questions.length)) * 100)}%)
+                </span>
+              )}
+            </div>
+            <h1 className="text-xl font-black tracking-tight">
+              <MathText text={title || data?.title || 'Questionnaire Test QCM'} inline />
+            </h1>
+          </header>
+
+          {questions.map((q, qIdx) => {
+            const userChoice = answers[q.id];
+            const isCorrectQ = userChoice === q.correctIndex;
+            return (
+              <div
+                key={q.id}
+                data-pdf-block="true"
+                className={`rounded-2xl p-5 border space-y-3.5 ${
+                  isDark
+                    ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+                    : 'bg-white border-stone-200 text-stone-900'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <span
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        isDark ? 'text-orange-300' : 'text-orange-600'
+                      }`}
+                    >
+                      Question {qIdx + 1} / {questions.length}
+                    </span>
+                    <div className="text-sm sm:text-base font-bold leading-snug">
+                      <MathText text={q.question} />
+                    </div>
+                  </div>
+                  {isSubmitted && (
+                    <span
+                      className={`shrink-0 px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                        isCorrectQ
+                          ? isDark
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : isDark
+                          ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                          : 'bg-rose-50 text-rose-800 border-rose-300'
+                      }`}
+                    >
+                      {isCorrectQ ? 'Correct (+1)' : 'Incorrect (0)'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {q.options.map((opt, optIdx) => {
+                    const isUserChoice = userChoice === optIdx;
+                    const isCorrectAnswer = optIdx === q.correctIndex;
+                    let cls = isDark
+                      ? 'bg-[#0F1420] border-slate-700/70 text-slate-200'
+                      : 'bg-stone-50 border-stone-200 text-stone-800';
+                    if (isSubmitted) {
+                      if (isCorrectAnswer) {
+                        cls = isDark
+                          ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-100 font-semibold'
+                          : 'bg-emerald-50 border-emerald-400 text-emerald-950 font-semibold';
+                      } else if (isUserChoice) {
+                        cls = isDark
+                          ? 'bg-rose-500/15 border-rose-500/60 text-rose-200 line-through'
+                          : 'bg-rose-50 border-rose-300 text-rose-950 line-through';
+                      }
+                    } else if (isUserChoice) {
+                      cls = isDark
+                        ? 'bg-orange-500/15 border-orange-500/60 text-orange-100 font-semibold'
+                        : 'bg-orange-50 border-orange-400 text-orange-950 font-semibold';
+                    }
+                    return (
+                      <div key={optIdx} className={`p-3 rounded-xl border text-xs sm:text-sm flex items-start gap-2.5 ${cls}`}>
+                        <span className="font-mono font-bold shrink-0">
+                          {isUserChoice ? '[X]' : '[ ]'} {String.fromCharCode(65 + optIdx)}.
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <MathText text={opt} inline />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {isSubmitted && q.explanation && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs leading-relaxed ${
+                      isDark
+                        ? 'bg-[#1B2131] border-slate-700/80 text-slate-200'
+                        : 'bg-stone-100 border-stone-200 text-stone-800'
+                    }`}
+                  >
+                    <strong className={`block text-[10px] uppercase tracking-wider mb-1 ${isDark ? 'text-orange-300' : 'text-stone-900'}`}>
+                      Explication didactique
+                    </strong>
+                    <MathText text={q.explanation} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );

@@ -19,8 +19,11 @@ import {
   AlertTriangle,
   Sparkles,
   Tag,
-  Keyboard
+  Keyboard,
+  Download,
+  Loader2
 } from 'lucide-react';
+import { exportHtmlElementToPdf } from '../../utils/exportStudyPdf';
 import { Flashcard } from './types';
 import { MathText } from '../MathText';
 
@@ -146,6 +149,28 @@ export default function CarteMemoire({ data }: { data?: any }) {
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const isDark = theme === 'dark';
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [downloadedPdf, setDownloadedPdf] = useState(false);
+
+  const handleDownloadPdf = useCallback(async () => {
+    if (isExportingPdf || cards.length === 0) return;
+    try {
+      setIsExportingPdf(true);
+      await new Promise((r) => setTimeout(r, 90));
+      const el = document.getElementById('flashcards-printable-sheet');
+      if (el) {
+        await exportHtmlElementToPdf(el, data?.title || 'Cartes_Memoires', {
+          backgroundColor: isDark ? '#0B0F1A' : '#ffffff',
+        });
+        setDownloadedPdf(true);
+        setTimeout(() => setDownloadedPdf(false), 2500);
+      }
+    } catch (err) {
+      console.error('Erreur export PDF flashcards:', err);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [isExportingPdf, cards.length, data?.title, isDark]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -950,6 +975,31 @@ export default function CarteMemoire({ data }: { data?: any }) {
 
           <button
             type="button"
+            onClick={handleDownloadPdf}
+            disabled={isExportingPdf}
+            title="Télécharger toutes les cartes mémoires (Recto / Verso) en PDF"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-all cursor-pointer"
+          >
+            {downloadedPdf ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-300" />
+                <span>PDF prêt</span>
+              </>
+            ) : isExportingPdf ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Export...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTheme}
             title={isDark ? 'Passer en mode clair' : 'Passer en mode sombre'}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${
@@ -1346,6 +1396,116 @@ export default function CarteMemoire({ data }: { data?: any }) {
           <span>Espace : retourner • ← → : naviguer • 1 Difficile • 2 Moyen • 3 Maîtrisé</span>
         </div>
       </div>
+
+      {/* FEUILLE COMPLÈTE DES CARTES MÉMOIRES (RECTO / VERSO) — MONTÉE UNIQUEMENT PENDANT L'EXPORT PDF */}
+      {isExportingPdf && (
+        <div
+          id="flashcards-printable-sheet"
+          style={{
+            position: 'fixed',
+            left: '-99999px',
+            top: 0,
+            width: '860px',
+            zIndex: -9999,
+            pointerEvents: 'none',
+            backgroundColor: isDark ? '#0B0F1A' : '#ffffff'
+          }}
+          className={`p-7 space-y-5 ${
+            isDark ? 'bg-[#0B0F1A] text-slate-100' : 'bg-white text-stone-900'
+          }`}
+          aria-hidden="true"
+        >
+          <header
+            data-pdf-block="true"
+            className={`rounded-2xl p-6 border space-y-2 ${
+              isDark
+                ? 'bg-[#141824] border-slate-700/80 text-white'
+                : 'bg-stone-50 border-stone-200 text-stone-900'
+            }`}
+          >
+            <span
+              className={`inline-block text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                isDark
+                  ? 'bg-orange-500/15 text-orange-300 border-orange-500/35'
+                  : 'bg-orange-50 text-orange-700 border-orange-200'
+              }`}
+            >
+              Cartes Mémoires (Flashcards) • {cards.length} cartes
+            </span>
+            <h1 className="text-xl font-black tracking-tight">
+              <MathText text={data?.title || 'Cartes Mémoires'} inline />
+            </h1>
+          </header>
+
+          <div className="space-y-4">
+            {cards.map((card, idx) => (
+              <div
+                key={card.id}
+                data-pdf-block="true"
+                className={`rounded-2xl p-5 border space-y-3 ${
+                  isDark
+                    ? 'bg-[#141824] border-slate-700/80 text-slate-100'
+                    : 'bg-white border-stone-200 text-stone-900'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-orange-300' : 'text-orange-600'}`}>
+                    Carte {idx + 1} / {cards.length}
+                  </span>
+                  {card.tag && (
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                        isDark
+                          ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35'
+                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      }`}
+                    >
+                      {card.tag}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div
+                    className={`rounded-xl p-4 border space-y-1.5 ${
+                      isDark
+                        ? 'bg-[#0F1420] border-slate-700/70'
+                        : 'bg-stone-50 border-stone-200'
+                    }`}
+                  >
+                    <span className={`block text-[10px] font-extrabold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-stone-500'}`}>
+                      Recto • Question / Notion
+                    </span>
+                    <div className="text-sm font-bold leading-snug">
+                      <MathText text={card.front} />
+                    </div>
+                    {card.hint && (
+                      <p className={`text-xs italic pt-1 ${isDark ? 'text-amber-300/90' : 'text-amber-700'}`}>
+                        Indice : <MathText text={card.hint} inline />
+                      </p>
+                    )}
+                  </div>
+
+                  <div
+                    className={`rounded-xl p-4 border space-y-1.5 ${
+                      isDark
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    }`}
+                  >
+                    <span className={`block text-[10px] font-extrabold uppercase tracking-wider ${isDark ? 'text-emerald-300' : 'text-emerald-800'}`}>
+                      Verso • Réponse & Explication
+                    </span>
+                    <div className="text-xs sm:text-sm leading-relaxed">
+                      <MathText text={card.back} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

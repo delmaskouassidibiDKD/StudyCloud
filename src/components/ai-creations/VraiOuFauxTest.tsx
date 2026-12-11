@@ -289,8 +289,11 @@ export default function VraiOuFauxTest({ data, title }: { data?: any; title?: st
 
   const handleDownloadPdf = useCallback(async () => {
     if (isExportingPdf || affirmations.length === 0) return;
+    const prevFilter = correctionFilter;
     try {
       setIsExportingPdf(true);
+      if (prevFilter !== 'all') setCorrectionFilter('all');
+      await new Promise((r) => setTimeout(r, 80));
       await exportVraiOuFauxTestPdf({
         title: title || data?.title || 'Vrai ou Faux Test',
         affirmations,
@@ -303,9 +306,10 @@ export default function VraiOuFauxTest({ data, title }: { data?: any; title?: st
     } catch (err) {
       console.error('Erreur export PDF Vrai ou Faux Test:', err);
     } finally {
+      if (prevFilter !== 'all') setCorrectionFilter(prevFilter);
       setIsExportingPdf(false);
     }
-  }, [isExportingPdf, affirmations, title, data?.title, answers, totalScore, isSubmitted]);
+  }, [isExportingPdf, affirmations, title, data?.title, answers, totalScore, isSubmitted, correctionFilter]);
 
   // États génération / vide
   if (allAffirmations.length === 0) {
@@ -491,7 +495,7 @@ export default function VraiOuFauxTest({ data, title }: { data?: any; title?: st
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div data-no-print="true" className="flex items-center gap-2">
             {!isSubmitted && !isAllAnswered && (
               <button
                 type="button"
@@ -906,6 +910,7 @@ export default function VraiOuFauxTest({ data, title }: { data?: any; title?: st
       {!isSubmitted && (
         <div
           id="vrai-faux-test-submit-bar"
+          data-no-print="true"
           className={`flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl border ${
             isDark
               ? 'bg-[#141824] border-slate-700/80 text-slate-300'

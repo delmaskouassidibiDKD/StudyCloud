@@ -711,10 +711,20 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
 
   const handleDownload = async () => {
     if (!parsedSummary.hasData || isExportingPdf) return;
+    const prevSearch = searchQuery;
+    const prevRevealed = { ...revealedAnswers };
     try {
       setIsExportingPdf(true);
-      if (isDarkUi) setForceLightForPdf(true);
-      await new Promise((r) => setTimeout(r, 120));
+      if (prevSearch) setSearchQuery('');
+      // Révéler toutes les réponses du rappel actif pour un PDF 100 % complet
+      if (parsedSummary.activeRecall.length > 0) {
+        const allOpen: Record<number, boolean> = {};
+        parsedSummary.activeRecall.forEach((_, idx) => {
+          allOpen[idx] = true;
+        });
+        setRevealedAnswers(allOpen);
+      }
+      await new Promise((r) => setTimeout(r, 80));
       const contentEl = document.getElementById('resume-document-content');
       await exportResumePdf(parsedSummary, contentEl);
       setDownloaded(true);
@@ -722,7 +732,8 @@ export default function Resume({ data, title, sourceFileName }: ResumeProps) {
     } catch (err) {
       console.error('Erreur export PDF résumé:', err);
     } finally {
-      setForceLightForPdf(false);
+      if (prevSearch) setSearchQuery(prevSearch);
+      setRevealedAnswers(prevRevealed);
       setIsExportingPdf(false);
     }
   };
