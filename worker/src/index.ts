@@ -4709,6 +4709,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       studyImportedStats,
       aiPerceptionStats,
       syncItemStats,
+      aiConvStats,
+      aiMsgStats,
+      aiConvCreationStats,
+      aiBlueprintStats,
+      aiCreationRunStats,
+      aiReactionStats,
       teacherStorage,
       studyMarketStorage
     ] = await Promise.all([
@@ -4726,7 +4732,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(message_text) + LENGTH(COALESCE(sender, ''))), 0) as textBytes FROM chat_messages WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(matiere_name)), 0) as textBytes FROM study_sessions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
-      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(title) + LENGTH(content) + LENGTH(COALESCE(subject, '')) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM ai_generated_contents WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content_json, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(source_file_name, ''))), 0) as textBytes FROM ai_generated_contents WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(label) + LENGTH(COALESCE(days_json, '')) + LENGTH(COALESCE(time, '')) + LENGTH(COALESCE(sound, ''))), 0) as textBytes FROM alarms WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(subject_name) + LENGTH(COALESCE(sub_grades_json, ''))), 0) as textBytes FROM grades WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
@@ -4774,6 +4780,14 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
 
       // 10. Journal de synchronisation et réplication temps réel (sync_items) dans D1 (uniquement les éléments actifs)
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(content) + LENGTH(id) + LENGTH(category)), 0) as textBytes FROM sync_items WHERE user_id = ? AND is_deleted = 0").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+
+      // 10b. Menu de Création & Assistant Delmas (6 tables D1 liées au compte utilisateur)
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(id, '')) + LENGTH(COALESCE(title, ''))), 0) as textBytes FROM conversations WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(metadata, '')) + LENGTH(COALESCE(role, ''))), 0) as textBytes FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(type, ''))), 0) as textBytes FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(blueprint_json, '')) + LENGTH(COALESCE(model_used, ''))), 0) as textBytes FROM ai_document_blueprints WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(surgical_repairs_json, ''))), 0) as textBytes FROM ai_creation_runs WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content_id, '')) + LENGTH(COALESCE(reaction, '')) + LENGTH(COALESCE(comment, ''))), 0) as textBytes FROM ai_reactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
 
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
@@ -4823,6 +4837,8 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(thumbnailStats?.textBytes || 0) + Number(wallpaperStats?.textBytes || 0) +
                              Number(compressionStats?.textBytes || 0) + Number(dismissedRecentStats?.textBytes || 0) +
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
+                             Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) +
+                             Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0);
 
@@ -4839,10 +4855,51 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                         Number(notifStats?.cnt || 0) + Number(referralStats?.cnt || 0) +
                         Number(compressionStats?.cnt || 0) + Number(dismissedRecentStats?.cnt || 0) +
                         Number(sharedFolderDlStats?.cnt || 0) + Number(upgradeReqStats?.cnt || 0) + Number(studyImportedStats?.cnt || 0) + Number(aiPerceptionStats?.cnt || 0) + Number(syncItemStats?.cnt || 0) +
+                        Number(aiConvStats?.cnt || 0) + Number(aiMsgStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0) +
+                        Number(aiBlueprintStats?.cnt || 0) + Number(aiCreationRunStats?.cnt || 0) + Number(aiReactionStats?.cnt || 0) +
                         Number(teacherStorage?.d1RowsCount || 0) +
                         Number(studyMarketStorage?.d1RowsCount || 0);
 
     const estimatedD1Bytes = Math.max(1024, totalD1TextBytes + (totalD1Rows * 160));
+
+    const creationR2FilesCount = Number(studyImportedStats?.cnt || 0);
+    const creationR2Bytes = Number(studyImportedStats?.compBytes || 0);
+    const creationD1TextBytes =
+      Number(aiContentStats?.textBytes || 0) +
+      Number(aiConvStats?.textBytes || 0) +
+      Number(aiMsgStats?.textBytes || 0) +
+      Number(aiConvCreationStats?.textBytes || 0) +
+      Number(aiBlueprintStats?.textBytes || 0) +
+      Number(aiCreationRunStats?.textBytes || 0) +
+      Number(aiReactionStats?.textBytes || 0) +
+      Number(aiPerceptionStats?.textBytes || 0) +
+      Number(studyImportedStats?.textBytes || 0);
+    const creationD1RowsCount =
+      Number(aiContentStats?.cnt || 0) +
+      Number(aiConvStats?.cnt || 0) +
+      Number(aiMsgStats?.cnt || 0) +
+      Number(aiConvCreationStats?.cnt || 0) +
+      Number(aiBlueprintStats?.cnt || 0) +
+      Number(aiCreationRunStats?.cnt || 0) +
+      Number(aiReactionStats?.cnt || 0) +
+      Number(aiPerceptionStats?.cnt || 0) +
+      Number(studyImportedStats?.cnt || 0);
+    const creationD1EstimatedBytes = creationD1RowsCount > 0 ? creationD1TextBytes + (creationD1RowsCount * 160) : 0;
+    const creationStudioStorage = {
+      r2FilesCount: creationR2FilesCount,
+      r2Bytes: creationR2Bytes,
+      d1RowsCount: creationD1RowsCount,
+      d1TextBytes: creationD1TextBytes,
+      d1EstimatedBytes: creationD1EstimatedBytes,
+      summary: {
+        importedFilesCount: creationR2FilesCount,
+        creationsCount: Number(aiContentStats?.cnt || 0) + Number(aiConvCreationStats?.cnt || 0),
+        conversationsCount: Number(aiConvStats?.cnt || 0),
+        messagesCount: Number(aiMsgStats?.cnt || 0),
+        blueprintsCount: Number(aiBlueprintStats?.cnt || 0),
+        runsCount: Number(aiCreationRunStats?.cnt || 0),
+      },
+    };
 
     const totalFileOriginalBytes = Number(videoStats?.origBytes || 0) + Number(audioStats?.origBytes || 0) + 
                                    Number(imageStats?.origBytes || 0) + Number(docStats?.origBytes || 0) + 
@@ -4925,6 +4982,14 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
         shared_folder_downloads: { count: Number(sharedFolderDlStats?.cnt || 0), bytes: Number(sharedFolderDlStats?.textBytes || 0) },
         storage_upgrade_requests: { count: Number(upgradeReqStats?.cnt || 0), bytes: Number(upgradeReqStats?.textBytes || 0) },
         ai_document_perceptions: { count: Number(aiPerceptionStats?.cnt || 0), bytes: Number(aiPerceptionStats?.textBytes || 0) },
+        ai_generated_contents: { count: Number(aiContentStats?.cnt || 0), bytes: Number(aiContentStats?.textBytes || 0) },
+        ai_conversations: { count: Number(aiConvStats?.cnt || 0), bytes: Number(aiConvStats?.textBytes || 0) },
+        ai_messages: { count: Number(aiMsgStats?.cnt || 0), bytes: Number(aiMsgStats?.textBytes || 0) },
+        ai_creations: { count: Number(aiConvCreationStats?.cnt || 0), bytes: Number(aiConvCreationStats?.textBytes || 0) },
+        ai_document_blueprints: { count: Number(aiBlueprintStats?.cnt || 0), bytes: Number(aiBlueprintStats?.textBytes || 0) },
+        ai_creation_runs: { count: Number(aiCreationRunStats?.cnt || 0), bytes: Number(aiCreationRunStats?.textBytes || 0) },
+        ai_reactions: { count: Number(aiReactionStats?.cnt || 0), bytes: Number(aiReactionStats?.textBytes || 0) },
+        creation_studio_all: creationStudioStorage,
         sync_items: { count: Number(syncItemStats?.cnt || 0), bytes: Number(syncItemStats?.textBytes || 0) },
         study_imported_meta: { count: Number(studyImportedStats?.cnt || 0), bytes: Number(studyImportedStats?.textBytes || 0) },
         studymarket_seller_all: {
@@ -4995,6 +5060,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       totalD1Rows,
       teacherStorage,
       studyMarketStorage,
+      creationStudioStorage,
       breakdown
     };
   } catch (err) {
@@ -6419,6 +6485,7 @@ a:hover{transform:translateY(-2px)}
         // 2. Suppression des tables dépendantes (relations enfants) avant les tables parentes
         const childQueries = [
           { sql: 'DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
+          { sql: 'DELETE FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
@@ -6487,6 +6554,8 @@ a:hover{transform:translateY(-2px)}
           'messages',
           'user_ai_workspace',
           'ai_generated_contents',
+          'ai_creation_runs',
+          'ai_document_blueprints',
           'ai_creations',
           'ai_tasks',
           'study_sessions',
@@ -9002,7 +9071,7 @@ a:hover{transform:translateY(-2px)}
           }
 
           if (env.DB && size && Number(size) > 0) {
-            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size));
+            const quotaCheck = await checkUserStorageQuota(env.DB, reqUserId, Number(size), rawEnv);
             if (!quotaCheck.allowed) {
               return new Response(JSON.stringify({
                 success: false,
@@ -9047,6 +9116,7 @@ a:hover{transform:translateY(-2px)}
             isFavorite ? 1 : 0,
             importedAt || Date.now()
           ).run();
+          recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
 
           return jsonResponse({ success: true, data: { id, name } }, 201, origin);
         }
@@ -9060,11 +9130,19 @@ a:hover{transform:translateY(-2px)}
         if (row && row.user_id && row.user_id !== reqUserId) {
           return errorResponse('Non autorisé', 403, origin);
         }
-        if (row && row.r2_key && env.BUCKET) {
-          try { await env.BUCKET.delete(row.r2_key); } catch (e) {}
+        if (row && row.r2_key) {
+          const candidateBuckets = Array.from(new Set([
+            getBucketForCategory(rawEnv, 'study'),
+            rawEnv.BUCKET_STUDY,
+            rawEnv.BUCKET_DOCUMENTS,
+            rawEnv.MON_R2_DOCUMENTS,
+            env.BUCKET,
+            rawEnv.MON_R2_STUDYCLOUD,
+          ].filter(Boolean)));
+          await Promise.all(candidateBuckets.map((b: any) => b.delete(row.r2_key).catch(() => {})));
         }
         await env.DB.prepare('DELETE FROM study_imported_files WHERE id = ? AND user_id = ?').bind(id, reqUserId).run().catch(() => {});
-        recalculateAndSaveUserStorage(env.DB, reqUserId).catch(() => {});
+        recalculateAndSaveUserStorage(env.DB, reqUserId, rawEnv).catch(() => {});
         return jsonResponse({ success: true, message: 'Fichier d\'étude supprimé' }, 200, origin);
       }
 
@@ -22887,6 +22965,27 @@ a:hover{transform:translateY(-2px)}
           const sourceFileName = body.sourceFileName || body.source_file_name || null;
           const isPinned = body.isPinned ? 1 : 0;
 
+          // Contrôle strict du quota de stockage D1 (taille réelle de la création)
+          const incomingBytes = new TextEncoder().encode(`${title}${contentJson}${toolType}${sourceFileName || ''}`).length + 256;
+          const existingRow: any = await targetDb.prepare(
+            "SELECT LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(content_json, '')) AS prevBytes FROM ai_generated_contents WHERE id = ? AND user_id = ?"
+          ).bind(id, userId).first().catch(() => null);
+          const deltaBytes = Math.max(0, incomingBytes - Number(existingRow?.prevBytes || 0));
+          if (deltaBytes > 0) {
+            const quotaCheck = await checkUserStorageQuota(targetDb, userId, deltaBytes, rawEnv);
+            if (!quotaCheck.allowed) {
+              return new Response(JSON.stringify({
+                success: false,
+                error: 'STORAGE_LIMIT_EXCEEDED',
+                isStorageLimitExceeded: true,
+                message: quotaCheck.error || "Votre espace de stockage est plein. Supprimez d'anciens fichiers ou créations, ou augmentez votre stockage pour enregistrer cette création.",
+              }), {
+                status: 413,
+                headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
+              });
+            }
+          }
+
           await targetDb.prepare(`
             INSERT INTO ai_generated_contents (id, user_id, file_id, tool_type, title, content_json, source_file_name, is_pinned, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -22900,10 +22999,11 @@ a:hover{transform:translateY(-2px)}
             WHERE ai_generated_contents.user_id = excluded.user_id
           `).bind(id, userId, fileId, toolType, title, contentJson, sourceFileName, isPinned).run();
 
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {});
           return jsonResponse({ success: true, data: { id } }, 200, origin);
         }
 
-        // DELETE: Supprimer une création
+        // DELETE: Supprimer une création + son journal de run associé et recalculer le stockage
         if (method === 'DELETE') {
           const urlParts = path.split('/');
           const idFromPath = urlParts.length > 3 ? urlParts[3] : null;
@@ -22912,8 +23012,22 @@ a:hover{transform:translateY(-2px)}
           if (!id) return errorResponse('ID de création requis', 400, origin);
 
           await targetDb.prepare('DELETE FROM ai_generated_contents WHERE id = ? AND user_id = ?').bind(id, userId).run();
+          await targetDb.prepare('DELETE FROM ai_creation_runs WHERE id = ? AND user_id = ?').bind(id, userId).run().catch(() => {});
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {});
 
           return jsonResponse({ success: true, message: 'Création supprimée' }, 200, origin);
+        }
+
+        // PUT: Renommer une création
+        if ((method === 'PUT' || method === 'PATCH') && path.endsWith('/rename')) {
+          const urlParts = path.split('/');
+          const id = decodeURIComponent(urlParts[urlParts.length - 2] || '');
+          const body: any = await request.json().catch(() => ({}));
+          const newTitle = String(body.title || '').trim().slice(0, 180);
+          if (!id || !newTitle) return errorResponse('ID et nouveau titre requis', 400, origin);
+          await targetDb.prepare('UPDATE ai_generated_contents SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').bind(newTitle, id, userId).run();
+          recalculateAndSaveUserStorage(targetDb, userId, rawEnv).catch(() => {});
+          return jsonResponse({ success: true, data: { id, title: newTitle } }, 200, origin);
         }
 
         // PUT: Épingler / Désépingler
@@ -23652,6 +23766,31 @@ a:hover{transform:translateY(-2px)}
                 gradebooks: 0,
                 students: 0,
                 classAverages: 0,
+              },
+            };
+          })(),
+          creationStudioStorage: (() => {
+            const cs = telemetryData?.creationStudioStorage;
+            const r2Bytes = Number(cs?.r2Bytes || 0);
+            const d1Bytes = Number(cs?.d1EstimatedBytes || 0);
+            const totalCreationBytes = r2Bytes + d1Bytes;
+            return {
+              r2FilesCount: Number(cs?.r2FilesCount || 0),
+              r2Bytes,
+              r2Formatted: formatSize(r2Bytes),
+              d1RowsCount: Number(cs?.d1RowsCount || 0),
+              d1Bytes,
+              d1Formatted: formatSize(d1Bytes),
+              totalBytes: totalCreationBytes,
+              totalFormatted: formatSize(totalCreationBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round((totalCreationBytes / totalAllowedBytes) * 100)) : 0,
+              summary: cs?.summary || {
+                importedFilesCount: 0,
+                creationsCount: 0,
+                conversationsCount: 0,
+                messagesCount: 0,
+                blueprintsCount: 0,
+                runsCount: 0,
               },
             };
           })(),

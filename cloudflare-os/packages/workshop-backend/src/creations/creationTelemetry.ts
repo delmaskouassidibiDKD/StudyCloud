@@ -149,9 +149,20 @@ export async function upsertAiGeneratedContent(params: {
         INSERT INTO ai_generated_contents (${colNames.join(", ")})
         VALUES (${placeholders})
         ON CONFLICT(id) DO UPDATE SET ${updateSet}
+        WHERE ai_generated_contents.user_id = excluded.user_id
       `)
       .bind(...vals)
       .run();
+    if (contentObj && typeof contentObj === "object" && contentObj.status === "ready") {
+      const approxBytes = new TextEncoder().encode(contentStr).length + 256;
+      await db
+        .prepare(
+          "UPDATE user_storage_usage SET total_d1_database_bytes = MAX(1024, COALESCE(total_d1_database_bytes, 0) + ?), updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+        )
+        .bind(approxBytes, userId)
+        .run()
+        .catch(() => {});
+    }
   } catch {
     // Non-bloquant (ex: contrainte FK sur un userId de test synthétique)
   }

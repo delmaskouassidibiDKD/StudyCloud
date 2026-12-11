@@ -3098,6 +3098,13 @@ export const StudyCloudAPI = {
     });
   },
 
+  async renameAiContent(id: string, title: string) {
+    return request<{ success: boolean; data?: { id: string; title: string } }>(`/api/ai-contents/${encodeURIComponent(id)}/rename`, {
+      method: 'PUT',
+      body: JSON.stringify({ title }),
+    });
+  },
+
   // --------------------------------------------------------------------------
   // Perceptions de Fichiers IA (Base de données Cloudflare D1 avec TTL de 30 min)
   // Zéro stockage local : lié strictement à l'userId en base D1
@@ -3714,6 +3721,25 @@ export interface UserStorageQuotaDetails {
       gradebooks: number;
       students: number;
       classAverages: number;
+    };
+  };
+  creationStudioStorage?: {
+    r2FilesCount: number;
+    r2Bytes: number;
+    r2Formatted: string;
+    d1RowsCount: number;
+    d1Bytes: number;
+    d1Formatted: string;
+    totalBytes: number;
+    totalFormatted: string;
+    percentage: number;
+    summary: {
+      importedFilesCount: number;
+      creationsCount: number;
+      conversationsCount: number;
+      messagesCount: number;
+      blueprintsCount: number;
+      runsCount: number;
     };
   };
   studyMarketStorage?: {

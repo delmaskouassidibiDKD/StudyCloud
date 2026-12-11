@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Maximize, Minimize, ArrowLeftRight, X, Menu, ChevronRight, History, Sparkles, Brain,
   Trash2, Search, RefreshCw, FolderOpen, AlertCircle, Clock, BookOpen, Layers, CheckCircle2,
-  FileText, Loader2, Zap, RotateCw, AlertTriangle
+  FileText, Loader2, Zap, RotateCw, AlertTriangle, Pencil, Check, HardDrive
 } from 'lucide-react';
 import { UniversalContentRenderer } from './universal-render/UniversalContentRenderer';
 import DotField from './DotField';
@@ -167,6 +167,9 @@ export function RightMenu({
   const [isLoadingCreations, setIsLoadingCreations] = useState<boolean>(false);
   const [creationSearch, setCreationSearch] = useState<string>('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [savingRenameId, setSavingRenameId] = useState<string | null>(null);
   const [openCreditsCreationIds, setOpenCreditsCreationIds] = useState<Set<string>>(new Set());
   const [retryingCreationId, setRetryingCreationId] = useState<string | null>(null);
   const [creditAlertCreationId, setCreditAlertCreationId] = useState<string | null>(null);
@@ -957,6 +960,60 @@ export function RightMenu({
         console.error('[RightMenu] Erreur suppression création D1:', err);
       } finally {
         setDeletingId(null);
+      }
+    }
+  };
+
+  const formatCreationSizeBadge = (item: any): string => {
+    try {
+      const rawContent = typeof item?.content === 'string' ? item.content : JSON.stringify(item?.content || {});
+      const totalBytes = new TextEncoder().encode(`${item?.title || ''}${rawContent}${item?.sourceFileName || ''}`).length + 160;
+      if (totalBytes < 1024) return `${totalBytes} o`;
+      if (totalBytes < 1024 * 1024) return `${(totalBytes / 1024).toFixed(1)} Ko`;
+      return `${(totalBytes / (1024 * 1024)).toFixed(2)} Mo`;
+    } catch {
+      return '';
+    }
+  };
+
+  const handleStartRenameCreation = (e: React.MouseEvent, item: any) => {
+    e.stopPropagation();
+    setRenamingId(item.id);
+    setRenameDraft(localizeCardTitle(item.title || 'Création sans titre', item.toolType || item.type));
+  };
+
+  const handleCancelRenameCreation = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const handleConfirmRenameCreation = async (e: React.MouseEvent | React.FormEvent, creationId: string) => {
+    e.stopPropagation();
+    if ('preventDefault' in e) e.preventDefault();
+    const trimmed = renameDraft.trim().slice(0, 180);
+    if (!trimmed) {
+      setRenamingId(null);
+      return;
+    }
+    setSavedCreations(prev => {
+      const updated = prev.map(c => c.id === creationId ? { ...c, title: trimmed } : c);
+      persistCreationsLocally(updated);
+      return updated;
+    });
+    if (activeCreation?.id === creationId) {
+      setActiveCreation((prev: any) => prev ? { ...prev, title: trimmed } : prev);
+    }
+    setRenamingId(null);
+    const uid = getCurrentUserId() || localStorage.getItem('studycloud_user_id');
+    if (uid && uid !== 'default-user') {
+      try {
+        setSavingRenameId(creationId);
+        await StudyCloudAPI.renameAiContent(creationId, trimmed);
+      } catch (err) {
+        console.warn('[RightMenu] Erreur renommage création D1:', err);
+      } finally {
+        setSavingRenameId(null);
       }
     }
   };
@@ -1886,11 +1943,14 @@ export function RightMenu({
                 const displayType = getLocalizedModuleTitle(item.toolType || item.type);
                 const dateDisplay = formatCreationDate(item.createdAt || item.created_at);
                 const isCreditsOpen = openCreditsCreationIds.has(item.id);
+                const isReadyCard = item.status !== 'generating' && item.status !== 'queued' && item.status !== 'error' && item.status !== 'failed' && item.content?.status !== 'failed';
+                const sizeBadge = isReadyCard ? formatCreationSizeBadge(item) : '';
+                const isRenamingThis = renamingId === item.id;
 
                 return (
                   <div
                     key={item.id}
-                    onClick={() => handleOpenSavedCreation(item)}
+                    onClick={() => { if (!isRenamingThis) handleOpenSavedCreation(item); }}
                     className={`group w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2.5 ${
                       isItemActive
                         ? 'bg-orange-500/10 border-orange-500/50 text-white shadow-sm ring-1 ring-orange-500/30'
@@ -1905,9 +1965,42 @@ export function RightMenu({
                     {/* Informations de la création */}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className={`font-semibold text-xs truncate ${isItemActive ? 'text-orange-300' : 'text-zinc-200 group-hover:text-white'}`}>
-                          {localizeCardTitle(item.title || "Création sans titre", item.toolType || item.type)}
-                        </p>
+                        {isRenamingThis ? (
+                          <form
+                            onSubmit={(e) => handleConfirmRenameCreation(e, item.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1 flex-1 min-w-0"
+                          >
+                            <input
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === 'Escape') handleCancelRenameCreation(); }}
+                              autoFocus
+                              maxLength={180}
+                              className="flex-1 min-w-0 px-2 py-0.5 text-xs bg-zinc-900 text-white border border-orange-500/60 rounded-md focus:outline-none focus:ring-1 focus:ring-orange-400"
+                            />
+                            <button
+                              type="submit"
+                              className="p-1 rounded-md bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/30 cursor-pointer"
+                              title="Valider le nouveau nom"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCancelRenameCreation}
+                              className="p-1 rounded-md bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700 cursor-pointer"
+                              title="Annuler"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </form>
+                        ) : (
+                          <p className={`font-semibold text-xs truncate ${isItemActive ? 'text-orange-300' : 'text-zinc-200 group-hover:text-white'}`}>
+                            {localizeCardTitle(item.title || "Création sans titre", item.toolType || item.type)}
+                          </p>
+                        )}
                         {item.status === 'generating' ? (
                           <span className="shrink-0 text-[9px] px-1.5 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/40 font-semibold flex items-center gap-1 animate-pulse">
                             <Loader2 className="w-2.5 h-2.5 animate-spin text-orange-400" />
@@ -1941,6 +2034,12 @@ export function RightMenu({
                           <span className="text-zinc-500 flex items-center gap-1">
                             <Clock className="w-2.5 h-2.5" />
                             {dateDisplay}
+                          </span>
+                        )}
+                        {sizeBadge && (
+                          <span className="text-zinc-500 flex items-center gap-1" title="Espace occupé en base de données D1">
+                            <HardDrive className="w-2.5 h-2.5" />
+                            {sizeBadge}
                           </span>
                         )}
                       </div>
@@ -1977,22 +2076,40 @@ export function RightMenu({
                       )}
                     </div>
 
-                    {/* Actions : Bouton de suppression en haut, Bouton Crédits en bas à droite (UNIQUEMENT pour créations terminées) */}
+                    {/* Actions : Renommer & Supprimer en haut, Bouton Crédits en bas à droite (UNIQUEMENT pour créations terminées) */}
                     <div className="shrink-0 flex flex-col items-end justify-between self-stretch gap-1.5 ml-1">
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteCreation(e, item.id)}
-                        disabled={deletingId === item.id}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 transition-colors cursor-pointer"
-                        title="Supprimer cette création"
-                        aria-label="Supprimer"
-                      >
-                        {deletingId === item.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
-                        ) : (
-                          <Trash2 className="w-3.5 h-3.5" />
+                      <div className="flex items-center gap-0.5">
+                        {isReadyCard && !isRenamingThis && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleStartRenameCreation(e, item)}
+                            disabled={savingRenameId === item.id}
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-amber-300 hover:bg-amber-950/30 transition-colors cursor-pointer"
+                            title="Renommer cette création"
+                            aria-label="Renommer"
+                          >
+                            {savingRenameId === item.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                            ) : (
+                              <Pencil className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteCreation(e, item.id)}
+                          disabled={deletingId === item.id}
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 transition-colors cursor-pointer"
+                          title="Supprimer cette création"
+                          aria-label="Supprimer"
+                        >
+                          {deletingId === item.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-400" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
 
                       {/* Bouton Crédits ou Alerte Crédit Insuffisant en rouge avec bouton Réessayer devant */}
                       {(item.creditError || item.status === 'insufficient_credits' || item.content?.status === 'insufficient_credits') ? (

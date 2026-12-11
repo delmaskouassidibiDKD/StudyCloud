@@ -1560,6 +1560,92 @@ export default {
       }
     }
 
+    // ══════════════════════════════════════════════════════════════════════════════
+    // SÉCURITÉ SESSION D1 & CONTRÔLE QUOTA STOCKAGE TEMPS RÉEL (MENU DE CRÉATION)
+    // ══════════════════════════════════════════════════════════════════════════════
+    const resolveVerifiedStudyCloudUser = async (
+      requestObj: Request,
+      db: any,
+      fallbackUserId?: string | null
+    ): Promise<{ userId: string; verified: boolean; blocked: boolean }> => {
+      const fallback = String(fallbackUserId || requestObj.headers.get("x-user-id") || "default-user").trim() || "default-user";
+      const authHeader = requestObj.headers.get("Authorization") || "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!bearer || !db) {
+        return { userId: fallback, verified: false, blocked: false };
+      }
+      try {
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer));
+        const tokenHash = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const sess: any = await db
+          .prepare("SELECT user_id, expires_at FROM auth_sessions WHERE token_hash = ? LIMIT 1")
+          .bind(tokenHash)
+          .first()
+          .catch(() => null);
+        if (sess?.user_id) {
+          const notExpired = !sess.expires_at || new Date(sess.expires_at).getTime() > Date.now();
+          if (notExpired) {
+            const uRow: any = await db
+              .prepare("SELECT id, is_blocked FROM users WHERE id = ? LIMIT 1")
+              .bind(String(sess.user_id))
+              .first()
+              .catch(() => null);
+            if (uRow && Number(uRow.is_blocked) === 1) {
+              return { userId: "", verified: false, blocked: true };
+            }
+            return { userId: String(sess.user_id), verified: true, blocked: false };
+          }
+        }
+      } catch {}
+      return { userId: fallback, verified: false, blocked: false };
+    };
+
+    const checkQuickD1StorageQuota = async (
+      db: any,
+      targetUserId: string,
+      incomingBytes: number
+    ): Promise<{ allowed: boolean; message?: string }> => {
+      if (!db || !targetUserId || targetUserId === "default-user" || incomingBytes <= 0) {
+        return { allowed: true };
+      }
+      try {
+        let welcomeMb = 100;
+        let paidMb = 0;
+        let bonusMb = 0;
+        const [globalCfg, quotaRow, usageRow]: any[] = await Promise.all([
+          db.prepare("SELECT default_welcome_mb FROM storage_global_config WHERE id = 'global' LIMIT 1").first().catch(() => null),
+          db.prepare("SELECT welcome_total_mb, paid_total_mb, bonus_total_mb, is_unlimited FROM user_storage_quotas WHERE user_id = ? LIMIT 1").bind(targetUserId).first().catch(() => null),
+          db.prepare("SELECT COALESCE(total_r2_compressed_bytes, 0) + COALESCE(total_d1_database_bytes, 0) AS usedBytes FROM user_storage_usage WHERE user_id = ? LIMIT 1").bind(targetUserId).first().catch(() => null),
+        ]);
+        if (quotaRow && Number(quotaRow.is_unlimited || 0) === 1) return { allowed: true };
+        if (globalCfg?.default_welcome_mb != null) welcomeMb = Number(globalCfg.default_welcome_mb);
+        if (quotaRow) {
+          if (quotaRow.welcome_total_mb != null) welcomeMb = Number(quotaRow.welcome_total_mb);
+          paidMb = Number(quotaRow.paid_total_mb || 0);
+          bonusMb = Number(quotaRow.bonus_total_mb || 0);
+        }
+        const totalAllowedBytes = (welcomeMb + paidMb + bonusMb) * 1024 * 1024;
+        const currentUsedBytes = Number(usageRow?.usedBytes || 0);
+        if (totalAllowedBytes > 0 && currentUsedBytes + incomingBytes > totalAllowedBytes) {
+          return {
+            allowed: false,
+            message: "Votre espace de stockage StudyCloud est plein. Supprimez d'anciens fichiers ou créations, ou augmentez votre stockage dans Mon stockage.",
+          };
+        }
+      } catch {}
+      return { allowed: true };
+    };
+
+    const bumpUserD1StorageDelta = async (db: any, targetUserId: string, deltaBytes: number): Promise<void> => {
+      if (!db || !targetUserId || targetUserId === "default-user" || !deltaBytes) return;
+      try {
+        await db
+          .prepare("UPDATE user_storage_usage SET total_d1_database_bytes = MAX(1024, COALESCE(total_d1_database_bytes, 0) + ?), updated_at = CURRENT_TIMESTAMP WHERE user_id = ?")
+          .bind(Math.round(deltaBytes), targetUserId)
+          .run();
+      } catch {}
+    };
+
     // Endpoint officiel de discussion IA pour l'espace d'étude StudyCloud (Robot Rouge)
     if ((url.pathname === "/api/ai/chat" || url.pathname === "/api/ai/async-create") && req.method === "POST") {
       let activeCreditReservation: CreditReservation | null = null;
@@ -1567,7 +1653,28 @@ export default {
         const body: any = await req.json().catch(() => ({}));
         const isAsync = Boolean(body.async || body.isBackground || body.runInBackground || url.pathname === "/api/ai/async-create");
         const convId = String(body.conversationId || body.conversation_id || body.sessionId || "").trim();
-        const userId = String(body.userId || req.headers.get("x-user-id") || "default-user").trim();
+        const authResolvedChat = await resolveVerifiedStudyCloudUser(req, getD1Database(), body.userId);
+        if (authResolvedChat.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", code: "ACCOUNT_BLOCKED", accountBlocked: true }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authResolvedChat.userId;
+        if (isAsync || Boolean(body.isAgentCreationTask || body.mode === "agent_creation")) {
+          const quotaCheck = await checkQuickD1StorageQuota(getD1Database(), userId, 16384);
+          if (!quotaCheck.allowed) {
+            return new Response(JSON.stringify({
+              success: false,
+              error: "STORAGE_LIMIT_EXCEEDED",
+              isStorageLimitExceeded: true,
+              message: quotaCheck.message,
+            }), {
+              status: 413,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+        }
         const userMsgId = String(body.userMsgId || body.userMessageId || "").trim();
         const aiMsgId = String(body.aiMsgId || body.aiMessageId || `ai-msg-${Date.now()}`).trim();
         const creationId = String(body.creationId || `crea-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`).trim();
@@ -3757,11 +3864,18 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       await db.prepare("ALTER TABLE conversations ADD COLUMN pinned_at TEXT").run().catch(() => { });
     };
 
-    // 1. Liste des conversations de l'utilisateur (Historique Récent, épinglés toujours en tête du plus récent épinglage au plus ancien)
+    // 1. Liste des conversations de l'utilisateur (Historique Récent, isolé strictement par user_id vérifié)
     if (url.pathname === "/api/ai/conversations" && req.method === "GET") {
       try {
-        const userId = url.searchParams.get("userId") || req.headers.get("x-user-id") || "default-user";
         const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         if (!db) {
           return new Response(JSON.stringify({ success: true, data: [] }), {
             status: 200,
@@ -3791,23 +3905,49 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 2. Création ou mise à jour du titre d'une conversation
+    // 2. Création ou mise à jour du titre d'une conversation (isolée par user_id + contrôle quota D1)
     if (url.pathname === "/api/ai/conversations" && req.method === "POST") {
       try {
         const body: any = await req.json().catch(() => ({}));
         const id = String(body.id || `conv-${Date.now()}`).trim();
-        const userId = String(body.userId || req.headers.get("x-user-id") || "default-user").trim();
+        const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         const title = String(body.title || "Nouvelle discussion").trim();
 
-        const db = getD1Database();
         if (db) {
           await ensureConversationsSchema(db);
+          const existingOwner: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
+          if (existingOwner && existingOwner.user_id && String(existingOwner.user_id) !== userId) {
+            return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }), {
+              status: 403,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          const incomingBytes = new TextEncoder().encode(id + title).length + 160;
+          if (!existingOwner) {
+            const quotaCheck = await checkQuickD1StorageQuota(db, userId, incomingBytes);
+            if (!quotaCheck.allowed) {
+              return new Response(JSON.stringify({ success: false, error: "STORAGE_LIMIT_EXCEEDED", isStorageLimitExceeded: true, message: quotaCheck.message }), {
+                status: 413,
+                headers: { "Content-Type": "application/json", ...corsHeaders },
+              });
+            }
+          }
 
           await db.prepare(`
             INSERT INTO conversations (id, user_id, title, created_at, updated_at)
             VALUES (?, ?, ?, datetime('now'), datetime('now'))
             ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = datetime('now')
+            WHERE conversations.user_id = excluded.user_id
           `).bind(id, userId, title).run();
+          if (!existingOwner) await bumpUserD1StorageDelta(db, userId, incomingBytes);
         }
 
         return new Response(JSON.stringify({
@@ -3831,7 +3971,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       try {
         const body: any = await req.json().catch(() => ({}));
         const id = String(body.id || "").trim();
-        const userId = String(body.userId || req.headers.get("x-user-id") || "default-user").trim();
+        const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         const isPinned = body.isPinned === true || body.isPinned === 1 ? 1 : 0;
         const pinnedAt = isPinned ? new Date().toISOString() : null;
 
@@ -3842,10 +3990,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           });
         }
 
-        const db = getD1Database();
         if (db) {
           await ensureConversationsSchema(db);
-          const existing = await db.prepare("SELECT id FROM conversations WHERE id = ? AND user_id = ?").bind(id, userId).first();
+          const existing: any = await db.prepare("SELECT id, user_id FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
+          if (existing && existing.user_id && String(existing.user_id) !== userId) {
+            return new Response(JSON.stringify({ success: false, error: "Non autorisé." }), {
+              status: 403,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
           if (existing) {
             await db.prepare(
               "UPDATE conversations SET is_pinned = ?, pinned_at = ? WHERE id = ? AND user_id = ?"
@@ -3856,6 +4009,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
               INSERT INTO conversations (id, user_id, title, is_pinned, pinned_at, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
               ON CONFLICT(id) DO UPDATE SET is_pinned = excluded.is_pinned, pinned_at = excluded.pinned_at
+              WHERE conversations.user_id = excluded.user_id
             `).bind(id, userId, title, isPinned, pinnedAt).run();
           }
         }
@@ -3876,7 +4030,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 3. Suppression d'une conversation et de tous ses messages
+    // 3. Suppression sécurisée d'une conversation (vérification stricte de propriété user_id + libération stockage D1)
     if (url.pathname === "/api/ai/conversations" && req.method === "DELETE") {
       try {
         const id = url.searchParams.get("id");
@@ -3888,12 +4042,36 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         }
 
         const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         if (db) {
+          const ownerRow: any = await db.prepare("SELECT user_id, LENGTH(COALESCE(title, '')) AS tLen FROM conversations WHERE id = ? LIMIT 1").bind(id).first().catch(() => null);
+          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+            return new Response(JSON.stringify({ success: false, error: "Non autorisé à supprimer cette conversation." }), {
+              status: 403,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          const [msgBytesRow, creaBytesRow]: any[] = await Promise.all([
+            db.prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(metadata, ''))), 0) AS bytes FROM messages WHERE conversation_id = ?").bind(id).first().catch(() => ({ cnt: 0, bytes: 0 })),
+            db.prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(COALESCE(content, '')) + LENGTH(COALESCE(title, ''))), 0) AS bytes FROM ai_creations WHERE conversation_id = ?").bind(id).first().catch(() => ({ cnt: 0, bytes: 0 })),
+          ]);
+          const freedBytes =
+            Number(ownerRow?.tLen || 0) + 160 +
+            Number(msgBytesRow?.bytes || 0) + Number(msgBytesRow?.cnt || 0) * 160 +
+            Number(creaBytesRow?.bytes || 0) + Number(creaBytesRow?.cnt || 0) * 160;
           await Promise.all([
             db.prepare("DELETE FROM messages WHERE conversation_id = ?").bind(id).run().catch(() => { }),
             db.prepare("DELETE FROM ai_creations WHERE conversation_id = ?").bind(id).run().catch(() => { }),
-            db.prepare("DELETE FROM conversations WHERE id = ?").bind(id).run().catch(() => { }),
+            db.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").bind(id, userId).run().catch(() => { }),
           ]);
+          if (freedBytes > 0) await bumpUserD1StorageDelta(db, userId, -freedBytes);
         }
 
         return new Response(JSON.stringify({
@@ -3912,7 +4090,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 4. Liste chronologique des messages d'une conversation
+    // 4. Liste chronologique des messages d'une conversation (isolée par propriété user_id)
     if (url.pathname === "/api/ai/messages" && req.method === "GET") {
       try {
         const conversationId = url.searchParams.get("conversationId") || url.searchParams.get("id");
@@ -3927,6 +4105,21 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (!db) {
           return new Response(JSON.stringify({ success: true, data: [] }), {
             status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu.", data: [] }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
+        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authRes.userId) {
+          return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette discussion.", data: [] }), {
+            status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
@@ -3962,7 +4155,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 5. Sauvegarde d'un message individuel (User ou Assistant)
+    // 5. Sauvegarde d'un message individuel (propriété user_id + lien garanti + contrôle quota D1)
     if (url.pathname === "/api/ai/messages" && req.method === "POST") {
       try {
         const body: any = await req.json().catch(() => ({}));
@@ -3981,7 +4174,39 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const createdAt = String(body.created_at || body.createdAt || new Date().toISOString()).trim();
 
         const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         if (db) {
+          await ensureConversationsSchema(db);
+          const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
+          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+            return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }), {
+              status: 403,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          const incomingBytes = new TextEncoder().encode(`${content}${metadata || ""}${role}`).length + 160;
+          const quotaCheck = await checkQuickD1StorageQuota(db, userId, incomingBytes);
+          if (!quotaCheck.allowed) {
+            return new Response(JSON.stringify({ success: false, error: "STORAGE_LIMIT_EXCEEDED", isStorageLimitExceeded: true, message: quotaCheck.message }), {
+              status: 413,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          if (!ownerRow) {
+            const autoTitle = (content || "Nouvelle discussion").replace(/\s+/g, " ").trim().slice(0, 80) || "Nouvelle discussion";
+            await db.prepare(`
+              INSERT OR IGNORE INTO conversations (id, user_id, title, created_at, updated_at)
+              VALUES (?, ?, ?, datetime('now'), datetime('now'))
+            `).bind(conversationId, userId, autoTitle).run().catch(() => {});
+          }
+
           await db.prepare(`
             CREATE TABLE IF NOT EXISTS messages (
               id TEXT PRIMARY KEY,
@@ -3999,10 +4224,11 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata
           `).bind(id, conversationId, role, content, metadata, createdAt).run();
 
-          // Met à jour l'horodatage de la conversation parente
+          // Met à jour l'horodatage de la conversation parente et le compteur stockage D1
           await db.prepare(
-            "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?"
-          ).bind(conversationId).run().catch(() => { });
+            "UPDATE conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+          ).bind(conversationId, userId).run().catch(() => { });
+          await bumpUserD1StorageDelta(db, userId, incomingBytes);
         }
 
         return new Response(JSON.stringify({
@@ -4021,11 +4247,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 5b. Phase 3 — Statut temps réel 4 étapes d'une création asynchrone (pour reprise & suivi live)
+    // 5b. Phase 3 — Statut temps réel 4 étapes d'une création asynchrone (scopé par user_id vérifié)
     if (url.pathname === "/api/ai/creation-status" && req.method === "GET") {
       try {
         const id = url.searchParams.get("id") || url.searchParams.get("creationId");
-        const userIdParam = url.searchParams.get("userId");
         if (!id) {
           return new Response(JSON.stringify({ success: false, error: "id manquant" }), {
             status: 400,
@@ -4039,10 +4264,12 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
-        const runRow: any = userIdParam
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        const scopedUserId = authRes.userId && authRes.userId !== "default-user" ? authRes.userId : null;
+        const runRow: any = scopedUserId
           ? await db
               .prepare("SELECT id, tool_type, title, status, stage, progress_percent, stage_key, progress_text, qa_score, updated_at FROM ai_creation_runs WHERE id = ? AND user_id = ?")
-              .bind(id, userIdParam)
+              .bind(id, scopedUserId)
               .first()
               .catch(() => null)
           : await db
@@ -4074,10 +4301,10 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
           );
         }
 
-        const row: any = userIdParam
+        const row: any = scopedUserId
           ? await db
               .prepare("SELECT id, tool_type, title, content_json, updated_at FROM ai_generated_contents WHERE id = ? AND user_id = ?")
-              .bind(id, userIdParam)
+              .bind(id, scopedUserId)
               .first()
               .catch(() => null)
           : await db
@@ -4123,7 +4350,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 6. Récupération des créations associées à la conversation
+    // 6. Récupération des créations associées à la conversation (isolée par user_id)
     if (url.pathname === "/api/ai/creations" && req.method === "GET") {
       try {
         const conversationId = url.searchParams.get("conversationId");
@@ -4138,6 +4365,15 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         if (!db) {
           return new Response(JSON.stringify({ success: true, data: [] }), {
             status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, url.searchParams.get("userId"));
+        const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
+        if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== authRes.userId) {
+          return new Response(JSON.stringify({ success: false, error: "Accès refusé.", data: [] }), {
+            status: 403,
             headers: { "Content-Type": "application/json", ...corsHeaders },
           });
         }
@@ -4173,7 +4409,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
       }
     }
 
-    // 7. Enregistrement d'une création issue de la conversation
+    // 7. Enregistrement d'une création issue de la conversation (propriété + quota + suivi D1)
     if (url.pathname === "/api/ai/creations" && req.method === "POST") {
       try {
         const body: any = await req.json().catch(() => ({}));
@@ -4192,7 +4428,38 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
         const content = typeof body.content === "object" ? JSON.stringify(body.content) : String(body.content || "");
 
         const db = getD1Database();
+        const authRes = await resolveVerifiedStudyCloudUser(req, db, body.userId);
+        if (authRes.blocked) {
+          return new Response(JSON.stringify({ success: false, error: "Compte suspendu." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const userId = authRes.userId;
         if (db) {
+          await ensureConversationsSchema(db);
+          const ownerRow: any = await db.prepare("SELECT user_id FROM conversations WHERE id = ? LIMIT 1").bind(conversationId).first().catch(() => null);
+          if (ownerRow && ownerRow.user_id && String(ownerRow.user_id) !== userId) {
+            return new Response(JSON.stringify({ success: false, error: "Accès refusé à cette conversation." }), {
+              status: 403,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          const incomingBytes = new TextEncoder().encode(`${title || ""}${content}${type}`).length + 160;
+          const quotaCheck = await checkQuickD1StorageQuota(db, userId, incomingBytes);
+          if (!quotaCheck.allowed) {
+            return new Response(JSON.stringify({ success: false, error: "STORAGE_LIMIT_EXCEEDED", isStorageLimitExceeded: true, message: quotaCheck.message }), {
+              status: 413,
+              headers: { "Content-Type": "application/json", ...corsHeaders },
+            });
+          }
+          if (!ownerRow) {
+            await db.prepare(`
+              INSERT OR IGNORE INTO conversations (id, user_id, title, created_at, updated_at)
+              VALUES (?, ?, ?, datetime('now'), datetime('now'))
+            `).bind(conversationId, userId, title || "Création Studio").run().catch(() => {});
+          }
+
           await db.prepare(`
             CREATE TABLE IF NOT EXISTS ai_creations (
               id TEXT PRIMARY KEY,
@@ -4210,6 +4477,7 @@ Régénère immédiatement un objet JSON 100 % complet, profond, fidèle au docu
             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
             ON CONFLICT(id) DO UPDATE SET content = excluded.content, title = excluded.title
           `).bind(id, conversationId, messageId, type, title, content).run();
+          await bumpUserD1StorageDelta(db, userId, incomingBytes);
         }
 
         return new Response(JSON.stringify({

@@ -21,7 +21,8 @@ import {
   BarChart3,
   Upload,
   GraduationCap,
-  Store
+  Store,
+  Sparkles
 } from 'lucide-react';
 import {
   getUserStorageQuota,
@@ -249,6 +250,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const filesStorage = storageData?.filesStorage;
   const dataStorage = storageData?.dataStorage;
   const teacherStorage = storageData?.teacherGradebookStorage;
+  const creationStudioStorage = storageData?.creationStudioStorage;
   const studyMarketStorage = storageData?.studyMarketStorage;
 
   // Couleur de la jauge selon le pourcentage
@@ -675,6 +677,69 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                     </div>
                     <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
                       {teacherStorage.d1Formatted}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Détail spécifique : Menu de Création & Assistant Delmas (R2 + D1 — 100 % facturé) */}
+            {creationStudioStorage && (
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-amber-50/40 dark:bg-slate-900/45 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900">
+                      <Sparkles className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                        Menu de Création &amp; Assistant Delmas (R2 &amp; D1)
+                      </h3>
+                      <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5">
+                        Inclus dans votre consommation globale · 100 % lié à votre compte
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-black text-amber-700 dark:text-amber-400">
+                      {creationStudioStorage.totalFormatted}
+                    </span>
+                    <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-bold text-[10px] rounded-lg border border-amber-200 dark:border-amber-900">
+                      {creationStudioStorage.percentage}% du quota
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Part R2 Menu de Création */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-400">
+                        <Server className="w-3.5 h-3.5 shrink-0" />
+                        <span>Fichiers d&apos;étude importés (R2)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {creationStudioStorage.summary.importedFilesCount} fichier(s) importé(s) dans le Menu de Création
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {creationStudioStorage.r2Formatted}
+                    </span>
+                  </div>
+
+                  {/* Part D1 Menu de Création & Delmas */}
+                  <div className="bg-white dark:bg-[#131b2e] rounded-2xl p-3 border border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <Database className="w-3.5 h-3.5 shrink-0" />
+                        <span>Créations IA &amp; Discussions (D1)</span>
+                      </div>
+                      <p className="text-[10px] text-stone-500 dark:text-slate-400 mt-0.5 truncate">
+                        {creationStudioStorage.summary.creationsCount} création(s) · {creationStudioStorage.summary.conversationsCount} discussion(s) · {creationStudioStorage.summary.messagesCount} msg
+                      </p>
+                    </div>
+                    <span className="text-xs font-black text-stone-900 dark:text-white shrink-0">
+                      {creationStudioStorage.d1Formatted}
                     </span>
                   </div>
                 </div>
