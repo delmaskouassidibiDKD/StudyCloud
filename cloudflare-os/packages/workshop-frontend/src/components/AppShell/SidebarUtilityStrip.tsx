@@ -72,7 +72,10 @@ function StripLink({
   )
 }
 
+import { useGatekeeperApps } from '../../useGatekeeperApps'
+
 export default function SidebarUtilityStrip({ collapsed = false }: { collapsed?: boolean }) {
+  const gatekeeperApps = useGatekeeperApps()
   return (
     <div
       className={[
@@ -80,9 +83,11 @@ export default function SidebarUtilityStrip({ collapsed = false }: { collapsed?:
         collapsed ? 'flex-col justify-center gap-2 px-1.5' : '',
       ].join(' ')}
     >
-      <StripLink to="/gatekeepers" label="Gardiens d'accès">
-        <Plug size={15} />
-      </StripLink>
+      {gatekeeperApps.length > 0 && (
+        <StripLink to="/gatekeepers" label="Connecteurs">
+          <Plug size={15} />
+        </StripLink>
+      )}
       <div className={collapsed ? 'flex flex-col items-center gap-2' : 'ml-auto flex items-center gap-1'}>
         <ThemeModeButton />
         <UserMenu />

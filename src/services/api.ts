@@ -3742,6 +3742,14 @@ export interface UserStorageQuotaDetails {
       runsCount: number;
     };
   };
+  dkdStudioStorage?: {
+    workspacesCount: number;
+    blueprintsCount: number;
+    outputsCount: number;
+    totalBytes: number;
+    totalFormatted: string;
+    percentage: number;
+  };
   studyMarketStorage?: {
     hasShop: boolean;
     r2FilesCount: number;

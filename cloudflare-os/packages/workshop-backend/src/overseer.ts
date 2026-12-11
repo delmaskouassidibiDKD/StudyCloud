@@ -70,6 +70,7 @@ import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
+import { reserveCreditsAtomically, settleCreditReservation, refundCreditReservation, type CreditReservation } from "./billing/atomicCredits";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import { SharingManager, SharingCaller, roleRank } from "./sharing";
@@ -686,6 +687,7 @@ class OverseerImpl implements AgentHooks {
 
   // Per-chat in-memory state for running agents.
   #liveChats = new Map<number, LiveChatContext>();
+  #turnTokenUsage = new Map<number, { input: number; output: number; total: number }>();
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
 
   #autoApprovalDrainer: AutoApprovalDrainer;
@@ -6570,8 +6572,13 @@ class OverseerImpl implements AgentHooks {
     // balance once the turn completes (see the `finally` below) so the next billing decision
     // reflects the spend this turn just incurred, rather than waiting for the cache TTL to lapse.
     let byokOwnerStub: DurableObjectStub<UserDurableObject> | undefined;
+    let studyCloudReservation: CreditReservation | null = null;
+    let resolvedScUserId: string | null = null;
+    let resolvedStudioUsername: string | null = null;
+    let ownerStubForBilling: DurableObjectStub<UserDurableObject> | undefined;
     let finished = false;
     let startedAt = Date.now();
+    this.#turnTokenUsage.set(chatId, { input: 0, output: 0, total: 0 });
     const turnLogger = this.logger.with({
       operation: "agent.run",
       chatId,
@@ -6607,6 +6614,51 @@ class OverseerImpl implements AgentHooks {
         let byokRouting: UserGatewayRouting | undefined;
         if (this.ownerId) {
           let ownerStub = this.users.get(this.users.idFromString(this.ownerId));
+          ownerStubForBilling = ownerStub;
+          const scDb = (this.env as any).DB || (this.env as any).MON_D1_STUDYCLOUD;
+          if (scDb) {
+            try {
+              resolvedScUserId = await ownerStub.getStudyCloudUserId().catch(() => null);
+              const who = await ownerStub.whoami().catch(() => null);
+              resolvedStudioUsername = who?.id ? String(who.id) : null;
+              if (!resolvedScUserId && resolvedStudioUsername) {
+                const mapRow: any = await scDb
+                  .prepare("SELECT studycloud_user_id FROM dkd_studio_users WHERE studio_username = ? LIMIT 1")
+                  .bind(resolvedStudioUsername)
+                  .first()
+                  .catch(() => null);
+                if (mapRow?.studycloud_user_id) resolvedScUserId = String(mapRow.studycloud_user_id);
+              }
+              if (resolvedScUserId) {
+                const holdRes = await reserveCreditsAtomically({
+                  db: scDb,
+                  userId: resolvedScUserId,
+                  creationId: `dkd-studio-${this.ctx.id.toString().slice(0, 12)}-${chatId}`,
+                  actionType: "dkd_studio",
+                  isAgentCreationTask: false,
+                });
+                if (!holdRes.ok && holdRes.reason === "INSUFFICIENT_CREDITS") {
+                  turn.setErrorType("usage_limit");
+                  this.postAgentErrorMessage(
+                    chatId,
+                    aiModel.profile,
+                    "Solde de Crédits IA StudyCloud insuffisant. Rendez-vous dans le menu « Crédits IA » de StudyCloud pour recharger votre compte.",
+                    "usage_limit"
+                  );
+                  turnLogger.debug("agent run finished", {
+                    event: "agent.run.finished", outcome: "usage_limit",
+                    durationMs: Date.now() - startedAt,
+                  });
+                  return;
+                }
+                if (holdRes.ok && holdRes.reservation) {
+                  studyCloudReservation = holdRes.reservation;
+                }
+              }
+            } catch (creditPreErr) {
+              turnLogger.warn("StudyCloud credit pre-check warning", { event: "sc_credit_precheck_warn", error: creditPreErr });
+            }
+          }
           let usage = await checkUsageAndBalance(this.env, ownerStub);
           if (!usage.allowed) {
             turn.setErrorType("usage_limit");
@@ -6689,6 +6741,50 @@ class OverseerImpl implements AgentHooks {
       // up-to-date balance matters most.
       if (byokOwnerStub) {
         this.ctx.waitUntil(refreshCachedBalance(this.env, byokOwnerStub));
+      }
+      const turnUsage = this.#turnTokenUsage.get(chatId) || { input: 0, output: 0, total: 0 };
+      this.#turnTokenUsage.delete(chatId);
+      const scDbFinally = (this.env as any).DB || (this.env as any).MON_D1_STUDYCLOUD;
+      if (scDbFinally && studyCloudReservation) {
+        const settlePromise = (async () => {
+          try {
+            if (finished && turnUsage.total > 0) {
+              const cfgRow: any = await scDbFinally
+                .prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1")
+                .first()
+                .catch(() => null);
+              const tokensPerCredit = Math.max(500, Number(cfgRow?.tokens_per_credit || 10000));
+              const rawCredits = Math.max(0.01, Math.round((turnUsage.total / tokensPerCredit) * 100) / 100);
+              await settleCreditReservation({
+                db: scDbFinally,
+                reservation: studyCloudReservation!,
+                actualCredits: rawCredits,
+                totalTokens: turnUsage.total,
+                promptTokens: turnUsage.input,
+                completionTokens: turnUsage.output,
+                actionType: "dkd_studio",
+                modelLabel: `DKD Studio • ${aiModel.profile.name || aiModel.profile.id}`,
+              });
+            } else {
+              await refundCreditReservation(scDbFinally, studyCloudReservation, finished ? "zero_tokens" : "turn_failed");
+            }
+          } catch {}
+        })();
+        this.ctx.waitUntil(settlePromise);
+      }
+      if (scDbFinally && ownerStubForBilling && resolvedScUserId && resolvedStudioUsername) {
+        const syncStoragePromise = (async () => {
+          try {
+            const st = await ownerStubForBilling!.getStorageStats();
+            const totalBytes = Math.max(Number(st.approxBytes || 0), 4096);
+            await scDbFinally.prepare(`
+              UPDATE dkd_studio_users
+              SET workspaces_count = ?, blueprints_count = ?, outputs_count = ?, approx_storage_bytes = ?, updated_at = CURRENT_TIMESTAMP
+              WHERE studio_username = ? AND studycloud_user_id = ?
+            `).bind(st.workspacesCount, st.blueprintsCount, st.outputsCount, totalBytes, resolvedStudioUsername, resolvedScUserId).run();
+          } catch {}
+        })();
+        this.ctx.waitUntil(syncStoragePromise);
       }
 
       // Reap any provisional gadget this turn created whose creating step never reached its
@@ -8121,6 +8217,15 @@ class OverseerImpl implements AgentHooks {
           (meta.promptTokens ?? 0) + usage.input + usage.cacheRead + usage.cacheWrite;
       meta.cacheReadTokens = (meta.cacheReadTokens ?? 0) + usage.cacheRead;
       meta.cacheWriteTokens = (meta.cacheWriteTokens ?? 0) + usage.cacheWrite;
+      const prevTurn = this.#turnTokenUsage.get(chatId) || { input: 0, output: 0, total: 0 };
+      const stepIn = Number(usage.input || 0) + Number(usage.cacheRead || 0) + Number(usage.cacheWrite || 0);
+      const stepOut = Number(usage.output || 0);
+      const stepTot = Number(usage.totalTokens || (stepIn + stepOut));
+      this.#turnTokenUsage.set(chatId, {
+        input: prevTurn.input + stepIn,
+        output: prevTurn.output + stepOut,
+        total: prevTurn.total + stepTot,
+      });
     }
 
     meta.lastActive = this.getChatTimestamp();

@@ -173,6 +173,7 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       quickModel: <string | null>null,
       preferredModel: <string | null>null,
       onboardingCompleted: false,
+      studycloudUserId: <string | null>null,
 
       // Central push subscriptions, keyed by the install-scoped device key the service returns, so a
       // device that registers again replaces its own subscription. Only this installation's signing

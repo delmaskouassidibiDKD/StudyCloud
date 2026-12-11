@@ -192,11 +192,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return wrapDoStubForTelemetry(this.users.get(this.#userId));
   }
 
+  #adminCheckCache?: { expiresAt: number; value: boolean };
+
   #isAdmin(): boolean {
     let name = this.#userId.name;
     if (!name) return false;
     let admins: any = this.env.ADMINS;
-
     if (admins) {
       if (typeof admins === "string") {
         try { admins = JSON.parse(admins); } catch { admins = [admins]; }
@@ -205,9 +206,36 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
         return admins.includes(name);
       }
     }
+    return Boolean(this.#adminCheckCache && Date.now() < this.#adminCheckCache.expiresAt && this.#adminCheckCache.value);
+  }
 
-    // Par défaut, l'administrateur StudyCloud a accès au tableau de bord pour configurer les modèles
-    return true;
+  async #checkIsAdminAsync(): Promise<boolean> {
+    if (this.#isAdmin()) return true;
+    let name = this.#userId.name;
+    if (!name) return false;
+    if (this.#adminCheckCache && Date.now() < this.#adminCheckCache.expiresAt) {
+      return this.#adminCheckCache.value;
+    }
+    const db = (this.env as any).DB || (this.env as any).MON_D1_STUDYCLOUD;
+    let isAdm = false;
+    if (db) {
+      try {
+        const scUid = await this.#user.getStudyCloudUserId().catch(() => null);
+        let uid = scUid;
+        if (!uid) {
+          const mapRow: any = await db.prepare("SELECT studycloud_user_id FROM dkd_studio_users WHERE studio_username = ? LIMIT 1").bind(name).first().catch(() => null);
+          uid = mapRow?.studycloud_user_id || null;
+        }
+        if (uid) {
+          const uRow: any = await db.prepare("SELECT role, email FROM users WHERE id = ? LIMIT 1").bind(String(uid)).first().catch(() => null);
+          const role = String(uRow?.role || "").toLowerCase();
+          const email = String(uRow?.email || "").toLowerCase();
+          isAdm = role === "admin" || role === "superadmin" || role === "owner" || email === "delmaskouassidibi@gmail.com";
+        }
+      } catch {}
+    }
+    this.#adminCheckCache = { value: isAdm, expiresAt: Date.now() + 60_000 };
+    return isAdm;
   }
 
   whoami(): Promise<AiChatAuthorInfo> {
@@ -702,11 +730,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // --- Deployment admin ---
 
   async amIAdmin(): Promise<boolean> {
-    return this.#isAdmin();
+    return this.#checkIsAdminAsync();
   }
 
   async getAdminApi(): Promise<RpcStub<AdminApi> | null> {
-    if (!this.#isAdmin()) return null;
+    if (!(await this.#checkIsAdminAsync())) return null;
     // #isAdmin() guarantees a non-empty user id name. Forwarded to gatekeepers when listing the
     // resource catalog so RBAC-gated ones still surface for this admin.
     let adminUserId = this.#userId.name!;
@@ -886,6 +914,9 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     }
 
     username = normalizeUsername(username);
+    if (username.startsWith("sc_")) {
+      throw new Error("Les comptes StudyCloud se connectent automatiquement via StudyCloud.");
+    }
 
     let id = this.users.idFromName(username);
     let user = this.users.get(id);
@@ -1185,7 +1216,7 @@ export default {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, x-user-id, x-studio-token",
     };
 
     function getD1Database(): D1Database | null {
@@ -1646,6 +1677,201 @@ export default {
       } catch {}
     };
 
+    // ══════════════════════════════════════════════════════════════════════════════
+    // DKD STUDIO : SSO SÉCURISÉ STUDYCLOUD (D1 auth_sessions) & SOLDE CRÉDITS LIVE
+    // ══════════════════════════════════════════════════════════════════════════════
+    const sanitizeStudioUsername = (rawId: string): string => {
+      let clean = (rawId || "etudiant").toLowerCase().replace(/[^a-z0-9]/g, "_");
+      clean = clean.replace(/^[^a-z]+/, "");
+      if (!clean) clean = "etudiant";
+      return `sc_${clean.slice(0, 20)}`;
+    };
+
+    const ensureDkdStudioUsersTable = async (db: any) => {
+      if (!db) return;
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS dkd_studio_users (
+          studio_username TEXT PRIMARY KEY,
+          studycloud_user_id TEXT NOT NULL,
+          display_name TEXT DEFAULT '',
+          email TEXT DEFAULT '',
+          workspaces_count INTEGER DEFAULT 0,
+          blueprints_count INTEGER DEFAULT 0,
+          outputs_count INTEGER DEFAULT 0,
+          approx_storage_bytes INTEGER DEFAULT 0,
+          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+      `).run().catch(() => {});
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_dkd_studio_users_sc_uid ON dkd_studio_users(studycloud_user_id)").run().catch(() => {});
+    };
+
+    // 1. Échange d'un vrai jeton de session StudyCloud (D1 auth_sessions) contre une session DKD Studio
+    if (url.pathname === "/api/auth/studycloud-sso" && req.method === "POST") {
+      try {
+        const body: any = await req.json().catch(() => ({}));
+        const db = getD1Database();
+        const authHeader = req.headers.get("Authorization") || "";
+        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : String(body.authToken || "").trim();
+        if (!bearer || !db) {
+          return new Response(JSON.stringify({ success: false, error: "Session StudyCloud requise. Veuillez ouvrir DKD Studio depuis StudyCloud." }), {
+            status: 401,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bearer));
+        const tokenHash = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const sess: any = await db
+          .prepare("SELECT user_id, expires_at FROM auth_sessions WHERE token_hash = ? LIMIT 1")
+          .bind(tokenHash)
+          .first()
+          .catch(() => null);
+        if (!sess?.user_id || (sess.expires_at && new Date(sess.expires_at).getTime() <= Date.now())) {
+          return new Response(JSON.stringify({ success: false, error: "Session StudyCloud expirée ou invalide." }), {
+            status: 401,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const scUserId = String(sess.user_id);
+        const uRow: any = await db
+          .prepare("SELECT id, name, email, role, is_blocked FROM users WHERE id = ? LIMIT 1")
+          .bind(scUserId)
+          .first()
+          .catch(() => null);
+        if (!uRow || Number(uRow.is_blocked) === 1) {
+          return new Response(JSON.stringify({ success: false, error: "Compte StudyCloud suspendu ou introuvable." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+
+        const studioUsername = sanitizeStudioUsername(scUserId);
+        const displayName = String(uRow.name || body.displayName || "Étudiant StudyCloud").trim();
+        const usersNs = ctx.exports.UserDurableObject;
+        const userDoId = usersNs.idFromName(studioUsername);
+        const userStub = usersNs.get(userDoId);
+        const sessionSecret = await userStub.loginOrCreateViaStudyCloud(studioUsername, displayName, scUserId);
+        const stats = await userStub.getStorageStats().catch(() => ({ workspacesCount: 0, blueprintsCount: 0, outputsCount: 0, approxBytes: 0 }));
+
+        await ensureDkdStudioUsersTable(db);
+        await db.prepare(`
+          INSERT INTO dkd_studio_users (studio_username, studycloud_user_id, display_name, email, workspaces_count, blueprints_count, outputs_count, approx_storage_bytes, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(studio_username) DO UPDATE SET
+            studycloud_user_id = excluded.studycloud_user_id,
+            display_name = excluded.display_name,
+            email = excluded.email,
+            workspaces_count = excluded.workspaces_count,
+            blueprints_count = excluded.blueprints_count,
+            outputs_count = excluded.outputs_count,
+            approx_storage_bytes = excluded.approx_storage_bytes,
+            updated_at = CURRENT_TIMESTAMP
+        `).bind(
+          studioUsername, scUserId, displayName, String(uRow.email || ""),
+          stats.workspacesCount, stats.blueprintsCount, stats.outputsCount, stats.approxBytes
+        ).run().catch(() => {});
+
+        const role = String(uRow.role || "").toLowerCase();
+        const isAdmin = role === "admin" || role === "superadmin" || role === "owner" || String(uRow.email || "").toLowerCase() === "delmaskouassidibi@gmail.com";
+
+        return new Response(JSON.stringify({
+          success: true,
+          token: `${studioUsername}:${sessionSecret}`,
+          user: {
+            studioUsername,
+            studycloudUserId: scUserId,
+            name: displayName,
+            email: String(uRow.email || ""),
+            isAdmin,
+          },
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      } catch (err: any) {
+        logger.error("Erreur POST /api/auth/studycloud-sso", { event: "studycloud_sso_error", error: err });
+        return new Response(JSON.stringify({ success: false, error: err?.message || "Erreur SSO StudyCloud" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      }
+    }
+
+    // 2. Lecture en direct du solde Crédits IA StudyCloud + stockage DKD Studio pour les Paramètres
+    if (url.pathname === "/api/dkd-studio/credits" && req.method === "GET") {
+      try {
+        const db = getD1Database();
+        if (!db) {
+          return new Response(JSON.stringify({ success: false, error: "D1 indisponible" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        let scUserId: string | null = null;
+        let studioUsername: string | null = null;
+        const studioToken = (req.headers.get("x-studio-token") || "").trim();
+        if (studioToken && studioToken.includes(":")) {
+          const [uname, secret] = studioToken.split(":");
+          if (uname && secret) {
+            const usersNs = ctx.exports.UserDurableObject;
+            const userStub = usersNs.get(usersNs.idFromName(uname));
+            try {
+              await userStub.authenticate(secret);
+              studioUsername = uname;
+              scUserId = await userStub.getStudyCloudUserId().catch(() => null);
+              if (!scUserId) {
+                const mapRow: any = await db.prepare("SELECT studycloud_user_id FROM dkd_studio_users WHERE studio_username = ? LIMIT 1").bind(uname).first().catch(() => null);
+                scUserId = mapRow?.studycloud_user_id || null;
+              }
+            } catch {}
+          }
+        }
+        if (!scUserId) {
+          const authRes = await resolveVerifiedStudyCloudUser(req, db, null);
+          if (authRes.verified && authRes.userId) scUserId = authRes.userId;
+        }
+        if (!scUserId) {
+          return new Response(JSON.stringify({ success: false, error: "Authentification requise" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
+        }
+        const [creditRow, cfgRow, studioRow]: any[] = await Promise.all([
+          db.prepare("SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, total_credits_consumed, total_tokens_consumed FROM user_ai_credits WHERE user_id = ? LIMIT 1").bind(scUserId).first().catch(() => null),
+          db.prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1").first().catch(() => null),
+          studioUsername ? db.prepare("SELECT workspaces_count, blueprints_count, outputs_count, approx_storage_bytes FROM dkd_studio_users WHERE studio_username = ? LIMIT 1").bind(studioUsername).first().catch(() => null) : Promise.resolve(null),
+        ]);
+        const balance = Number(creditRow?.credits_balance ?? creditRow?.remaining_credits ?? 0);
+        const purchased = Number(creditRow?.purchased_remaining ?? 0);
+        const gift = creditRow?.gift_remaining != null ? Number(creditRow.gift_remaining) : Math.max(0, balance - purchased);
+        return new Response(JSON.stringify({
+          success: true,
+          studycloudUserId: scUserId,
+          credits: {
+            balance: Math.round(balance * 100) / 100,
+            giftRemaining: Math.round(gift * 100) / 100,
+            purchasedRemaining: Math.round(purchased * 100) / 100,
+            totalConsumed: Math.round(Number(creditRow?.total_credits_consumed || 0) * 100) / 100,
+            totalTokens: Number(creditRow?.total_tokens_consumed || 0),
+            tokensPerCredit: Number(cfgRow?.tokens_per_credit || 10000),
+          },
+          storage: {
+            workspacesCount: Number(studioRow?.workspaces_count || 0),
+            blueprintsCount: Number(studioRow?.blueprints_count || 0),
+            outputsCount: Number(studioRow?.outputs_count || 0),
+            approxBytes: Number(studioRow?.approx_storage_bytes || 0),
+          },
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ success: false, error: err?.message || "Erreur crédits" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      }
+    }
+
     // Endpoint officiel de discussion IA pour l'espace d'étude StudyCloud (Robot Rouge)
     if ((url.pathname === "/api/ai/chat" || url.pathname === "/api/ai/async-create") && req.method === "POST") {
       let activeCreditReservation: CreditReservation | null = null;
@@ -1977,8 +2203,8 @@ export default {
               customText,
             });
           };
-          const accountId = "c80164ed977e6535efd1b67a54741ed6";
-          const cfToken = ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
+          const accountId = String((env as any).CF_ACCOUNT_ID || "c80164ed977e6535efd1b67a54741ed6").trim();
+          const cfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
           const skipPreExtractionForOpenRouter =
             useOpenRouterPowerPath && orGlobalCfg.enable_native_multimodal === 1;
 

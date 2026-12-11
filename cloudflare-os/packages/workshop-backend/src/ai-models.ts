@@ -599,6 +599,12 @@ export function getModel(env: Cloudflare.Env, config: AiModelConfig,
     return getModelViaGateway(gwConfig, config, initiator, options);
   }
 
+  if (config.provider === "cloudflare" && !config.apiToken) {
+    const envCfToken = String((env as any).CF_AI_TOKEN || (env as any).CLOUDFLARE_API_TOKEN || "").trim();
+    if (envCfToken) {
+      config = { ...config, apiToken: envCfToken };
+    }
+  }
   return getModelDirect(config, options.sessionAffinity);
 }
 
@@ -782,7 +788,7 @@ export function getModelDirect(config: AiModelConfig, sessionAffinity?: string):
       });
     case "cloudflare": {
       const accountId = config.accountId || "c80164ed977e6535efd1b67a54741ed6";
-      const apiToken = config.apiToken || ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
+      const apiToken = config.apiToken || "";
       return makeHandle({
         model: {
           id: effectiveModel,
@@ -802,8 +808,7 @@ export function getModelDirect(config: AiModelConfig, sessionAffinity?: string):
       });
     }
     case "google": {
-      const defaultGoogleKey = ["AIzaSyDKct", "AYvG5MuOLsrGGe", "NAVg-OgdIkmu85s"].join("");
-      const apiToken = config.apiToken || defaultGoogleKey;
+      const apiToken = config.apiToken || "";
       return makeHandle({
         model: {
           id: effectiveModel,

@@ -4715,6 +4715,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       aiBlueprintStats,
       aiCreationRunStats,
       aiReactionStats,
+      dkdStudioStats,
       teacherStorage,
       studyMarketStorage
     ] = await Promise.all([
@@ -4788,6 +4789,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(doc_name, '')) + LENGTH(COALESCE(blueprint_json, '')) + LENGTH(COALESCE(model_used, ''))), 0) as textBytes FROM ai_document_blueprints WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(title, '')) + LENGTH(COALESCE(tool_type, '')) + LENGTH(COALESCE(surgical_repairs_json, ''))), 0) as textBytes FROM ai_creation_runs WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
       db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content_id, '')) + LENGTH(COALESCE(reaction, '')) + LENGTH(COALESCE(comment, ''))), 0) as textBytes FROM ai_reactions WHERE user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, textBytes: 0 })),
+      db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(workspaces_count), 0) as workspacesCount, COALESCE(SUM(blueprints_count), 0) as blueprintsCount, COALESCE(SUM(outputs_count), 0) as outputsCount, COALESCE(SUM(approx_storage_bytes), 0) as studioBytes FROM dkd_studio_users WHERE studycloud_user_id = ?").bind(userId).first().catch(() => ({ cnt: 0, workspacesCount: 0, blueprintsCount: 0, outputsCount: 0, studioBytes: 0 })),
 
       // 11. Module Enseignant / Calcul de moyenne (9 tables D1 + logos écoles & photos élèves R2 dédupliqués)
       computeTeacherGradebookStorageUsage(db, userId, rawEnv),
@@ -4839,6 +4841,7 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
                              Number(sharedFolderDlStats?.textBytes || 0) + Number(upgradeReqStats?.textBytes || 0) + Number(studyImportedStats?.textBytes || 0) + Number(aiPerceptionStats?.textBytes || 0) + Number(syncItemStats?.textBytes || 0) +
                              Number(aiConvStats?.textBytes || 0) + Number(aiMsgStats?.textBytes || 0) + Number(aiConvCreationStats?.textBytes || 0) +
                              Number(aiBlueprintStats?.textBytes || 0) + Number(aiCreationRunStats?.textBytes || 0) + Number(aiReactionStats?.textBytes || 0) +
+                             Number(dkdStudioStats?.studioBytes || 0) +
                              Number(teacherStorage?.d1TextBytes || 0) +
                              Number(studyMarketStorage?.d1TextBytes || 0);
 
@@ -5061,6 +5064,12 @@ async function recalculateAndSaveUserStorage(db: any, userId: string, rawEnv?: a
       teacherStorage,
       studyMarketStorage,
       creationStudioStorage,
+      dkdStudioStorage: {
+        workspacesCount: Number(dkdStudioStats?.workspacesCount || 0),
+        blueprintsCount: Number(dkdStudioStats?.blueprintsCount || 0),
+        outputsCount: Number(dkdStudioStats?.outputsCount || 0),
+        totalBytes: Number(dkdStudioStats?.studioBytes || 0),
+      },
       breakdown
     };
   } catch (err) {
@@ -6486,6 +6495,7 @@ a:hover{transform:translateY(-2px)}
         const childQueries = [
           { sql: 'DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM ai_creations WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)', params: [userId] },
+          { sql: 'DELETE FROM dkd_studio_users WHERE studycloud_user_id = ?', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_files WHERE folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
           { sql: 'DELETE FROM shared_folder_downloads WHERE shared_folder_id IN (SELECT id FROM shared_folders WHERE user_id = ?)', params: [userId] },
@@ -23792,6 +23802,18 @@ a:hover{transform:translateY(-2px)}
                 blueprintsCount: 0,
                 runsCount: 0,
               },
+            };
+          })(),
+          dkdStudioStorage: (() => {
+            const ds = telemetryData?.dkdStudioStorage;
+            const totalBytes = Number(ds?.totalBytes || 0);
+            return {
+              workspacesCount: Number(ds?.workspacesCount || 0),
+              blueprintsCount: Number(ds?.blueprintsCount || 0),
+              outputsCount: Number(ds?.outputsCount || 0),
+              totalBytes,
+              totalFormatted: formatSize(totalBytes),
+              percentage: totalAllowedBytes > 0 ? Math.min(100, Math.round((totalBytes / totalAllowedBytes) * 100)) : 0,
             };
           })(),
           studyMarketStorage: (() => {

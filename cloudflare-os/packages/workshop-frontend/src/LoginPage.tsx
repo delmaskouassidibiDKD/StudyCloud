@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { RpcStub } from 'capnweb'
 import { PublicApi } from '@gadgets/workshop-shared/api'
-import { hashPassword } from './passwordHash'
-import { sanitizeUsername } from './useAuth'
 import { useDocumentTitle } from './useDocumentTitle'
 
 interface LoginPageProps {
@@ -10,108 +8,69 @@ interface LoginPageProps {
   onLoginSuccess?: () => void
 }
 
-export default function LoginPage({ rpcStub, onLoginSuccess }: LoginPageProps) {
-  const [statusMessage, setStatusMessage] = useState('Connexion à votre espace StudyCloud…')
-  useDocumentTitle('Studio IA StudyCloud')
+export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
+  const [syncing, setSyncing] = useState(false)
+  const isEmbedded = typeof window !== 'undefined' && window.parent && window.parent !== window
+  useDocumentTitle('DKD Studio — Connexion StudyCloud')
 
   useEffect(() => {
-    let unmounted = false
+    if (!isEmbedded) return
+    setSyncing(true)
+    window.parent.postMessage({ type: 'DKD_STUDIO_READY' }, '*')
+    const timer = window.setTimeout(() => setSyncing(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [isEmbedded])
 
-    const runAutoAuth = async () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search)
-        let scUserId = urlParams.get('sc_user_id') || urlParams.get('userId')
-        const scUserName = urlParams.get('sc_user_name') || urlParams.get('userName')
-
-        if (!scUserId) {
-          scUserId = localStorage.getItem('last_studycloud_user_id') || localStorage.getItem('sc_studycloud_user_id')
-          if (!scUserId) {
-            scUserId = `studycloud_${Math.random().toString(36).substring(2, 8)}`
-            localStorage.setItem('sc_studycloud_user_id', scUserId)
-          }
-        }
-
-        const username = sanitizeUsername(scUserId)
-        const userPass = `sc_studycloud_pass_${username}_2026`
-        const displayName = scUserName ? decodeURIComponent(scUserName) : 'Étudiant StudyCloud'
-
-        const passwordHash = await hashPassword(username, userPass)
-        let token: string | null = null
-
-        try {
-          token = await rpcStub.login(username, passwordHash)
-        } catch {
-          token = null
-        }
-
-        if (!token) {
-          try {
-            token = await rpcStub.createAccount(username, displayName, passwordHash)
-          } catch {
-            try {
-              token = await rpcStub.login(username, passwordHash)
-            } catch {
-              token = null
-            }
-          }
-        }
-
-        if (token && !unmounted) {
-          localStorage.setItem('authToken', token)
-          localStorage.setItem('last_studycloud_user_id', scUserId)
-          if (onLoginSuccess) {
-            onLoginSuccess()
-          } else {
-            window.location.replace('/')
-          }
-        } else if (!unmounted) {
-          setStatusMessage('Synchronisation de votre profil…')
-          setTimeout(runAutoAuth, 1200)
-        }
-      } catch (err) {
-        console.error('[LoginPage AutoAuth]', err)
-        if (!unmounted) {
-          setStatusMessage('Préparation de votre espace IA…')
-          setTimeout(runAutoAuth, 1800)
-        }
-      }
+  const handleRetrySync = () => {
+    setSyncing(true)
+    if (isEmbedded) {
+      window.parent.postMessage({ type: 'DKD_STUDIO_READY' }, '*')
+      window.setTimeout(() => {
+        setSyncing(false)
+        const token = localStorage.getItem('authToken')
+        if (token && onLoginSuccess) onLoginSuccess()
+      }, 2200)
+    } else {
+      window.location.href = 'https://studycloud.dkd-technologies.com'
     }
-
-    runAutoAuth()
-
-    return () => {
-      unmounted = true
-    }
-  }, [rpcStub, onLoginSuccess])
+  }
 
   return (
     <div className="relative flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-[#070b14] text-white px-4 py-8">
-      {/* Motifs géométriques discrets d'arrière-plan */}
-      <div
-        className="absolute inset-0 pointer-events-none opacity-20"
-        style={{
-          backgroundImage: 'radial-gradient(circle, #ff4801 1px, transparent 1px)',
-          backgroundSize: '28px 28px',
-        }}
-      />
+      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1322] p-7 text-center shadow-2xl">
+        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[#ff4801]/15 border border-[#ff4801]/40 text-[#ff4801] font-black text-lg">
+          DKD
+        </div>
+        <h1 className="text-xl font-bold tracking-tight text-white">DKD Studio</h1>
+        <p className="mt-2 text-sm text-stone-300 leading-relaxed">
+          {isEmbedded
+            ? 'Synchronisation sécurisée avec votre compte StudyCloud requise pour accéder à vos espaces de travail et à vos Crédits IA.'
+            : 'DKD Studio est réservé aux membres connectés de StudyCloud. Ouvrez DKD Studio depuis votre espace StudyCloud pour vous connecter automatiquement.'}
+        </p>
 
-      <div className="relative z-10 flex flex-col items-center max-w-sm text-center">
-        {/* Logo DelmasRobot / Flamme IA */}
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#ff4801] to-[#b32b00] flex items-center justify-center shadow-xl shadow-[#ff4801]/30 mb-5 animate-pulse">
-          <svg className="w-9 h-9 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 2v8" />
-            <path d="m4.93 10.93 4.24 4.24" />
-            <path d="M2 18h8" />
-            <path d="M20 18h2" />
-            <path d="m19.07 10.93-4.24 4.24" />
-            <circle cx="12" cy="18" r="4" />
-          </svg>
+        <div className="mt-6 flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={handleRetrySync}
+            disabled={syncing}
+            className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#ff4801] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#e64000] disabled:opacity-60"
+          >
+            {syncing ? (
+              <>
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                Connexion sécurisée en cours…
+              </>
+            ) : isEmbedded ? (
+              'Synchroniser ma session StudyCloud'
+            ) : (
+              'Ouvrir StudyCloud'
+            )}
+          </button>
         </div>
 
-        <h1 className="text-xl font-bold text-white mb-2 tracking-tight">Studio IA StudyCloud</h1>
-        <p className="text-xs text-stone-400 mb-6 max-w-xs">{statusMessage}</p>
-
-        <div className="w-8 h-8 border-3 border-[#ff4801] border-t-transparent rounded-full animate-spin" />
+        <p className="mt-4 text-[11px] text-stone-500">
+          Authentification sécurisée StudyCloud · Vos modèles IA et crédits sont gérés automatiquement.
+        </p>
       </div>
     </div>
   )

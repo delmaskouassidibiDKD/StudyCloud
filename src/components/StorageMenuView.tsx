@@ -251,6 +251,7 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
   const dataStorage = storageData?.dataStorage;
   const teacherStorage = storageData?.teacherGradebookStorage;
   const creationStudioStorage = storageData?.creationStudioStorage;
+  const dkdStudioStorage = storageData?.dkdStudioStorage;
   const studyMarketStorage = storageData?.studyMarketStorage;
 
   // Couleur de la jauge selon le pourcentage
@@ -742,6 +743,33 @@ export const StorageMenuView: React.FC<StorageMenuViewProps> = ({ onBack, onOpen
                       {creationStudioStorage.d1Formatted}
                     </span>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Détail spécifique : DKD Studio — Espaces de travail & Apps IA */}
+            {dkdStudioStorage && (dkdStudioStorage.totalBytes > 0 || dkdStudioStorage.workspacesCount > 0) && (
+              <div className="border-t border-stone-100 dark:border-slate-800 px-5 py-4 bg-rose-50/35 dark:bg-slate-900/45 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900 shrink-0">
+                    <Layers className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-stone-900 dark:text-white leading-tight">
+                      DKD Studio — Espaces de travail &amp; Apps IA (Cloud &amp; D1)
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-slate-400 leading-tight mt-0.5 truncate">
+                      {dkdStudioStorage.workspacesCount} espace(s) · {dkdStudioStorage.blueprintsCount} modèle(s) · {dkdStudioStorage.outputsCount} production(s) · Inclus dans votre quota
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-black text-rose-700 dark:text-rose-400">
+                    {dkdStudioStorage.totalFormatted}
+                  </span>
+                  <span className="px-2 py-0.5 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-bold text-[10px] rounded-lg border border-rose-200 dark:border-rose-900">
+                    {dkdStudioStorage.percentage}% du quota
+                  </span>
                 </div>
               </div>
             )}

@@ -36,13 +36,13 @@ export default function UserMenu() {
           onClick={() => navigate({ to: '/profile' })}
           className={MENU_ITEM}
         >
-          Profil
+          Paramètres &amp; Crédits
         </DropdownMenu.Item>
         <DropdownMenu.Item
           onClick={() => navigate({ to: '/providers' })}
           className={MENU_ITEM}
         >
-          Fournisseurs d'IA
+          Modèles IA
         </DropdownMenu.Item>
         {isAdmin && (
           <DropdownMenu.Item

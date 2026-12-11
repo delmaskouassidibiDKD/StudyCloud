@@ -1,19 +1,13 @@
 import { useKumoToastManager } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from './AuthContext'
 import { useState, useEffect, useRef } from 'react'
-import { AiChatAuthorInfo, validateCommitEmail } from '@gadgets/workshop-shared/api'
-import { hashPassword } from './passwordHash'
-import { CF_ACCESS_MODE } from './useAuth'
-import { User, Pencil, Check, X, Lock, Camera, Copy, Eye, EyeSlash } from '@phosphor-icons/react'
+import { AiChatAuthorInfo } from '@gadgets/workshop-shared/api'
+import { User, Pencil, Check, X, Camera, Copy, Lightning, HardDrive, Sparkle, ArrowSquareOut } from '@phosphor-icons/react'
 import { useAvatar, invalidateAvatarCache } from './useAvatar'
 import { compressAvatar, avatarBlobUrl } from './avatarUtils'
-import UsageSettings from './components/billing/UsageSettings'
 import { useDocumentTitle } from './useDocumentTitle'
 import { isImeComposing } from './keyboardEvent'
 
-// Shared, on-language control classes (match the rest of the app: Workspaces/Blueprints headers,
-// the gatekeepers toolbar, the command palette). Kept here so the profile page reads as part of the
-// system rather than a stack of default Kumo cards.
 const PRIMARY_BTN =
   'press inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-kumo-brand px-3.5 text-[13px] font-medium tracking-[-0.25px] text-white transition-colors hover:bg-kumo-brand-hover disabled:cursor-not-allowed disabled:opacity-60'
 const ICON_BTN =
@@ -35,166 +29,30 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   )
 }
 
-// On-language password field: same input/focus treatment as the rest of the app, with an inline
-// show/hide toggle (replacing Kumo's SensitiveInput, which read as dated against the new look).
-function PasswordField({
-  label,
-  value,
-  onChange,
-  placeholder,
-  description,
-  error,
-  autoComplete,
-}: {
-  label: string
-  value: string
-  onChange: (v: string) => void
-  placeholder?: string
-  description?: string
-  error?: string | null
-  autoComplete?: string
-}) {
-  const [show, setShow] = useState(false)
-  return (
-    <div>
-      <FieldLabel>{label}</FieldLabel>
-      <div className="relative mt-1.5">
-        <input
-          type={show ? 'text' : 'password'}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          autoComplete={autoComplete}
-          className={`${INPUT} pr-10 ${error ? 'border-kumo-danger focus:border-kumo-danger' : ''}`}
-        />
-        <button
-          type="button"
-          onClick={() => setShow((s) => !s)}
-          aria-label={show ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
-          className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-kumo-inactive transition-colors hover:text-kumo-default"
-        >
-          {show ? <EyeSlash size={15} /> : <Eye size={15} />}
-        </button>
-      </div>
-      {error ? (
-        <p className="mt-1 text-[12px] tracking-[-0.1px] text-kumo-danger">{error}</p>
-      ) : description ? (
-        <p className="mt-1 text-[12px] tracking-[-0.1px] text-kumo-subtle">{description}</p>
-      ) : null}
-    </div>
-  )
+function formatBytesFr(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} o`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`
 }
 
-const CommitEmailRow = ({ initialCommitEmail }: { initialCommitEmail?: string }) => {
-  const { authenticatedApi } = useAuthenticatedApi()
-  const toasts = useKumoToastManager()
-  const [commitEmail, setCommitEmail] = useState(initialCommitEmail)
-  const [isEditing, setIsEditing] = useState(false)
-  const [input, setInput] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+interface StudioCreditsInfo {
+  balance: number
+  giftRemaining: number
+  purchasedRemaining: number
+  totalConsumed: number
+  totalTokens: number
+  tokensPerCredit: number
+}
 
-  const startEditing = () => {
-    setInput(commitEmail ?? '')
-    setError(null)
-    setIsEditing(true)
-  }
-
-  const handleSave = async () => {
-    const email = input.trim() || null
-    if (email !== null) {
-      try {
-        validateCommitEmail(email)
-      } catch {
-        setError('Saisissez une adresse comme nom@example.com')
-        return
-      }
-    }
-
-    setSaving(true)
-    try {
-      await authenticatedApi.setOwnCommitEmail(email)
-      setCommitEmail(email ?? undefined)
-      setIsEditing(false)
-      toasts.add({ title: email ? 'E-mail de validation mis à jour' : 'E-mail de validation effacé', variant: 'success' })
-    } catch (err) {
-      console.error('Failed to update commit email:', err)
-      toasts.add({ title: "Échec de la mise à jour de l'e-mail de validation", variant: 'error' })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="flex items-end gap-2 px-5 py-4">
-      <div className="min-w-0 flex-1">
-        <FieldLabel>E-mail de validation (commit)</FieldLabel>
-        {isEditing ? (
-          <>
-            <input
-              type="email"
-              value={input}
-              onChange={(e) => { setInput(e.target.value); setError(null) }}
-              onKeyDown={(e) => {
-                if (isImeComposing(e)) return
-                if (e.key === 'Enter') handleSave()
-                if (e.key === 'Escape') setIsEditing(false)
-              }}
-              placeholder="nom@example.com"
-              aria-label="E-mail de validation"
-              autoComplete="email"
-              autoFocus
-              className={`mt-1.5 ${INPUT} ${error ? 'border-kumo-danger focus:border-kumo-danger' : ''}`}
-            />
-            <p className={`mt-1 text-[12px] tracking-[-0.1px] ${error ? 'text-kumo-danger' : 'text-kumo-subtle'}`}>
-              {error ?? 'Laissez vide pour utiliser une adresse basée sur votre identifiant.'}
-            </p>
-          </>
-        ) : commitEmail ? (
-          <p className="mt-1 truncate text-[14px] tracking-[-0.25px] text-kumo-default">{commitEmail}</p>
-        ) : (
-          <p className="mt-1 text-[14px] tracking-[-0.25px] text-kumo-inactive">
-            Non défini — les validations utilisent une adresse basée sur votre identifiant
-          </p>
-        )}
-      </div>
-      {isEditing ? (
-        <>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            aria-label="Enregistrer l'e-mail de validation"
-            className={PRIMARY_BTN}
-          >
-            <Check size={15} weight="bold" />
-            Enregistrer
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsEditing(false)}
-            aria-label="Annuler"
-            className={ICON_BTN}
-          >
-            <X size={15} />
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          onClick={startEditing}
-          aria-label="Modifier l'e-mail de validation"
-          className={ICON_BTN}
-        >
-          <Pencil size={14} />
-        </button>
-      )}
-    </div>
-  )
+interface StudioStorageInfo {
+  workspacesCount: number
+  blueprintsCount: number
+  outputsCount: number
+  approxBytes: number
 }
 
 export default function SettingsPage() {
-  useDocumentTitle('Profil')
+  useDocumentTitle('Paramètres — DKD Studio')
 
   const { authenticatedApi } = useAuthenticatedApi()
   const toasts = useKumoToastManager()
@@ -203,57 +61,69 @@ export default function SettingsPage() {
   const [isEditingName, setIsEditingName] = useState(false)
   const [nameInput, setNameInput] = useState('')
 
+  // Modèles IA fournis par DKD Studio / StudyCloud
+  const [models, setModels] = useState<AiChatAuthorInfo[]>([])
+  const [preferredModel, setPreferredModel] = useState<string>('agent-delmas')
+  const [savingModel, setSavingModel] = useState(false)
+
+  // Crédits IA & Stockage StudyCloud en direct
+  const [creditsInfo, setCreditsInfo] = useState<StudioCreditsInfo | null>(null)
+  const [storageInfo, setStorageInfo] = useState<StudioStorageInfo | null>(null)
+
   // Avatar state
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [avatarUploading, setAvatarUploading] = useState(false)
   const [localAvatarPreview, setLocalAvatarPreview] = useState<string | null>(null)
 
-  // Revoke preview blob URL on unmount to prevent memory leak
   useEffect(() => {
     return () => {
       if (localAvatarPreview) URL.revokeObjectURL(localAvatarPreview)
     }
   }, [localAvatarPreview])
 
-  // Password change state
-  const [currentPassword, setCurrentPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [passwordLoading, setPasswordLoading] = useState(false)
-  const [passwordError, setPasswordError] = useState<string | null>(null)
-  // Whether this account has a password (false for OAuth-created accounts). Null while loading.
-  const [hasPassword, setHasPassword] = useState<boolean | null>(null)
-
   const avatarUrl = useAvatar(authenticatedApi, userInfo?.id)
 
-  // Determine whether to show the change-password section.
   useEffect(() => {
     let cancelled = false
-    authenticatedApi.hasPasswordLogin()
-      .then((v: boolean) => { if (!cancelled) setHasPassword(v) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [authenticatedApi])
-
-  // Fetch user info
-  useEffect(() => {
-    let cancelled = false
-    const fetchUserInfo = async () => {
+    const fetchAll = async () => {
       try {
-        const info = await authenticatedApi.whoami()
+        const [info, modelList, prefModel] = await Promise.all([
+          authenticatedApi.whoami(),
+          authenticatedApi.listModels().catch(() => []),
+          authenticatedApi.getPreferredModel().catch(() => null),
+        ])
         if (cancelled) return
         setUserInfo(info)
         setNameInput(info.name)
+        setModels(modelList)
+        setPreferredModel(prefModel || modelList[0]?.id || 'agent-delmas')
+
+        const studioToken = localStorage.getItem('authToken') || ''
+        if (studioToken) {
+          fetch('/api/dkd-studio/credits', {
+            headers: { 'x-studio-token': studioToken },
+          })
+            .then((r) => r.json())
+            .then((data: any) => {
+              if (!cancelled && data?.success) {
+                if (data.credits) setCreditsInfo(data.credits)
+                if (data.storage) setStorageInfo(data.storage)
+              }
+            })
+            .catch(() => {})
+        }
       } catch (error) {
-        console.error('Failed to fetch user info:', error)
-        if (!cancelled) toasts.add({ title: "Échec du chargement des informations de l'utilisateur", variant: 'error' })
+        console.error('Failed to fetch settings:', error)
+        if (!cancelled) toasts.add({ title: 'Échec du chargement des paramètres', variant: 'error' })
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
 
-    fetchUserInfo()
-    return () => { cancelled = true }
+    fetchAll()
+    return () => {
+      cancelled = true
+    }
   }, [authenticatedApi])
 
   const handleSaveName = async () => {
@@ -261,10 +131,9 @@ export default function SettingsPage() {
       toasts.add({ title: "Le nom d'affichage ne peut pas être vide", variant: 'error' })
       return
     }
-
     try {
       await authenticatedApi.setOwnDisplayName(nameInput.trim())
-      setUserInfo(prev => prev ? { ...prev, name: nameInput.trim() } : null)
+      setUserInfo((prev) => (prev ? { ...prev, name: nameInput.trim() } : null))
       setIsEditingName(false)
       toasts.add({ title: "Nom d'affichage mis à jour", variant: 'success' })
     } catch (err) {
@@ -273,16 +142,35 @@ export default function SettingsPage() {
     }
   }
 
-  const handleCancelEdit = () => {
-    setNameInput(userInfo?.name || '')
-    setIsEditingName(false)
+  const handleSelectPreferredModel = async (modelId: string) => {
+    setSavingModel(true)
+    const prev = preferredModel
+    setPreferredModel(modelId)
+    try {
+      await authenticatedApi.setPreferredModel(modelId)
+      toasts.add({ title: 'Modèle IA par défaut mis à jour', variant: 'success' })
+    } catch (err) {
+      console.error('Failed to set preferred model:', err)
+      setPreferredModel(prev)
+      toasts.add({ title: 'Impossible de modifier le modèle par défaut', variant: 'error' })
+    } finally {
+      setSavingModel(false)
+    }
+  }
+
+  const handleOpenStudyCloudTab = (tab: 'ai' | 'storage') => {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'DKD_STUDIO_OPEN_CREDITS', tab }, '*')
+    } else {
+      window.open('https://studycloud.dkd-technologies.com', '_blank', 'noopener,noreferrer')
+    }
   }
 
   const handleCopyId = async () => {
     if (!userInfo?.id) return
     try {
       await navigator.clipboard.writeText(userInfo.id)
-      toasts.add({ title: 'Identifiant utilisateur copié', variant: 'success' })
+      toasts.add({ title: 'Identifiant copié', variant: 'success' })
     } catch {
       toasts.add({ title: 'Échec de la copie', variant: 'error' })
     }
@@ -290,18 +178,15 @@ export default function SettingsPage() {
 
   const handleAvatarUpload = async (file: File) => {
     if (!file.type.startsWith('image/')) {
-      toasts.add({ title: 'Veuillez sélectionner un fichier image', variant: 'error' })
+      toasts.add({ title: 'Veuillez sélectionner une image', variant: 'error' })
       return
     }
     setAvatarUploading(true)
     try {
       const compressed = await compressAvatar(file)
-      // Show preview immediately
       if (localAvatarPreview) URL.revokeObjectURL(localAvatarPreview)
       setLocalAvatarPreview(avatarBlobUrl(compressed))
-      // Upload
       await authenticatedApi.setAvatar(compressed)
-      // Invalidate cache so the hook refetches
       if (userInfo?.id) invalidateAvatarCache(userInfo.id)
       toasts.add({ title: 'Avatar mis à jour', variant: 'success' })
     } catch (err) {
@@ -313,62 +198,128 @@ export default function SettingsPage() {
     }
   }
 
-  const handleChangePassword = async () => {
-    if (!userInfo) return
-    if (!currentPassword || !newPassword || !confirmPassword) return
-    if (newPassword.length < 8) {
-      setPasswordError('Le mot de passe doit contenir au moins 8 caractères')
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordError('Les mots de passe ne correspondent pas')
-      return
-    }
-
-    setPasswordLoading(true)
-    setPasswordError(null)
-
-    try {
-      const oldHash = await hashPassword(userInfo.id, currentPassword)
-      const newHash = await hashPassword(userInfo.id, newPassword)
-      await authenticatedApi.changePassword(oldHash, newHash)
-      toasts.add({ title: 'Mot de passe modifié avec succès', variant: 'success' })
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Échec de la modification du mot de passe'
-      setPasswordError(errorMessage)
-    } finally {
-      setPasswordLoading(false)
-    }
-  }
-
   const displayAvatarUrl = localAvatarPreview || avatarUrl
 
   if (loading) {
     return (
       <div className="flex min-h-[60vh] flex-1 items-center justify-center">
-        <p className="text-[13px] tracking-[-0.25px] text-kumo-subtle">Chargement du profil…</p>
+        <p className="text-[13px] tracking-[-0.25px] text-kumo-subtle">Chargement des paramètres…</p>
       </div>
     )
   }
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-2xl flex-col px-4 pb-16 sm:px-10">
+    <div className="mx-auto flex h-full w-full max-w-2xl flex-col overflow-y-auto px-4 pb-16 sm:px-10">
       <header className="px-1 pb-2 pt-6 sm:pt-10">
-        <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Profil</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Paramètres DKD Studio</h1>
         <p className="mt-1 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
-          Gérez les informations de votre compte, votre avatar et votre sécurité.
+          Gérez votre profil, votre modèle IA par défaut et suivez vos Crédits IA &amp; votre stockage StudyCloud.
         </p>
       </header>
 
-      <div className="mt-6 flex flex-col gap-9">
-        {/* Account */}
+      <div className="mt-6 flex flex-col gap-8">
+        {/* Crédits IA & Stockage StudyCloud */}
         <section className="flex flex-col gap-3">
-          <SectionLabel>Compte</SectionLabel>
+          <SectionLabel>Crédits IA &amp; Stockage StudyCloud</SectionLabel>
           <div className="divide-y divide-kumo-line overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
-            {/* Avatar */}
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[rgba(255,72,1,0.12)] text-kumo-brand">
+                  <Lightning size={20} weight="fill" />
+                </div>
+                <div className="min-w-0">
+                  <FieldLabel>Solde Crédits IA StudyCloud</FieldLabel>
+                  <p className="mt-0.5 text-lg font-bold tracking-tight text-kumo-default">
+                    {creditsInfo ? `${creditsInfo.balance.toFixed(2)} crédits` : 'Synchronisé avec StudyCloud'}
+                  </p>
+                  {creditsInfo && (
+                    <p className="text-[11px] text-kumo-subtle">
+                      Offerts : {creditsInfo.giftRemaining.toFixed(2)} · Achetés : {creditsInfo.purchasedRemaining.toFixed(2)} · 1 crédit = {creditsInfo.tokensPerCredit.toLocaleString('fr-FR')} jetons
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleOpenStudyCloudTab('ai')}
+                className={PRIMARY_BTN}
+              >
+                <span>Recharger mes Crédits IA</span>
+                <ArrowSquareOut size={14} />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kumo-tint text-kumo-default">
+                  <HardDrive size={19} />
+                </div>
+                <div className="min-w-0">
+                  <FieldLabel>Stockage DKD Studio (inclus dans Mon stockage)</FieldLabel>
+                  <p className="mt-0.5 text-[14px] font-semibold text-kumo-default">
+                    {storageInfo
+                      ? `${formatBytesFr(storageInfo.approxBytes)} · ${storageInfo.workspacesCount} espace(s) · ${storageInfo.outputsCount} production(s)`
+                      : 'Lié automatiquement à votre quota StudyCloud'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleOpenStudyCloudTab('storage')}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-kumo-line bg-kumo-tint px-3 text-[12px] font-medium text-kumo-default transition-colors hover:bg-kumo-fill"
+              >
+                <span>Mon stockage</span>
+                <ArrowSquareOut size={13} />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Modèle IA par défaut (fourni par StudyCloud — zéro clé API personnelle) */}
+        <section className="flex flex-col gap-3">
+          <SectionLabel>Modèle IA par défaut</SectionLabel>
+          <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base p-5">
+            <div className="flex items-start gap-2.5 text-[12px] text-kumo-subtle mb-3">
+              <Sparkle size={16} className="mt-0.5 shrink-0 text-kumo-brand" />
+              <span>
+                Tous les modèles ci-dessous sont fournis et gérés par StudyCloud. Choisissez <strong>Agent Delmas</strong> ou un modèle actif du Tableau de Bord pour vos nouvelles discussions.
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {models.map((m) => {
+                const isSelected = preferredModel === m.id
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={savingModel}
+                    onClick={() => handleSelectPreferredModel(m.id)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'border-kumo-brand bg-[rgba(255,72,1,0.08)] text-kumo-default'
+                        : 'border-kumo-line bg-kumo-base text-kumo-default hover:bg-kumo-tint'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-semibold">{m.name}</p>
+                      <p className="truncate font-mono text-[11px] text-kumo-inactive">{m.id}</p>
+                    </div>
+                    {isSelected && (
+                      <span className="shrink-0 rounded-full bg-kumo-brand px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                        Par défaut
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Profil */}
+        <section className="flex flex-col gap-3">
+          <SectionLabel>Profil StudyCloud</SectionLabel>
+          <div className="divide-y divide-kumo-line overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
             <div className="flex items-center gap-4 px-5 py-4">
               <button
                 type="button"
@@ -406,15 +357,14 @@ export default function SettingsPage() {
                   {userInfo?.name}
                 </p>
                 <p className="mt-0.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
-                  Cliquez sur l'avatar pour importer une nouvelle photo
+                  Cliquez sur votre avatar pour importer une nouvelle photo
                 </p>
               </div>
             </div>
 
-            {/* Display name */}
             <div className="flex items-end gap-2 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <FieldLabel>Nom d'affichage</FieldLabel>
+                <FieldLabel>Nom d&apos;affichage</FieldLabel>
                 {isEditingName ? (
                   <input
                     value={nameInput}
@@ -422,7 +372,10 @@ export default function SettingsPage() {
                     onKeyDown={(e) => {
                       if (isImeComposing(e)) return
                       if (e.key === 'Enter') handleSaveName()
-                      if (e.key === 'Escape') handleCancelEdit()
+                      if (e.key === 'Escape') {
+                        setNameInput(userInfo?.name || '')
+                        setIsEditingName(false)
+                      }
                     }}
                     placeholder="Entrez votre nom d'affichage"
                     autoFocus
@@ -440,7 +393,7 @@ export default function SettingsPage() {
                     type="button"
                     onClick={handleSaveName}
                     disabled={!nameInput.trim()}
-                    aria-label="Enregistrer le nom d'affichage"
+                    aria-label="Enregistrer"
                     className={PRIMARY_BTN}
                   >
                     <Check size={15} weight="bold" />
@@ -448,7 +401,10 @@ export default function SettingsPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleCancelEdit}
+                    onClick={() => {
+                      setNameInput(userInfo?.name || '')
+                      setIsEditingName(false)
+                    }}
                     aria-label="Annuler"
                     className={ICON_BTN}
                   >
@@ -467,12 +423,9 @@ export default function SettingsPage() {
               )}
             </div>
 
-            <CommitEmailRow initialCommitEmail={userInfo?.commitEmail} />
-
-            {/* User ID */}
             <div className="flex items-center gap-2 px-5 py-4">
               <div className="min-w-0 flex-1">
-                <FieldLabel>Identifiant utilisateur</FieldLabel>
+                <FieldLabel>Identifiant DKD Studio</FieldLabel>
                 <p className="mt-1 truncate font-mono text-[12px] tracking-[-0.1px] text-kumo-subtle">
                   {userInfo?.id}
                 </p>
@@ -480,7 +433,7 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={handleCopyId}
-                aria-label="Copier l'identifiant utilisateur"
+                aria-label="Copier l'identifiant"
                 className={ICON_BTN}
               >
                 <Copy size={14} />
@@ -488,57 +441,6 @@ export default function SettingsPage() {
             </div>
           </div>
         </section>
-
-        {/* Usage & billing — only when the Cloudflare limits flow is enabled server-side */}
-        <UsageSettings />
-
-        {/* Security — only for password accounts (hidden under CF Access or gatekeeper sign-in) */}
-        {!CF_ACCESS_MODE && hasPassword === true && (
-          <section className="flex flex-col gap-3">
-            <SectionLabel>Sécurité</SectionLabel>
-            <div className="rounded-xl border border-kumo-line bg-kumo-base p-5">
-              <div className="flex max-w-sm flex-col gap-4">
-                <PasswordField
-                  label="Mot de passe actuel"
-                  value={currentPassword}
-                  onChange={setCurrentPassword}
-                  placeholder="Entrez le mot de passe actuel"
-                  autoComplete="current-password"
-                />
-
-                <PasswordField
-                  label="Nouveau mot de passe"
-                  value={newPassword}
-                  onChange={setNewPassword}
-                  placeholder="Entrez le nouveau mot de passe"
-                  description="Doit contenir au moins 8 caractères"
-                  autoComplete="new-password"
-                />
-
-                <PasswordField
-                  label="Confirmer le nouveau mot de passe"
-                  value={confirmPassword}
-                  onChange={setConfirmPassword}
-                  placeholder="Confirmez le nouveau mot de passe"
-                  autoComplete="new-password"
-                  error={passwordError}
-                />
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={handleChangePassword}
-                    disabled={passwordLoading || !currentPassword || !newPassword || !confirmPassword}
-                    className={PRIMARY_BTN}
-                  >
-                    <Lock size={14} weight="bold" />
-                    {passwordLoading ? 'Modification…' : 'Changer le mot de passe'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
       </div>
     </div>
   )

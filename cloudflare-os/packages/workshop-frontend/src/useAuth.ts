@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react'
 import { RpcStub } from 'capnweb'
 import { PublicApi, AuthenticatedApi } from '@gadgets/workshop-shared/api'
 import { setReportedUserId } from './errorReporting'
-import { hashPassword } from './passwordHash'
 
 const CF_ACCESS_MODE = import.meta.env.VITE_CF_ACCESS_MODE === 'true'
 
@@ -21,7 +20,7 @@ export { CF_ACCESS_MODE }
  */
 export function sanitizeUsername(rawId: string): string {
   let clean = (rawId || 'etudiant').toLowerCase().replace(/[^a-z0-9]/g, '_')
-  clean = clean.replace(/^[^a-z]+/, '') // commence obligatoirement par une lettre minuscule
+  clean = clean.replace(/^[^a-z]+/, '')
   if (!clean) clean = 'etudiant'
   return `sc_${clean.slice(0, 20)}`
 }
@@ -31,24 +30,47 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
     token: null,
     authenticatedApi: null,
     isLoading: true,
-    error: null
+    error: null,
   })
 
   const authenticatedApiRef = useRef<RpcStub<AuthenticatedApi> | null>(null)
   authenticatedApiRef.current = authState.authenticatedApi
 
+  const ssoInFlightRef = useRef(false)
+  const activeScUserIdRef = useRef<string | null>(null)
+
   useEffect(() => {
     const authenticatedApi = authState.authenticatedApi
     if (!authenticatedApi) return
     let cancelled = false
-    authenticatedApi.whoami().then((info) => {
-      if (!cancelled && info.type === 'user') setReportedUserId(info.id)
-    }).catch(() => {})
-    return () => { cancelled = true }
+    authenticatedApi
+      .whoami()
+      .then((info) => {
+        if (!cancelled && info.type === 'user') setReportedUserId(info.id)
+      })
+      .catch(() => {
+        // Si le jeton en cache n'est plus valide, nettoyer et redemander le SSO au parent StudyCloud
+        if (!cancelled) {
+          localStorage.removeItem('authToken')
+          activeScUserIdRef.current = null
+          setAuthState({
+            token: null,
+            authenticatedApi: null,
+            isLoading: false,
+            error: null,
+          })
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'DKD_STUDIO_READY' }, '*')
+          }
+        }
+      })
+    return () => {
+      cancelled = true
+    }
   }, [authState.authenticatedApi])
 
   const authenticateWithToken = (token: string) => {
-    setAuthState(prev => {
+    setAuthState((prev) => {
       if (prev.authenticatedApi) {
         prev.authenticatedApi[Symbol.dispose]()
       }
@@ -56,7 +78,7 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
         ...prev,
         authenticatedApi: null,
         isLoading: true,
-        error: null
+        error: null,
       }
     })
 
@@ -65,12 +87,12 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
       token,
       authenticatedApi,
       isLoading: false,
-      error: null
+      error: null,
     })
   }
 
   const authenticateWithCfAccess = () => {
-    setAuthState(prev => {
+    setAuthState((prev) => {
       if (prev.authenticatedApi) {
         prev.authenticatedApi[Symbol.dispose]()
       }
@@ -81,80 +103,63 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
       token: null,
       authenticatedApi,
       isLoading: false,
-      error: null
+      error: null,
     })
   }
 
   useEffect(() => {
     let unmounted = false
 
-    const authenticateWithStudyCloud = async (userId: string, displayName?: string) => {
+    const exchangeStudyCloudSso = async (
+      scUserId: string,
+      displayName?: string,
+      scAuthToken?: string
+    ) => {
+      if (!scAuthToken || ssoInFlightRef.current) return
+      const lastScId = localStorage.getItem('last_studycloud_user_id')
+      const storedToken = localStorage.getItem('authToken')
+      if (
+        lastScId === scUserId &&
+        storedToken &&
+        activeScUserIdRef.current === scUserId &&
+        authenticatedApiRef.current
+      ) {
+        return
+      }
+
+      ssoInFlightRef.current = true
       try {
-        const username = sanitizeUsername(userId)
-        const userPass = `sc_studycloud_pass_${username}_2026`
-        const lastScId = localStorage.getItem('last_studycloud_user_id')
-        const storedToken = localStorage.getItem('authToken')
-
-        // Si même utilisateur et jeton valide déjà en cache
-        if (lastScId === userId && storedToken) {
-          authenticateWithToken(storedToken)
-          return
-        }
-
-        if (lastScId && lastScId !== userId) {
+        if (lastScId && lastScId !== scUserId) {
           localStorage.removeItem('authToken')
         }
-
-        const passwordHash = await hashPassword(username, userPass)
-        let token: string | null = null
-
-        // 1. Tenter la connexion
-        try {
-          token = await publicApi.login(username, passwordHash)
-        } catch {
-          token = null
-        }
-
-        // 2. Si le compte n'existe pas, le créer automatiquement
-        if (!token) {
-          try {
-            token = await publicApi.createAccount(
-              username, 
-              displayName || `Étudiant StudyCloud`, 
-              passwordHash
-            )
-          } catch {
-            // Si le compte a été créé en parallèle, réessayer le login
-            try {
-              token = await publicApi.login(username, passwordHash)
-            } catch {
-              token = null
-            }
-          }
-        }
-
-        if (token && !unmounted) {
-          localStorage.setItem('authToken', token)
-          localStorage.setItem('last_studycloud_user_id', userId)
-          authenticateWithToken(token)
+        const res = await fetch('/api/auth/studycloud-sso', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${scAuthToken}`,
+          },
+          body: JSON.stringify({ displayName: displayName || undefined }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!unmounted && res.ok && data?.success && data?.token) {
+          localStorage.setItem('authToken', data.token)
+          localStorage.setItem('last_studycloud_user_id', data.user?.studycloudUserId || scUserId)
+          activeScUserIdRef.current = data.user?.studycloudUserId || scUserId
+          authenticateWithToken(data.token)
         } else if (!unmounted) {
-          // Relance automatique en arrière-plan sans jamais afficher d'écran de connexion
-          setTimeout(() => {
-            if (!unmounted) authenticateWithStudyCloud(userId, displayName)
-          }, 1200)
+          setAuthState((prev) => ({
+            ...prev,
+            isLoading: false,
+            error: prev.authenticatedApi ? null : (data?.error || null),
+          }))
         }
       } catch (err) {
-        console.warn('[StudyCloud SSO AutoAuth]', err)
+        console.warn('[DKD Studio SSO]', err)
         if (!unmounted) {
-          const storedToken = localStorage.getItem('authToken')
-          if (storedToken) {
-            authenticateWithToken(storedToken)
-          } else {
-            setTimeout(() => {
-              if (!unmounted) authenticateWithStudyCloud(userId, displayName)
-            }, 1800)
-          }
+          setAuthState((prev) => ({ ...prev, isLoading: false }))
         }
+      } finally {
+        ssoInFlightRef.current = false
       }
     }
 
@@ -162,32 +167,50 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
       authenticateWithCfAccess()
     } else {
       const urlParams = new URLSearchParams(window.location.search)
-      let scUserId = urlParams.get('sc_user_id') || urlParams.get('userId')
-      const scUserName = urlParams.get('sc_user_name') || urlParams.get('userName') || urlParams.get('studentName')
+      const hintUserId = urlParams.get('sc_hint_uid') || urlParams.get('sc_user_id')
+      const lastScId = localStorage.getItem('last_studycloud_user_id')
+      const storedToken = localStorage.getItem('authToken')
 
-      // S'il n'y a pas d'ID d'utilisateur dans l'URL, récupérer le cache ou créer une session persistante
-      if (!scUserId) {
-        scUserId = localStorage.getItem('last_studycloud_user_id') || localStorage.getItem('sc_studycloud_user_id')
-        if (!scUserId) {
-          scUserId = `studycloud_${Math.random().toString(36).substring(2, 8)}`
-          localStorage.setItem('sc_studycloud_user_id', scUserId)
+      // Réutilisation immédiate du jeton de session DKD Studio si le compte StudyCloud correspond
+      if (storedToken && (!hintUserId || !lastScId || lastScId === hintUserId)) {
+        activeScUserIdRef.current = lastScId || hintUserId || null
+        authenticateWithToken(storedToken)
+      }
+
+      // Signaler à StudyCloud (fenêtre parente) que DKD Studio est prêt à recevoir le SSO vérifié
+      const isEmbedded = window.parent && window.parent !== window
+      if (isEmbedded) {
+        window.parent.postMessage({ type: 'DKD_STUDIO_READY' }, '*')
+      }
+
+      // Ne jamais rester bloqué sur un écran de chargement infini si ouvert sans session StudyCloud
+      const fallbackTimer = window.setTimeout(() => {
+        if (!unmounted && !authenticatedApiRef.current) {
+          setAuthState((prev) => ({ ...prev, isLoading: false }))
+        }
+      }, isEmbedded ? 3200 : 400)
+
+      const handleMessage = (e: MessageEvent) => {
+        if (e.data && e.data.type === 'STUDYCLOUD_AUTH' && e.data.authToken && e.data.userId) {
+          exchangeStudyCloudSso(
+            String(e.data.userId),
+            e.data.userName ? String(e.data.userName) : undefined,
+            String(e.data.authToken)
+          )
         }
       }
+      window.addEventListener('message', handleMessage)
 
-      const decodedName = scUserName ? decodeURIComponent(scUserName) : undefined
-      authenticateWithStudyCloud(scUserId, decodedName)
-    }
-
-    const handleMessage = (e: MessageEvent) => {
-      if (e.data && e.data.type === 'STUDYCLOUD_AUTH' && e.data.userId) {
-        authenticateWithStudyCloud(e.data.userId, e.data.userName)
+      return () => {
+        unmounted = true
+        window.clearTimeout(fallbackTimer)
+        window.removeEventListener('message', handleMessage)
+        authenticatedApiRef.current?.[Symbol.dispose]()
       }
     }
-    window.addEventListener('message', handleMessage)
 
     return () => {
       unmounted = true
-      window.removeEventListener('message', handleMessage)
       authenticatedApiRef.current?.[Symbol.dispose]()
     }
   }, [publicApi])
@@ -202,7 +225,7 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
       window.location.assign('/cdn-cgi/access/logout')
       return
     }
-    setAuthState(prev => {
+    setAuthState((prev) => {
       if (prev.authenticatedApi) {
         prev.authenticatedApi[Symbol.dispose]()
       }
@@ -210,7 +233,7 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
         token: null,
         authenticatedApi: null,
         isLoading: false,
-        error: null
+        error: null,
       }
     })
     localStorage.removeItem('authToken')
@@ -221,6 +244,6 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
     ...authState,
     login,
     logout,
-    isAuthenticated: !!authState.authenticatedApi
+    isAuthenticated: !!authState.authenticatedApi,
   }
 }

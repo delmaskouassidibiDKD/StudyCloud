@@ -23,7 +23,8 @@ export function useServerConfigError(): boolean {
  * loading or when the admin hasn't set one.
  */
 export function useSiteName(): string {
-  return resolveSiteName(useContext(ServerConfigContext)?.siteName)
+  const name = resolveSiteName(useContext(ServerConfigContext)?.siteName)
+  return name === 'Cloudflare OS' ? 'DKD Studio' : name
 }
 
 /** Convenience: the gatekeeper vendors offered as sign-in methods (empty until config loads / none). */

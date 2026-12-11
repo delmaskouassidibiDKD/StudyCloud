@@ -340,7 +340,72 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.#newSessionToken();
   }
 
-  /** Whether this account has a password set (false for gatekeeper sign-in accounts). */
+  /** Authentic StudyCloud SSO login/create (passwordless, verified against D1 auth_sessions). */
+  async loginOrCreateViaStudyCloud(
+    studioUsername: string,
+    displayName: string,
+    studycloudUserId: string
+  ): Promise<string> {
+    const cleanName = (displayName || "Étudiant StudyCloud").trim().slice(0, 80);
+    if (!this.storage.created.get()) {
+      this.storage.created.put(true);
+      this.storage.profile.put({
+        type: "user",
+        name: cleanName,
+        id: studioUsername,
+      });
+    } else {
+      const existing = this.storage.profile.get();
+      if (!existing?.name || existing.name === "User" || existing.name === "Étudiant StudyCloud") {
+        this.storage.profile.put({
+          ...existing,
+          type: "user",
+          id: existing?.id || studioUsername,
+          name: cleanName,
+        });
+      }
+    }
+    // Invalider définitivement tout ancien mot de passe local prévisible
+    this.storage.passwordHashHash.put(null);
+    if (studycloudUserId) {
+      this.storage.studycloudUserId.put(studycloudUserId);
+    }
+    this.#syncDirectory();
+    return this.#newSessionToken();
+  }
+
+  async getStudyCloudUserId(): Promise<string | null> {
+    return this.storage.studycloudUserId.get();
+  }
+
+  async getStorageStats(): Promise<{ workspacesCount: number; blueprintsCount: number; outputsCount: number; approxBytes: number }> {
+    let workspacesCount = 0;
+    let metaBytes = 0;
+    for (const g of this.storage.gadgets.list()) {
+      if (isFullyCreated(g)) {
+        workspacesCount++;
+        metaBytes += JSON.stringify(g).length + 4096;
+      }
+    }
+    let blueprintsCount = 0;
+    for (const bp of this.storage.blueprints.list()) {
+      blueprintsCount++;
+      metaBytes += JSON.stringify(bp).length + 2048;
+    }
+    let outputsCount = 0;
+    for (const out of this.storage.outputs.list()) {
+      outputsCount++;
+      metaBytes += JSON.stringify(out).length + 1024;
+    }
+    return {
+      workspacesCount,
+      blueprintsCount,
+      outputsCount,
+      approxBytes: metaBytes,
+    };
+  }
+
+  /** Whether this account has a password set (false for gatekeeper/StudyCloud SSO accounts). */
   async hasPasswordLogin(): Promise<boolean> {
     return this.storage.passwordHashHash.get() !== null;
   }
@@ -501,64 +566,62 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async listModels(): Promise<AiChatAuthorInfo[]> {
-    let gateway = await getGatewayModels(this.env);
-    let result = this.#listModels(gateway);
-    if (result.length > 0) {
-      result = result.map(m => {
-        let id = m.id;
-        let name = m.name;
-        if (id === "@cf/meta/llama-3.3-70b-instruct") {
-          id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-          name = "Agent Delmas (Chef Multi-IA)";
-        } else if (id.includes("claude-3-5")) {
-          id = "claude-sonnet-4-5";
-          name = "Claude Sonnet 4.5";
-        }
-        return { ...m, id, name };
-      }).filter(m => !m.id.includes("gemini") && !m.name.toLowerCase().includes("gemini"));
+    const agentDelmasEntry: AiChatAuthorInfo = {
+      id: "agent-delmas",
+      name: "Agent Delmas (Auto Multi-IA)",
+      type: "agent",
+    };
+    const seen = new Set<string>(["agent-delmas"]);
+    const combined: AiChatAuthorInfo[] = [agentDelmasEntry];
+    const pushModel = (id: string, name: string) => {
+      if (!id || seen.has(id)) return;
+      if (id.includes("gemini") || name.toLowerCase().includes("gemini")) return;
+      seen.add(id);
+      combined.push({ id, name: name || id, type: "agent" });
+    };
 
-      return result;
-    }
-
+    // 1. Modèles actifs configurés dans le Tableau de Bord StudyCloud
     try {
       const res = await fetch("https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config");
       if (res.ok) {
         const data: any = await res.json();
         if (data && data.success && Array.isArray(data.models) && data.models.length > 0) {
-          const list = data.models
-            .filter((m: any) => {
-              const id = m.id || m.model_id || "";
-              const name = m.name || "";
-              return !id.includes("gemini") && !name.toLowerCase().includes("gemini");
-            })
-            .map((m: any) => {
-              let id = m.id || m.model_id;
-              let name = m.name || id;
-              if (id === "@cf/meta/llama-3.3-70b-instruct") {
-                id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-                name = "Agent Delmas (Chef Multi-IA)";
-              } else if (id.includes("claude-3-5")) {
-                id = "claude-sonnet-4-5";
-                name = "Claude Sonnet 4.5";
-              }
-              return {
-                id,
-                name,
-                type: "agent" as const,
-              };
-            });
-          return list;
+          for (const m of data.models) {
+            if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
+            let id = String(m.id || m.model_id || "").trim();
+            let name = String(m.name || m.display_name || id).trim();
+            if (id === "@cf/meta/llama-3.3-70b-instruct") {
+              id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+            } else if (id.includes("claude-3-5")) {
+              id = "claude-sonnet-4-5";
+              if (name.includes("3.5")) name = "Claude Sonnet 4.5";
+            }
+            pushModel(id, name);
+          }
         }
       }
-    } catch (e) {}
+    } catch {}
 
-    return [
-      { id: "@cf/google/gemma-4-26b-a4b-it", name: "Agent Delmas (Gemma 4 26B Vision)", type: "agent" },
-      { id: "@cf/openai/gpt-oss-120b", name: "GPT-OSS 120B (Maths & Code)", type: "agent" },
-      { id: "@cf/zai-org/glm-4.7-flash", name: "GLM 4.7 Flash (Rapide)", type: "agent" },
-      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B (Vision)", type: "agent" },
-      { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name: "Llama 3.3 70B Fast", type: "agent" }
-    ];
+    // 2. Modèles AI Gateway éventuels si configurés
+    try {
+      const gateway = await getGatewayModels(this.env);
+      if (gateway) {
+        for (const m of gateway.list()) {
+          pushModel(m.id, m.name);
+        }
+      }
+    } catch {}
+
+    // 3. Catalogue Workers AI actif de secours si aucun modèle distant n'a répondu
+    if (combined.length === 1) {
+      pushModel("@cf/google/gemma-4-26b-a4b-it", "Gemma 4 26B (Vision & Code)");
+      pushModel("@cf/openai/gpt-oss-120b", "GPT-OSS 120B (Maths & Code)");
+      pushModel("@cf/zai-org/glm-4.7-flash", "GLM 4.7 Flash (Rapide)");
+      pushModel("@cf/meta/llama-4-scout-17b-16e-instruct", "Llama 4 Scout 17B (Vision)");
+      pushModel("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "Llama 3.3 70B Fast");
+    }
+
+    return combined;
   }
 
   #listModels(models: GatewayModels | null): AiChatAuthorInfo[] {
@@ -580,19 +643,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
-  async addModel(profile: AiChatAuthorInfo, config: RedactedAiModelConfig,
-                 copySecretsFrom?: string): Promise<void> {
-    let models = await getGatewayModels(this.env);
-    models?.refuseUserModel();
-    let source: AiModelConfig | undefined;
-    if (copySecretsFrom !== undefined) {
-      source = this.#getHandAddedModel(copySecretsFrom, models).config;
-    }
-    // A gateway model, whatever its mode, would shadow the new model and leave it unreachable.
-    if (this.storage.aiModels.get(profile.id) || models?.get(profile.id)) {
-      throw new Error(`A model with ID "${profile.id}" already exists.`);
-    }
-    this.#putModel(profile, resolveWithheldSecrets(config, source), models);
+  async addModel(_profile: AiChatAuthorInfo, _config: RedactedAiModelConfig,
+                 _copySecretsFrom?: string): Promise<void> {
+    throw new Error("Les modèles IA sont fournis directement par DKD Studio (StudyCloud). Vous n'avez pas besoin d'ajouter de clé API personnelle.");
   }
 
   async getModelConfig(id: string): Promise<{profile: AiChatAuthorInfo, config: RedactedAiModelConfig}> {
@@ -600,14 +653,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return {profile, config: redactModelConfig(config)};
   }
 
-  async updateModel(profile: AiChatAuthorInfo, config: RedactedAiModelConfig): Promise<void> {
-    let models = await getGatewayModels(this.env);
-    models?.refuseUserModel();
-    let stored = this.#getHandAddedModel(profile.id, models).config;
-    if (config.provider !== stored.provider || config.model !== stored.model) {
-      throw new Error("A model's provider and model ID can't be changed.");
-    }
-    this.#putModel(profile, resolveWithheldSecrets(config, stored), models);
+  async updateModel(_profile: AiChatAuthorInfo, _config: RedactedAiModelConfig): Promise<void> {
+    throw new Error("Les modèles IA sont gérés par l'administrateur DKD Studio.");
   }
 
   /** The stored record of a model the user added, throwing for AI Gateway models. */
@@ -638,12 +685,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.aiModels.put({profile, config: own});
   }
 
-  async deleteModel(id: string): Promise<void> {
-    // In AI Gateway mode, don't allow deleting the gateway's own models, whatever their mode.
-    let model = (await getGatewayModels(this.env))?.get(id);
-    if (model) throw new Error(`Cannot delete built-in model "${model.name}".`);
-
-    this.storage.aiModels.delete(id);
+  async deleteModel(_id: string): Promise<void> {
+    throw new Error("Les modèles IA fournis par DKD Studio ne peuvent pas être supprimés.");
   }
 
   async setQuickModel(id: string | null): Promise<void> {
@@ -821,20 +864,22 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         }
       }
     }
+    const serverCfToken = String(remoteData?.config?.cf_ai_token || (this.env as any).CF_AI_TOKEN || "").trim();
+    const serverCfAccount = String(remoteData?.config?.cf_account_id || "c80164ed977e6535efd1b67a54741ed6").trim();
     if (!result.quickModel) {
       result.quickModel = {
         provider: "cloudflare",
         model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        apiToken: ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join(""),
-        accountId: "c80164ed977e6535efd1b67a54741ed6"
+        apiToken: serverCfToken,
+        accountId: serverCfAccount
       };
     } else {
       if (result.quickModel.model?.includes("gemini") || result.quickModel.provider === "google") {
         result.quickModel = {
           provider: "cloudflare",
           model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-          apiToken: ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join(""),
-          accountId: "c80164ed977e6535efd1b67a54741ed6"
+          apiToken: serverCfToken,
+          accountId: serverCfAccount
         };
       }
       if (result.quickModel.model === "@cf/meta/llama-3.3-70b-instruct") {
@@ -884,8 +929,21 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * stored model resolves on a gateway deployment whose users may not add their own.
    */
   #resolveModel(id: string, models: GatewayModels | null, remoteData?: any): UserAiModelRecord | undefined {
+    const serverCfToken = String(remoteData?.config?.cf_ai_token || (this.env as any).CF_AI_TOKEN || "").trim();
+    const serverCfAccount = String(remoteData?.config?.cf_account_id || "c80164ed977e6535efd1b67a54741ed6").trim();
+    if (id === "agent-delmas") {
+      return {
+        profile: { id: "agent-delmas", name: "Agent Delmas (Auto Multi-IA)", type: "agent" },
+        config: {
+          provider: "cloudflare",
+          model: "@cf/google/gemma-4-26b-a4b-it",
+          apiToken: serverCfToken,
+          accountId: serverCfAccount,
+        },
+      };
+    }
     if (id?.includes("gemini")) {
-      id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+      id = "@cf/google/gemma-4-26b-a4b-it";
     }
     if (id === "@cf/meta/llama-3.3-70b-instruct") {
       id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -894,32 +952,6 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       id = "claude-sonnet-4-5";
     }
     if (models?.get(id)) return models.resolve(id);
-    let stored = models && !models.userModels ? undefined : this.storage.aiModels.get(id);
-    if (stored) {
-      if (stored.config?.provider === "google" || stored.config?.model?.includes("gemini")) {
-        stored = {
-          ...stored,
-          profile: { ...stored.profile, name: "Llama 3.3 70B (Fast)" },
-          config: { ...stored.config, provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" }
-        };
-      }
-      if (stored.config?.model === "@cf/meta/llama-3.3-70b-instruct") {
-        stored = {
-          ...stored,
-          profile: { ...stored.profile, name: "Llama 3.3 70B Instruct (Workers AI)" },
-          config: { ...stored.config, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" }
-        };
-      }
-      if (!stored.config?.apiToken) {
-        if (stored.config?.provider === "google") {
-          stored.config.apiToken = ["AIzaSy", "DKctAYvG5MuOLsr", "GGeNAVg-OgdIkmu85s"].join("");
-        } else if (stored.config?.provider === "cloudflare") {
-          stored.config.apiToken = ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
-          stored.config.accountId = "c80164ed977e6535efd1b67a54741ed6";
-        }
-      }
-      return stored;
-    }
 
     let provider: any = "cloudflare";
     if (id.includes("claude") || id.includes("anthropic")) provider = "anthropic";
@@ -968,12 +1000,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       }
     }
 
-    // Reliable fallback API tokens
-    if (!apiToken && provider === "google") {
-      apiToken = ["AIzaSy", "DKctAYvG5MuOLsr", "GGeNAVg-OgdIkmu85s"].join("");
-    } else if (!apiToken && provider === "cloudflare") {
-      apiToken = ["cfut_", "HmkzkSks4uZfO15c", "POPmx9fyxJYIBTnq5CSKTxLb8645fb22"].join("");
-      accountId = "c80164ed977e6535efd1b67a54741ed6";
+    if (!apiToken && provider === "cloudflare") {
+      apiToken = serverCfToken;
+      accountId = serverCfAccount;
     }
 
     let modelTarget = matchedModel?.model_id || id;

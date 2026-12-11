@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { createRootRoute, Outlet, useRouterState } from '@tanstack/react-router'
 import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import { RpcStub } from 'capnweb'
@@ -136,11 +136,87 @@ function AuthenticatedShell({
   authenticatedApi: RpcStub<AuthenticatedApi>
   isWorkspaceEditor: boolean
 }) {
-  // Dans StudyCloud, les utilisateurs et étudiants accèdent directement à l'accueil
-  // L'onboarding est validé automatiquement en arrière-plan sans bloquer l'utilisateur
+  const [onboardingChecked, setOnboardingChecked] = useState(false)
+  const [needsWelcome, setNeedsWelcome] = useState(false)
+  const [completingWelcome, setCompletingWelcome] = useState(false)
+
   useEffect(() => {
-    authenticatedApi.completeOnboarding().catch(() => {})
+    let cancelled = false
+    authenticatedApi
+      .isOnboardingCompleted()
+      .then((completed) => {
+        if (!cancelled) {
+          setNeedsWelcome(!completed)
+          setOnboardingChecked(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNeedsWelcome(false)
+          setOnboardingChecked(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
   }, [authenticatedApi])
+
+  const handleFinishWelcome = async () => {
+    setCompletingWelcome(true)
+    try {
+      await authenticatedApi.completeOnboarding()
+    } catch {}
+    setNeedsWelcome(false)
+    setCompletingWelcome(false)
+  }
+
+  if (onboardingChecked && needsWelcome && !isWorkspaceEditor) {
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center justify-center overflow-y-auto bg-[#070b14] px-4 py-8 text-white">
+        <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0d1322] p-6 sm:p-8 shadow-2xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#ff4801]/15 border border-[#ff4801]/40 text-sm font-black text-[#ff4801]">
+              DKD
+            </div>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-white">Bienvenue sur DKD Studio</h1>
+              <p className="text-xs text-stone-400 mt-0.5">Votre atelier IA connecté à votre compte StudyCloud</p>
+            </div>
+          </div>
+
+          <div className="mt-6 space-y-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+              <p className="text-sm font-semibold text-white">Créez des applications ou discutez avec l&apos;IA</p>
+              <p className="mt-1 text-xs text-stone-400 leading-relaxed">
+                Générez des applications web complètes, des documents, des tableurs et des présentations directement dans vos espaces de travail.
+              </p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+              <p className="text-sm font-semibold text-white">Collaborez en temps réel</p>
+              <p className="mt-1 text-xs text-stone-400 leading-relaxed">
+                Partagez un espace de travail avec vos camarades ou collègues pour co-construire vos projets en direct.
+              </p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+              <p className="text-sm font-semibold text-white">Propulsé par Agent Delmas &amp; vos Crédits IA StudyCloud</p>
+              <p className="mt-1 text-xs text-stone-400 leading-relaxed">
+                Aucune clé API personnelle à configurer : choisissez Agent Delmas ou l&apos;un des modèles actifs fournis par StudyCloud et démarrez immédiatement.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleFinishWelcome}
+            disabled={completingWelcome}
+            className="mt-6 inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#ff4801] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#e64000] disabled:opacity-60"
+          >
+            {completingWelcome ? 'Ouverture de DKD Studio…' : 'Commencer sur DKD Studio →'}
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   // Normal app shell. The workspace editor is rendered fullscreen (no chrome); everything else
   // gets the persistent left-rail AppShell. Connection loss is surfaced by a chip in whichever of
