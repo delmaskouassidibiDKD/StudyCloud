@@ -25,6 +25,7 @@ export interface StudioChatMessage {
   mode?: 'agent' | 'lite' | 'plan' | 'fix';
   modelDisplay?: string;
   operations?: Array<{ action: 'write' | 'delete'; path: string }>;
+  commands?: Array<{ cmd: string; ok: boolean; output: string }>;
   creditsSpent?: number;
   imagePreview?: string;
   snapshotBefore?: Record<string, string>;

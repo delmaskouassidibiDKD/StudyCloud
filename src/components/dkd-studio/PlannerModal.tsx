@@ -89,7 +89,7 @@ export const PlannerModal: React.FC<PlannerModalProps> = ({
         <button
           type="button"
           onClick={handleSubmit}
-          className="px-4 py-2 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-xl transition-all shadow-md shadow-orange-500/20 cursor-pointer flex items-center gap-2 text-xs font-bold"
+          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md transition-colors cursor-pointer flex items-center gap-2 text-xs font-semibold"
         >
           <Send className="h-3.5 w-3.5" />
           Soumettre à l'Agent

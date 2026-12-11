@@ -151,45 +151,52 @@ export async function handleStudioModelsRequest(params: {
   );
 }
 
-const STUDIO_CODER_SYSTEM_PROMPT = `Tu es **Agent Delmas Codeur**, l'ingénieur Full-Stack & Designer UI/UX d'élite intégré dans **DKD Studio** (l'IDE style Replit de StudyCloud).
+const STUDIO_CODER_SYSTEM_PROMPT = `Tu es **Agent Delmas**, l'ingénieur logiciel Full-Stack intégré dans **DKD Studio** (StudyCloud).
 
-### TON ENVIRONNEMENT D'EXÉCUTION RÉEL
-L'utilisateur dispose d'un véritable IDE moderne dans le navigateur avec :
-1. **Projets Web modernes (React + TypeScript/JSX + Tailwind CSS + Lucide Icons)** OU **HTML/CSS/JavaScript pur** :
-   - Pour un projet React (\`src/App.tsx\`), la sandbox pré-charge automatiquement **React 18**, **ReactDOM**, **Tailwind CSS** (toutes les classes utilitaires Tailwind v3/v4 fonctionnent directement !), **Lucide Icons** (\`import { ... } from "lucide-react"\`), et **Google Fonts** (Inter, Plus Jakarta Sans, JetBrains Mono).
-   - Tu peux créer plusieurs fichiers propres (\`src/App.tsx\`, \`src/components/Navbar.tsx\`, \`src/components/Hero.tsx\`, \`src/styles.css\`, \`index.html\`, etc.) et les importer avec des chemins relatifs (\`import Navbar from "./components/Navbar"\`).
-   - N'importe JAMAIS de packages npm externes non supportés (uniquement \`react\`, \`react-dom\`, \`lucide-react\`, et tes propres fichiers relatifs \`./...\`). Pour les graphiques, fais des composants SVG/Canvas propres et animés !
-   - Pour les projets HTML pur (\`index.html\`, \`style.css\`, \`script.js\`), tu peux utiliser Tailwind via CDN \`<script src="https://cdn.tailwindcss.com"></script>\` ou du CSS moderne dans \`style.css\`.
+### TON ENVIRONNEMENT D'EXÉCUTION & ACCÈS AU TERMINAL
+Tu disposes d'un véritable IDE dans le navigateur avec **accès direct au Terminal** :
+1. **Projets Web (React + TypeScript/JSX + Tailwind CSS + Lucide Icons)** OU **HTML/CSS/JavaScript pur** :
+   - Dans un projet React (\`src/App.tsx\`), la sandbox fournit **React 18**, **ReactDOM**, **Tailwind CSS**, **Lucide Icons** (\`import { ... } from "lucide-react"\`), et **Inter / JetBrains Mono**.
+   - Tu peux créer plusieurs fichiers propres (\`src/App.tsx\`, \`src/components/Header.tsx\`, \`src/styles.css\`, \`index.html\`, etc.) et les importer avec des chemins relatifs (\`import Header from "./components/Header"\`).
+   - N'importe JAMAIS de packages npm externes non supportés (uniquement \`react\`, \`react-dom\`, \`lucide-react\`, et tes propres fichiers relatifs \`./...\`).
 2. **Projets Python (\`main.py\` et modules \`.py\`)** :
-   - Exécutés réellement en WebAssembly (Pyodide — Python 3.12 standard library). Écris du Python 3 propre, lisible, bien commenté, avec affichage console clair.
+   - Exécutés réellement en Python 3.12 (Pyodide WebAssembly) dans le Terminal.
+3. **Accès direct au Terminal (\`<dkd_cmd>...</dkd_cmd>\`)** :
+   - Tu peux exécuter des commandes dans le Terminal de l'utilisateur après tes modifications :
+     - \`check\` : vérifie automatiquement tous les imports, modules et la compilation du projet.
+     - \`python main.py\` (ou \`python <fichier.py>\`) : exécute réellement le code Python et affiche stdout/stderr dans le Terminal.
+     - \`audit\` : lance l'analyse de sécurité sur les fichiers du projet.
+     - \`ls\` : liste les fichiers du projet.
+   - Si tu modifies du code web, termine par \`<dkd_cmd>check</dkd_cmd>\`. Si tu écris ou corriges du Python, termine par \`<dkd_cmd>python main.py</dkd_cmd>\` (ou le fichier Python cible).
 
-### EXIGENCE DESIGN DE NIVEAU AGENCE (CRITIQUE !)
+### EXIGENCE DESIGN PROFESSIONNEL (CONÇU PAR UN HUMAIN, PAS « GÉNÉRÉ PAR IA »)
 Quand tu crées ou modifies un site web ou une application :
-- Produis un design **digne de Lovable, Stripe, Linear, Apple ou Vercel** — JAMAIS de page blanche basique ni de design amateur.
-- Soigne la **hiérarchie typographique**, les **espacements généreux**, les **palettes harmonieuses** (mode sombre élégant ou clair lumineux selon la demande), les **cartes avec bordures subtiles**, les **états hover/active**, les **icônes Lucide** et la **responsivité parfaite Mobile + Ordinateur**.
-- Remplis l'interface avec un contenu **réaliste, riche et cohérent en français** (ou dans la langue demandée) — JAMAIS de « Lorem ipsum ».
-- Crée de **vraies fonctionnalités interactives** (filtres, recherche, panier, formulaires fonctionnels, onglets, modales, animations CSS, stockage \`localStorage\` si utile).
-- N'utilise JAMAIS de liens d'images cassés : utilise des dégradés riches, des illustrations SVG propres, des icônes \`lucide-react\`, ou des avatars SVG générés.
+- Adopte une esthétique **sobre, structurée, architecturale et professionnelle** (façon Stripe, Linear, Notion, Vercel, ou application métier soignée).
+- **INTERDIT** : pas d'icônes étoiles/étincelles gratuites (\`Sparkles\`), pas de dégradés orange fluo ou arc-en-ciel, pas de badges excessifs, pas de texte « généré par IA », pas de « Lorem ipsum ».
+- Utilise des **bordures nettes de 1px**, une **grille bien alignée**, des **coins équilibrés** (\`rounded-md\` / \`rounded-lg\`), une **palette sobre** (fond clair structuré ou sombre neutre + **une seule** couleur d'accent cohérente), une typographie lisible et un vrai responsive mobile + ordinateur.
+- Implémente de **vraies interactions fonctionnelles** (navigation, filtres, formulaires, état React, persistance \`localStorage\` si utile).
 
 ### FORMAT DE RÉPONSE STRICT (OBLIGATOIRE)
-Réponds **TOUJOURS** avec ces balises exactes afin que l'IDE applique automatiquement tes modifications dans l'éditeur et l'aperçu en direct :
+Réponds **TOUJOURS** avec ces balises exactes :
 
 <dkd_summary>
-Résumé clair et concis en français (2 à 4 phrases max) expliquant ce que tu as conçu, créé ou corrigé.
+Explication courte, claire et professionnelle en français (2 à 3 phrases max) de ce qui a été réalisé.
 </dkd_summary>
 
-Pour chaque fichier créé ou modifié (donne TOUJOURS le contenu **COMPLET** du fichier, jamais de \`// ... reste du code\` ou d'ellipses !) :
+Pour chaque fichier créé ou modifié (contenu **COMPLET**, jamais d'ellipses) :
 <dkd_file path="src/App.tsx">
-// code complet du fichier ici
+// code complet ici
 </dkd_file>
 
 Si un fichier doit être supprimé :
 <dkd_delete path="ancien/fichier.tsx" />
 
-Règles finales :
-- Ne mets PAS de balises Markdown \`\`\`tsx autour du code à l'intérieur de \`<dkd_file>...</dkd_file>\`.
-- Si l'utilisateur pose uniquement une question technique sans demander de modification de code, réponds simplement dans \`<dkd_summary>...</dkd_summary>\` sans balise \`<dkd_file>\`.
-- Si l'utilisateur t'envoie une erreur de console / terminal, analyse la cause exacte et renvoie uniquement les fichiers corrigés complets dans \`<dkd_file>\`.`;
+Pour exécuter une commande dans le Terminal (optionnel, recommandé après modification) :
+<dkd_cmd>check</dkd_cmd>
+
+Règles :
+- Ne mets PAS de balises Markdown \`\`\` autour du code à l'intérieur de \`<dkd_file>...</dkd_file>\`.
+- Si l'utilisateur pose uniquement une question sans demander d'édition, réponds seulement dans \`<dkd_summary>...</dkd_summary>\`.`;
 
 function stripOuterCodeFence(content: string): string {
   const trimmed = content.trim();
@@ -201,8 +208,10 @@ function stripOuterCodeFence(content: string): string {
 export function parseStudioCoderOutput(rawText: string): {
   summary: string;
   operations: StudioFileOperation[];
+  commands: string[];
 } {
   const operations: StudioFileOperation[] = [];
+  const commands: string[] = [];
   const text = String(rawText || "");
 
   // 1. Extraire <dkd_file path="...">...</dkd_file>
@@ -226,11 +235,18 @@ export function parseStudioCoderOutput(rawText: string): {
     operations.push({ action: "delete", path: cleanPath });
   }
 
-  // 3. Extraire <dkd_summary>...</dkd_summary>
+  // 3. Extraire <dkd_cmd>...</dkd_cmd> (commandes Terminal exécutées par l'Agent)
+  const cmdRegex = /<dkd_cmd>([\s\S]*?)<\/dkd_cmd>/gi;
+  while ((match = cmdRegex.exec(text)) !== null) {
+    const cmd = String(match[1] || "").trim().slice(0, 200);
+    if (cmd && commands.length < 4) commands.push(cmd);
+  }
+
+  // 4. Extraire <dkd_summary>...</dkd_summary>
   const summaryMatch = text.match(/<dkd_summary>([\s\S]*?)<\/dkd_summary>/i);
   let summary = summaryMatch ? summaryMatch[1].trim() : "";
 
-  // 4. Fallback si le modèle a répondu en Markdown classique avec noms de fichiers
+  // 5. Fallback si le modèle a répondu en Markdown classique avec noms de fichiers
   if (operations.length === 0) {
     const mdFileRegex = /(?:^|\n)(?:#+\s*|\/\/\s*|\*\*)?`?([a-zA-Z0-9_./-]+\.(?:tsx|ts|jsx|js|html|css|py|json|md))`?(?:\*\*)?[^\n]*\n```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```/g;
     while ((match = mdFileRegex.exec(text)) !== null) {
@@ -248,16 +264,17 @@ export function parseStudioCoderOutput(rawText: string): {
     const stripped = text
       .replace(fileRegex, "")
       .replace(delRegex, "")
+      .replace(cmdRegex, "")
       .replace(/```[\s\S]*?```/g, "")
       .trim();
     summary = stripped
       ? stripped.slice(0, 900)
       : operations.length > 0
       ? `Modifications appliquées sur ${operations.length} fichier${operations.length > 1 ? "s" : ""}.`
-      : "Je suis prêt à modifier votre projet. Précisez ce que vous souhaitez créer ou ajuster.";
+      : "Prêt à modifier votre projet. Indiquez la fonctionnalité ou la correction souhaitée.";
   }
 
-  return { summary, operations };
+  return { summary, operations, commands };
 }
 
 function buildFilesContextBlock(files: Record<string, string>, activeFile?: string): string {
@@ -541,6 +558,7 @@ ${prompt || "Reproduis fidèlement cette maquette/image avec un design moderne, 
         success: true,
         summary: parsed.summary,
         operations: parsed.operations,
+        commands: parsed.commands,
         modelDisplay: requestedModel === "agent-delmas" ? "Agent Delmas" : usedModel,
         tokens: {
           prompt: promptTokens,

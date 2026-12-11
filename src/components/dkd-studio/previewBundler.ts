@@ -338,25 +338,35 @@ function buildReactProjectBundle(
     }
 
     function resolveVirtualFile(specifier, fromPath) {
-      if (specifier.startsWith('@/')) {
-        specifier = 'src/' + specifier.slice(2);
+      var rawSpec = String(specifier || '').trim();
+      if (rawSpec.startsWith('@/')) {
+        rawSpec = 'src/' + rawSpec.slice(2);
       }
-      var base = specifier.startsWith('.') ? normalizePath(fromPath, specifier) : specifier.replace(/^\\/+/, '');
-      var tries = [
-        base,
-        base + '.tsx',
-        base + '.ts',
-        base + '.jsx',
-        base + '.js',
-        base + '.json',
-        base + '/index.tsx',
-        base + '/index.ts',
-        base + '/index.jsx',
-        base + '/index.js'
-      ];
-      for (var i = 0; i < tries.length; i++) {
-        if (Object.prototype.hasOwnProperty.call(VFS, tries[i])) {
-          return tries[i];
+      var candidates = [];
+      if (fromPath && rawSpec.startsWith('.')) {
+        candidates.push(normalizePath(fromPath, rawSpec));
+      }
+      candidates.push(rawSpec.replace(/^\\.\\/+/, '').replace(/^\\/+/, ''));
+
+      for (var c = 0; c < candidates.length; c++) {
+        var base = candidates[c];
+        if (!base) continue;
+        var tries = [
+          base,
+          base + '.tsx',
+          base + '.ts',
+          base + '.jsx',
+          base + '.js',
+          base + '.json',
+          base + '/index.tsx',
+          base + '/index.ts',
+          base + '/index.jsx',
+          base + '/index.js'
+        ];
+        for (var i = 0; i < tries.length; i++) {
+          if (Object.prototype.hasOwnProperty.call(VFS, tries[i])) {
+            return tries[i];
+          }
         }
       }
       return null;
@@ -370,9 +380,9 @@ function buildReactProjectBundle(
       if (specifier === 'framer-motion' || specifier === 'motion/react') return motionShimModule;
       if (/\\.css$/i.test(specifier)) return {};
 
-      var resolved = resolveVirtualFile(specifier, fromPath || ENTRY);
+      var resolved = resolveVirtualFile(specifier, fromPath || '');
       if (!resolved) {
-        throw new Error('Module introuvable : "' + specifier + '" (depuis ' + fromPath + ')');
+        throw new Error('Module introuvable : "' + specifier + '"' + (fromPath ? ' (depuis ' + fromPath + ')' : ''));
       }
       if (moduleCache[resolved]) return moduleCache[resolved].exports;
 
@@ -427,7 +437,7 @@ function buildReactProjectBundle(
     }
 
     try {
-      var entryMod = requireModule('./' + ENTRY, '');
+      var entryMod = requireModule(ENTRY, '');
       var RootComponent = entryMod.default || entryMod.App || Object.values(entryMod).find(function(v) { return typeof v === 'function'; });
       if (!RootComponent) {
         // Si le point d'entrée a monté lui-même via createRoot

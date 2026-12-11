@@ -362,11 +362,12 @@ export async function handleDkdStudioRoutes(
   await ensureDkdStudioTables(db);
 
   // Authentification stricte requise pour toutes les routes /api/studio/*
+  // NB: getAuthUser retourne le payload JWT StudyCloud { userId, email, role }
   const authUser = await getAuthUser(request, db);
-  if (!authUser?.id) {
+  const userId = String(authUser?.userId || authUser?.id || '').trim();
+  if (!userId || userId === 'default-user') {
     return errorResponse('Session StudyCloud requise pour accéder à DKD Studio.', 401, origin);
   }
-  const userId = String(authUser.id);
 
   // ==========================================================================
   // 2. GET /api/studio/projects — Liste des projets de l'utilisateur

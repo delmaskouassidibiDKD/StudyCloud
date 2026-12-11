@@ -1,6 +1,5 @@
 import React, { Suspense, lazy } from 'react';
 import { Loader2 } from 'lucide-react';
-import { DelmasRobot } from './DelmasRobot';
 
 interface RedRobotMenuViewProps {
   onBack: () => void;
@@ -12,17 +11,11 @@ export const RedRobotMenuView: React.FC<RedRobotMenuViewProps> = ({ onBack }) =>
   return (
     <Suspense
       fallback={
-        <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-80px)] min-h-[560px] bg-[#0c0e14] rounded-2xl border border-white/10 text-white gap-4">
-          <div className="relative flex items-center justify-center">
-            <DelmasRobot size={48} />
-            <Loader2 className="w-5 h-5 animate-spin text-orange-400 absolute -bottom-1 -right-1" />
-          </div>
-          <div className="text-center">
-            <p className="text-sm font-bold text-white">Chargement de DKD Studio…</p>
-            <p className="text-xs text-neutral-400 mt-1">
-              Initialisation de l&apos;éditeur de code, de l&apos;aperçu temps réel et d&apos;Agent Delmas
-            </p>
-          </div>
+        <div className="absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] flex flex-col items-center justify-center bg-slate-50 dark:bg-[#0b0f19] text-slate-700 dark:text-slate-200 gap-3">
+          <Loader2 className="w-6 h-6 animate-spin text-indigo-600 dark:text-indigo-400" />
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Ouverture de DKD Studio…
+          </p>
         </div>
       }
     >

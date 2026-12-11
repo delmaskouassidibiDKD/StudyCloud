@@ -34,6 +34,7 @@ export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/projects`, {
     method: 'GET',
+    credentials: 'include',
     headers: authHeaders(),
   });
   const data = await res.json().catch(() => null);
@@ -47,6 +48,7 @@ export async function getStudioProject(projectId: string): Promise<StudioProject
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/projects/${encodeURIComponent(projectId)}`, {
     method: 'GET',
+    credentials: 'include',
     headers: authHeaders(),
   });
   const data = await res.json().catch(() => null);
@@ -68,6 +70,7 @@ export async function saveStudioProject(payload: {
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/projects`, {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(),
     body: JSON.stringify({
       ...payload,
@@ -80,6 +83,7 @@ export async function saveStudioProject(payload: {
         mode: m.mode,
         modelDisplay: m.modelDisplay,
         operations: m.operations,
+        commands: m.commands,
         creditsSpent: m.creditsSpent,
       })),
     }),
@@ -95,6 +99,7 @@ export async function deleteStudioProject(projectId: string): Promise<void> {
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/projects/${encodeURIComponent(projectId)}`, {
     method: 'DELETE',
+    credentials: 'include',
     headers: authHeaders(),
   });
   const data = await res.json().catch(() => null);
@@ -121,6 +126,7 @@ export async function publishStudioSite(payload: {
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/publish`, {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(),
     body: JSON.stringify(payload),
   });
@@ -137,6 +143,7 @@ export async function unpublishStudioSite(projectId: string): Promise<{
   const base = getWorkerApiUrl();
   const res = await fetch(`${base}/api/studio/unpublish`, {
     method: 'POST',
+    credentials: 'include',
     headers: authHeaders(),
     body: JSON.stringify({ projectId }),
   });
@@ -195,6 +202,7 @@ export async function runStudioCoderAgent(payload: {
 }): Promise<{
   summary: string;
   operations: StudioFileOperation[];
+  commands?: string[];
   modelDisplay: string;
   credits?: {
     spent: number;

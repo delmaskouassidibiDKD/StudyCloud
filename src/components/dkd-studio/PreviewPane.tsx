@@ -7,10 +7,10 @@ import {
   ExternalLink,
   Search,
   ChevronDown,
-  Sparkles,
   Globe,
   ZoomIn,
   ZoomOut,
+  Wrench,
 } from 'lucide-react';
 import { STUDIO_DEVICES, StudioDeviceConfig } from './deviceConfigs';
 
@@ -70,71 +70,81 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setTimeout(() => URL.revokeObjectURL(url), 15_000);
   };
 
-  const displaySlug = (projectName || 'mon-projet')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'mon-projet';
+  const displaySlug =
+    (projectName || 'mon-projet')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'mon-projet';
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-[#0b0d13] text-neutral-100 relative">
-      {/* Barre de navigation Preview */}
-      <div className="px-2.5 py-2 border-b border-white/10 bg-[#141720] flex flex-wrap items-center justify-between gap-2 shrink-0">
-        {/* Sélecteur Bureau / Tablette / Smartphone */}
-        <div className="flex items-center gap-1 bg-[#0d0f15] p-0.5 rounded-lg border border-white/10">
+    <div className="flex flex-col h-full w-full min-h-0 bg-slate-100 dark:bg-[#0b0f19] text-slate-800 dark:text-slate-100 relative">
+      {/* Barre URL & format d'affichage */}
+      <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111623] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-md border border-slate-200 dark:border-slate-700">
           <button
             type="button"
-            onClick={() => { setViewportMode('desktop'); setDeviceDropdownOpen(false); }}
-            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-              viewportMode === 'desktop' ? 'bg-orange-500 text-white' : 'text-neutral-400 hover:text-white'
+            onClick={() => {
+              setViewportMode('desktop');
+              setDeviceDropdownOpen(false);
+            }}
+            className={`p-1.5 rounded cursor-pointer transition-colors ${
+              viewportMode === 'desktop'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
-            title="Aperçu Ordinateur"
+            title="Vue ordinateur"
           >
             <Monitor className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => { setViewportMode('tablet'); setDeviceDropdownOpen(false); }}
-            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-              viewportMode === 'tablet' ? 'bg-orange-500 text-white' : 'text-neutral-400 hover:text-white'
+            onClick={() => {
+              setViewportMode('tablet');
+              setDeviceDropdownOpen(false);
+            }}
+            className={`p-1.5 rounded cursor-pointer transition-colors ${
+              viewportMode === 'tablet'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
-            title="Aperçu Tablette"
+            title="Vue tablette"
           >
             <Tablet className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setViewportMode('mobile')}
-            className={`p-1.5 rounded-md cursor-pointer transition-colors ${
-              viewportMode === 'mobile' ? 'bg-orange-500 text-white' : 'text-neutral-400 hover:text-white'
+            className={`p-1.5 rounded cursor-pointer transition-colors ${
+              viewportMode === 'mobile'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
-            title="Émulateur Smartphones"
+            title="Émulateur smartphone"
           >
             <Smartphone className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Barre URL / État live */}
-        <div className="flex-1 min-w-[140px] flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#0d0f15] border border-white/10 text-[11px] text-neutral-300 truncate">
-          <Globe className={`w-3.5 h-3.5 shrink-0 ${isPublished ? 'text-emerald-400' : 'text-sky-400'}`} />
+        <div className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1 rounded-md bg-slate-50 dark:bg-[#0d111a] border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+          <Globe className={`w-3.5 h-3.5 shrink-0 ${isPublished ? 'text-emerald-500' : 'text-slate-400'}`} />
           <span className="truncate font-mono">
-            {isPublished && publishedUrl ? publishedUrl.replace(/^https?:\/\//, '') : `dkd.studio/${displaySlug}`}
+            {isPublished && publishedUrl ? publishedUrl.replace(/^https?:\/\//, '') : `apercu/${displaySlug}`}
           </span>
         </div>
 
-        {/* Boutons Refresh & Nouvel onglet */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onRefresh}
-            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            title="Recharger l'aperçu"
+            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            title="Recharger"
           >
             <RotateCw className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={handleOpenInNewTab}
-            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             title="Ouvrir dans un nouvel onglet"
           >
             <ExternalLink className="w-3.5 h-3.5" />
@@ -142,31 +152,33 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       </div>
 
-      {/* Sous-barre sélecteur d'appareil (en mode mobile/tablette) */}
+      {/* Sélecteur d'appareil (tablette/mobile) */}
       {viewportMode !== 'desktop' && (
-        <div className="px-3 py-1.5 border-b border-white/5 bg-[#10131b] flex items-center justify-between gap-2 text-xs shrink-0 relative">
+        <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131927] flex items-center justify-between gap-2 text-xs shrink-0 relative">
           {viewportMode === 'mobile' ? (
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setDeviceDropdownOpen((o) => !o)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 text-[11px] font-medium cursor-pointer"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-[#182032] border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
               >
-                <Smartphone className="w-3 h-3 text-orange-400" />
+                <Smartphone className="w-3 h-3 text-slate-400" />
                 <span>{selectedDevice.label}</span>
-                <span className="text-neutral-500">({selectedDevice.width}×{selectedDevice.height})</span>
-                <ChevronDown className="w-3 h-3 text-neutral-400" />
+                <span className="text-slate-400">
+                  ({selectedDevice.width}×{selectedDevice.height})
+                </span>
+                <ChevronDown className="w-3 h-3 text-slate-400" />
               </button>
 
               {deviceDropdownOpen && (
-                <div className="absolute left-0 top-full mt-1.5 w-64 rounded-xl bg-[#181b25] border border-white/15 shadow-2xl z-40 p-2">
+                <div className="absolute left-0 top-full mt-1 w-64 rounded-lg bg-white dark:bg-[#161d2e] border border-slate-200 dark:border-slate-700 shadow-xl z-40 p-2">
                   <div className="relative mb-2">
-                    <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       value={deviceSearch}
                       onChange={(e) => setDeviceSearch(e.target.value)}
-                      placeholder="iPhone, Samsung, Pixel, Tecno..."
-                      className="w-full rounded-lg bg-[#0d0f15] border border-white/10 pl-8 pr-2 py-1.5 text-xs text-white focus:outline-none focus:border-orange-500"
+                      placeholder="Rechercher un modèle..."
+                      className="w-full rounded-md bg-slate-50 dark:bg-[#0d111a] border border-slate-300 dark:border-slate-700 pl-8 pr-2 py-1 text-xs focus:outline-none focus:border-indigo-500"
                     />
                   </div>
                   <div className="max-h-56 overflow-y-auto space-y-0.5">
@@ -178,14 +190,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                           setSelectedDeviceId(dev.id);
                           setDeviceDropdownOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs cursor-pointer transition-colors ${
+                        className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs cursor-pointer ${
                           dev.id === selectedDeviceId
-                            ? 'bg-orange-500/20 text-orange-300 font-semibold'
-                            : 'text-neutral-300 hover:bg-white/5'
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
                         <span className="truncate">{dev.label}</span>
-                        <span className="text-[10px] text-neutral-500">{dev.width}×{dev.height}</span>
+                        <span className="text-[10px] text-slate-400">
+                          {dev.width}×{dev.height}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -193,24 +207,24 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               )}
             </div>
           ) : (
-            <span className="text-[11px] text-neutral-400">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
               iPad Air ({selectedDevice.width}×{selectedDevice.height})
             </span>
           )}
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setZoomPercent((z) => Math.max(45, z - 10))}
-              className="p-1 rounded hover:bg-white/10 text-neutral-400 hover:text-white cursor-pointer"
+              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] font-mono text-neutral-400 w-9 text-center">{zoomPercent}%</span>
+            <span className="text-[11px] font-mono text-slate-500 w-9 text-center">{zoomPercent}%</span>
             <button
               type="button"
               onClick={() => setZoomPercent((z) => Math.min(110, z + 10))}
-              className="p-1 rounded hover:bg-white/10 text-neutral-400 hover:text-white cursor-pointer"
+              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -218,13 +232,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       )}
 
-      {/* Zone de rendu Iframe Sandboxée (origine opaque -> 100 % isolée de StudyCloud) */}
-      <div className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center bg-[#090b10]">
+      {/* Zone de rendu Iframe Sandboxée */}
+      <div className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center bg-slate-200/70 dark:bg-[#090d16]">
         {viewportMode === 'desktop' ? (
           <iframe
             key={refreshNonce}
             srcDoc={compiledHtml}
-            title="Aperçu DKD Studio"
+            title="Aperçu"
             sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
             className="w-full h-full border-0 bg-white"
           />
@@ -236,7 +250,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 height: `${Math.round((selectedDevice.height * zoomPercent) / 100)}px`,
                 borderRadius: `${Math.round((selectedDevice.radius * zoomPercent) / 100)}px`,
               }}
-              className="relative bg-neutral-950 border-[6px] border-neutral-800 shadow-[0_24px_80px_rgba(0,0,0,0.7)] overflow-hidden ring-1 ring-white/15 shrink-0"
+              className="relative bg-slate-950 border-[6px] border-slate-800 shadow-2xl overflow-hidden shrink-0"
             >
               {selectedDevice.notch === 'dynamic-island' && (
                 <div className="absolute top-2 left-1/2 -translate-x-1/2 w-20 h-4 rounded-full bg-black z-20 pointer-events-none" />
@@ -247,7 +261,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <iframe
                 key={refreshNonce}
                 srcDoc={compiledHtml}
-                title={`Aperçu ${selectedDevice.label}`}
+                title={selectedDevice.label}
                 sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
                 style={{
                   width: `${selectedDevice.width}px`,
@@ -261,20 +275,23 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         )}
 
-        {/* Bouton flottant Auto-Fix si erreur détectée dans la preview */}
         {recentErrors.length > 0 && (
           <div className="absolute bottom-3 left-3 right-3 z-30 flex justify-center pointer-events-none">
-            <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl bg-[#181219]/95 border border-rose-500/40 px-3.5 py-2 shadow-2xl backdrop-blur-md max-w-md w-full">
+            <div className="pointer-events-auto flex items-center gap-3 rounded-lg bg-white dark:bg-[#161c2c] border border-rose-300 dark:border-rose-800 px-3.5 py-2 shadow-lg max-w-md w-full">
               <div className="flex-1 min-w-0">
-                <p className="text-[11px] font-bold text-rose-300">Erreur détectée dans l'aperçu</p>
-                <p className="text-[11px] text-neutral-300 truncate">{recentErrors[recentErrors.length - 1]}</p>
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  Erreur d&apos;exécution détectée
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate font-mono">
+                  {recentErrors[recentErrors.length - 1]}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => onFixErrorsWithAi(recentErrors.slice(-3).join('\n'))}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
               >
-                <Sparkles className="w-3 h-3" />
+                <Wrench className="w-3 h-3" />
                 Corriger
               </button>
             </div>
