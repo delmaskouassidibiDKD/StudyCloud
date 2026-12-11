@@ -1,16 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BookOpen,
-  CreditCard,
   Download,
-  FileText,
-  Globe,
-  HardDrive,
   ShieldAlert,
   ShieldCheck,
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  CreditWalletIcon,
+  GoldenBookIcon,
+  ProjectClipboardIcon,
+  AgentSkillsLogo,
+  PublicationGlobeLogo,
+  TranslatorGlobeIcon,
+} from './UserOriginalIcons';
 import { scanProjectSecurity } from './securityScanner';
 import { StudioCreditsState } from './types';
 
@@ -49,17 +52,18 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
   const findings = useMemo(() => scanProjectSecurity(files), [files]);
 
   return (
-    <div className="fixed inset-0 z-[9998] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-xl bg-white dark:bg-[#111623] border border-slate-200 dark:border-slate-800 shadow-2xl text-slate-900 dark:text-slate-100">
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between sticky top-0 bg-white dark:bg-[#111623] z-10">
+    <div className="fixed inset-0 z-[9998] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl bg-[#18181b] border border-neutral-800 shadow-2xl text-neutral-100">
+        {/* En-tête fidèle à WrenchDrawer.tsx */}
+        <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between sticky top-0 bg-[#18181b] z-10">
           <div className="flex items-center gap-2.5">
-            <Wrench className="w-4 h-4 text-slate-500" />
-            <h2 className="text-sm font-bold">
+            <Wrench className="w-4 h-4 text-neutral-300" />
+            <h2 className="text-sm font-bold text-white">
               {subView === 'security'
                 ? 'Centre de sécurité'
                 : subView === 'guide'
-                ? 'Documentation DKD Studio'
-                : 'Outils du projet'}
+                ? 'Apprendre à bien coder avec Agent Delmas'
+                : 'Outils'}
             </h2>
           </div>
           <div className="flex items-center gap-1.5">
@@ -67,7 +71,7 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView('menu')}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs text-neutral-200 cursor-pointer"
               >
                 Retour
               </button>
@@ -75,133 +79,159 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-neutral-800 border border-neutral-700 hover:bg-neutral-700 text-neutral-200 flex items-center justify-center text-xs cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              ✕
             </button>
           </div>
         </div>
 
-        <div className="p-5">
+        <div className="p-4 space-y-2">
           {subView === 'menu' && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2.5 mb-3">
-                <button
-                  type="button"
-                  onClick={() => { onClose(); onOpenCredits(); }}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161d2e] p-3 text-left hover:border-indigo-500 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-                    <span className="text-[11px] font-semibold">Crédits StudyCloud</span>
-                    <CreditCard className="w-4 h-4" />
+            <>
+              {/* 1. Crédits & Abonnement (avec son icône CreditWalletIcon) */}
+              <button
+                type="button"
+                onClick={() => { onClose(); onOpenCredits(); }}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <CreditWalletIcon className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-white">Crédits &amp; Abonnement</p>
+                    <span className="text-[11px] font-semibold text-emerald-400">
+                      {credits ? `${credits.balance.toFixed(1)} cr.` : ''}
+                    </span>
                   </div>
-                  <p className="mt-1 text-lg font-bold">{credits ? credits.balance.toFixed(1) : '—'}</p>
-                  <p className="text-[11px] text-indigo-600 dark:text-indigo-400">Recharger</p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => { onClose(); onOpenStorage(); }}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161d2e] p-3 text-left hover:border-indigo-500 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-                    <span className="text-[11px] font-semibold">Taille projet</span>
-                    <HardDrive className="w-4 h-4" />
-                  </div>
-                  <p className="mt-1 text-lg font-bold">{formatBytes(projectSizeBytes)}</p>
-                  <p className="text-[11px] text-indigo-600 dark:text-indigo-400">Mon stockage</p>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => { onClose(); onOpenPlanner(); }}
-                className="w-full flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#151c2c] hover:bg-slate-100 dark:hover:bg-[#1c2538] border border-slate-200 dark:border-slate-800 text-left cursor-pointer"
-              >
-                <FileText className="w-4 h-4 text-slate-500 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold">Plan &amp; architecture</p>
-                  <p className="text-[11px] text-slate-500">Rédiger les spécifications avant génération.</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Vérifier vos crédits restants ou recharger depuis StudyCloud.
+                  </p>
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => { onClose(); onOpenPublish(); }}
-                className="w-full flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#151c2c] hover:bg-slate-100 dark:hover:bg-[#1c2538] border border-slate-200 dark:border-slate-800 text-left cursor-pointer"
-              >
-                <Globe className="w-4 h-4 text-slate-500 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold">Publication web</p>
-                  <p className="text-[11px] text-slate-500">Mettre en ligne avec lien public ou privé.</p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSubView('security')}
-                className="w-full flex items-center justify-between gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#151c2c] hover:bg-slate-100 dark:hover:bg-[#1c2538] border border-slate-200 dark:border-slate-800 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  {findings.length > 0 ? (
-                    <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
-                  ) : (
-                    <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                  )}
-                  <div>
-                    <p className="text-xs font-semibold">Centre de sécurité</p>
-                    <p className="text-[11px] text-slate-500">
-                      {findings.length === 0
-                        ? 'Aucune vulnérabilité détectée.'
-                        : `${findings.length} alerte(s) détectée(s).`}
-                    </p>
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => { onExportZip(); onClose(); }}
-                className="w-full flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#151c2c] hover:bg-slate-100 dark:hover:bg-[#1c2538] border border-slate-200 dark:border-slate-800 text-left cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-slate-500 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold">Exporter en ZIP</p>
-                  <p className="text-[11px] text-slate-500">Télécharger l&apos;ensemble des fichiers sources.</p>
-                </div>
-              </button>
-
+              {/* 2. Apprendre à bien coder et utiliser Agent Delmas (GoldenBookIcon) */}
               <button
                 type="button"
                 onClick={() => setSubView('guide')}
-                className="w-full flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#151c2c] hover:bg-slate-100 dark:hover:bg-[#1c2538] border border-slate-200 dark:border-slate-800 text-left cursor-pointer"
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
               >
-                <BookOpen className="w-4 h-4 text-slate-500 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold">Commandes Terminal &amp; guide</p>
-                  <p className="text-[11px] text-slate-500">Web React/Tailwind, Python 3 et vérification automatique.</p>
+                <GoldenBookIcon className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-white">Apprendre à bien coder &amp; utiliser Agent Delmas</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Guide pratique Web, Python 3 et commandes Terminal de l&apos;agent.
+                  </p>
                 </div>
               </button>
-            </div>
+
+              {/* 3. Plan & Conception (ProjectClipboardIcon) */}
+              <button
+                type="button"
+                onClick={() => { onClose(); onOpenPlanner(); }}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <ProjectClipboardIcon className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-white">Plan &amp; Conception de l&apos;Application</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Écrire le plan et la structure dans une page dédiée puis le soumettre à l&apos;agent.
+                  </p>
+                </div>
+              </button>
+
+              {/* 4. Publication (PublicationGlobeLogo) */}
+              <button
+                type="button"
+                onClick={() => { onClose(); onOpenPublish(); }}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <PublicationGlobeLogo className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-white">Publication</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Publier une version partagée de votre site sur Internet (Public ou Privé).
+                  </p>
+                </div>
+              </button>
+
+              {/* 5. Compétences de l'agent & Terminal (AgentSkillsLogo) */}
+              <button
+                type="button"
+                onClick={() => setSubView('security')}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <AgentSkillsLogo className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-white">Centre de sécurité</p>
+                    <span className={`text-[11px] font-semibold ${findings.length > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      {findings.length === 0 ? 'Sain' : `${findings.length} alerte(s)`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Détecter les vulnérabilités, clés exposées et injections dangereuses.
+                  </p>
+                </div>
+              </button>
+
+              {/* 6. Stockage StudyCloud (TranslatorGlobeIcon / Storage) */}
+              <button
+                type="button"
+                onClick={() => { onClose(); onOpenStorage(); }}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <TranslatorGlobeIcon className="w-9 h-9 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-white">Mon Stockage StudyCloud</p>
+                    <span className="text-[11px] text-neutral-400">{formatBytes(projectSizeBytes)}</span>
+                  </div>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Gérer le stockage D1/R2 de vos projets et sites publiés.
+                  </p>
+                </div>
+              </button>
+
+              {/* 7. Exporter le projet (.ZIP) */}
+              <button
+                type="button"
+                onClick={() => { onExportZip(); onClose(); }}
+                className="w-full flex items-center gap-3.5 p-3 rounded-xl bg-[#1e1e22] hover:bg-[#27272c] border border-neutral-800 text-left cursor-pointer transition-colors"
+              >
+                <div className="w-9 h-9 rounded-xl bg-neutral-900 border border-neutral-700 flex items-center justify-center shrink-0">
+                  <Download className="w-4 h-4 text-neutral-300" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-white">Exporter le projet (.ZIP)</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    Télécharger tous vos fichiers sources.
+                  </p>
+                </div>
+              </button>
+            </>
           )}
 
           {subView === 'security' && (
-            <div className="space-y-3">
+            <div className="space-y-3 p-1">
               {findings.length === 0 ? (
-                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-5 text-center space-y-1.5">
-                  <ShieldCheck className="w-7 h-7 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-semibold">Aucune faille détectée</p>
-                  <p className="text-xs text-slate-500">Aucun secret exposé, aucun eval() ni injection critique.</p>
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center space-y-2">
+                  <ShieldCheck className="w-8 h-8 text-emerald-400 mx-auto" />
+                  <p className="text-sm font-bold text-emerald-200">Aucune vulnérabilité détectée</p>
+                  <p className="text-xs text-neutral-300">
+                    Vos fichiers ne contiennent aucune clé API exposée ni injection dangereuse.
+                  </p>
                 </div>
               ) : (
                 <>
                   {findings.map((f) => (
-                    <div key={f.id} className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-3 space-y-1">
+                    <div key={f.id} className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">{f.title}</span>
-                        <span className="text-[10px] font-mono text-slate-500">{f.file}</span>
+                        <span className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5" /> {f.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-neutral-400">{f.file}</span>
                       </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300">{f.detail}</p>
+                      <p className="text-[11px] text-neutral-300">{f.detail}</p>
                     </div>
                   ))}
                   <button
@@ -211,9 +241,9 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
                       onClose();
                       onFixSecurityWithAi(`Corrige ces alertes de sécurité :\n${summary}`);
                     }}
-                    className="w-full rounded-md bg-indigo-600 hover:bg-indigo-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                    className="w-full rounded-xl bg-white text-neutral-900 hover:bg-neutral-200 px-4 py-2.5 text-xs font-bold cursor-pointer"
                   >
-                    Corriger automatiquement
+                    Corriger avec Agent Delmas
                   </button>
                 </>
               )}
@@ -221,14 +251,18 @@ export const ToolsModal: React.FC<ToolsModalProps> = ({
           )}
 
           {subView === 'guide' && (
-            <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <div className="rounded-lg bg-slate-50 dark:bg-[#151c2c] border border-slate-200 dark:border-slate-800 p-3">
-                <p className="font-semibold text-slate-900 dark:text-white mb-1">Accès au Terminal par l&apos;Agent</p>
-                <p>Après chaque génération, Agent Delmas peut lancer <code className="px-1 bg-slate-200 dark:bg-slate-800 rounded">check</code>, <code className="px-1 bg-slate-200 dark:bg-slate-800 rounded">audit</code> ou <code className="px-1 bg-slate-200 dark:bg-slate-800 rounded">python main.py</code> dans le Terminal et corriger automatiquement les erreurs détectées.</p>
+            <div className="space-y-2.5 p-1 text-xs text-neutral-300 leading-relaxed">
+              <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
+                <p className="font-bold text-white mb-1">1. Accès direct au Terminal</p>
+                <p>Agent Delmas peut exécuter <code className="px-1 bg-neutral-800 rounded">check</code>, <code className="px-1 bg-neutral-800 rounded">audit</code> et <code className="px-1 bg-neutral-800 rounded">python main.py</code> dans votre Terminal pour vérifier et corriger automatiquement votre code.</p>
               </div>
-              <div className="rounded-lg bg-slate-50 dark:bg-[#151c2c] border border-slate-200 dark:border-slate-800 p-3">
-                <p className="font-semibold text-slate-900 dark:text-white mb-1">Web &amp; Python 3</p>
-                <p>Support natif de React, TypeScript, Tailwind CSS, HTML/CSS/JS et Python 3 (Pyodide WebAssembly).</p>
+              <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
+                <p className="font-bold text-white mb-1">2. Web (React / Tailwind / HTML) &amp; Python 3</p>
+                <p>Créez des sites web modernes visibles dans l&apos;émulateur (Bureau, Tablette, iPhone, Samsung, Pixel...) ou des programmes Python 3 exécutés dans le navigateur.</p>
+              </div>
+              <div className="rounded-xl bg-[#1e1e22] border border-neutral-800 p-3.5">
+                <p className="font-bold text-white mb-1">3. Publication en 1 clic</p>
+                <p>Utilisez le bouton Globe en haut pour mettre votre site en ligne avec une vraie URL StudyCloud (publique ou protégée par clé).</p>
               </div>
             </div>
           )}

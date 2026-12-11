@@ -2,28 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import JSZip from 'jszip';
 import {
   ArrowLeft,
+  Bell,
   CheckCircle2,
-  ChevronDown,
   Cloud,
   CloudOff,
-  Code2,
-  Columns2,
-  FolderOpen,
-  Globe,
-  LayoutPanelLeft,
+  Folder,
+  GitBranch,
+  Home,
   Loader2,
   Maximize2,
-  MessageSquare,
+  Menu,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
   Play,
-  Plus,
+  RotateCcw,
   ShieldAlert,
   Square,
   Terminal as TerminalIcon,
-  Trash2,
-  UploadCloud,
   Wrench,
   X,
 } from 'lucide-react';
@@ -32,6 +26,7 @@ import {
   setViewerExpandLevel,
   resetViewerExpand,
 } from '../../utils/viewerExpandManager';
+import { PublishGlobeIcon, TvMonitorIcon } from './UserOriginalIcons';
 import {
   StudioChatMessage,
   StudioConsoleEntry,
@@ -51,10 +46,11 @@ import {
   saveStudioProject,
   unpublishStudioSite,
 } from './studioApi';
-import { getTemplateById, STUDIO_TEMPLATES } from './templates';
+import { getTemplateById } from './templates';
 import { bundleProjectToHtml } from './previewBundler';
 import { stopPythonExecution } from './pythonRunner';
 import { executeStudioTerminalCommand } from './terminalExecutor';
+import { StudioHomeScreen } from './StudioHomeScreen';
 import { CodeEditor } from './CodeEditor';
 import { FileExplorer } from './FileExplorer';
 import { TerminalConsole } from './TerminalConsole';
@@ -68,23 +64,38 @@ interface DkdReplitStudioProps {
   onBack: () => void;
 }
 
-type RightViewTab = 'preview' | 'code' | 'terminal' | 'split';
-type MobileTab = 'agent' | 'code' | 'preview' | 'terminal';
+type WorkspaceRightPanel = 'preview' | 'code' | 'terminal' | 'git';
 
 function nowTimeStr(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
-function createLocalProject(name: string, templateId: StudioTemplateId): StudioProjectFull {
+function makeProjectNameFromPrompt(prompt: string, templateId: StudioTemplateId): string {
+  const clean = prompt
+    .replace(/^(cr[ée]e?r?|fais|construis|g[ée]n[èe]re?r?|[ée]cris)\s+(moi\s+)?(un|une|le|la|des|mon|ma)?\s*/i, '')
+    .trim();
+  if (clean.length >= 3) {
+    const short = clean.slice(0, 34).trim();
+    return short.charAt(0).toUpperCase() + short.slice(1);
+  }
+  return templateId === 'python' ? 'Script Python' : 'Nouvelle application';
+}
+
+function createProjectRecord(
+  name: string,
+  templateId: StudioTemplateId,
+  emptyFiles: boolean
+): StudioProjectFull {
   const tpl = getTemplateById(templateId);
+  const files = emptyFiles ? {} : { ...tpl.files };
   const nowIso = new Date().toISOString();
   return {
     id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name,
     description: tpl.description,
     template: tpl.id,
-    files: { ...tpl.files },
-    sizeBytes: new TextEncoder().encode(JSON.stringify(tpl.files)).byteLength,
+    files,
+    sizeBytes: new TextEncoder().encode(JSON.stringify(files)).byteLength,
     publishedSlug: null,
     publishedUrl: null,
     isPublished: false,
@@ -102,35 +113,32 @@ function createLocalProject(name: string, templateId: StudioTemplateId): StudioP
 export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const viewerExpandLevel = useViewerExpandLevel();
 
+  // Écran actif : TOUJOURS 'home' au démarrage (comme Google AI Studio — 0 code pré-chargé, 0 erreur)
+  const [screen, setScreen] = useState<'home' | 'workspace'>('home');
+
   // Projets & fichiers
   const [projectsList, setProjectsList] = useState<StudioProjectSummary[]>([]);
-  const [project, setProject] = useState<StudioProjectFull>(() =>
-    createLocalProject('Nouveau projet', 'web-react')
-  );
-  const [openTabs, setOpenTabs] = useState<string[]>(['src/App.tsx']);
-  const [activeFile, setActiveFile] = useState<string>('src/App.tsx');
+  const [project, setProject] = useState<StudioProjectFull | null>(null);
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
+  const [activeFile, setActiveFile] = useState<string>('');
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
   const [syncState, setSyncState] = useState<'saved' | 'saving' | 'offline'>('saved');
 
-  // Disposition Desktop (2 panneaux aérés) & Mobile
-  const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
-  const [desktopLeftTab, setDesktopLeftTab] = useState<'agent' | 'files'>('agent');
-  const [rightView, setRightView] = useState<RightViewTab>('preview');
-  const [mobileTab, setMobileTab] = useState<MobileTab>('agent');
-  const [mobileFilesDrawerOpen, setMobileFilesDrawerOpen] = useState(false);
+  // Panneaux IDE (Desktop: colonne droite pilotée par SES icônes | Mobile: tiroirs plein écran fidèles à page-blanche)
+  const [desktopRightPanel, setDesktopRightPanel] = useState<WorkspaceRightPanel>('preview');
+  const [mobileOverlayPanel, setMobileOverlayPanel] = useState<WorkspaceRightPanel | null>(null);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<Array<{ id: string; text: string; time: string }>>([]);
 
-  // Modales & menus
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
-  const [newProjName, setNewProjName] = useState('');
-  const [newProjTemplate, setNewProjTemplate] = useState<StudioTemplateId>('web-react');
+  // Modales
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
 
   // IA & Crédits
   const [models, setModels] = useState<StudioModelOption[]>([
-    { id: 'agent-delmas', name: 'Agent Delmas (Auto)' },
+    { id: 'agent-delmas', name: 'Agent Delmas (Auto Code & Design)' },
   ]);
   const [selectedModel, setSelectedModel] = useState<string>('agent-delmas');
   const [credits, setCredits] = useState<StudioCreditsState | null>(null);
@@ -144,10 +152,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isHydratingRef = useRef<boolean>(true);
+  const isHydratingRef = useRef<boolean>(false);
 
-  const showBanner = useCallback((type: 'success' | 'error', message: string) => {
+  const notify = useCallback((type: 'success' | 'error', message: string) => {
     setBanner({ type, message });
+    setNotifications((prev) => [
+      { id: `${Date.now()}`, text: message, time: nowTimeStr() },
+      ...prev.slice(0, 19),
+    ]);
     setTimeout(() => {
       setBanner((prev) => (prev?.message === message ? null : prev));
     }, 4500);
@@ -186,7 +198,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerExpandLevel]);
 
-  // Capture des logs/erreurs de la sandbox Preview
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.data?.type === 'DKD_PREVIEW_CONSOLE') {
@@ -200,26 +211,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('message', onMessage);
   }, [pushConsole]);
 
-  const selectProjectIntoEditor = useCallback((proj: StudioProjectFull) => {
-    isHydratingRef.current = true;
-    setProject(proj);
-    const keys = Object.keys(proj.files || {});
-    const preferred =
-      keys.find((k) => k === 'src/App.tsx') ||
-      keys.find((k) => k === 'index.html') ||
-      keys.find((k) => k === 'main.py') ||
-      keys[0] ||
-      '';
-    setActiveFile(preferred);
-    setOpenTabs(preferred ? [preferred] : []);
-    setConsoleEntries([]);
-    setPreviewNonce((n) => n + 1);
-    setTimeout(() => {
-      isHydratingRef.current = false;
-    }, 200);
-  }, []);
-
-  // Chargement initial Cloud D1 + modèles/crédits
+  // Chargement initial (UNIQUEMENT la liste des projets et les modèles/crédits — PAS d'ouverture forcée !)
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
@@ -229,73 +221,21 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         listStudioProjects().catch(() => null),
       ]);
       if (cancelled) return;
-
       if (modelsRes) {
         if (modelsRes.models.length > 0) setModels(modelsRes.models);
         if (modelsRes.credits) setCredits(modelsRes.credits);
       }
-
-      if (projList && projList.length > 0) {
+      if (projList) {
         setProjectsList(projList);
-        try {
-          const full = await getStudioProject(projList[0].id);
-          if (!cancelled) {
-            selectProjectIntoEditor(full);
-            setSyncState('saved');
-          }
-        } catch {
-          if (!cancelled) setSyncState('offline');
-        }
-      } else {
-        const starter = createLocalProject('Nouveau projet', 'web-react');
-        selectProjectIntoEditor(starter);
-        try {
-          const saved = await saveStudioProject({
-            id: starter.id,
-            name: starter.name,
-            description: starter.description,
-            template: starter.template,
-            files: starter.files,
-            chatHistory: [],
-            plannerHtml: '',
-          });
-          if (!cancelled) {
-            setSyncState('saved');
-            setProjectsList([
-              {
-                id: starter.id,
-                name: starter.name,
-                description: starter.description,
-                template: starter.template,
-                sizeBytes: saved.sizeBytes,
-                filesCount: Object.keys(starter.files).length,
-                publishedSlug: null,
-                publishedUrl: null,
-                isPublished: false,
-                accessType: 'public',
-                publishedAt: null,
-                createdAt: starter.createdAt,
-                updatedAt: saved.updatedAt,
-              },
-            ]);
-          }
-        } catch {
-          if (!cancelled) setSyncState('offline');
-        }
       }
-
-      if (!cancelled) {
-        setIsLoadingProjects(false);
-        isHydratingRef.current = false;
-      }
+      setIsLoadingProjects(false);
     }
     bootstrap();
     return () => {
       cancelled = true;
     };
-  }, [selectProjectIntoEditor]);
+  }, []);
 
-  // Sauvegarde Cloud D1 fiable
   const persistProjectNow = useCallback(async (target: StudioProjectFull) => {
     setSyncState('saving');
     try {
@@ -310,7 +250,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       });
       setSyncState('saved');
       setProject((prev) =>
-        prev.id === target.id ? { ...prev, sizeBytes: res.sizeBytes, updatedAt: res.updatedAt } : prev
+        prev && prev.id === target.id
+          ? { ...prev, sizeBytes: res.sizeBytes, updatedAt: res.updatedAt }
+          : prev
       );
       setProjectsList((prev) => {
         const summary: StudioProjectSummary = {
@@ -336,8 +278,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }
   }, []);
 
+  // Auto-save D1 dès que le projet actif change
   useEffect(() => {
-    if (isHydratingRef.current || isLoadingProjects) return;
+    if (!project || isHydratingRef.current || screen !== 'workspace') return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setSyncState('saving');
     saveTimerRef.current = setTimeout(() => {
@@ -346,78 +289,72 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-  }, [project.files, project.chatHistory, project.plannerHtml, project.name, isLoadingProjects, persistProjectNow]);
+  }, [project?.files, project?.chatHistory, project?.plannerHtml, project?.name, screen, persistProjectNow]);
 
-  const previewHtml = useMemo(
-    () =>
-      bundleProjectToHtml({
-        files: project.files,
-        projectName: project.name,
-        includeConsoleBridge: true,
-      }),
-    [project.files, project.name]
-  );
-
-  // Gestion des fichiers
-  const handleSelectFile = useCallback((path: string) => {
-    setActiveFile(path);
-    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
-    setMobileFilesDrawerOpen(false);
-    if (window.innerWidth >= 1024 && rightView === 'preview') {
-      setRightView('code');
-    }
-  }, [rightView]);
-
-  const handleCloseTab = useCallback(
-    (path: string) => {
-      setOpenTabs((prev) => {
-        const next = prev.filter((t) => t !== path);
-        if (activeFile === path) setActiveFile(next[next.length - 1] || '');
-        return next;
-      });
-    },
-    [activeFile]
-  );
-
-  const handleChangeFile = useCallback((path: string, content: string) => {
-    setProject((prev) => ({ ...prev, files: { ...prev.files, [path]: content } }));
+  const openProjectIntoWorkspace = useCallback((proj: StudioProjectFull) => {
+    isHydratingRef.current = true;
+    setProject(proj);
+    const keys = Object.keys(proj.files || {});
+    const preferred =
+      keys.find((k) => k === 'src/App.tsx') ||
+      keys.find((k) => k === 'index.html') ||
+      keys.find((k) => k === 'main.py') ||
+      keys[0] ||
+      '';
+    setActiveFile(preferred);
+    setOpenTabs(preferred ? [preferred] : []);
+    setConsoleEntries([]);
+    setPreviewNonce((n) => n + 1);
+    setDesktopRightPanel('preview');
+    setMobileOverlayPanel(null);
+    setScreen('workspace');
+    setTimeout(() => {
+      isHydratingRef.current = false;
+    }, 200);
   }, []);
 
-  const handleCreateFile = useCallback((path: string, initialContent = '') => {
-    setProject((prev) => ({ ...prev, files: { ...prev.files, [path]: initialContent } }));
-    setActiveFile(path);
-    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
-  }, []);
-
-  const handleRenameFile = useCallback(
-    (oldPath: string, newPath: string) => {
-      setProject((prev) => {
-        const nextFiles = { ...prev.files };
-        const val = nextFiles[oldPath] ?? '';
-        delete nextFiles[oldPath];
-        nextFiles[newPath] = val;
-        return { ...prev, files: nextFiles };
-      });
-      setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
-      if (activeFile === oldPath) setActiveFile(newPath);
+  const handleOpenExistingProject = useCallback(
+    async (projectId: string) => {
+      try {
+        const full = await getStudioProject(projectId);
+        openProjectIntoWorkspace(full);
+        setSyncState('saved');
+      } catch (err: any) {
+        notify('error', err?.message || 'Impossible de charger ce projet.');
+      }
     },
-    [activeFile]
+    [openProjectIntoWorkspace, notify]
   );
 
-  const handleDeleteFile = useCallback(
-    (path: string) => {
-      setProject((prev) => {
-        const nextFiles = { ...prev.files };
-        delete nextFiles[path];
-        return { ...prev, files: nextFiles };
-      });
-      setOpenTabs((prev) => {
-        const next = prev.filter((t) => t !== path);
-        if (activeFile === path) setActiveFile(next[0] || '');
-        return next;
-      });
+  const handleDeleteProject = useCallback(
+    async (projectId: string) => {
+      if (!window.confirm('Supprimer définitivement cette application et son site publié éventuel ?')) return;
+      try {
+        await deleteStudioProject(projectId);
+        setProjectsList((prev) => prev.filter((p) => p.id !== projectId));
+        if (project?.id === projectId) {
+          setProject(null);
+          setScreen('home');
+        }
+        notify('success', 'Application supprimée.');
+      } catch (err: any) {
+        notify('error', err?.message || 'Erreur lors de la suppression.');
+      }
     },
-    [activeFile]
+    [project?.id, notify]
+  );
+
+  const handleCreateBlankProject = useCallback(
+    async (tpl: StudioTemplateId) => {
+      const fresh = createProjectRecord(
+        tpl === 'python' ? 'Script Python' : 'Nouvelle application',
+        tpl,
+        false
+      );
+      openProjectIntoWorkspace(fresh);
+      await persistProjectNow(fresh);
+    },
+    [openProjectIntoWorkspace, persistProjectNow]
   );
 
   // Exécution réelle dans le Terminal (partagée Utilisateur + Agent Delmas)
@@ -427,7 +364,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       filesOverride?: Record<string, string>,
       originLabel: 'user' | 'agent' = 'user'
     ) => {
-      const targetFiles = filesOverride || project.files;
+      const targetFiles = filesOverride || project?.files || {};
       const prefix = originLabel === 'agent' ? '[Agent] $' : '$';
       pushConsole('system', `${prefix} ${rawCmd}`, 'terminal');
 
@@ -447,9 +384,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         setConsoleEntries([]);
         return result;
       }
-
       if (result.updatedFiles) {
-        setProject((prev) => ({ ...prev, files: result.updatedFiles! }));
+        setProject((prev) => (prev ? { ...prev, files: result.updatedFiles! } : prev));
       }
       if (!isPy && result.stdout) pushConsole('log', result.stdout, 'terminal');
       if (!isPy && result.stderr) pushConsole('error', result.stderr, 'terminal');
@@ -457,42 +393,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
       return result;
     },
-    [project.files, activeFile, pushConsole]
+    [project?.files, activeFile, pushConsole]
   );
 
-  const handleRunActiveProject = useCallback(async () => {
-    const hasWeb = Object.keys(project.files).some((k) => /\.(html|tsx|jsx)$/i.test(k));
-    const isPySelected = activeFile.endsWith('.py');
-    if (isPySelected || (!hasWeb && Object.keys(project.files).some((k) => k.endsWith('.py')))) {
-      if (window.innerWidth >= 1024) setRightView('terminal');
-      else setMobileTab('terminal');
-      await runTerminalCommand(`python ${isPySelected ? activeFile : 'main.py'}`);
-      return;
-    }
-    setConsoleEntries([]);
-    const check = await runTerminalCommand('check');
-    setPreviewNonce((n) => n + 1);
-    if (!check.ok) {
-      if (window.innerWidth >= 1024) setRightView('terminal');
-      else setMobileTab('terminal');
-    } else if (window.innerWidth < 1024) {
-      setMobileTab('preview');
-    }
-  }, [project.files, activeFile, runTerminalCommand]);
-
-  const openStudyCloudPricing = useCallback((tab: 'ai' | 'storage' = 'ai') => {
-    resetViewerExpand();
-    window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab } }));
-  }, []);
-
-  // Boucle Agent Delmas avec ACCÈS AU TERMINAL + Auto-vérification + Auto-réparation (1 passe max)
-  const invokeAgent = useCallback(
-    async (params: {
-      prompt: string;
-      mode: 'agent' | 'lite' | 'plan' | 'fix';
-      imageDataUrl?: string | null;
-      displayPrompt?: string;
-    }) => {
+  // Appel Agent Delmas Codeur avec accès réel au Terminal + Auto-vérification + Auto-réparation
+  const invokeAgentOnProject = useCallback(
+    async (
+      targetProj: StudioProjectFull,
+      params: {
+        prompt: string;
+        mode: 'agent' | 'lite' | 'plan' | 'fix';
+        imageDataUrl?: string | null;
+        displayPrompt?: string;
+      }
+    ) => {
       if (isAgentRunning) return;
       const userMsg: StudioChatMessage = {
         id: `u_${Date.now()}`,
@@ -503,19 +417,21 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         imagePreview: params.imageDataUrl || undefined,
       };
 
-      const snapshotBefore = { ...project.files };
+      const snapshotBefore = { ...targetProj.files };
       const recentErrors = consoleEntries
         .filter((c) => c.level === 'error')
         .slice(-5)
         .map((c) => c.text);
 
-      setProject((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, userMsg] }));
+      setProject((prev) =>
+        prev ? { ...prev, chatHistory: [...prev.chatHistory, userMsg] } : { ...targetProj, chatHistory: [userMsg] }
+      );
       setIsAgentRunning(true);
-      setAgentStatusNote('Analyse et écriture des fichiers…');
+      setAgentStatusNote('Agent Delmas conçoit et écrit les fichiers…');
 
       try {
-        let workingFiles = { ...project.files };
-        let currentHistory = project.chatHistory.slice(-8).map((m) => ({
+        let workingFiles = { ...targetProj.files };
+        const currentHistory = targetProj.chatHistory.slice(-8).map((m) => ({
           role: m.role,
           content: m.content,
         }));
@@ -524,8 +440,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           prompt: params.prompt,
           mode: params.mode,
           modelId: selectedModel,
-          projectName: project.name,
-          template: project.template,
+          projectName: targetProj.name,
+          template: targetProj.template,
           activeFile,
           files: workingFiles,
           history: currentHistory,
@@ -549,7 +465,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           }
         }
 
-        // Exécuter les commandes Terminal demandées par l'Agent (ou vérification auto si fichiers modifiés)
         const requestedCmds = Array.isArray(res.commands) ? [...res.commands] : [];
         if (allOps.length > 0 && requestedCmds.length === 0) {
           const onlyPy =
@@ -559,7 +474,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         }
 
         const commandResults: Array<{ cmd: string; ok: boolean; output: string }> = [];
-        let failedTerminalErrors: string[] = [];
+        const failedTerminalErrors: string[] = [];
 
         for (const cmd of requestedCmds.slice(0, 3)) {
           setAgentStatusNote(`Terminal : $ ${cmd}`);
@@ -574,16 +489,16 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
         let finalSummary = res.summary;
 
-        // Auto-réparation automatique (1 passe max) si le Terminal a détecté une erreur
+        // Auto-réparation (1 passe max) si le Terminal a détecté une erreur
         if (failedTerminalErrors.length > 0 && params.mode !== 'lite') {
           setAgentStatusNote('Erreur détectée dans le Terminal — correction automatique…');
           try {
             const repairRes = await runStudioCoderAgent({
-              prompt: `La vérification Terminal a échoué avec l'erreur suivante. Corrige immédiatement les fichiers concernés :\n\n${failedTerminalErrors.join('\n\n')}`,
+              prompt: `La vérification Terminal a échoué avec cette erreur. Corrige les fichiers concernés :\n\n${failedTerminalErrors.join('\n\n')}`,
               mode: 'fix',
               modelId: selectedModel,
-              projectName: project.name,
-              template: project.template,
+              projectName: targetProj.name,
+              template: targetProj.template,
               activeFile: firstWrittenFile || activeFile,
               files: workingFiles,
               history: [
@@ -593,7 +508,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               ],
               consoleErrors: failedTerminalErrors,
             });
-
             if (repairRes.credits) {
               totalSpent += repairRes.credits.spent;
               lastCredits = repairRes.credits;
@@ -607,24 +521,18 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 allOps.push({ action: 'delete', path: op.path });
               }
             }
-            // Re-vérifier dans le Terminal après correction
             const recheckCmd = requestedCmds[0] || 'check';
             setAgentStatusNote(`Vérification Terminal : $ ${recheckCmd}`);
             const recheckRes = await runTerminalCommand(recheckCmd, workingFiles, 'agent');
             commandResults.push({
-              cmd: `${recheckRes.cmd} (après correction)`,
+              cmd: `${recheckRes.cmd} (corrigé)`,
               ok: recheckRes.ok,
               output: (recheckRes.stderr || recheckRes.stdout || '').trim().slice(0, 1200),
             });
-            if (repairRes.summary) {
-              finalSummary = `${res.summary}\n\nCorrection Terminal : ${repairRes.summary}`;
-            }
-          } catch {
-            // Garder le résultat principal si la passe de réparation échoue
-          }
+            if (repairRes.summary) finalSummary = `${res.summary}\n\n${repairRes.summary}`;
+          } catch {}
         }
 
-        // Dédupliquer les badges fichiers
         const uniqueOps = allOps.filter(
           (op, idx, arr) => arr.findIndex((x) => x.path === op.path && x.action === op.action) === idx
         );
@@ -642,11 +550,14 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           snapshotBefore: uniqueOps.length > 0 ? snapshotBefore : undefined,
         };
 
-        setProject((prev) => ({
-          ...prev,
-          files: workingFiles,
-          chatHistory: [...prev.chatHistory, assistantMsg],
-        }));
+        setProject((prev) => {
+          const base = prev || targetProj;
+          return {
+            ...base,
+            files: workingFiles,
+            chatHistory: [...base.chatHistory, assistantMsg],
+          };
+        });
 
         if (lastCredits) {
           setCredits((prev) => ({
@@ -666,6 +577,11 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               prev.includes(firstWrittenFile) ? prev : [...prev, firstWrittenFile]
             );
           }
+          const onlyPy =
+            Object.keys(workingFiles).some((k) => k.endsWith('.py')) &&
+            !Object.keys(workingFiles).some((k) => /\.(tsx|jsx|html)$/i.test(k));
+          if (onlyPy) setDesktopRightPanel('terminal');
+          else setDesktopRightPanel('preview');
         }
       } catch (err: any) {
         const isCreditsErr = err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402;
@@ -673,75 +589,130 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           id: `e_${Date.now()}`,
           role: 'assistant',
           content: isCreditsErr
-            ? 'Crédits StudyCloud insuffisants. Cliquez sur le bouton Crédits en haut pour recharger.'
-            : err?.message || 'Erreur lors de l’exécution.',
+            ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
+            : err?.message || 'Erreur lors de la réponse d’Agent Delmas.',
           timestamp: new Date().toISOString(),
         };
-        setProject((prev) => ({ ...prev, chatHistory: [...prev.chatHistory, errMsg] }));
-        if (isCreditsErr) showBanner('error', 'Crédits StudyCloud insuffisants.');
+        setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
+        if (isCreditsErr) notify('error', 'Crédits IA StudyCloud insuffisants.');
       } finally {
         setIsAgentRunning(false);
         setAgentStatusNote('');
       }
     },
-    [
-      isAgentRunning,
-      project,
-      consoleEntries,
-      selectedModel,
-      activeFile,
-      runTerminalCommand,
-      showBanner,
-    ]
+    [isAgentRunning, consoleEntries, selectedModel, activeFile, runTerminalCommand, notify]
   );
 
-  // Changement / création / suppression de projet
-  const handleSwitchProject = async (id: string) => {
-    setProjectMenuOpen(false);
-    if (id === project.id) return;
-    try {
-      const loaded = await getStudioProject(id);
-      selectProjectIntoEditor(loaded);
-      setSyncState('saved');
-    } catch (err: any) {
-      showBanner('error', err?.message || 'Impossible de charger ce projet.');
-    }
-  };
+  // Démarrage depuis la Page d'Accueil (crée un projet vide propre puis lance Agent Delmas)
+  const handleStartFromHomePrompt = useCallback(
+    async (params: {
+      prompt: string;
+      templateHint: StudioTemplateId;
+      mode: 'agent' | 'lite';
+      imageDataUrl?: string | null;
+    }) => {
+      const name = makeProjectNameFromPrompt(params.prompt, params.templateHint);
+      const fresh = createProjectRecord(name, params.templateHint, true);
+      openProjectIntoWorkspace(fresh);
+      await invokeAgentOnProject(fresh, {
+        prompt: params.prompt,
+        mode: params.mode,
+        imageDataUrl: params.imageDataUrl,
+      });
+    },
+    [openProjectIntoWorkspace, invokeAgentOnProject]
+  );
 
-  const handleCreateNewProject = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = newProjName.trim() || 'Nouveau projet';
-    const created = createLocalProject(cleanName, newProjTemplate);
-    setNewProjectModalOpen(false);
-    setNewProjName('');
-    selectProjectIntoEditor(created);
-    await persistProjectNow(created);
-    showBanner('success', `Projet « ${cleanName} » créé.`);
-  };
+  const openStudyCloudPricing = useCallback((tab: 'ai' | 'storage' = 'ai') => {
+    resetViewerExpand();
+    window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab } }));
+  }, []);
 
-  const handleDeleteCurrentProject = async (id: string) => {
-    if (!window.confirm('Supprimer définitivement ce projet et son éventuel site publié ?')) return;
-    try {
-      await deleteStudioProject(id);
-      const remaining = projectsList.filter((p) => p.id !== id);
-      setProjectsList(remaining);
-      if (id === project.id) {
-        if (remaining.length > 0) {
-          const next = await getStudioProject(remaining[0].id);
-          selectProjectIntoEditor(next);
-        } else {
-          const fresh = createLocalProject('Nouveau projet', 'web-react');
-          selectProjectIntoEditor(fresh);
-          await persistProjectNow(fresh);
-        }
-      }
-      showBanner('success', 'Projet supprimé.');
-    } catch (err: any) {
-      showBanner('error', err?.message || 'Erreur lors de la suppression.');
+  // Actions fichiers
+  const handleSelectFile = useCallback((path: string) => {
+    setActiveFile(path);
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+  }, []);
+
+  const handleCloseTab = useCallback(
+    (path: string) => {
+      setOpenTabs((prev) => {
+        const next = prev.filter((t) => t !== path);
+        if (activeFile === path) setActiveFile(next[next.length - 1] || '');
+        return next;
+      });
+    },
+    [activeFile]
+  );
+
+  const handleChangeFile = useCallback((path: string, content: string) => {
+    setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: content } } : prev));
+  }, []);
+
+  const handleCreateFile = useCallback((path: string, initialContent = '') => {
+    setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: initialContent } } : prev));
+    setActiveFile(path);
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+  }, []);
+
+  const handleRenameFile = useCallback(
+    (oldPath: string, newPath: string) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        const nextFiles = { ...prev.files };
+        const val = nextFiles[oldPath] ?? '';
+        delete nextFiles[oldPath];
+        nextFiles[newPath] = val;
+        return { ...prev, files: nextFiles };
+      });
+      setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
+      if (activeFile === oldPath) setActiveFile(newPath);
+    },
+    [activeFile]
+  );
+
+  const handleDeleteFile = useCallback(
+    (path: string) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        const nextFiles = { ...prev.files };
+        delete nextFiles[path];
+        return { ...prev, files: nextFiles };
+      });
+      setOpenTabs((prev) => {
+        const next = prev.filter((t) => t !== path);
+        if (activeFile === path) setActiveFile(next[0] || '');
+        return next;
+      });
+    },
+    [activeFile]
+  );
+
+  const handleRunActiveProject = useCallback(async () => {
+    if (!project) return;
+    const keys = Object.keys(project.files);
+    const hasWeb = keys.some((k) => /\.(html|tsx|jsx)$/i.test(k));
+    const isPySelected = activeFile.endsWith('.py');
+    if (isPySelected || (!hasWeb && keys.some((k) => k.endsWith('.py')))) {
+      setDesktopRightPanel('terminal');
+      if (window.innerWidth < 1024) setMobileOverlayPanel('terminal');
+      await runTerminalCommand(`python ${isPySelected ? activeFile : 'main.py'}`);
+      return;
     }
-  };
+    setConsoleEntries([]);
+    const check = await runTerminalCommand('check');
+    setPreviewNonce((n) => n + 1);
+    if (!check.ok) {
+      setDesktopRightPanel('terminal');
+      if (window.innerWidth < 1024) setMobileOverlayPanel('terminal');
+    } else {
+      setDesktopRightPanel('preview');
+      if (window.innerWidth < 1024) setMobileOverlayPanel('preview');
+    }
+  }, [project, activeFile, runTerminalCommand]);
 
   const handleExportZip = async () => {
+    if (!project) return;
     const zip = new JSZip();
     for (const [p, c] of Object.entries(project.files)) zip.file(p, c);
     const blob = await zip.generateAsync({ type: 'blob' });
@@ -762,6 +733,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     accessType: 'public' | 'private';
     accessKey: string;
   }) => {
+    if (!project) return;
     await persistProjectNow(project);
     const standaloneHtml = bundleProjectToHtml({
       files: project.files,
@@ -777,726 +749,585 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       accessType: opts.accessType,
       accessKey: opts.accessKey,
     });
-    setProject((prev) => ({
-      ...prev,
-      publishedSlug: res.slug,
-      publishedUrl: res.publishedUrl,
-      isPublished: true,
-      accessType: opts.accessType,
-      accessKey: opts.accessKey,
-      publishedAt: res.publishedAt,
-      publishHistory: res.publishHistory,
-    }));
-    showBanner('success', 'Site publié en ligne.');
+    setProject((prev) =>
+      prev
+        ? {
+            ...prev,
+            publishedSlug: res.slug,
+            publishedUrl: res.publishedUrl,
+            isPublished: true,
+            accessType: opts.accessType,
+            accessKey: opts.accessKey,
+            publishedAt: res.publishedAt,
+            publishHistory: res.publishHistory,
+          }
+        : prev
+    );
+    notify('success', 'Votre site a été bien publié et est en ligne !');
   };
 
   const handleUnpublish = async () => {
+    if (!project) return;
     const res = await unpublishStudioSite(project.id);
-    setProject((prev) => ({ ...prev, isPublished: false, publishHistory: res.publishHistory }));
-    showBanner('success', 'Site retiré d’Internet.');
+    setProject((prev) => (prev ? { ...prev, isPublished: false, publishHistory: res.publishHistory } : prev));
+    notify('success', 'Votre site a été retiré d’Internet avec succès.');
   };
+
+  const previewHtml = useMemo(() => {
+    if (!project || Object.keys(project.files).length === 0) {
+      return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#a3a3a3;font-family:Inter,system-ui,sans-serif;font-size:13px;text-align:center;padding:24px;}</style></head><body><div>Génération de votre application en cours…</div></body></html>`;
+    }
+    return bundleProjectToHtml({
+      files: project.files,
+      projectName: project.name,
+      includeConsoleBridge: true,
+    });
+  }, [project]);
 
   const recentErrorStrings = useMemo(
     () => consoleEntries.filter((e) => e.level === 'error').map((e) => e.text),
     [consoleEntries]
   );
 
+  const openPanel = (panel: WorkspaceRightPanel) => {
+    setDesktopRightPanel(panel);
+    if (window.innerWidth < 1024) {
+      setMobileOverlayPanel((cur) => (cur === panel ? null : panel));
+    }
+  };
+
   const isSuperExpanded = viewerExpandLevel >= 1;
   const containerClasses = isSuperExpanded
-    ? 'fixed inset-0 z-[9990] flex flex-col w-screen h-screen bg-slate-50 dark:bg-[#0b0f19] overflow-hidden'
-    : 'absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] flex flex-col bg-slate-50 dark:bg-[#0b0f19] overflow-hidden';
+    ? 'fixed inset-0 z-[9990] flex flex-col w-screen h-screen bg-[#121212] overflow-hidden'
+    : 'absolute inset-x-0 bottom-16 md:bottom-0 top-[62px] md:top-[66px] md:left-64 z-30 w-full md:w-[calc(100%-16rem)] flex flex-col bg-[#121212] overflow-hidden';
+
+  const renderRightContent = (panel: WorkspaceRightPanel) => {
+    if (!project) return null;
+
+    if (panel === 'preview') {
+      return (
+        <PreviewPane
+          compiledHtml={previewHtml}
+          projectName={project.name}
+          publishedUrl={project.publishedUrl}
+          isPublished={project.isPublished}
+          refreshNonce={previewNonce}
+          onRefresh={() => setPreviewNonce((n) => n + 1)}
+          recentErrors={recentErrorStrings}
+          onFixErrorsWithAi={(errText) => {
+            setMobileOverlayPanel(null);
+            invokeAgentOnProject(project, {
+              prompt: `Corrige cette erreur dans l'aperçu :\n${errText}`,
+              mode: 'fix',
+              displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
+            });
+          }}
+        />
+      );
+    }
+
+    if (panel === 'code') {
+      return (
+        <div className="flex flex-col sm:flex-row h-full w-full min-h-0 overflow-hidden bg-[#0b0b0f]">
+          <div className="h-44 sm:h-full sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-neutral-800 overflow-hidden">
+            <FileExplorer
+              projectName={project.name}
+              files={project.files}
+              activeFile={activeFile}
+              onSelectFile={handleSelectFile}
+              onCreateFile={handleCreateFile}
+              onRenameFile={handleRenameFile}
+              onDeleteFile={handleDeleteFile}
+            />
+          </div>
+          <div className="flex-1 min-w-0 min-h-0">
+            <CodeEditor
+              files={project.files}
+              openTabs={openTabs}
+              activeFile={activeFile}
+              onSelectTab={handleSelectFile}
+              onCloseTab={handleCloseTab}
+              onChangeFile={handleChangeFile}
+              onRunPython={async (p) => {
+                openPanel('terminal');
+                await runTerminalCommand(`python ${p}`);
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (panel === 'terminal') {
+      return (
+        <TerminalConsole
+          entries={consoleEntries}
+          onClear={() => setConsoleEntries([])}
+          onExecuteCommand={(cmd) => {
+            void runTerminalCommand(cmd);
+          }}
+          onFixErrorWithAi={(errText) => {
+            setMobileOverlayPanel(null);
+            invokeAgentOnProject(project, {
+              prompt: `Corrige cette erreur du Terminal :\n${errText}`,
+              mode: 'fix',
+              displayPrompt: 'Corriger l’erreur du Terminal',
+            });
+          }}
+          isPythonRunning={isPythonRunning}
+          onStopPython={() => {
+            stopPythonExecution();
+            setIsPythonRunning(false);
+          }}
+          onRunActive={handleRunActiveProject}
+        />
+      );
+    }
+
+    // Panneau Git / Historique des versions & Rollback
+    const checkpoints = project.chatHistory.filter((m) => m.role === 'assistant' && m.snapshotBefore);
+    return (
+      <div className="flex flex-col h-full w-full min-h-0 bg-[#141416] text-neutral-100">
+        <div className="px-4 py-3 border-b border-neutral-800 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <GitBranch className="w-4 h-4 text-orange-500" />
+            <span className="text-sm font-bold text-white">Git &amp; Versions</span>
+          </div>
+          <span className="text-xs text-neutral-400">{Object.keys(project.files).length} fichiers suivis</span>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+          {checkpoints.length === 0 ? (
+            <p className="text-xs text-neutral-500 text-center py-8">
+              Les points de restauration automatiques apparaîtront ici après chaque génération de l&apos;Agent.
+            </p>
+          ) : (
+            [...checkpoints].reverse().map((cp) => (
+              <div
+                key={cp.id}
+                className="rounded-xl border border-neutral-800 bg-[#1a1a1e] p-3.5 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white truncate">{cp.content.slice(0, 75)}</p>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    {new Date(cp.timestamp).toLocaleTimeString('fr-FR')} · {cp.operations?.length || 0} fichier(s)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProject((prev) => (prev ? { ...prev, files: { ...cp.snapshotBefore! } } : prev));
+                    setPreviewNonce((n) => n + 1);
+                    notify('success', 'Version précédente restaurée.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-medium text-white shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Restaurer
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className={containerClasses}>
-      {/* Notification discrète */}
+      {/* Bannière toast globale fidèle à App.tsx */}
       {banner && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[10000] px-4 w-full max-w-sm pointer-events-none">
+        <div className="fixed top-3 left-0 right-0 z-[10000] flex justify-center px-4 pointer-events-none">
           <div
-            className={`pointer-events-auto flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 border shadow-lg text-xs font-medium ${
-              banner.type === 'success'
-                ? 'bg-white dark:bg-[#131a29] border-emerald-300 dark:border-emerald-800 text-slate-800 dark:text-slate-100'
-                : 'bg-white dark:bg-[#1c1317] border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-200'
-            }`}
+            className={`pointer-events-auto bg-[#1a1b1e] border ${
+              banner.type === 'success' ? 'border-emerald-500/40' : 'border-rose-500/40'
+            } shadow-2xl rounded-2xl py-2.5 px-4 flex items-center gap-3 text-white max-w-md w-full`}
           >
             {banner.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
             ) : (
-              <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
+              <ShieldAlert className="h-4 w-4 text-rose-400 shrink-0" />
             )}
-            <span className="flex-1">{banner.message}</span>
-            <button type="button" onClick={() => setBanner(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer">
-              <X className="w-3.5 h-3.5" />
+            <p className="text-xs text-neutral-200 flex-1">{banner.message}</p>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="text-neutral-400 hover:text-white text-xs cursor-pointer"
+            >
+              ✕
             </button>
           </div>
         </div>
       )}
 
-      {/* ==================================================================== */}
-      {/* BARRE SUPÉRIEURE ARCHITECTURALE (ALIGNÉE AVEC LE MENU MOYENNE)       */}
-      {/* ==================================================================== */}
-      <header className="h-12 px-3 bg-white dark:bg-[#111623] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 relative z-30">
-        {/* Gauche : Retour + Toggle panneau gauche + Sélecteur projet */}
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => {
-              resetViewerExpand();
-              onBack();
-            }}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Retour</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLeftSidebarOpen((o) => !o)}
-            className="hidden lg:flex p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title={leftSidebarOpen ? 'Masquer le panneau latéral' : 'Afficher le panneau latéral'}
-          >
-            {leftSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-          </button>
-
-          <div className="relative min-w-0">
-            <button
-              type="button"
-              onClick={() => setProjectMenuOpen((o) => !o)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-50 dark:bg-[#171e2e] hover:bg-slate-100 dark:hover:bg-[#1d263b] border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[160px] sm:max-w-[210px] cursor-pointer"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">{project.name}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            </button>
-
-            {projectMenuOpen && (
-              <div className="absolute left-0 top-full mt-1 w-72 max-w-[85vw] rounded-lg bg-white dark:bg-[#161d2e] border border-slate-200 dark:border-slate-700 shadow-xl z-50 p-1.5 space-y-1">
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Projets ({projectsList.length})
-                  </span>
+      {screen === 'home' || !project ? (
+        <StudioHomeScreen
+          projects={projectsList}
+          isLoadingProjects={isLoadingProjects}
+          models={models}
+          selectedModel={selectedModel}
+          onSelectModel={setSelectedModel}
+          credits={credits}
+          onBackToStudyCloud={() => {
+            resetViewerExpand();
+            onBack();
+          }}
+          onStartFromPrompt={handleStartFromHomePrompt}
+          onOpenProject={handleOpenExistingProject}
+          onDeleteProject={handleDeleteProject}
+          onCreateBlankProject={handleCreateBlankProject}
+          onOpenPlanner={() => setPlannerOpen(true)}
+          onOpenCredits={() => openStudyCloudPricing('ai')}
+          onOpenTools={() => setToolsOpen(true)}
+        />
+      ) : (
+        /* ================================================================== */
+        /* ÉCRAN 2 : IDE COMPLET — DESIGN & BOUTONS ORIGINAUX page-blanche    */
+        /* ================================================================== */
+        <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100 relative">
+          {/* Tiroir Menu latéral gauche du workspace */}
+          {workspaceMenuOpen && (
+            <div className="fixed inset-0 z-[9995] flex">
+              <div className="fixed inset-0 bg-black/60" onClick={() => setWorkspaceMenuOpen(false)} />
+              <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-[#18181b] border-r border-neutral-800 flex flex-col p-3 gap-2 shadow-2xl">
+                <div className="flex items-center justify-between px-2 py-2 border-b border-neutral-800 mb-1">
+                  <span className="text-sm font-bold text-white">Menu</span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setProjectMenuOpen(false);
-                      setNewProjectModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-[11px] font-semibold text-white cursor-pointer"
+                    onClick={() => setWorkspaceMenuOpen(false)}
+                    className="w-7 h-7 rounded-lg bg-neutral-800 text-neutral-300 text-xs cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" /> Nouveau
+                    ✕
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setScreen('home');
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
+                >
+                  <Home className="w-4 h-4 text-neutral-400" />
+                  Accueil &amp; Mes applications
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setToolsOpen(true);
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900/70 hover:bg-neutral-800 border border-neutral-800 text-sm text-neutral-200 cursor-pointer"
+                >
+                  <Wrench className="w-4 h-4 text-neutral-400" />
+                  Outils &amp; Paramètres
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    resetViewerExpand();
+                    onBack();
+                  }}
+                  className="mt-auto flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs font-semibold text-neutral-300 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Retour à StudyCloud
+                </button>
+              </aside>
+            </div>
+          )}
 
-                <div className="max-h-60 overflow-y-auto space-y-0.5">
-                  {projectsList.map((p) => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleSwitchProject(p.id)}
-                      className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-md cursor-pointer ${
-                        p.id === project.id
-                          ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold'
-                          : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs truncate">{p.name}</p>
-                        <p className="text-[10px] text-slate-400 font-normal">
-                          {p.filesCount} fichiers {p.isPublished ? '· En ligne' : ''}
-                        </p>
-                      </div>
+          {/* Barre supérieure EXACTE de page-blanche_(5).zip (Menu + Particle à gauche | Publish + Display + Bell + Wrench à droite) */}
+          <header className="px-2.5 sm:px-3.5 py-2 border-b border-neutral-800/90 bg-[#121212] flex items-center justify-between gap-2 shrink-0 relative z-20">
+            {/* Gauche : Menu + Fichiers + Git + Terminal + Nom du projet */}
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMenuOpen(true)}
+                className="h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 flex items-center justify-center shrink-0 cursor-pointer"
+                title="Menu & Accueil"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openPanel('code')}
+                className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  desktopRightPanel === 'code' || mobileOverlayPanel === 'code'
+                    ? 'bg-neutral-700 border-neutral-500 text-white'
+                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-amber-400'
+                }`}
+                title="Explorateur de fichiers & Code"
+              >
+                <Folder className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openPanel('git')}
+                className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  desktopRightPanel === 'git' || mobileOverlayPanel === 'git'
+                    ? 'bg-neutral-700 border-neutral-500 text-orange-400'
+                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-orange-500'
+                }`}
+                title="Git & Historique des versions"
+              >
+                <GitBranch className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openPanel('terminal')}
+                className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer relative transition-colors ${
+                  desktopRightPanel === 'terminal' || mobileOverlayPanel === 'terminal'
+                    ? 'bg-neutral-700 border-neutral-500 text-white'
+                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-neutral-200'
+                }`}
+                title="Terminal & Python"
+              >
+                <TerminalIcon className="h-4 w-4" />
+                {recentErrorStrings.length > 0 && (
+                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 border border-[#121212]" />
+                )}
+              </button>
+
+              <span className="hidden md:inline-block text-xs font-semibold text-neutral-300 truncate max-w-[180px] pl-1">
+                {project.name}
+              </span>
+            </div>
+
+            {/* Droite : Exécuter + Cloud + PublishGlobeIcon + TvMonitorIcon + Bell + Wrench + Plein écran */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {isPythonRunning ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPythonExecution();
+                    setIsPythonRunning(false);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span className="hidden sm:inline">Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRunActiveProject}
+                  className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  title="Exécuter"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span className="hidden sm:inline">Exécuter</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => persistProjectNow(project)}
+                className="hidden sm:flex h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 items-center justify-center cursor-pointer"
+                title={syncState === 'saved' ? 'Synchronisé sur D1' : syncState === 'saving' ? 'Sauvegarde…' : 'Cliquer pour synchroniser'}
+              >
+                {syncState === 'saving' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-300" />
+                ) : syncState === 'offline' ? (
+                  <CloudOff className="w-3.5 h-3.5 text-rose-400" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPublishOpen(true)}
+                className="h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 flex items-center justify-center relative cursor-pointer"
+                title="Publier sur Internet"
+              >
+                <PublishGlobeIcon className="h-4 w-4" />
+                {project.isPublished && (
+                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 border border-[#121212]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openPanel('preview')}
+                className={`h-8 w-8 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                  desktopRightPanel === 'preview' || mobileOverlayPanel === 'preview'
+                    ? 'bg-neutral-700 border-neutral-500 text-white'
+                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-neutral-200'
+                }`}
+                title="Aperçu & Émulateur"
+              >
+                <TvMonitorIcon className="h-4 w-4" />
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNotificationsOpen((o) => !o)}
+                  className="h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 flex items-center justify-center cursor-pointer"
+                  title="Notifications"
+                >
+                  <Bell className="h-4 w-4" />
+                </button>
+                {notificationsOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[#18181b] border border-neutral-700 shadow-2xl z-50 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white">Notifications</span>
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteCurrentProject(p.id);
-                        }}
-                        className="p-1 text-slate-400 hover:text-rose-500 rounded opacity-75 group-hover:opacity-100"
-                        title="Supprimer"
+                        onClick={() => setNotificationsOpen(false)}
+                        className="text-xs text-neutral-400 hover:text-white cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        ✕
                       </button>
                     </div>
-                  ))}
-                </div>
+                    {notifications.length === 0 ? (
+                      <p className="text-xs text-neutral-500 py-3 text-center">Aucune notification récente.</p>
+                    ) : (
+                      <div className="max-h-56 overflow-y-auto space-y-1.5">
+                        {notifications.map((n) => (
+                          <div key={n.id} className="rounded-lg bg-[#1e1e22] p-2 text-xs text-neutral-300">
+                            <p>{n.text}</p>
+                            <span className="text-[10px] text-neutral-500">{n.time}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setToolsOpen(true)}
+                className="h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 flex items-center justify-center cursor-pointer"
+                title="Outils"
+              >
+                <Wrench className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewerExpandLevel(isSuperExpanded ? 0 : 1)}
+                className="hidden sm:flex h-8 w-8 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 items-center justify-center cursor-pointer"
+                title={isSuperExpanded ? 'Réduire' : 'Plein écran'}
+              >
+                {isSuperExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
+            </div>
+          </header>
+
+          {/* DESKTOP (>= 1024px) : Chat Agent + SA ChatInput à gauche | Panneau actif à droite */}
+          <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
+            <aside className="w-[360px] xl:w-[390px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
+              <AgentChatPane
+                messages={project.chatHistory}
+                isRunning={isAgentRunning}
+                statusNote={agentStatusNote}
+                models={models}
+                selectedModel={selectedModel}
+                onSelectModel={setSelectedModel}
+                credits={credits}
+                onOpenCredits={() => openStudyCloudPricing('ai')}
+                onSendPrompt={({ prompt, mode, imageDataUrl }) =>
+                  invokeAgentOnProject(project, { prompt, mode, imageDataUrl })
+                }
+                onOpenPlanner={() => setPlannerOpen(true)}
+                onJumpToFile={(path) => {
+                  handleSelectFile(path);
+                  setDesktopRightPanel('code');
+                }}
+                onOpenTerminal={() => setDesktopRightPanel('terminal')}
+                onRollbackSnapshot={(snapshot) => {
+                  setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
+                  setPreviewNonce((n) => n + 1);
+                  notify('success', 'Fichiers restaurés.');
+                }}
+                onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
+              />
+            </aside>
+
+            <main className="flex-1 min-w-0 h-full overflow-hidden">
+              {renderRightContent(desktopRightPanel)}
+            </main>
+          </div>
+
+          {/* MOBILE (< 1024px) : Exact page-blanche (Chat + ChatInput + Tiroirs plein écran avec bouton ✕) */}
+          <div className="flex lg:hidden flex-1 min-h-0 w-full relative overflow-hidden">
+            <div className="w-full h-full min-h-0">
+              <AgentChatPane
+                messages={project.chatHistory}
+                isRunning={isAgentRunning}
+                statusNote={agentStatusNote}
+                models={models}
+                selectedModel={selectedModel}
+                onSelectModel={setSelectedModel}
+                credits={credits}
+                onOpenCredits={() => openStudyCloudPricing('ai')}
+                onSendPrompt={({ prompt, mode, imageDataUrl }) =>
+                  invokeAgentOnProject(project, { prompt, mode, imageDataUrl })
+                }
+                onOpenPlanner={() => setPlannerOpen(true)}
+                onJumpToFile={(path) => {
+                  handleSelectFile(path);
+                  setMobileOverlayPanel('code');
+                }}
+                onOpenTerminal={() => setMobileOverlayPanel('terminal')}
+                onRollbackSnapshot={(snapshot) => {
+                  setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
+                  setPreviewNonce((n) => n + 1);
+                  notify('success', 'Fichiers restaurés.');
+                }}
+                onClearChat={() => setProject((prev) => (prev ? { ...prev, chatHistory: [] } : prev))}
+              />
+            </div>
+
+            {mobileOverlayPanel && (
+              <div className="absolute inset-0 z-30 bg-[#121212] flex flex-col">
+                <button
+                  type="button"
+                  onClick={() => setMobileOverlayPanel(null)}
+                  aria-label="Fermer"
+                  className="absolute top-2 right-2 w-8 h-8 bg-neutral-800 border border-neutral-700 hover:bg-neutral-700 text-neutral-200 rounded-lg shadow-lg z-40 flex items-center justify-center text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+                <div className="flex-1 min-h-0">{renderRightContent(mobileOverlayPanel)}</div>
               </div>
             )}
           </div>
-        </div>
-
-        {/* Centre Desktop : Onglets propres de l'espace de travail (zéro superposition) */}
-        <div className="hidden lg:flex items-center gap-0.5 bg-slate-100 dark:bg-[#0d111a] border border-slate-200 dark:border-slate-800 p-0.5 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setRightView('preview')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              rightView === 'preview'
-                ? 'bg-white dark:bg-[#192133] text-indigo-600 dark:text-indigo-400 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            Aperçu
-          </button>
-          <button
-            type="button"
-            onClick={() => setRightView('code')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              rightView === 'code'
-                ? 'bg-white dark:bg-[#192133] text-indigo-600 dark:text-indigo-400 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            Code
-          </button>
-          <button
-            type="button"
-            onClick={() => setRightView('terminal')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              rightView === 'terminal'
-                ? 'bg-white dark:bg-[#192133] text-indigo-600 dark:text-indigo-400 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <TerminalIcon className="w-3.5 h-3.5" />
-            Terminal
-            {recentErrorStrings.length > 0 && (
-              <span className="px-1.5 rounded bg-rose-500/20 text-rose-500 text-[10px]">
-                {recentErrorStrings.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setRightView('split')}
-            className={`hidden xl:flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              rightView === 'split'
-                ? 'bg-white dark:bg-[#192133] text-indigo-600 dark:text-indigo-400 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-            title="Code et Aperçu côte à côte"
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            Partagé
-          </button>
-        </div>
-
-        {/* Droite : Exécuter + Cloud + Publier + Outils + Plein écran */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {isPythonRunning ? (
-            <button
-              type="button"
-              onClick={() => {
-                stopPythonExecution();
-                setIsPythonRunning(false);
-                pushConsole('warn', 'Exécution arrêtée.', 'python');
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Square className="w-3 h-3 fill-current" />
-              Stop
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleRunActiveProject}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-              title="Exécuter et vérifier le projet"
-            >
-              <Play className="w-3 h-3 fill-current" />
-              <span className="hidden sm:inline">Exécuter</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => persistProjectNow(project)}
-            className="hidden sm:inline-flex items-center gap-1 p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title={
-              syncState === 'saving'
-                ? 'Sauvegarde en cours sur D1…'
-                : syncState === 'offline'
-                ? 'Non synchronisé — cliquer pour réessayer'
-                : 'Sauvegardé dans votre base StudyCloud'
-            }
-          >
-            {syncState === 'saving' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
-            ) : syncState === 'offline' ? (
-              <CloudOff className="w-4 h-4 text-rose-500" />
-            ) : (
-              <Cloud className="w-4 h-4 text-emerald-500" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPublishOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-          >
-            <UploadCloud className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{project.isPublished ? 'En ligne' : 'Publier'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setToolsOpen(true)}
-            className="p-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-            title="Outils & sécurité"
-          >
-            <Wrench className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewerExpandLevel(isSuperExpanded ? 0 : 1)}
-            className="hidden sm:flex p-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-            title={isSuperExpanded ? 'Réduire' : 'Plein écran'}
-          >
-            {isSuperExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
-        </div>
-      </header>
-
-      {/* ==================================================================== */}
-      {/* BARRE D'ONGLETS MOBILE (< 1024px)                                    */}
-      {/* ==================================================================== */}
-      <div className="flex lg:hidden items-center bg-white dark:bg-[#111623] border-b border-slate-200 dark:border-slate-800 px-2 py-1 gap-1 shrink-0">
-        {(
-          [
-            { id: 'agent', label: 'Assistant', icon: MessageSquare },
-            { id: 'code', label: 'Code', icon: Code2 },
-            { id: 'preview', label: 'Aperçu', icon: Globe },
-            { id: 'terminal', label: 'Terminal', icon: TerminalIcon },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = mobileTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setMobileTab(item.id)}
-              className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                active
-                  ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{item.label}</span>
-              {item.id === 'terminal' && recentErrorStrings.length > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* ==================================================================== */}
-      {/* DESKTOP (>= 1024px) : 2 PANNEAUX AÉRÉS ET STRUCTURÉS                 */}
-      {/* ==================================================================== */}
-      <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
-        {leftSidebarOpen && (
-          <aside className="w-[330px] xl:w-[360px] shrink-0 border-r border-slate-200 dark:border-slate-800 flex flex-col min-h-0 bg-white dark:bg-[#0f1420]">
-            <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131927] px-2 pt-1 gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setDesktopLeftTab('agent')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-semibold cursor-pointer border-b-2 transition-colors ${
-                  desktopLeftTab === 'agent'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                Assistant
-              </button>
-              <button
-                type="button"
-                onClick={() => setDesktopLeftTab('files')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-semibold cursor-pointer border-b-2 transition-colors ${
-                  desktopLeftTab === 'files'
-                    ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                Fichiers
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-hidden">
-              {desktopLeftTab === 'files' ? (
-                <FileExplorer
-                  projectName={project.name}
-                  files={project.files}
-                  activeFile={activeFile}
-                  onSelectFile={handleSelectFile}
-                  onCreateFile={handleCreateFile}
-                  onRenameFile={handleRenameFile}
-                  onDeleteFile={handleDeleteFile}
-                />
-              ) : (
-                <AgentChatPane
-                  messages={project.chatHistory}
-                  isRunning={isAgentRunning}
-                  statusNote={agentStatusNote}
-                  models={models}
-                  selectedModel={selectedModel}
-                  onSelectModel={setSelectedModel}
-                  credits={credits}
-                  onOpenCredits={() => openStudyCloudPricing('ai')}
-                  onSendPrompt={({ prompt, mode, imageDataUrl }) =>
-                    invokeAgent({ prompt, mode, imageDataUrl })
-                  }
-                  onOpenPlanner={() => setPlannerOpen(true)}
-                  onJumpToFile={(path) => {
-                    handleSelectFile(path);
-                    setRightView('code');
-                  }}
-                  onOpenTerminal={() => setRightView('terminal')}
-                  onRollbackSnapshot={(snapshot) => {
-                    setProject((prev) => ({ ...prev, files: { ...snapshot } }));
-                    setPreviewNonce((n) => n + 1);
-                    showBanner('success', 'Fichiers restaurés.');
-                  }}
-                  onClearChat={() => setProject((prev) => ({ ...prev, chatHistory: [] }))}
-                />
-              )}
-            </div>
-          </aside>
-        )}
-
-        {/* Panneau principal droit (large, aéré, sans surcharge) */}
-        <main className="flex-1 min-w-0 flex min-h-0 overflow-hidden">
-          {rightView === 'preview' && (
-            <div className="flex-1 min-w-0 h-full">
-              <PreviewPane
-                compiledHtml={previewHtml}
-                projectName={project.name}
-                publishedUrl={project.publishedUrl}
-                isPublished={project.isPublished}
-                refreshNonce={previewNonce}
-                onRefresh={() => setPreviewNonce((n) => n + 1)}
-                recentErrors={recentErrorStrings}
-                onFixErrorsWithAi={(errText) => {
-                  setDesktopLeftTab('agent');
-                  setLeftSidebarOpen(true);
-                  invokeAgent({
-                    prompt: `Corrige cette erreur dans l'aperçu :\n${errText}`,
-                    mode: 'fix',
-                    displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
-                  });
-                }}
-              />
-            </div>
-          )}
-
-          {rightView === 'code' && (
-            <div className="flex-1 min-w-0 h-full">
-              <CodeEditor
-                files={project.files}
-                openTabs={openTabs}
-                activeFile={activeFile}
-                onSelectTab={handleSelectFile}
-                onCloseTab={handleCloseTab}
-                onChangeFile={handleChangeFile}
-                onRunPython={async (p) => {
-                  setRightView('terminal');
-                  await runTerminalCommand(`python ${p}`);
-                }}
-              />
-            </div>
-          )}
-
-          {rightView === 'terminal' && (
-            <div className="flex-1 min-w-0 h-full">
-              <TerminalConsole
-                entries={consoleEntries}
-                onClear={() => setConsoleEntries([])}
-                onExecuteCommand={(cmd) => { void runTerminalCommand(cmd); }}
-                onFixErrorWithAi={(errText) => {
-                  setDesktopLeftTab('agent');
-                  setLeftSidebarOpen(true);
-                  invokeAgent({
-                    prompt: `Corrige cette erreur du Terminal :\n${errText}`,
-                    mode: 'fix',
-                    displayPrompt: 'Corriger l’erreur du Terminal',
-                  });
-                }}
-                isPythonRunning={isPythonRunning}
-                onStopPython={() => {
-                  stopPythonExecution();
-                  setIsPythonRunning(false);
-                }}
-                onRunActive={handleRunActiveProject}
-              />
-            </div>
-          )}
-
-          {rightView === 'split' && (
-            <div className="flex-1 min-w-0 h-full flex overflow-hidden">
-              <div className="w-1/2 min-w-0 h-full border-r border-slate-200 dark:border-slate-800">
-                <CodeEditor
-                  files={project.files}
-                  openTabs={openTabs}
-                  activeFile={activeFile}
-                  onSelectTab={handleSelectFile}
-                  onCloseTab={handleCloseTab}
-                  onChangeFile={handleChangeFile}
-                  onRunPython={async (p) => {
-                    setRightView('terminal');
-                    await runTerminalCommand(`python ${p}`);
-                  }}
-                />
-              </div>
-              <div className="w-1/2 min-w-0 h-full">
-                <PreviewPane
-                  compiledHtml={previewHtml}
-                  projectName={project.name}
-                  publishedUrl={project.publishedUrl}
-                  isPublished={project.isPublished}
-                  refreshNonce={previewNonce}
-                  onRefresh={() => setPreviewNonce((n) => n + 1)}
-                  recentErrors={recentErrorStrings}
-                  onFixErrorsWithAi={(errText) => {
-                    setDesktopLeftTab('agent');
-                    setLeftSidebarOpen(true);
-                    invokeAgent({
-                      prompt: `Corrige cette erreur dans l'aperçu :\n${errText}`,
-                      mode: 'fix',
-                      displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
-                    });
-                  }}
-                />
-              </div>
-            </div>
-          )}
-        </main>
-      </div>
-
-      {/* ==================================================================== */}
-      {/* MOBILE (< 1024px)                                                    */}
-      {/* ==================================================================== */}
-      <div className="flex lg:hidden flex-1 min-h-0 w-full relative overflow-hidden">
-        {mobileTab === 'agent' && (
-          <div className="w-full h-full min-h-0">
-            <AgentChatPane
-              messages={project.chatHistory}
-              isRunning={isAgentRunning}
-              statusNote={agentStatusNote}
-              models={models}
-              selectedModel={selectedModel}
-              onSelectModel={setSelectedModel}
-              credits={credits}
-              onOpenCredits={() => openStudyCloudPricing('ai')}
-              onSendPrompt={({ prompt, mode, imageDataUrl }) =>
-                invokeAgent({ prompt, mode, imageDataUrl })
-              }
-              onOpenPlanner={() => setPlannerOpen(true)}
-              onJumpToFile={(path) => {
-                handleSelectFile(path);
-                setMobileTab('code');
-              }}
-              onOpenTerminal={() => setMobileTab('terminal')}
-              onRollbackSnapshot={(snapshot) => {
-                setProject((prev) => ({ ...prev, files: { ...snapshot } }));
-                setPreviewNonce((n) => n + 1);
-                showBanner('success', 'Fichiers restaurés.');
-              }}
-              onClearChat={() => setProject((prev) => ({ ...prev, chatHistory: [] }))}
-            />
-          </div>
-        )}
-
-        {mobileTab === 'code' && (
-          <div className="w-full h-full min-h-0 flex flex-col relative">
-            <div className="px-3 py-1.5 bg-slate-100 dark:bg-[#131927] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-              <button
-                type="button"
-                onClick={() => setMobileFilesDrawerOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-              >
-                <LayoutPanelLeft className="w-3.5 h-3.5 text-slate-500" />
-                Fichiers ({Object.keys(project.files).length})
-              </button>
-              <span className="text-[11px] font-mono text-slate-500 truncate max-w-[55%]">
-                {activeFile || 'Aucun fichier'}
-              </span>
-            </div>
-
-            {mobileFilesDrawerOpen && (
-              <div className="absolute inset-0 top-[40px] z-40 bg-white dark:bg-[#0f1420] border-t border-slate-200 dark:border-slate-800">
-                <FileExplorer
-                  projectName={project.name}
-                  files={project.files}
-                  activeFile={activeFile}
-                  onSelectFile={handleSelectFile}
-                  onCreateFile={handleCreateFile}
-                  onRenameFile={handleRenameFile}
-                  onDeleteFile={handleDeleteFile}
-                />
-              </div>
-            )}
-
-            <div className="flex-1 min-h-0">
-              <CodeEditor
-                files={project.files}
-                openTabs={openTabs}
-                activeFile={activeFile}
-                onSelectTab={handleSelectFile}
-                onCloseTab={handleCloseTab}
-                onChangeFile={handleChangeFile}
-                onRunPython={async (p) => {
-                  setMobileTab('terminal');
-                  await runTerminalCommand(`python ${p}`);
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {mobileTab === 'preview' && (
-          <div className="w-full h-full min-h-0">
-            <PreviewPane
-              compiledHtml={previewHtml}
-              projectName={project.name}
-              publishedUrl={project.publishedUrl}
-              isPublished={project.isPublished}
-              refreshNonce={previewNonce}
-              onRefresh={() => setPreviewNonce((n) => n + 1)}
-              recentErrors={recentErrorStrings}
-              onFixErrorsWithAi={(errText) => {
-                setMobileTab('agent');
-                invokeAgent({
-                  prompt: `Corrige cette erreur dans l'aperçu :\n${errText}`,
-                  mode: 'fix',
-                  displayPrompt: 'Corriger l’erreur de l’aperçu',
-                });
-              }}
-            />
-          </div>
-        )}
-
-        {mobileTab === 'terminal' && (
-          <div className="w-full h-full min-h-0">
-            <TerminalConsole
-              entries={consoleEntries}
-              onClear={() => setConsoleEntries([])}
-              onExecuteCommand={(cmd) => { void runTerminalCommand(cmd); }}
-              onFixErrorWithAi={(errText) => {
-                setMobileTab('agent');
-                invokeAgent({
-                  prompt: `Corrige cette erreur du Terminal :\n${errText}`,
-                  mode: 'fix',
-                  displayPrompt: 'Corriger l’erreur du Terminal',
-                });
-              }}
-              isPythonRunning={isPythonRunning}
-              onStopPython={() => {
-                stopPythonExecution();
-                setIsPythonRunning(false);
-              }}
-              onRunActive={handleRunActiveProject}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Modale Nouveau Projet */}
-      {newProjectModalOpen && (
-        <div className="fixed inset-0 z-[9998] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateNewProject}
-            className="w-full max-w-lg rounded-xl bg-white dark:bg-[#111623] border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 text-slate-900 dark:text-slate-100"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold">Nouveau projet</h2>
-              <button
-                type="button"
-                onClick={() => setNewProjectModalOpen(false)}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Nom du projet</label>
-              <input
-                value={newProjName}
-                onChange={(e) => setNewProjName(e.target.value)}
-                placeholder="Ex : Portfolio, TP Python, Application..."
-                autoFocus
-                className="w-full rounded-md bg-slate-50 dark:bg-[#0d111a] border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Type d&apos;environnement</label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {STUDIO_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => setNewProjTemplate(tpl.id)}
-                    className={`p-3 rounded-lg border text-left cursor-pointer ${
-                      newProjTemplate === tpl.id
-                        ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500'
-                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{tpl.shortLabel}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                        {tpl.badge}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-500 leading-snug">{tpl.description}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setNewProjectModalOpen(false)}
-                className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white cursor-pointer"
-              >
-                Créer
-              </button>
-            </div>
-          </form>
         </div>
       )}
 
+      {/* Modales partagées (Accueil + Workspace) */}
       {plannerOpen && (
         <PlannerModal
-          initialHtml={project.plannerHtml}
-          onSaveHtml={(html) => setProject((prev) => ({ ...prev, plannerHtml: html }))}
+          initialHtml={project?.plannerHtml || ''}
+          onSaveHtml={(html) => setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev))}
           onSubmitPlanToAgent={(plainText, html) => {
-            setProject((prev) => ({ ...prev, plannerHtml: html }));
-            setDesktopLeftTab('agent');
-            setMobileTab('agent');
-            invokeAgent({
-              prompt: `Implémente ce plan d'architecture complet dans le projet :\n\n${plainText}`,
-              mode: 'plan',
-              displayPrompt: `Plan soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
-            });
+            if (project) {
+              setProject((prev) => (prev ? { ...prev, plannerHtml: html } : prev));
+              invokeAgentOnProject(project, {
+                prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
+                mode: 'plan',
+                displayPrompt: `Plan soumis (${plainText.slice(0, 80)}${plainText.length > 80 ? '…' : ''})`,
+              });
+            } else {
+              handleStartFromHomePrompt({
+                prompt: `Implémente ce plan d'architecture complet :\n\n${plainText}`,
+                templateHint: 'web-react',
+                mode: 'agent',
+              });
+            }
           }}
           onClose={() => setPlannerOpen(false)}
         />
       )}
 
-      {publishOpen && (
+      {publishOpen && project && (
         <PublishModal
           projectId={project.id}
           projectName={project.name}
@@ -1514,18 +1345,21 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
       {toolsOpen && (
         <ToolsModal
-          files={project.files}
-          projectSizeBytes={project.sizeBytes}
+          files={project?.files || {}}
+          projectSizeBytes={project?.sizeBytes || 0}
           credits={credits}
           onOpenCredits={() => openStudyCloudPricing('ai')}
           onOpenStorage={() => openStudyCloudPricing('storage')}
           onOpenPlanner={() => setPlannerOpen(true)}
-          onOpenPublish={() => setPublishOpen(true)}
+          onOpenPublish={() => {
+            if (project) setPublishOpen(true);
+            else notify('error', 'Créez ou ouvrez une application avant de publier.');
+          }}
           onExportZip={handleExportZip}
           onFixSecurityWithAi={(summary) => {
-            setDesktopLeftTab('agent');
-            setMobileTab('agent');
-            invokeAgent({
+            if (!project) return;
+            setMobileOverlayPanel(null);
+            invokeAgentOnProject(project, {
               prompt: summary,
               mode: 'fix',
               displayPrompt: 'Corriger les alertes de sécurité',

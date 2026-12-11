@@ -544,13 +544,24 @@ ${prompt || "Reproduis fidèlement cette maquette/image avec un design moderne, 
     if (promptTokens <= 0) promptTokens = Math.max(250, Math.ceil(userTextPrompt.length / 4));
     if (completionTokens <= 0) completionTokens = Math.max(120, Math.ceil(rawAnswer.length / 4));
 
+    const totalTokens = promptTokens + completionTokens;
+    const cfgRow: any = await db
+      .prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1")
+      .first()
+      .catch(() => null);
+    const tokensPerCredit = Math.max(100, Number(cfgRow?.tokens_per_credit || 10000));
+    const computedCredits = Math.max(0.01, Math.round((totalTokens / tokensPerCredit) * 100) / 100);
+    const modelLabel = requestedModel === "agent-delmas" ? `agent-delmas:${usedModel}` : usedModel;
+
     const settled = await settleCreditReservation({
       db,
       reservation,
-      modelUsed: requestedModel === "agent-delmas" ? `agent-delmas:${usedModel}` : usedModel,
+      actualCredits: computedCredits,
+      totalTokens,
       promptTokens,
       completionTokens,
       actionType: "dkd_studio",
+      modelLabel,
     });
 
     return new Response(
