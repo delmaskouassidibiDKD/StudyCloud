@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Cloud,
   CloudOff,
+  Code2,
+  Eye,
   Folder,
   GitBranch,
   Home,
@@ -26,10 +28,13 @@ import {
 import { PublishGlobeIcon, TvMonitorIcon } from './UserOriginalIcons';
 import { StudioExpandControls } from './StudioExpandControls';
 import {
+  StudioActivityItem,
   StudioChatMessage,
   StudioConsoleEntry,
   StudioCreditsState,
+  StudioLiveAgentState,
   StudioModelOption,
+  StudioPlanStep,
   StudioProjectFull,
   StudioProjectSummary,
   StudioTemplateId,
@@ -40,10 +45,21 @@ import {
   getStudioProject,
   listStudioProjects,
   publishStudioSite,
-  runStudioCoderAgent,
   saveStudioProject,
   unpublishStudioSite,
 } from './studioApi';
+import {
+  deleteSandboxFile,
+  execSandboxCommand,
+  fetchSandboxFiles,
+  fetchSandboxModelsAndCredits,
+  hydrateSandboxProject,
+  publishSandboxProductionSite,
+  startSandboxPreview,
+  stopSandboxPreview,
+  streamSandboxAgent,
+  writeSandboxFile,
+} from './sandboxClient';
 import { getTemplateById } from './templates';
 import { bundleProjectToHtml } from './previewBundler';
 import { stopPythonExecution } from './pythonRunner';
@@ -111,7 +127,7 @@ function createProjectRecord(
 export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const viewerExpandLevel = useViewerExpandLevel();
 
-  // Écran actif : TOUJOURS 'home' au démarrage (comme Google AI Studio — 0 code pré-chargé, 0 erreur)
+  // Écran actif : TOUJOURS 'home' au démarrage (zéro code pré-chargé, zéro erreur)
   const [screen, setScreen] = useState<'home' | 'workspace'>('home');
 
   // Projets & fichiers
@@ -119,10 +135,18 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [project, setProject] = useState<StudioProjectFull | null>(null);
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [activeFile, setActiveFile] = useState<string>('');
+  const [typingFile, setTypingFile] = useState<string | null>(null);
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
   const [syncState, setSyncState] = useState<'saved' | 'saving' | 'offline'>('saved');
 
-  // Panneaux IDE (Desktop: colonne droite pilotée par SES icônes | Mobile: tiroirs plein écran fidèles à page-blanche)
+  // Sandbox Linux & Serveur Preview en direct
+  const [sandboxOnline, setSandboxOnline] = useState(true);
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string | null>(null);
+  const [livePreviewPort, setLivePreviewPort] = useState<number | null>(null);
+  const [isStartingPreview, setIsStartingPreview] = useState(false);
+  const [isTerminalCmdRunning, setIsTerminalCmdRunning] = useState(false);
+
+  // Panneaux IDE (Desktop: 3 onglets Aperçu | Code | Terminal + Git | Mobile: tiroirs)
   const [desktopRightPanel, setDesktopRightPanel] = useState<WorkspaceRightPanel>('preview');
   const [mobileOverlayPanel, setMobileOverlayPanel] = useState<WorkspaceRightPanel | null>(null);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -134,14 +158,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [publishOpen, setPublishOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
 
-  // IA & Crédits
+  // IA, Boucle Agent autonome & Crédits
   const [models, setModels] = useState<StudioModelOption[]>([
-    { id: 'agent-delmas', name: 'Agent Delmas (Auto Code & Design)' },
+    { id: 'agent-delmas', name: 'Agent Delmas (Auto Code & Linux)' },
   ]);
   const [selectedModel, setSelectedModel] = useState<string>('agent-delmas');
   const [credits, setCredits] = useState<StudioCreditsState | null>(null);
   const [isAgentRunning, setIsAgentRunning] = useState(false);
   const [agentStatusNote, setAgentStatusNote] = useState<string>('');
+  const [liveAgentState, setLiveAgentState] = useState<StudioLiveAgentState | null>(null);
 
   // Console, Python & Preview
   const [consoleEntries, setConsoleEntries] = useState<StudioConsoleEntry[]>([]);
@@ -150,6 +175,8 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const agentAbortRef = useRef<AbortController | null>(null);
   const isHydratingRef = useRef<boolean>(false);
 
   const notify = useCallback((type: 'success' | 'error', message: string) => {
@@ -167,7 +194,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     (level: StudioConsoleEntry['level'], text: string, source?: string) => {
       if (!text) return;
       setConsoleEntries((prev) => [
-        ...prev.slice(-180),
+        ...prev.slice(-220),
         {
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           level,
@@ -184,7 +211,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => {
       resetViewerExpand();
       stopPythonExecution();
+      agentAbortRef.current?.abort();
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (fileSyncTimerRef.current) clearTimeout(fileSyncTimerRef.current);
     };
   }, []);
 
@@ -219,33 +248,30 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerExpandLevel, toolsOpen, publishOpen, plannerOpen, workspaceMenuOpen]);
 
-  useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.data?.type === 'DKD_PREVIEW_CONSOLE') {
-        const lvl = ['log', 'info', 'warn', 'error'].includes(e.data.level)
-          ? e.data.level
-          : 'log';
-        pushConsole(lvl, String(e.data.text || ''), String(e.data.source || 'preview'));
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [pushConsole]);
-
-  // Chargement initial (UNIQUEMENT la liste des projets et les modèles/crédits — PAS d'ouverture forcée !)
+  // Chargement initial : modèles Sandbox Linux (Workers AI + modèles externes Tableau de bord) + liste projets D1
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
       setIsLoadingProjects(true);
-      const [modelsRes, projList] = await Promise.all([
-        fetchStudioModelsAndCredits().catch(() => null),
+      const [sandboxModelsRes, projList] = await Promise.all([
+        fetchSandboxModelsAndCredits().catch(() => null),
         listStudioProjects().catch(() => null),
       ]);
       if (cancelled) return;
-      if (modelsRes) {
-        if (modelsRes.models.length > 0) setModels(modelsRes.models);
-        if (modelsRes.credits) setCredits(modelsRes.credits);
+
+      if (sandboxModelsRes) {
+        setSandboxOnline(true);
+        if (sandboxModelsRes.models.length > 0) setModels(sandboxModelsRes.models);
+        if (sandboxModelsRes.credits) setCredits(sandboxModelsRes.credits);
+      } else {
+        setSandboxOnline(false);
+        const fallback = await fetchStudioModelsAndCredits().catch(() => null);
+        if (!cancelled && fallback) {
+          if (fallback.models.length > 0) setModels(fallback.models);
+          if (fallback.credits) setCredits(fallback.credits);
+        }
       }
+
       if (projList) {
         setProjectsList(projList);
       }
@@ -299,46 +325,65 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }
   }, []);
 
-  // Auto-save D1 dès que le projet actif change
+  // Auto-save D1 dès que le projet actif change (hors exécution agent)
   useEffect(() => {
-    if (!project || isHydratingRef.current || screen !== 'workspace') return;
+    if (!project || isHydratingRef.current || screen !== 'workspace' || isAgentRunning) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setSyncState('saving');
     saveTimerRef.current = setTimeout(() => {
       persistProjectNow(project);
-    }, 1200);
+    }, 1400);
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-  }, [project?.files, project?.chatHistory, project?.plannerHtml, project?.name, screen, persistProjectNow]);
+  }, [project?.files, project?.chatHistory, project?.plannerHtml, project?.name, screen, isAgentRunning, persistProjectNow]);
 
-  const openProjectIntoWorkspace = useCallback((proj: StudioProjectFull) => {
-    isHydratingRef.current = true;
-    setProject(proj);
-    const keys = Object.keys(proj.files || {});
-    const preferred =
-      keys.find((k) => k === 'src/App.tsx') ||
-      keys.find((k) => k === 'index.html') ||
-      keys.find((k) => k === 'main.py') ||
-      keys[0] ||
-      '';
-    setActiveFile(preferred);
-    setOpenTabs(preferred ? [preferred] : []);
-    setConsoleEntries([]);
-    setPreviewNonce((n) => n + 1);
-    setDesktopRightPanel('preview');
-    setMobileOverlayPanel(null);
-    setScreen('workspace');
-    setTimeout(() => {
-      isHydratingRef.current = false;
-    }, 200);
-  }, []);
+  const openProjectIntoWorkspace = useCallback(
+    (proj: StudioProjectFull, autoHydrate = true) => {
+      isHydratingRef.current = true;
+      setProject(proj);
+      const keys = Object.keys(proj.files || {});
+      const preferred =
+        keys.find((k) => k === 'src/App.tsx') ||
+        keys.find((k) => k === 'index.html') ||
+        keys.find((k) => k === 'main.py') ||
+        keys[0] ||
+        '';
+      setActiveFile(preferred);
+      setOpenTabs(preferred ? [preferred] : []);
+      setTypingFile(null);
+      setConsoleEntries([]);
+      setLivePreviewUrl(null);
+      setLivePreviewPort(null);
+      setPreviewNonce((n) => n + 1);
+      setDesktopRightPanel('preview');
+      setMobileOverlayPanel(null);
+      setScreen('workspace');
+      setTimeout(() => {
+        isHydratingRef.current = false;
+      }, 250);
+
+      // Hydrater le conteneur Linux en arrière-plan si le projet contient déjà des fichiers
+      if (autoHydrate && keys.length > 0) {
+        hydrateSandboxProject(proj.id, proj.files)
+          .then((h) => {
+            setSandboxOnline(true);
+            if (h.previewUrl) {
+              setLivePreviewUrl(h.previewUrl);
+              setPreviewNonce((n) => n + 1);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    []
+  );
 
   const handleOpenExistingProject = useCallback(
     async (projectId: string) => {
       try {
         const full = await getStudioProject(projectId);
-        openProjectIntoWorkspace(full);
+        openProjectIntoWorkspace(full, true);
         setSyncState('saved');
       } catch (err: any) {
         notify('error', err?.message || 'Impossible de charger ce projet.');
@@ -372,52 +417,109 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         tpl,
         false
       );
-      openProjectIntoWorkspace(fresh);
+      openProjectIntoWorkspace(fresh, true);
       await persistProjectNow(fresh);
     },
     [openProjectIntoWorkspace, persistProjectNow]
   );
 
-  // Exécution réelle dans le Terminal (partagée Utilisateur + Agent Delmas)
+  // Exécution réelle dans le Terminal Linux du conteneur (avec fallback Pyodide/local si hors-ligne)
   const runTerminalCommand = useCallback(
-    async (
-      rawCmd: string,
-      filesOverride?: Record<string, string>,
-      originLabel: 'user' | 'agent' = 'user'
-    ) => {
-      const targetFiles = filesOverride || project?.files || {};
-      const prefix = originLabel === 'agent' ? '[Agent] $' : '$';
-      pushConsole('system', `${prefix} ${rawCmd}`, 'terminal');
-
-      const isPy = /^(python|python3)\b/i.test(rawCmd.trim());
-      if (isPy) setIsPythonRunning(true);
-
-      const result = await executeStudioTerminalCommand({
-        rawCmd,
-        files: targetFiles,
-        activeFile,
-        onPythonStream: (lvl, text) => pushConsole(lvl, text, 'python'),
-      });
-
-      if (isPy) setIsPythonRunning(false);
-
-      if (result.clearConsole) {
+    async (rawCmd: string) => {
+      const trimmed = rawCmd.trim();
+      if (!trimmed || !project) return;
+      if (trimmed === 'clear' || trimmed === 'cls') {
         setConsoleEntries([]);
-        return result;
+        return;
       }
-      if (result.updatedFiles) {
-        setProject((prev) => (prev ? { ...prev, files: result.updatedFiles! } : prev));
-      }
-      if (!isPy && result.stdout) pushConsole('log', result.stdout, 'terminal');
-      if (!isPy && result.stderr) pushConsole('error', result.stderr, 'terminal');
-      if (result.refreshPreview) setPreviewNonce((n) => n + 1);
 
-      return result;
+      pushConsole('cmd', `$ ${trimmed}`, 'terminal');
+      setIsTerminalCmdRunning(true);
+
+      try {
+        const res = await execSandboxCommand(project.id, trimmed);
+        setSandboxOnline(true);
+        if (res.stdout.trim()) pushConsole('log', res.stdout, 'linux');
+        if (res.stderr.trim()) pushConsole(res.ok ? 'warn' : 'error', res.stderr, 'linux');
+        if (!res.ok && !res.stderr.trim()) {
+          pushConsole('error', `Commande terminée avec le code ${res.exitCode}`, 'linux');
+        }
+
+        // Resynchroniser l'arborescence si la commande a pu créer/modifier des fichiers
+        if (/\b(npm|touch|rm|mv|cp|mkdir|git|python|vite)\b/i.test(trimmed)) {
+          const updated = await fetchSandboxFiles(project.id).catch(() => null);
+          if (updated && Object.keys(updated).length > 0) {
+            setProject((prev) => (prev ? { ...prev, files: updated } : prev));
+          }
+        }
+      } catch {
+        // Fallback local si le conteneur sandbox n'est pas joignable
+        const result = await executeStudioTerminalCommand({
+          rawCmd: trimmed,
+          files: project.files,
+          activeFile,
+          onPythonStream: (lvl, text) => pushConsole(lvl, text, 'python'),
+        });
+        if (result.stdout) pushConsole('log', result.stdout, 'local');
+        if (result.stderr) pushConsole('error', result.stderr, 'local');
+      } finally {
+        setIsTerminalCmdRunning(false);
+      }
     },
-    [project?.files, activeFile, pushConsole]
+    [project, activeFile, pushConsole]
   );
 
-  // Appel Agent Delmas Codeur avec accès réel au Terminal + Auto-vérification + Auto-réparation
+  // Démarrage manuel du vrai serveur de dev Linux (bouton Exécuter)
+  const handleRunActiveProject = useCallback(async () => {
+    if (!project) return;
+    const keys = Object.keys(project.files);
+    const hasWeb = keys.some((k) => /\.(html|tsx|jsx)$/i.test(k) || k === 'package.json');
+    const isPySelected = activeFile.endsWith('.py');
+
+    if (isPySelected || (!hasWeb && keys.some((k) => k.endsWith('.py')))) {
+      setDesktopRightPanel('terminal');
+      if (window.innerWidth < (viewerExpandLevel >= 2 ? 768 : 1024)) setMobileOverlayPanel('terminal');
+      await runTerminalCommand(`python3 ${isPySelected ? activeFile : 'main.py'}`);
+      return;
+    }
+
+    setIsStartingPreview(true);
+    setDesktopRightPanel('preview');
+    pushConsole('cmd', '$ Démarrage du serveur de développement Linux…', 'sandbox');
+
+    try {
+      const srv = await startSandboxPreview(project.id, project.files);
+      setSandboxOnline(true);
+      if (srv.logs.trim()) pushConsole(srv.ok ? 'log' : 'error', srv.logs, 'server');
+      if (srv.ok && srv.previewUrl) {
+        setLivePreviewUrl(srv.previewUrl);
+        setLivePreviewPort(srv.port);
+        setPreviewNonce((n) => n + 1);
+        notify('success', `Serveur en direct actif sur le port ${srv.port}.`);
+      } else {
+        setDesktopRightPanel('terminal');
+        notify('error', 'Le serveur n’a pas démarré. Consultez le Terminal.');
+      }
+    } catch (err: any) {
+      pushConsole('error', err?.message || 'Serveur Linux indisponible', 'sandbox');
+      notify('error', err?.message || 'Impossible de démarrer le serveur Linux.');
+    } finally {
+      setIsStartingPreview(false);
+    }
+  }, [project, activeFile, viewerExpandLevel, runTerminalCommand, pushConsole, notify]);
+
+  const handleStopAgent = useCallback(() => {
+    agentAbortRef.current?.abort();
+    agentAbortRef.current = null;
+    setIsAgentRunning(false);
+    setTypingFile(null);
+    setAgentStatusNote('');
+    notify('error', 'Exécution d’Agent Delmas interrompue.');
+  }, [notify]);
+
+  // ============================================================================
+  // BOUCLE AGENT AUTONOME MULTI-ÉTAPES EN STREAMING SSE (VRAI REPLIT AGENT)
+  // ============================================================================
   const invokeAgentOnProject = useCallback(
     async (
       targetProj: StudioProjectFull,
@@ -429,6 +531,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       }
     ) => {
       if (isAgentRunning) return;
+
       const userMsg: StudioChatMessage = {
         id: `u_${Date.now()}`,
         role: 'user',
@@ -439,192 +542,234 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       };
 
       const snapshotBefore = { ...targetProj.files };
-      const recentErrors = consoleEntries
-        .filter((c) => c.level === 'error')
-        .slice(-5)
-        .map((c) => c.text);
-
       setProject((prev) =>
         prev ? { ...prev, chatHistory: [...prev.chatHistory, userMsg] } : { ...targetProj, chatHistory: [userMsg] }
       );
+
+      const abort = new AbortController();
+      agentAbortRef.current = abort;
+
       setIsAgentRunning(true);
-      setAgentStatusNote('Agent Delmas conçoit et écrit les fichiers…');
+      setAgentStatusNote('Démarrage de la machine Linux isolée…');
+      setLiveAgentState({
+        phase: 'booting',
+        statusMessage: 'Démarrage de la machine Linux isolée…',
+        planTitle: targetProj.name,
+        planSteps: [],
+        activities: [],
+        lastThought: '',
+      });
+
+      const recordedActivities: StudioActivityItem[] = [];
+      const recordedOps: Array<{ action: 'write' | 'delete'; path: string }> = [];
+      let recordedPlanTitle = targetProj.name;
+      let recordedPlanSteps: StudioPlanStep[] = [];
+      let receivedDone = false;
+
+      const updateLive = (updater: (cur: StudioLiveAgentState) => StudioLiveAgentState) => {
+        setLiveAgentState((prev) =>
+          updater(
+            prev || {
+              phase: 'coding',
+              statusMessage: 'En cours…',
+              planTitle: targetProj.name,
+              planSteps: [],
+              activities: [],
+              lastThought: '',
+            }
+          )
+        );
+      };
 
       try {
-        let workingFiles = { ...targetProj.files };
-        const currentHistory = targetProj.chatHistory.slice(-8).map((m) => ({
+        const currentHistory = targetProj.chatHistory.slice(-6).map((m) => ({
           role: m.role,
           content: m.content,
         }));
 
-        const res = await runStudioCoderAgent({
-          prompt: params.prompt,
-          mode: params.mode,
-          modelId: selectedModel,
-          projectName: targetProj.name,
-          template: targetProj.template,
-          activeFile,
-          files: workingFiles,
-          history: currentHistory,
-          imageDataUrl: params.imageDataUrl,
-          consoleErrors: recentErrors,
-        });
-
-        let firstWrittenFile = '';
-        let allOps: Array<{ action: 'write' | 'delete'; path: string }> = [];
-        let totalSpent = res.credits?.spent || 0;
-        let lastCredits = res.credits;
-
-        for (const op of res.operations || []) {
-          if (op.action === 'write' && op.path) {
-            workingFiles[op.path] = op.content ?? '';
-            if (!firstWrittenFile) firstWrittenFile = op.path;
-            allOps.push({ action: 'write', path: op.path });
-          } else if (op.action === 'delete' && op.path) {
-            delete workingFiles[op.path];
-            allOps.push({ action: 'delete', path: op.path });
-          }
-        }
-
-        const requestedCmds = Array.isArray(res.commands) ? [...res.commands] : [];
-        if (allOps.length > 0 && requestedCmds.length === 0) {
-          const onlyPy =
-            Object.keys(workingFiles).some((k) => k.endsWith('.py')) &&
-            !Object.keys(workingFiles).some((k) => /\.(tsx|jsx|html)$/i.test(k));
-          requestedCmds.push(onlyPy ? 'python main.py' : 'check');
-        }
-
-        const commandResults: Array<{ cmd: string; ok: boolean; output: string }> = [];
-        const failedTerminalErrors: string[] = [];
-
-        for (const cmd of requestedCmds.slice(0, 3)) {
-          setAgentStatusNote(`Terminal : $ ${cmd}`);
-          const cmdRes = await runTerminalCommand(cmd, workingFiles, 'agent');
-          if (cmdRes.updatedFiles) workingFiles = cmdRes.updatedFiles;
-          const combinedOut = (cmdRes.stderr || cmdRes.stdout || '').trim().slice(0, 1200);
-          commandResults.push({ cmd: cmdRes.cmd, ok: cmdRes.ok, output: combinedOut });
-          if (!cmdRes.ok && cmdRes.stderr) {
-            failedTerminalErrors.push(`$ ${cmdRes.cmd}\n${cmdRes.stderr}`);
-          }
-        }
-
-        let finalSummary = res.summary;
-
-        // Auto-réparation (1 passe max) si le Terminal a détecté une erreur
-        if (failedTerminalErrors.length > 0 && params.mode !== 'lite') {
-          setAgentStatusNote('Erreur détectée dans le Terminal — correction automatique…');
-          try {
-            const repairRes = await runStudioCoderAgent({
-              prompt: `La vérification Terminal a échoué avec cette erreur. Corrige les fichiers concernés :\n\n${failedTerminalErrors.join('\n\n')}`,
-              mode: 'fix',
-              modelId: selectedModel,
-              projectName: targetProj.name,
-              template: targetProj.template,
-              activeFile: firstWrittenFile || activeFile,
-              files: workingFiles,
-              history: [
-                ...currentHistory,
-                { role: 'user', content: params.prompt },
-                { role: 'assistant', content: res.summary },
-              ],
-              consoleErrors: failedTerminalErrors,
-            });
-            if (repairRes.credits) {
-              totalSpent += repairRes.credits.spent;
-              lastCredits = repairRes.credits;
-            }
-            for (const op of repairRes.operations || []) {
-              if (op.action === 'write' && op.path) {
-                workingFiles[op.path] = op.content ?? '';
-                allOps.push({ action: 'write', path: op.path });
-              } else if (op.action === 'delete' && op.path) {
-                delete workingFiles[op.path];
-                allOps.push({ action: 'delete', path: op.path });
+        await streamSandboxAgent(
+          {
+            projectId: targetProj.id,
+            projectName: targetProj.name,
+            template: String(targetProj.template || 'web-react'),
+            prompt: params.prompt,
+            mode: params.mode,
+            modelId: selectedModel,
+            files: targetProj.files,
+            history: currentHistory,
+            imageDataUrl: params.imageDataUrl,
+          },
+          {
+            onStatus: (phase, message) => {
+              setAgentStatusNote(message);
+              updateLive((s) => ({ ...s, phase, statusMessage: message }));
+              if (phase === 'installing' || phase === 'building') {
+                setDesktopRightPanel('terminal');
               }
-            }
-            const recheckCmd = requestedCmds[0] || 'check';
-            setAgentStatusNote(`Vérification Terminal : $ ${recheckCmd}`);
-            const recheckRes = await runTerminalCommand(recheckCmd, workingFiles, 'agent');
-            commandResults.push({
-              cmd: `${recheckRes.cmd} (corrigé)`,
-              ok: recheckRes.ok,
-              output: (recheckRes.stderr || recheckRes.stdout || '').trim().slice(0, 1200),
-            });
-            if (repairRes.summary) finalSummary = `${res.summary}\n\n${repairRes.summary}`;
-          } catch {}
-        }
+            },
+            onPlan: (title, steps) => {
+              recordedPlanTitle = title;
+              recordedPlanSteps = steps;
+              updateLive((s) => ({ ...s, planTitle: title, planSteps: steps }));
+            },
+            onThought: (text) => {
+              updateLive((s) => ({ ...s, lastThought: text }));
+            },
+            onToolStart: (ev) => {
+              const item: StudioActivityItem = {
+                id: ev.id,
+                tool: ev.tool,
+                label: ev.label,
+                status: 'running',
+                path: ev.path,
+                command: ev.command,
+              };
+              recordedActivities.push(item);
+              updateLive((s) => ({ ...s, activities: [...recordedActivities] }));
+            },
+            onToolEnd: (ev) => {
+              const idx = recordedActivities.findIndex((a) => a.id === ev.id);
+              if (idx >= 0) {
+                recordedActivities[idx] = {
+                  ...recordedActivities[idx],
+                  status: ev.ok ? 'done' : 'error',
+                  summary: ev.summary,
+                };
+              }
+              updateLive((s) => ({ ...s, activities: [...recordedActivities] }));
+            },
+            onFileWrite: (ev) => {
+              if (ev.action === 'delete') {
+                recordedOps.push({ action: 'delete', path: ev.path });
+                setProject((prev) => {
+                  if (!prev) return prev;
+                  const next = { ...prev.files };
+                  delete next[ev.path];
+                  return { ...prev, files: next };
+                });
+              } else {
+                recordedOps.push({ action: 'write', path: ev.path });
+                setProject((prev) =>
+                  prev ? { ...prev, files: { ...prev.files, [ev.path]: ev.content } } : prev
+                );
+                // Ouvrir en direct le fichier en cours d'écriture dans l'onglet Code (effet Replit)
+                setActiveFile(ev.path);
+                setOpenTabs((prev) => (prev.includes(ev.path) ? prev : [...prev.slice(-7), ev.path]));
+                setTypingFile(ev.path);
+                setDesktopRightPanel('code');
+              }
+            },
+            onTerminal: (ev) => {
+              if (ev.stream === 'cmd') {
+                pushConsole('cmd', ev.text, 'agent');
+                setDesktopRightPanel('terminal');
+              } else if (ev.stream === 'stderr') {
+                pushConsole('error', ev.text, 'linux');
+              } else {
+                pushConsole('log', ev.text, 'linux');
+              }
+            },
+            onPreviewReady: (ev) => {
+              setTypingFile(null);
+              setLivePreviewUrl(ev.url);
+              setLivePreviewPort(ev.port);
+              setPreviewNonce((n) => n + 1);
+              setDesktopRightPanel('preview');
+            },
+            onDone: (ev) => {
+              receivedDone = true;
+              setTypingFile(null);
+              if (ev.previewUrl) {
+                setLivePreviewUrl(ev.previewUrl);
+                setLivePreviewPort(ev.previewPort || 5173);
+                setPreviewNonce((n) => n + 1);
+                setDesktopRightPanel('preview');
+              }
 
-        const uniqueOps = allOps.filter(
-          (op, idx, arr) => arr.findIndex((x) => x.path === op.path && x.action === op.action) === idx
+              const uniqueOps = recordedOps.filter(
+                (op, i, arr) => arr.findIndex((x) => x.path === op.path && x.action === op.action) === i
+              );
+
+              const assistantMsg: StudioChatMessage = {
+                id: `a_${Date.now()}`,
+                role: 'assistant',
+                content: ev.summary || 'Application développée, compilée et prête.',
+                timestamp: new Date().toISOString(),
+                mode: params.mode,
+                modelDisplay: ev.modelDisplay || 'Agent Delmas',
+                operations: uniqueOps,
+                planTitle: recordedPlanTitle,
+                planSteps: recordedPlanSteps.map((s) => ({ ...s, status: 'done' })),
+                activities: [...recordedActivities],
+                stepsExecuted: ev.stepsExecuted,
+                creditsSpent: ev.credits?.spent,
+                snapshotBefore: uniqueOps.length > 0 ? snapshotBefore : undefined,
+              };
+
+              setProject((prev) => {
+                const base = prev || targetProj;
+                return {
+                  ...base,
+                  files: ev.files && Object.keys(ev.files).length > 0 ? ev.files : base.files,
+                  sizeBytes: ev.sizeBytes || base.sizeBytes,
+                  chatHistory: [...base.chatHistory, assistantMsg],
+                };
+              });
+
+              if (ev.credits) {
+                setCredits((prev) => ({
+                  balance: ev.credits.remaining,
+                  giftRemaining: ev.credits.giftRemaining,
+                  purchasedRemaining: ev.credits.purchasedRemaining,
+                  totalConsumed: (prev?.totalConsumed || 0) + ev.credits.spent,
+                  tokensPerCredit: prev?.tokensPerCredit || 1000,
+                }));
+              }
+            },
+            onError: (message) => {
+              const errMsg: StudioChatMessage = {
+                id: `e_${Date.now()}`,
+                role: 'assistant',
+                content: message,
+                timestamp: new Date().toISOString(),
+                activities: recordedActivities.length > 0 ? [...recordedActivities] : undefined,
+              };
+              setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
+              notify('error', message);
+            },
+          },
+          abort.signal
         );
 
-        const assistantMsg: StudioChatMessage = {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          content: finalSummary,
-          timestamp: new Date().toISOString(),
-          mode: params.mode,
-          modelDisplay: res.modelDisplay,
-          operations: uniqueOps,
-          commands: commandResults,
-          creditsSpent: totalSpent,
-          snapshotBefore: uniqueOps.length > 0 ? snapshotBefore : undefined,
-        };
-
-        setProject((prev) => {
-          const base = prev || targetProj;
-          return {
-            ...base,
-            files: workingFiles,
-            chatHistory: [...base.chatHistory, assistantMsg],
-          };
-        });
-
-        if (lastCredits) {
-          setCredits((prev) => ({
-            balance: lastCredits!.remaining,
-            giftRemaining: lastCredits!.giftRemaining,
-            purchasedRemaining: lastCredits!.purchasedRemaining,
-            totalConsumed: (prev?.totalConsumed || 0) + totalSpent,
-            tokensPerCredit: prev?.tokensPerCredit || 10000,
-          }));
-        }
-
-        if (uniqueOps.length > 0) {
-          setPreviewNonce((n) => n + 1);
-          if (firstWrittenFile) {
-            setActiveFile(firstWrittenFile);
-            setOpenTabs((prev) =>
-              prev.includes(firstWrittenFile) ? prev : [...prev, firstWrittenFile]
-            );
-          }
-          const onlyPy =
-            Object.keys(workingFiles).some((k) => k.endsWith('.py')) &&
-            !Object.keys(workingFiles).some((k) => /\.(tsx|jsx|html)$/i.test(k));
-          if (onlyPy) setDesktopRightPanel('terminal');
-          else setDesktopRightPanel('preview');
+        if (!receivedDone && !abort.signal.aborted) {
+          notify('error', 'Le flux Agent Delmas s’est interrompu de manière inattendue.');
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         const isCreditsErr = err?.code === 'INSUFFICIENT_CREDITS' || err?.status === 402;
+        const text = isCreditsErr
+          ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
+          : err?.message || 'Erreur de connexion au serveur Sandbox Linux.';
         const errMsg: StudioChatMessage = {
           id: `e_${Date.now()}`,
           role: 'assistant',
-          content: isCreditsErr
-            ? 'Crédits IA StudyCloud insuffisants. Cliquez sur Crédits en haut pour recharger.'
-            : err?.message || 'Erreur lors de la réponse d’Agent Delmas.',
+          content: text,
           timestamp: new Date().toISOString(),
         };
         setProject((prev) => (prev ? { ...prev, chatHistory: [...prev.chatHistory, errMsg] } : prev));
-        if (isCreditsErr) notify('error', 'Crédits IA StudyCloud insuffisants.');
+        notify('error', text);
       } finally {
+        agentAbortRef.current = null;
         setIsAgentRunning(false);
+        setTypingFile(null);
         setAgentStatusNote('');
+        setLiveAgentState(null);
       }
     },
-    [isAgentRunning, consoleEntries, selectedModel, activeFile, runTerminalCommand, notify]
+    [isAgentRunning, selectedModel, pushConsole, notify]
   );
 
-  // Démarrage depuis la Page d'Accueil (crée un projet vide propre puis lance Agent Delmas)
+  // Démarrage depuis la Page d'Accueil (crée un projet vide propre puis lance Agent Delmas Linux)
   const handleStartFromHomePrompt = useCallback(
     async (params: {
       prompt: string;
@@ -634,7 +779,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     }) => {
       const name = makeProjectNameFromPrompt(params.prompt, params.templateHint);
       const fresh = createProjectRecord(name, params.templateHint, true);
-      openProjectIntoWorkspace(fresh);
+      openProjectIntoWorkspace(fresh, false);
       await invokeAgentOnProject(fresh, {
         prompt: params.prompt,
         mode: params.mode,
@@ -649,7 +794,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     window.dispatchEvent(new CustomEvent('studycloud_open_authentic_pricing', { detail: { tab } }));
   }, []);
 
-  // Actions fichiers
+  // Actions fichiers (synchronisées immédiatement sur le disque Linux du conteneur)
   const handleSelectFile = useCallback((path: string) => {
     setActiveFile(path);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
@@ -666,30 +811,49 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     [activeFile]
   );
 
-  const handleChangeFile = useCallback((path: string, content: string) => {
-    setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: content } } : prev));
-  }, []);
+  const handleChangeFile = useCallback(
+    (path: string, content: string) => {
+      setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: content } } : prev));
+      if (!project) return;
+      if (fileSyncTimerRef.current) clearTimeout(fileSyncTimerRef.current);
+      const pid = project.id;
+      fileSyncTimerRef.current = setTimeout(() => {
+        writeSandboxFile(pid, path, content).catch(() => {});
+      }, 450);
+    },
+    [project]
+  );
 
-  const handleCreateFile = useCallback((path: string, initialContent = '') => {
-    setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: initialContent } } : prev));
-    setActiveFile(path);
-    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
-  }, []);
+  const handleCreateFile = useCallback(
+    (path: string, initialContent = '') => {
+      setProject((prev) => (prev ? { ...prev, files: { ...prev.files, [path]: initialContent } } : prev));
+      setActiveFile(path);
+      setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+      if (project) writeSandboxFile(project.id, path, initialContent).catch(() => {});
+    },
+    [project]
+  );
 
   const handleRenameFile = useCallback(
     (oldPath: string, newPath: string) => {
+      let movedContent = '';
       setProject((prev) => {
         if (!prev) return prev;
         const nextFiles = { ...prev.files };
-        const val = nextFiles[oldPath] ?? '';
+        movedContent = nextFiles[oldPath] ?? '';
         delete nextFiles[oldPath];
-        nextFiles[newPath] = val;
+        nextFiles[newPath] = movedContent;
         return { ...prev, files: nextFiles };
       });
       setOpenTabs((prev) => prev.map((t) => (t === oldPath ? newPath : t)));
       if (activeFile === oldPath) setActiveFile(newPath);
+      if (project) {
+        writeSandboxFile(project.id, newPath, movedContent)
+          .then(() => deleteSandboxFile(project.id, oldPath))
+          .catch(() => {});
+      }
     },
-    [activeFile]
+    [activeFile, project]
   );
 
   const handleDeleteFile = useCallback(
@@ -705,32 +869,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         if (activeFile === path) setActiveFile(next[0] || '');
         return next;
       });
+      if (project) deleteSandboxFile(project.id, path).catch(() => {});
     },
-    [activeFile]
+    [activeFile, project]
   );
-
-  const handleRunActiveProject = useCallback(async () => {
-    if (!project) return;
-    const keys = Object.keys(project.files);
-    const hasWeb = keys.some((k) => /\.(html|tsx|jsx)$/i.test(k));
-    const isPySelected = activeFile.endsWith('.py');
-    if (isPySelected || (!hasWeb && keys.some((k) => k.endsWith('.py')))) {
-      setDesktopRightPanel('terminal');
-      if (window.innerWidth < 1024) setMobileOverlayPanel('terminal');
-      await runTerminalCommand(`python ${isPySelected ? activeFile : 'main.py'}`);
-      return;
-    }
-    setConsoleEntries([]);
-    const check = await runTerminalCommand('check');
-    setPreviewNonce((n) => n + 1);
-    if (!check.ok) {
-      setDesktopRightPanel('terminal');
-      if (window.innerWidth < 1024) setMobileOverlayPanel('terminal');
-    } else {
-      setDesktopRightPanel('preview');
-      if (window.innerWidth < 1024) setMobileOverlayPanel('preview');
-    }
-  }, [project, activeFile, runTerminalCommand]);
 
   const handleExportZip = async () => {
     if (!project) return;
@@ -747,6 +889,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
     URL.revokeObjectURL(url);
   };
 
+  // Publication en 1 clic : vrai `vite build` Linux -> R2 (avec fallback bundle HTML si projet simple)
   const handlePublish = async (opts: {
     slug: string;
     title: string;
@@ -756,6 +899,32 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   }) => {
     if (!project) return;
     await persistProjectNow(project);
+
+    if (project.files['package.json'] && opts.accessType === 'public') {
+      try {
+        pushConsole('cmd', '$ vite build --base=./ (Publication production R2)', 'publish');
+        const pub = await publishSandboxProductionSite(project.id, opts.slug, project.files);
+        if (pub.buildLog) pushConsole('log', pub.buildLog, 'publish');
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                publishedSlug: pub.slug,
+                publishedUrl: pub.publishedUrl,
+                isPublished: true,
+                accessType: opts.accessType,
+                accessKey: opts.accessKey,
+                publishedAt: new Date().toISOString(),
+              }
+            : prev
+        );
+        notify('success', `Site compilé (${pub.filesPublished} fichiers) et publié en ligne !`);
+        return;
+      } catch (e: any) {
+        pushConsole('warn', `Fallback publication : ${e?.message || 'build'}`, 'publish');
+      }
+    }
+
     const standaloneHtml = bundleProjectToHtml({
       files: project.files,
       projectName: opts.title,
@@ -796,7 +965,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
   const previewHtml = useMemo(() => {
     if (!project || Object.keys(project.files).length === 0) {
-      return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#a3a3a3;font-family:Inter,system-ui,sans-serif;font-size:13px;text-align:center;padding:24px;}</style></head><body><div>Génération de votre application en cours…</div></body></html>`;
+      return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#a3a3a3;font-family:Inter,system-ui,sans-serif;font-size:13px;text-align:center;padding:24px;}</style></head><body><div>L'aperçu en direct apparaîtra ici dès que le serveur Linux démarrera.</div></body></html>`;
+    }
+    if (project.files['package.json']) {
+      return `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#a3a3a3;font-family:Inter,system-ui,sans-serif;font-size:13px;text-align:center;padding:24px;}</style></head><body><div>Cliquez sur <strong>Démarrer</strong> ou <strong>Exécuter</strong> pour lancer le serveur Vite Linux.</div></body></html>`;
     }
     return bundleProjectToHtml({
       files: project.files,
@@ -820,7 +992,6 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
   };
 
   // Calibrage exact dans StudyCloud selon les 4 niveaux (0=Normal, 1=Agrandir central, 2=Plein écran sans barre latérale gauche, 3=Plein écran total mobile)
-  // Aucun z-30 aux niveaux 0/1 : évite tout stacking-context qui piégeait les tiroirs derrière la barre latérale gauche (z-40) de StudyCloud.
   const containerClasses =
     viewerExpandLevel >= 3
       ? 'fixed inset-0 z-[100000] w-screen h-dvh flex flex-col bg-[#121212] overflow-hidden'
@@ -837,6 +1008,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
       return (
         <PreviewPane
           compiledHtml={previewHtml}
+          livePreviewUrl={livePreviewUrl}
+          livePreviewPort={livePreviewPort}
+          isStartingPreview={isStartingPreview}
+          onStartServer={handleRunActiveProject}
           projectName={project.name}
           publishedUrl={project.publishedUrl}
           isPublished={project.isPublished}
@@ -846,7 +1021,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           onFixErrorsWithAi={(errText) => {
             setMobileOverlayPanel(null);
             invokeAgentOnProject(project, {
-              prompt: `Corrige cette erreur dans l'aperçu :\n${errText}`,
+              prompt: `Corrige cette erreur détectée dans le serveur/aperçu :\n${errText}`,
               mode: 'fix',
               displayPrompt: 'Corriger l’erreur détectée dans l’aperçu',
             });
@@ -874,12 +1049,13 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               files={project.files}
               openTabs={openTabs}
               activeFile={activeFile}
+              typingFile={typingFile}
               onSelectTab={handleSelectFile}
               onCloseTab={handleCloseTab}
               onChangeFile={handleChangeFile}
               onRunPython={async (p) => {
                 openPanel('terminal');
-                await runTerminalCommand(`python ${p}`);
+                await runTerminalCommand(`python3 ${p}`);
               }}
             />
           </div>
@@ -898,17 +1074,19 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
           onFixErrorWithAi={(errText) => {
             setMobileOverlayPanel(null);
             invokeAgentOnProject(project, {
-              prompt: `Corrige cette erreur du Terminal :\n${errText}`,
+              prompt: `Corrige cette erreur du Terminal Linux :\n${errText}`,
               mode: 'fix',
               displayPrompt: 'Corriger l’erreur du Terminal',
             });
           }}
+          isCommandRunning={isTerminalCmdRunning}
           isPythonRunning={isPythonRunning}
           onStopPython={() => {
             stopPythonExecution();
             setIsPythonRunning(false);
           }}
           onRunActive={handleRunActiveProject}
+          sandboxOnline={sandboxOnline}
         />
       );
     }
@@ -927,7 +1105,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
           {checkpoints.length === 0 ? (
             <p className="text-xs text-neutral-500 text-center py-8">
-              Les points de restauration automatiques apparaîtront ici après chaque génération de l&apos;Agent.
+              Les points de restauration automatiques apparaîtront ici après chaque étape de l&apos;Agent.
             </p>
           ) : (
             [...checkpoints].reverse().map((cp) => (
@@ -944,7 +1122,9 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 <button
                   type="button"
                   onClick={() => {
-                    setProject((prev) => (prev ? { ...prev, files: { ...cp.snapshotBefore! } } : prev));
+                    const restored = { ...cp.snapshotBefore! };
+                    setProject((prev) => (prev ? { ...prev, files: restored } : prev));
+                    hydrateSandboxProject(project.id, restored).catch(() => {});
                     setPreviewNonce((n) => n + 1);
                     notify('success', 'Version précédente restaurée.');
                   }}
@@ -1010,10 +1190,10 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
         />
       ) : (
         /* ================================================================== */
-        /* ÉCRAN 2 : IDE COMPLET — DESIGN & BOUTONS ORIGINAUX page-blanche    */
+        /* ÉCRAN 2 : VRAI IDE REPLIT — LINUX CONTAINER + STREAMING TEMPS RÉEL */
         /* ================================================================== */
         <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100 relative">
-          {/* Tiroir Menu latéral gauche du workspace (cadré dans DKD Studio — jamais caché derrière la barre latérale StudyCloud) */}
+          {/* Tiroir Menu latéral gauche du workspace */}
           {workspaceMenuOpen && (
             <div className="absolute inset-0 z-50 flex">
               <div className="absolute inset-0 bg-black/60" onClick={() => setWorkspaceMenuOpen(false)} />
@@ -1054,6 +1234,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                   type="button"
                   onClick={() => {
                     setWorkspaceMenuOpen(false);
+                    if (project) stopSandboxPreview(project.id);
                     resetViewerExpand();
                     onBack();
                   }}
@@ -1066,7 +1247,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
             </div>
           )}
 
-          {/* Barre supérieure EXACTE de page-blanche_(5).zip (Menu + Particle à gauche | Publish + Display + Bell + Wrench à droite) */}
+          {/* Barre supérieure fidèle avec ses icônes + boutons zoom StudyCloud */}
           <header className="px-2.5 sm:px-3.5 py-2 border-b border-neutral-800/90 bg-[#121212] flex items-center justify-between gap-2 shrink-0 relative z-20">
             {/* Gauche : Menu + Fichiers + Git + Terminal + Nom du projet */}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-x-auto no-scrollbar">
@@ -1113,7 +1294,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                     ? 'bg-neutral-700 border-neutral-500 text-white'
                     : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-neutral-200'
                 }`}
-                title="Terminal & Python"
+                title="Terminal Linux"
               >
                 <TerminalIcon className="h-4 w-4" />
                 {recentErrorStrings.length > 0 && (
@@ -1128,14 +1309,12 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
 
             {/* Droite : Exécuter + Cloud + PublishGlobeIcon + TvMonitorIcon + Bell + Wrench + Zoom & Plein écran */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {isPythonRunning ? (
+              {isAgentRunning ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    stopPythonExecution();
-                    setIsPythonRunning(false);
-                  }}
+                  onClick={handleStopAgent}
                   className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  title="Arrêter l'agent"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span className="hidden xl:inline">Stop</span>
@@ -1144,10 +1323,15 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 <button
                   type="button"
                   onClick={handleRunActiveProject}
-                  className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                  title="Exécuter"
+                  disabled={isStartingPreview}
+                  className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  title="Démarrer / Exécuter dans le conteneur Linux"
                 >
-                  <Play className="w-3 h-3 fill-current" />
+                  {isStartingPreview ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Play className="w-3 h-3 fill-current" />
+                  )}
                   <span className="hidden xl:inline">Exécuter</span>
                 </button>
               )}
@@ -1187,7 +1371,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                     ? 'bg-neutral-700 border-neutral-500 text-white'
                     : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-neutral-200'
                 }`}
-                title="Aperçu & Émulateur"
+                title="Aperçu en direct"
               >
                 <TvMonitorIcon className="h-4 w-4" />
               </button>
@@ -1238,18 +1422,20 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 <Wrench className="h-4 w-4" />
               </button>
 
-              {/* Boutons Zoom progressif & Plein écran (masquer barre supérieure / barre latérale gauche) */}
+              {/* Boutons Zoom progressif & Plein écran StudyCloud */}
               <StudioExpandControls />
             </div>
           </header>
 
-          {/* DESKTOP : Chat Agent + SA ChatInput à gauche | Panneau actif à droite */}
+          {/* DESKTOP : Chat Agent Journal Propre à gauche | 3 onglets Aperçu / Code / Terminal à droite */}
           <div className={`${isFullViewportMode ? 'hidden md:flex' : 'hidden lg:flex'} flex-1 min-h-0 w-full overflow-hidden`}>
-            <aside className="w-[300px] xl:w-[350px] 2xl:w-[380px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
+            <aside className="w-[310px] xl:w-[360px] 2xl:w-[390px] shrink-0 border-r border-neutral-800 flex flex-col min-h-0">
               <AgentChatPane
                 messages={project.chatHistory}
                 isRunning={isAgentRunning}
+                liveState={liveAgentState}
                 statusNote={agentStatusNote}
+                onStopAgent={handleStopAgent}
                 models={models}
                 selectedModel={selectedModel}
                 onSelectModel={setSelectedModel}
@@ -1266,6 +1452,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 onOpenTerminal={() => setDesktopRightPanel('terminal')}
                 onRollbackSnapshot={(snapshot) => {
                   setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
+                  hydrateSandboxProject(project.id, snapshot).catch(() => {});
                   setPreviewNonce((n) => n + 1);
                   notify('success', 'Fichiers restaurés.');
                 }}
@@ -1273,18 +1460,78 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
               />
             </aside>
 
-            <main className="flex-1 min-w-0 h-full overflow-hidden">
-              {renderRightContent(desktopRightPanel)}
+            <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[#0b0b0f]">
+              {/* 3 onglets propres de l'espace de travail Replit : Aperçu | Code | Terminal */}
+              <div className="px-3 py-1.5 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightPanel('preview')}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      desktopRightPanel === 'preview'
+                        ? 'bg-[#27272c] text-white border border-neutral-700'
+                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Aperçu</span>
+                    {livePreviewUrl && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightPanel('code')}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      desktopRightPanel === 'code'
+                        ? 'bg-[#27272c] text-white border border-neutral-700'
+                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                    }`}
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                    <span>Code</span>
+                    <span className="text-[10px] text-neutral-500">({Object.keys(project.files).length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightPanel('terminal')}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      desktopRightPanel === 'terminal'
+                        ? 'bg-[#27272c] text-white border border-neutral-700'
+                        : 'text-neutral-400 hover:text-white hover:bg-neutral-800/50 border border-transparent'
+                    }`}
+                  >
+                    <TerminalIcon className="w-3.5 h-3.5" />
+                    <span>Terminal</span>
+                    {recentErrorStrings.length > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-400 text-[10px]">
+                        {recentErrorStrings.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {typingFile && (
+                  <span className="text-[11px] font-mono text-sky-400 flex items-center gap-1.5 truncate">
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span className="truncate">{typingFile}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-hidden">
+                {renderRightContent(desktopRightPanel)}
+              </div>
             </main>
           </div>
 
-          {/* MOBILE / COMPACT : Exact page-blanche (Chat + ChatInput + Tiroirs plein écran avec bouton ✕) */}
+          {/* MOBILE / COMPACT : Chat Journal Propre + Tiroirs plein écran avec bouton ✕ */}
           <div className={`${isFullViewportMode ? 'flex md:hidden' : 'flex lg:hidden'} flex-1 min-h-0 w-full relative overflow-hidden`}>
             <div className="w-full h-full min-h-0">
               <AgentChatPane
                 messages={project.chatHistory}
                 isRunning={isAgentRunning}
+                liveState={liveAgentState}
                 statusNote={agentStatusNote}
+                onStopAgent={handleStopAgent}
                 models={models}
                 selectedModel={selectedModel}
                 onSelectModel={setSelectedModel}
@@ -1301,6 +1548,7 @@ export const DkdReplitStudio: React.FC<DkdReplitStudioProps> = ({ onBack }) => {
                 onOpenTerminal={() => setMobileOverlayPanel('terminal')}
                 onRollbackSnapshot={(snapshot) => {
                   setProject((prev) => (prev ? { ...prev, files: { ...snapshot } } : prev));
+                  hydrateSandboxProject(project.id, snapshot).catch(() => {});
                   setPreviewNonce((n) => n + 1);
                   notify('success', 'Fichiers restaurés.');
                 }}

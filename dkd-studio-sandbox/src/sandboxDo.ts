@@ -1,0 +1,676 @@
+import { DurableObject } from "cloudflare:workers";
+import { Env } from "./types";
+
+const WORKSPACE_ROOT = "/workspace";
+const IDLE_TIMEOUT_MS = 8 * 60 * 1000; // Auto-sommeil après 8 min d'inactivité (coût $0 au repos)
+
+export interface SandboxFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface ExecCommandResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
+export interface DevServerStatus {
+  running: boolean;
+  port: number | null;
+  command: string | null;
+  projectId: string | null;
+}
+
+function sanitizeRelPath(raw: string): string {
+  const cleaned = String(raw || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^workspace\//, "")
+    .trim();
+  if (!cleaned || cleaned.includes("\0")) {
+    throw new Error("Chemin de fichier invalide.");
+  }
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.some((p) => p === ".." || p === ".")) {
+    throw new Error("Accès hors du dossier /workspace interdit.");
+  }
+  return parts.join("/");
+}
+
+/**
+ * Durable Object propriétaire d'une vraie machine Linux isolée (Cloudflare Container Debian Trixie + Node.js 24)
+ * dédiée à UN projet DKD Studio.
+ */
+export class ProjectSandbox extends DurableObject<Env> {
+  private devServerPort: number | null = null;
+  private devServerCommand: string | null = null;
+  private currentProjectId: string | null = null;
+  private workspaceInitialized = false;
+
+  private async ensureContainerReady(projectId?: string): Promise<Container> {
+    if (projectId) this.currentProjectId = projectId;
+    const container = this.ctx.container;
+    if (!container) {
+      throw new Error("Binding Cloudflare Container non configuré sur ce Durable Object.");
+    }
+
+    if (!container.running) {
+      // Démarre l'image officielle Cloudflare-managed Linux (Debian Trixie + Node 24 + npm + bash) sans Docker local
+      (container as any).start({
+        image: "cloudflare/debian-trixie",
+        entrypoint: ["sleep", "infinity"],
+        instance: "standard-1",
+        enableInternet: true,
+        env: {
+          HOME: "/root",
+          TERM: "xterm-256color",
+          FORCE_COLOR: "1",
+          CI: "false",
+          NODE_ENV: "development",
+        },
+      });
+      this.workspaceInitialized = false;
+      this.devServerPort = null;
+    }
+
+    await container.setInactivityTimeout(IDLE_TIMEOUT_MS).catch(() => {});
+
+    if (!this.workspaceInitialized) {
+      const initProc = await container.exec(["sh", "-c", `mkdir -p ${WORKSPACE_ROOT}`]);
+      await initProc.output();
+      this.workspaceInitialized = true;
+    }
+
+    return container;
+  }
+
+  private async runNodeHelper(
+    code: string,
+    stdinPayload?: string,
+    projectId?: string
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const container = await this.ensureContainerReady(projectId);
+    const proc = await container.exec(["node", "-e", code], {
+      cwd: WORKSPACE_ROOT,
+      stdin: stdinPayload !== undefined ? "pipe" : undefined,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    if (stdinPayload !== undefined && proc.stdin) {
+      const writer = proc.stdin.getWriter();
+      await writer.write(new TextEncoder().encode(stdinPayload));
+      await writer.close();
+    }
+
+    const out = await proc.output();
+    return {
+      exitCode: out.exitCode,
+      stdout: new TextDecoder().decode(out.stdout),
+      stderr: new TextDecoder().decode(out.stderr),
+    };
+  }
+
+  /**
+   * Hydrate le disque Linux `/workspace` depuis un snapshot D1 si le conteneur vient de démarrer à froid.
+   */
+  async hydrateFiles(projectId: string, files: Record<string, string>, force = false): Promise<{ hydrated: number }> {
+    this.currentProjectId = projectId;
+    const existing = await this.listFiles(projectId);
+    if (!force && existing.length > 0) {
+      return { hydrated: 0 };
+    }
+    const entries = Object.entries(files || {});
+    if (entries.length === 0) return { hydrated: 0 };
+
+    const safeMap: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      try {
+        safeMap[sanitizeRelPath(k)] = String(v ?? "");
+      } catch {
+        // Ignore invalid paths
+      }
+    }
+
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const raw = fs.readFileSync(0, 'utf8');
+      const data = JSON.parse(raw);
+      let count = 0;
+      for (const [rel, content] of Object.entries(data)) {
+        const full = path.resolve('/workspace', rel);
+        if (!full.startsWith('/workspace/')) continue;
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content, 'utf8');
+        count++;
+      }
+      process.stdout.write(JSON.stringify({ hydrated: count }));
+    `;
+    const res = await this.runNodeHelper(script, JSON.stringify(safeMap), projectId);
+    try {
+      return JSON.parse(res.stdout || '{"hydrated":0}');
+    } catch {
+      return { hydrated: Object.keys(safeMap).length };
+    }
+  }
+
+  async listFiles(projectId?: string, subDir = ""): Promise<SandboxFileEntry[]> {
+    const cleanSub = subDir ? sanitizeRelPath(subDir) : "";
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '.next', '__pycache__', '.cache']);
+      const root = path.resolve('/workspace', ${JSON.stringify(cleanSub)});
+      const out = [];
+      function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        const items = fs.readdirSync(dir, { withFileTypes: true });
+        for (const it of items) {
+          if (IGNORED.has(it.name)) continue;
+          const full = path.join(dir, it.name);
+          if (it.isDirectory()) {
+            walk(full);
+          } else if (it.isFile()) {
+            const rel = path.relative('/workspace', full).replace(/\\\\/g, '/');
+            const st = fs.statSync(full);
+            out.push({ path: rel, size: st.size });
+          }
+        }
+      }
+      walk(root);
+      out.sort((a, b) => a.path.localeCompare(b.path));
+      process.stdout.write(JSON.stringify(out));
+    `;
+    const res = await this.runNodeHelper(script, undefined, projectId);
+    try {
+      return JSON.parse(res.stdout || "[]");
+    } catch {
+      return [];
+    }
+  }
+
+  async readFile(relPath: string, projectId?: string): Promise<{ exists: boolean; content: string; size: number }> {
+    const clean = sanitizeRelPath(relPath);
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const full = path.resolve('/workspace', ${JSON.stringify(clean)});
+      if (!full.startsWith('/workspace/') || !fs.existsSync(full)) {
+        process.stdout.write(JSON.stringify({ exists: false, content: '', size: 0 }));
+        process.exit(0);
+      }
+      const st = fs.statSync(full);
+      if (st.size > 300000) {
+        const buf = fs.readFileSync(full, 'utf8').slice(0, 300000);
+        process.stdout.write(JSON.stringify({ exists: true, content: buf + '\\n... [tronqué >300Ko]', size: st.size }));
+        process.exit(0);
+      }
+      process.stdout.write(JSON.stringify({ exists: true, content: fs.readFileSync(full, 'utf8'), size: st.size }));
+    `;
+    const res = await this.runNodeHelper(script, undefined, projectId);
+    try {
+      return JSON.parse(res.stdout);
+    } catch {
+      return { exists: false, content: "", size: 0 };
+    }
+  }
+
+  async writeFile(relPath: string, content: string, projectId?: string): Promise<{ ok: boolean; path: string; size: number }> {
+    const clean = sanitizeRelPath(relPath);
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const full = path.resolve('/workspace', ${JSON.stringify(clean)});
+      if (!full.startsWith('/workspace/')) throw new Error('Forbidden path');
+      const content = fs.readFileSync(0, 'utf8');
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content, 'utf8');
+      process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, size: Buffer.byteLength(content, 'utf8') }));
+    `;
+    const res = await this.runNodeHelper(script, String(content ?? ""), projectId);
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr || `Impossible d'écrire ${clean}`);
+    }
+    return JSON.parse(res.stdout);
+  }
+
+  async editFile(
+    relPath: string,
+    target: string,
+    replacement: string,
+    projectId?: string
+  ): Promise<{ ok: boolean; path: string; content: string; error?: string }> {
+    const clean = sanitizeRelPath(relPath);
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const full = path.resolve('/workspace', ${JSON.stringify(clean)});
+      if (!full.startsWith('/workspace/') || !fs.existsSync(full)) {
+        process.stdout.write(JSON.stringify({ ok: false, path: ${JSON.stringify(clean)}, content: '', error: 'Fichier introuvable' }));
+        process.exit(0);
+      }
+      const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const cur = fs.readFileSync(full, 'utf8');
+      if (!cur.includes(payload.target)) {
+        process.stdout.write(JSON.stringify({ ok: false, path: ${JSON.stringify(clean)}, content: cur, error: 'Bloc cible introuvable dans le fichier. Utilise read_file ou write_file.' }));
+        process.exit(0);
+      }
+      const next = cur.replace(payload.target, () => payload.replacement);
+      fs.writeFileSync(full, next, 'utf8');
+      process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)}, content: next }));
+    `;
+    const res = await this.runNodeHelper(script, JSON.stringify({ target, replacement }), projectId);
+    try {
+      return JSON.parse(res.stdout);
+    } catch {
+      return { ok: false, path: clean, content: "", error: res.stderr || "Erreur édition fichier" };
+    }
+  }
+
+  async deleteFile(relPath: string, projectId?: string): Promise<{ ok: boolean; path: string }> {
+    const clean = sanitizeRelPath(relPath);
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const full = path.resolve('/workspace', ${JSON.stringify(clean)});
+      if (!full.startsWith('/workspace/')) throw new Error('Forbidden path');
+      fs.rmSync(full, { recursive: true, force: true });
+      process.stdout.write(JSON.stringify({ ok: true, path: ${JSON.stringify(clean)} }));
+    `;
+    await this.runNodeHelper(script, undefined, projectId);
+    return { ok: true, path: clean };
+  }
+
+  /**
+   * Exporte tous les fichiers source du projet (hors node_modules/.git/dist) pour sauvegarde D1/R2.
+   */
+  async exportSnapshot(projectId?: string): Promise<{ files: Record<string, string>; totalBytes: number }> {
+    const script = `
+      const fs = require('fs');
+      const path = require('path');
+      const IGNORED = new Set(['node_modules', '.git', 'dist', '.vite', '.next', '__pycache__', '.cache']);
+      const files = {};
+      let totalBytes = 0;
+      const MAX_TOTAL = 3500000;
+      function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (IGNORED.has(it.name)) continue;
+          const full = path.join(dir, it.name);
+          if (it.isDirectory()) {
+            walk(full);
+          } else if (it.isFile()) {
+            const st = fs.statSync(full);
+            if (st.size > 200000 || totalBytes + st.size > MAX_TOTAL) continue;
+            const rel = path.relative('/workspace', full).replace(/\\\\/g, '/');
+            const buf = fs.readFileSync(full);
+            if (buf.includes(0)) continue; // ignorer binaires
+            files[rel] = buf.toString('utf8');
+            totalBytes += st.size;
+          }
+        }
+      }
+      walk('/workspace');
+      process.stdout.write(JSON.stringify({ files, totalBytes }));
+    `;
+    const res = await this.runNodeHelper(script, undefined, projectId);
+    try {
+      return JSON.parse(res.stdout || '{"files":{},"totalBytes":0}');
+    } catch {
+      return { files: {}, totalBytes: 0 };
+    }
+  }
+
+  /**
+   * Exécute une vraie commande bash dans le conteneur Linux `/workspace` avec timeout de sécurité.
+   */
+  async execCommand(
+    command: string,
+    projectId?: string,
+    timeoutMs = 95_000
+  ): Promise<ExecCommandResult> {
+    const started = Date.now();
+    const container = await this.ensureContainerReady(projectId);
+    const proc = await container.exec(["bash", "-lc", command], {
+      cwd: WORKSPACE_ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        HOME: "/root",
+        TERM: "xterm-256color",
+        CI: "true",
+        NPM_CONFIG_AUDIT: "false",
+        NPM_CONFIG_FUND: "false",
+      },
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill(9);
+      } catch {}
+    }, timeoutMs);
+
+    try {
+      const out = await proc.output();
+      const stdout = new TextDecoder().decode(out.stdout);
+      const stderr = new TextDecoder().decode(out.stderr);
+      return {
+        ok: !timedOut && out.exitCode === 0,
+        exitCode: timedOut ? 124 : out.exitCode,
+        stdout: stdout.slice(-16000),
+        stderr: (timedOut ? `${stderr}\n[Commande interrompue après ${Math.round(timeoutMs / 1000)}s]` : stderr).slice(-12000),
+        durationMs: Date.now() - started,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Démarre un vrai serveur de développement (Vite, Express, static HTML, Python HTTP/FastAPI)
+   * dans le conteneur Linux et attend que le port TCP soit réellement prêt.
+   */
+  async startDevServer(
+    projectId: string,
+    customCommand?: string,
+    preferredPort?: number
+  ): Promise<{ ok: boolean; port: number; command: string; logs: string }> {
+    this.currentProjectId = projectId;
+    const container = await this.ensureContainerReady(projectId);
+
+    // Inspecter le workspace pour déterminer automatiquement la commande & le port
+    const pkgRes = await this.readFile("package.json", projectId);
+    const hasIndexHtml = (await this.readFile("index.html", projectId)).exists;
+    const hasMainPy = (await this.readFile("main.py", projectId)).exists;
+
+    let port = preferredPort || 5173;
+    let cmd = customCommand?.trim() || "";
+
+    if (!cmd) {
+      if (pkgRes.exists) {
+        let pkg: any = {};
+        try {
+          pkg = JSON.parse(pkgRes.content);
+        } catch {}
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        if (allDeps.vite || String(pkg.scripts?.dev || "").includes("vite")) {
+          port = preferredPort || 5173;
+          // Auto-configurer vite.config pour autoriser le proxy Worker et le base path
+          await this.ensureViteProxyConfig(projectId);
+          cmd = `npx vite --host 0.0.0.0 --port ${port} --strictPort --base /preview/${projectId}/`;
+        } else if (pkg.scripts?.dev) {
+          port = preferredPort || 3000;
+          cmd = `PORT=${port} npm run dev`;
+        } else if (pkg.scripts?.start) {
+          port = preferredPort || 3000;
+          cmd = `PORT=${port} npm start`;
+        }
+      }
+      if (!cmd && hasIndexHtml) {
+        port = preferredPort || 4173;
+        cmd = `npx -y serve -s . -l tcp://0.0.0.0:${port}`;
+      } else if (!cmd && hasMainPy) {
+        port = preferredPort || 8000;
+        cmd = `python3 -m http.server ${port} --bind 0.0.0.0`;
+      } else if (!cmd) {
+        port = preferredPort || 5173;
+        cmd = `npx vite --host 0.0.0.0 --port ${port} --strictPort --base /preview/${projectId}/`;
+      }
+    }
+
+    // Arrêter proprement un éventuel serveur précédent sur ce port
+    await this.execCommand(
+      `pkill -f "vite --host" 2>/dev/null || true; pkill -f "dkd-dev-server" 2>/dev/null || true; rm -f /tmp/dkd-dev.log`,
+      projectId,
+      10_000
+    ).catch(() => {});
+
+    // Lancer le serveur en arrière-plan détaché dans le conteneur Linux
+    const launchCmd = `nohup bash -lc ${JSON.stringify(cmd)} > /tmp/dkd-dev.log 2>&1 < /dev/null & echo $! > /tmp/dkd-dev.pid`;
+    const launchProc = await container.exec(["bash", "-lc", launchCmd], {
+      cwd: WORKSPACE_ROOT,
+      env: {
+        HOME: "/root",
+        PORT: String(port),
+        HOST: "0.0.0.0",
+      },
+    });
+    await launchProc.output();
+
+    // Sonder jusqu'à 20 secondes que le port écoute vraiment
+    let ready = false;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      await new Promise((r) => setTimeout(r, 650));
+      try {
+        const probeReq = new Request(`http://127.0.0.1:${port}/preview/${projectId}/`, { method: "GET" });
+        const probeRes = await container.getTcpPort(port).fetch(probeReq);
+        if (probeRes.status >= 200 && probeRes.status < 500) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // Not ready yet, keep polling
+      }
+    }
+
+    const logCheck = await this.execCommand("cat /tmp/dkd-dev.log 2>/dev/null | tail -n 40", projectId, 6000);
+
+    if (ready) {
+      this.devServerPort = port;
+      this.devServerCommand = cmd;
+      return { ok: true, port, command: cmd, logs: logCheck.stdout };
+    }
+
+    return {
+      ok: false,
+      port,
+      command: cmd,
+      logs: logCheck.stdout || logCheck.stderr || "Le serveur n'a pas ouvert le port dans le délai imparti.",
+    };
+  }
+
+  /**
+   * S'assure que `vite.config.*` accepte `server.allowedHosts: true` (requis sur Vite 6+ derrière proxy).
+   */
+  private async ensureViteProxyConfig(projectId: string): Promise<void> {
+    const candidates = ["vite.config.ts", "vite.config.js", "vite.config.mjs"];
+    for (const cfgFile of candidates) {
+      const f = await this.readFile(cfgFile, projectId);
+      if (f.exists) {
+        if (!f.content.includes("allowedHosts")) {
+          const patched = f.content.replace(
+            /defineConfig\s*\(\s*\{/,
+            `defineConfig({\n  server: { host: true, allowedHosts: true },`
+          );
+          if (patched !== f.content) {
+            await this.writeFile(cfgFile, patched, projectId);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  async stopDevServer(projectId?: string): Promise<{ ok: boolean }> {
+    await this.execCommand(
+      `if [ -f /tmp/dkd-dev.pid ]; then kill -9 $(cat /tmp/dkd-dev.pid) 2>/dev/null || true; rm -f /tmp/dkd-dev.pid; fi; pkill -f "vite --host" 2>/dev/null || true`,
+      projectId,
+      8000
+    ).catch(() => {});
+    this.devServerPort = null;
+    this.devServerCommand = null;
+    return { ok: true };
+  }
+
+  async getServerStatus(): Promise<DevServerStatus> {
+    const running = Boolean(this.ctx.container?.running && this.devServerPort);
+    return {
+      running,
+      port: this.devServerPort,
+      command: this.devServerCommand,
+      projectId: this.currentProjectId,
+    };
+  }
+
+  /**
+   * Lance un vrai build de production (`npm run build`) et récupère tous les fichiers de `dist/`
+   * (ou du dossier racine si projet HTML pur) encodés pour publication R2 en 1 clic.
+   */
+  async buildForPublish(projectId: string): Promise<{
+    ok: boolean;
+    error?: string;
+    buildLog: string;
+    assets: Array<{ path: string; base64: string; contentType: string; size: number }>;
+  }> {
+    this.currentProjectId = projectId;
+    const pkg = await this.readFile("package.json", projectId);
+    let buildLog = "";
+    let outDir = "/workspace";
+
+    if (pkg.exists) {
+      // Vérifier si node_modules existe sinon installer
+      const hasNm = await this.execCommand("[ -d node_modules ] && echo YES || echo NO", projectId, 10_000);
+      if (!hasNm.stdout.includes("YES")) {
+        const inst = await this.execCommand("npm install --no-audit --no-fund", projectId, 110_000);
+        buildLog += inst.stdout + "\n" + inst.stderr;
+        if (!inst.ok) {
+          return { ok: false, error: "npm install a échoué.", buildLog, assets: [] };
+        }
+      }
+      const buildCmd = pkg.content.includes("vite")
+        ? "npx vite build --base=./"
+        : "npm run build";
+      const res = await this.execCommand(buildCmd, projectId, 110_000);
+      buildLog += "\n" + res.stdout + "\n" + res.stderr;
+      if (!res.ok) {
+        return { ok: false, error: "La compilation de production a échoué.", buildLog, assets: [] };
+      }
+      outDir = "/workspace/dist";
+    }
+
+    const collectScript = `
+      const fs = require('fs');
+      const path = require('path');
+      const root = ${JSON.stringify(outDir)};
+      const MIME = {
+        '.html': 'text/html; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.mjs': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.json': 'application/json; charset=utf-8',
+        '.ico': 'image/x-icon',
+        '.woff2': 'font/woff2',
+        '.txt': 'text/plain; charset=utf-8',
+      };
+      const assets = [];
+      let total = 0;
+      const MAX_TOTAL = 8000000;
+      function walk(dir) {
+        if (!fs.existsSync(dir)) return;
+        for (const it of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (it.name === 'node_modules' || it.name === '.git') continue;
+          const full = path.join(dir, it.name);
+          if (it.isDirectory()) walk(full);
+          else if (it.isFile()) {
+            const buf = fs.readFileSync(full);
+            if (total + buf.length > MAX_TOTAL) continue;
+            total += buf.length;
+            const rel = path.relative(root, full).replace(/\\\\/g, '/');
+            const ext = path.extname(rel).toLowerCase();
+            assets.push({
+              path: rel,
+              base64: buf.toString('base64'),
+              contentType: MIME[ext] || 'application/octet-stream',
+              size: buf.length,
+            });
+          }
+        }
+      }
+      walk(root);
+      process.stdout.write(JSON.stringify(assets));
+    `;
+
+    const collectRes = await this.runNodeHelper(collectScript, undefined, projectId);
+    try {
+      const assets = JSON.parse(collectRes.stdout || "[]");
+      if (!Array.isArray(assets) || assets.length === 0) {
+        return { ok: false, error: "Aucun fichier compilé trouvé dans dist/.", buildLog, assets: [] };
+      }
+      return { ok: true, buildLog, assets };
+    } catch {
+      return { ok: false, error: "Impossible de collecter les fichiers compilés.", buildLog, assets: [] };
+    }
+  }
+
+  /**
+   * Proxy HTTP & WebSocket en direct vers le serveur de développement qui tourne dans le conteneur Linux.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const projectIdMatch = url.pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
+    const projectId = projectIdMatch ? projectIdMatch[1] : this.currentProjectId || "";
+
+    if (!this.ctx.container?.running || !this.devServerPort) {
+      // Tenter de redémarrer automatiquement le serveur de dev si le projet est déjà sur disque
+      if (projectId) {
+        const started = await this.startDevServer(projectId).catch(() => null);
+        if (!started?.ok) {
+          return new Response(
+            `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#d4d4d8;font-family:system-ui,sans-serif;text-align:center;padding:24px}</style></head><body><div><h3 style="margin:0 0 8px;color:#fff">Serveur d'aperçu en attente</h3><p style="font-size:13px;color:#a1a1aa">Lancez un prompt ou cliquez sur <strong>Exécuter</strong> pour démarrer votre application.</p></div></body></html>`,
+            { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+          );
+        }
+      }
+    }
+
+    const port = this.devServerPort || 5173;
+    const container = this.ctx.container!;
+
+    // Pour Vite lancé avec `--base /preview/<projectId>/`, on conserve le chemin complet `/preview/<projectId>/...`
+    // Pour un autre serveur (Express / Python / serve), on retire le préfixe `/preview/<projectId>`
+    const isVite = Boolean(this.devServerCommand?.includes("--base /preview/"));
+    const targetPath = isVite
+      ? url.pathname + url.search
+      : (projectIdMatch?.[2] || "/") + url.search;
+
+    const targetUrl = `http://127.0.0.1:${port}${targetPath}`;
+    const fwdHeaders = new Headers(request.headers);
+    fwdHeaders.set("Host", `127.0.0.1:${port}`);
+
+    const forwarded = new Request(targetUrl, {
+      method: request.method,
+      headers: fwdHeaders,
+      body: request.method !== "GET" && request.method !== "HEAD" ? request.body : undefined,
+      redirect: "manual",
+    });
+
+    try {
+      const upstream = await container.getTcpPort(port).fetch(forwarded);
+      // Enlever X-Frame-Options restrictifs pour permettre l'iframe StudyCloud
+      const outHeaders = new Headers(upstream.headers);
+      outHeaders.delete("X-Frame-Options");
+      outHeaders.delete("Content-Security-Policy");
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: outHeaders,
+      });
+    } catch (err: any) {
+      return new Response(
+        `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121212;color:#fca5a5;font-family:system-ui,sans-serif;padding:24px;text-align:center}</style></head><body><div><h3>Serveur en cours de démarrage…</h3><p style="font-size:12px;color:#a1a1aa">${String(err?.message || "Connexion au port " + port)}</p></div></body></html>`,
+        { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } }
+      );
+    }
+  }
+}

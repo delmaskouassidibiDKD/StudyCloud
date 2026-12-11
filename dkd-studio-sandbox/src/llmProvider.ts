@@ -1,0 +1,674 @@
+import { Env, StudioModelConfig } from "./types";
+
+const DEFAULT_CF_ACCOUNT_ID = "c80164ed977e6535efd1b67a54741ed6";
+const DASHBOARD_CONFIG_URL =
+  "https://worker-tableaux-de-bord.delmaskouassidibi.workers.dev/api/public/robot-rouge-config";
+
+export const WORKERS_AI_MODELS = {
+  REASONING_CODE: "@cf/openai/gpt-oss-120b",
+  TUTOR_VISION: "@cf/google/gemma-4-26b-a4b-it",
+  STRUCTURED_FAST: "@cf/zai-org/glm-4.7-flash",
+  FALLBACK_TEXT: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  FALLBACK_VISION: "@cf/meta/llama-4-scout-17b-16e-instruct",
+} as const;
+
+export interface AgentToolSpec {
+  name: string;
+  description: string;
+  parameters: Record<string, any>;
+}
+
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, any>;
+}
+
+export interface LlmTurnMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: any;
+  tool_call_id?: string;
+  name?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+}
+
+export interface LlmTurnResult {
+  text: string;
+  toolCalls: AgentToolCall[];
+  modelUsed: string;
+  providerUsed: string;
+  tokensPerCredit: number;
+  promptTokens: number;
+  completionTokens: number;
+}
+
+let cachedDashboard: { fetchedAt: number; data: any } | null = null;
+
+export async function fetchDashboardConfig(): Promise<any | null> {
+  if (cachedDashboard && Date.now() - cachedDashboard.fetchedAt < 45_000) {
+    return cachedDashboard.data;
+  }
+  try {
+    const res = await fetch(DASHBOARD_CONFIG_URL, {
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return cachedDashboard?.data || null;
+    const data: any = await res.json().catch(() => null);
+    if (data?.success) {
+      cachedDashboard = { fetchedAt: Date.now(), data };
+      return data;
+    }
+  } catch {
+    // Fallback to cached
+  }
+  return cachedDashboard?.data || null;
+}
+
+function normalizeProvider(raw: string, modelId: string, apiUrl: string): StudioModelConfig["provider"] {
+  const p = String(raw || "").toLowerCase().trim();
+  if (p === "openrouter" || apiUrl.includes("openrouter.ai")) return "openrouter";
+  if (p === "anthropic" || apiUrl.includes("anthropic.com") || modelId.startsWith("claude-")) return "anthropic";
+  if (p === "deepseek" || apiUrl.includes("deepseek.com")) return "deepseek";
+  if (p === "google" || p === "gemini" || apiUrl.includes("generativelanguage.googleapis.com")) return "google";
+  if (p === "openai" || apiUrl.includes("api.openai.com")) return "openai";
+  if (p === "custom" || (apiUrl && !apiUrl.includes("api.cloudflare.com"))) return "custom";
+  if (modelId.startsWith("@cf/") || modelId.startsWith("@hf/")) return "cloudflare";
+  if (modelId.includes("/")) return "openrouter";
+  return "cloudflare";
+}
+
+function resolveDefaultApiUrl(provider: StudioModelConfig["provider"], accountId: string): string {
+  switch (provider) {
+    case "openrouter":
+      return "https://openrouter.ai/api/v1/chat/completions";
+    case "openai":
+      return "https://api.openai.com/v1/chat/completions";
+    case "deepseek":
+      return "https://api.deepseek.com/v1/chat/completions";
+    case "google":
+      return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+    case "anthropic":
+      return "https://api.anthropic.com/v1/messages";
+    case "cloudflare":
+    default:
+      return `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
+  }
+}
+
+function resolveProviderToken(
+  provider: StudioModelConfig["provider"],
+  explicitToken: string,
+  env: Env,
+  remoteConfig: any
+): string {
+  if (explicitToken) return explicitToken;
+  if (provider === "openrouter") return String(env.OPENROUTER_API_KEY || remoteConfig?.openrouter_api_key || "").trim();
+  if (provider === "openai") return String(env.OPENAI_API_KEY || remoteConfig?.openai_api_key || "").trim();
+  if (provider === "deepseek") return String(env.DEEPSEEK_API_KEY || remoteConfig?.deepseek_api_key || "").trim();
+  if (provider === "google") return String(env.GEMINI_API_KEY || remoteConfig?.gemini_api_key || "").trim();
+  if (provider === "anthropic") return String(env.ANTHROPIC_API_KEY || remoteConfig?.anthropic_api_key || "").trim();
+  return String(remoteConfig?.cf_ai_token || env.CF_AI_TOKEN || "").trim();
+}
+
+/**
+ * Construit le catalogue unifié des moteurs IA actifs (Cloudflare Workers AI + Modèles externes
+ * configurés dans le Tableau de bord StudyCloud ou via secrets Worker).
+ */
+export async function resolveStudioCatalog(env: Env): Promise<{
+  models: StudioModelConfig[];
+  maintenance: boolean;
+}> {
+  const remote = await fetchDashboardConfig();
+  const remoteCfg = remote?.config || {};
+  const defaultAccountId = String(remoteCfg.cf_account_id || env.CF_ACCOUNT_ID || DEFAULT_CF_ACCOUNT_ID).trim();
+
+  const models: StudioModelConfig[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (cfg: StudioModelConfig) => {
+    if (!cfg.id || seen.has(cfg.id)) return;
+    seen.add(cfg.id);
+    models.push(cfg);
+  };
+
+  // 1. Modèles configurés dans le Tableau de bord (Cloudflare Workers AI + OpenRouter/OpenAI/DeepSeek/Anthropic/Gemini)
+  if (Array.isArray(remote?.models)) {
+    for (const m of remote.models) {
+      if (m.enabled === false || m.is_active === 0 || m.active === false) continue;
+      const modelId = String(m.model_id || m.id || "").trim();
+      if (!modelId) continue;
+      const rawUrl = String(m.api_url || "").trim();
+      const provider = normalizeProvider(m.provider, modelId, rawUrl);
+      const token = resolveProviderToken(provider, String(m.api_token || "").trim(), env, remoteCfg);
+
+      // Ignorer un modèle externe uniquement si aucune clé n'est configurée
+      if (provider !== "cloudflare" && !token) continue;
+
+      const acct = String(m.account_id || defaultAccountId).trim();
+      const apiUrl = rawUrl || resolveDefaultApiUrl(provider, acct);
+      const isVision =
+        modelId.includes("gemma-4") ||
+        modelId.includes("scout") ||
+        modelId.includes("gemini") ||
+        modelId.includes("claude") ||
+        modelId.includes("gpt-4") ||
+        modelId.includes("gpt-5");
+
+      pushUnique({
+        id: String(m.id || modelId),
+        modelId,
+        name: String(m.name || modelId),
+        provider,
+        apiUrl,
+        apiToken: token,
+        accountId: acct,
+        contextWindow: Number(m.context_window || 131072),
+        outputLimit: Math.max(4096, Number(m.output_limit || 16384)),
+        tokensPerCredit: Math.max(100, Number(m.tokens_per_credit || 1000)),
+        badge: provider === "cloudflare" ? "Workers AI" : provider.toUpperCase(),
+        supportsVision: isVision,
+        supportsTools: true,
+      });
+    }
+  }
+
+  // 2. Modèles Frontier additionnels si des clés secrètes Worker sont présentes
+  if (env.OPENROUTER_API_KEY) {
+    pushUnique({
+      id: "anthropic/claude-sonnet-4",
+      modelId: "anthropic/claude-sonnet-4",
+      name: "Claude Sonnet 4 (OpenRouter Code)",
+      provider: "openrouter",
+      apiUrl: "https://openrouter.ai/api/v1/chat/completions",
+      apiToken: env.OPENROUTER_API_KEY.trim(),
+      accountId: "",
+      contextWindow: 200000,
+      outputLimit: 16384,
+      tokensPerCredit: 400,
+      badge: "Frontier",
+      description: "Architecture full-stack, design haut niveau et correction autonome multi-étapes.",
+      supportsVision: true,
+      supportsTools: true,
+    });
+    pushUnique({
+      id: "deepseek/deepseek-chat-v3-0324",
+      modelId: "deepseek/deepseek-chat-v3-0324",
+      name: "DeepSeek V3 Code (OpenRouter)",
+      provider: "openrouter",
+      apiUrl: "https://openrouter.ai/api/v1/chat/completions",
+      apiToken: env.OPENROUTER_API_KEY.trim(),
+      accountId: "",
+      contextWindow: 128000,
+      outputLimit: 16384,
+      tokensPerCredit: 1200,
+      badge: "Code Pro",
+      description: "Excellent rapport qualité/crédits pour coder des applications complètes.",
+      supportsVision: false,
+      supportsTools: true,
+    });
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    pushUnique({
+      id: "deepseek-chat",
+      modelId: "deepseek-chat",
+      name: "DeepSeek V3 (API Directe)",
+      provider: "deepseek",
+      apiUrl: "https://api.deepseek.com/v1/chat/completions",
+      apiToken: env.DEEPSEEK_API_KEY.trim(),
+      accountId: "",
+      contextWindow: 128000,
+      outputLimit: 8192,
+      tokensPerCredit: 1200,
+      badge: "Code Pro",
+      supportsVision: false,
+      supportsTools: true,
+    });
+  }
+  if (env.GEMINI_API_KEY) {
+    pushUnique({
+      id: "gemini-2.5-pro",
+      modelId: "gemini-2.5-pro",
+      name: "Gemini 2.5 Pro (Code & Vision)",
+      provider: "google",
+      apiUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      apiToken: env.GEMINI_API_KEY.trim(),
+      accountId: "",
+      contextWindow: 1000000,
+      outputLimit: 16384,
+      tokensPerCredit: 600,
+      badge: "Frontier",
+      supportsVision: true,
+      supportsTools: true,
+    });
+  }
+  if (env.ANTHROPIC_API_KEY) {
+    pushUnique({
+      id: "claude-sonnet-4-20250514",
+      modelId: "claude-sonnet-4-20250514",
+      name: "Claude Sonnet 4 (Anthropic)",
+      provider: "anthropic",
+      apiUrl: "https://api.anthropic.com/v1/messages",
+      apiToken: env.ANTHROPIC_API_KEY.trim(),
+      accountId: "",
+      contextWindow: 200000,
+      outputLimit: 16384,
+      tokensPerCredit: 400,
+      badge: "Frontier",
+      supportsVision: true,
+      supportsTools: true,
+    });
+  }
+
+  // 3. Garantir toujours les meilleurs modèles Workers AI actifs (Option B)
+  const cfToken = resolveProviderToken("cloudflare", "", env, remoteCfg);
+  const cfDefaults: StudioModelConfig[] = [
+    {
+      id: WORKERS_AI_MODELS.REASONING_CODE,
+      modelId: WORKERS_AI_MODELS.REASONING_CODE,
+      name: "GPT-OSS 120B (Code & Architecture)",
+      provider: "cloudflare",
+      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+      apiToken: cfToken,
+      accountId: defaultAccountId,
+      contextWindow: 131072,
+      outputLimit: 16384,
+      tokensPerCredit: 1000,
+      badge: "Workers AI",
+      description: "Puissant pour l'architecture React/TypeScript, Tailwind et Python.",
+      supportsVision: false,
+      supportsTools: true,
+    },
+    {
+      id: WORKERS_AI_MODELS.TUTOR_VISION,
+      modelId: WORKERS_AI_MODELS.TUTOR_VISION,
+      name: "Gemma 4 26B (Vision & Design UI)",
+      provider: "cloudflare",
+      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+      apiToken: cfToken,
+      accountId: defaultAccountId,
+      contextWindow: 262144,
+      outputLimit: 12288,
+      tokensPerCredit: 1500,
+      badge: "Vision",
+      description: "Idéal avec maquette/image ou grand contexte.",
+      supportsVision: true,
+      supportsTools: true,
+    },
+    {
+      id: WORKERS_AI_MODELS.STRUCTURED_FAST,
+      modelId: WORKERS_AI_MODELS.STRUCTURED_FAST,
+      name: "GLM 4.7 Flash (Rapide & Éco)",
+      provider: "cloudflare",
+      apiUrl: resolveDefaultApiUrl("cloudflare", defaultAccountId),
+      apiToken: cfToken,
+      accountId: defaultAccountId,
+      contextWindow: 131072,
+      outputLimit: 8192,
+      tokensPerCredit: 1500,
+      badge: "Éco",
+      description: "Éditions rapides et économiques en crédits.",
+      supportsVision: false,
+      supportsTools: true,
+    },
+  ];
+  for (const d of cfDefaults) pushUnique(d);
+
+  return {
+    models,
+    maintenance: Boolean(remoteCfg.is_maintenance === 1 || remoteCfg.is_maintenance === true),
+  };
+}
+
+/**
+ * Sélectionne la chaîne ordonnée de modèles candidats pour une étape d'agent.
+ * Si un modèle Frontier externe (Claude / Gemini / DeepSeek / OpenRouter) est configuré,
+ * Agent Delmas le priorise automatiquement puis bascule sur Workers AI 120B / Gemma 4.
+ */
+export function selectCandidateModels(params: {
+  catalog: StudioModelConfig[];
+  requestedModelId: string;
+  mode: string;
+  hasImage: boolean;
+}): StudioModelConfig[] {
+  const { catalog, requestedModelId, mode, hasImage } = params;
+  const req = String(requestedModelId || "agent-delmas").trim();
+
+  if (req && req !== "agent-delmas") {
+    const exact = catalog.find((m) => m.id === req || m.modelId === req);
+    if (exact) {
+      return [exact, ...catalog.filter((m) => m.id !== exact.id).slice(0, 2)];
+    }
+  }
+
+  const externals = catalog.filter((m) => m.provider !== "cloudflare");
+  const cfCode = catalog.find((m) => m.modelId === WORKERS_AI_MODELS.REASONING_CODE);
+  const cfVision = catalog.find((m) => m.modelId === WORKERS_AI_MODELS.TUTOR_VISION);
+  const cfFast = catalog.find((m) => m.modelId === WORKERS_AI_MODELS.STRUCTURED_FAST);
+
+  const ordered: StudioModelConfig[] = [];
+  if (hasImage) {
+    ordered.push(...externals.filter((m) => m.supportsVision));
+    if (cfVision) ordered.push(cfVision);
+    if (cfCode) ordered.push(cfCode);
+  } else if (mode === "lite") {
+    if (cfFast) ordered.push(cfFast);
+    if (cfCode) ordered.push(cfCode);
+    ordered.push(...externals);
+  } else {
+    // Mode Agent Complet : priorité aux modèles Frontier configurés dans le tableau de bord, puis GPT-OSS 120B
+    ordered.push(...externals);
+    if (cfCode) ordered.push(cfCode);
+    if (cfVision) ordered.push(cfVision);
+    if (cfFast) ordered.push(cfFast);
+  }
+
+  const seen = new Set<string>();
+  return ordered.filter((m) => {
+    if (seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+}
+
+function safeParseJsonArgs(raw: any): Record<string, any> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  const str = String(raw || "").trim();
+  if (!str) return {};
+  try {
+    const parsed = JSON.parse(str);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    // Tenter d'extraire un objet JSON entouré de texte
+    const first = str.indexOf("{");
+    const last = str.lastIndexOf("}");
+    if (first >= 0 && last > first) {
+      try {
+        const parsed = JSON.parse(str.slice(first, last + 1));
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  }
+}
+
+/**
+ * Fallback robuste si un modèle renvoie des appels d'outils au format balisé `<tool_call>...</tool_call>`
+ * au lieu du champ natif `tool_calls`.
+ */
+function extractFallbackToolCalls(text: string): { cleanText: string; toolCalls: AgentToolCall[] } {
+  const toolCalls: AgentToolCall[] = [];
+  let clean = text;
+  const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+  while ((m = tagRegex.exec(text)) !== null) {
+    const parsed = safeParseJsonArgs(m[1]);
+    if (parsed.name && typeof parsed.name === "string") {
+      toolCalls.push({
+        id: `tc_fb_${Date.now()}_${idx++}`,
+        name: parsed.name.trim(),
+        arguments: safeParseJsonArgs(parsed.arguments || parsed.args || {}),
+      });
+    }
+  }
+  if (toolCalls.length > 0) {
+    clean = clean.replace(tagRegex, "").trim();
+  }
+  return { cleanText: clean, toolCalls };
+}
+
+async function callAnthropicMessages(params: {
+  model: StudioModelConfig;
+  messages: LlmTurnMessage[];
+  tools: AgentToolSpec[];
+  temperature: number;
+}): Promise<LlmTurnResult> {
+  const { model, messages, tools, temperature } = params;
+  const systemText = messages
+    .filter((m) => m.role === "system")
+    .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+    .join("\n\n");
+
+  const anthMessages: any[] = [];
+  for (const m of messages) {
+    if (m.role === "system") continue;
+    if (m.role === "tool") {
+      anthMessages.push({
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: m.tool_call_id || "tool_0",
+            content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+          },
+        ],
+      });
+    } else if (m.role === "assistant" && m.tool_calls && m.tool_calls.length > 0) {
+      const blocks: any[] = [];
+      if (typeof m.content === "string" && m.content.trim()) {
+        blocks.push({ type: "text", text: m.content });
+      }
+      for (const tc of m.tool_calls) {
+        blocks.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.function.name,
+          input: safeParseJsonArgs(tc.function.arguments),
+        });
+      }
+      anthMessages.push({ role: "assistant", content: blocks });
+    } else {
+      anthMessages.push({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+      });
+    }
+  }
+
+  const res = await fetch(model.apiUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": model.apiToken,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: model.modelId,
+      max_tokens: Math.min(model.outputLimit || 8192, 16384),
+      temperature,
+      system: systemText,
+      messages: anthMessages,
+      tools: tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      })),
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  const data: any = await res.json();
+  const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
+  const textParts: string[] = [];
+  const toolCalls: AgentToolCall[] = [];
+  for (const b of blocks) {
+    if (b.type === "text" && b.text) textParts.push(b.text);
+    if (b.type === "tool_use" && b.name) {
+      toolCalls.push({
+        id: b.id || `tc_${Date.now()}_${toolCalls.length}`,
+        name: b.name,
+        arguments: safeParseJsonArgs(b.input),
+      });
+    }
+  }
+
+  return {
+    text: textParts.join("\n").trim(),
+    toolCalls,
+    modelUsed: model.modelId,
+    providerUsed: model.provider,
+    tokensPerCredit: model.tokensPerCredit,
+    promptTokens: Number(data?.usage?.input_tokens || 0),
+    completionTokens: Number(data?.usage?.output_tokens || 0),
+  };
+}
+
+/**
+ * Exécute un tour d'appel LLM avec support complet du Tool-Calling natif
+ * (OpenAI-compatible : Cloudflare Workers AI, OpenRouter, OpenAI, DeepSeek, Gemini ; + Anthropic).
+ */
+export async function runLlmAgentTurn(params: {
+  env: Env;
+  candidates: StudioModelConfig[];
+  messages: LlmTurnMessage[];
+  tools: AgentToolSpec[];
+  temperature?: number;
+}): Promise<LlmTurnResult> {
+  const { env, candidates, messages, tools, temperature = 0.25 } = params;
+  const openAiTools = tools.map((t) => ({
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+
+  let lastErr = "Aucun modèle disponible";
+
+  for (const model of candidates) {
+    try {
+      if (model.provider === "anthropic") {
+        return await callAnthropicMessages({ model, messages, tools, temperature });
+      }
+
+      // Préparer messages texte pur si modèle non-vision
+      const payloadMessages = model.supportsVision
+        ? messages
+        : messages.map((m) => {
+            if (Array.isArray(m.content)) {
+              const txt = m.content
+                .filter((p: any) => p?.type === "text")
+                .map((p: any) => p.text)
+                .join("\n");
+              return { ...m, content: txt || "(image jointe)" };
+            }
+            return m;
+          });
+
+      // Voie 1 : Binding natif Workers AI (`env.AI.run`) si pas de CF_AI_TOKEN REST
+      if (model.provider === "cloudflare" && !model.apiToken && env.AI) {
+        const aiRes: any = await env.AI.run(model.modelId, {
+          messages: payloadMessages,
+          tools: openAiTools,
+          temperature,
+          max_tokens: Math.min(model.outputLimit || 8192, 12288),
+        });
+        const rawText = String(aiRes?.response || aiRes?.choices?.[0]?.message?.content || "").trim();
+        const rawTcs: any[] = aiRes?.tool_calls || aiRes?.choices?.[0]?.message?.tool_calls || [];
+        let toolCalls: AgentToolCall[] = rawTcs.map((tc: any, i: number) => ({
+          id: tc.id || `tc_ai_${Date.now()}_${i}`,
+          name: tc.function?.name || tc.name || "",
+          arguments: safeParseJsonArgs(tc.function?.arguments ?? tc.arguments),
+        })).filter((tc) => Boolean(tc.name));
+
+        let finalText = rawText;
+        if (toolCalls.length === 0 && rawText) {
+          const fb = extractFallbackToolCalls(rawText);
+          finalText = fb.cleanText;
+          toolCalls = fb.toolCalls;
+        }
+        if (finalText || toolCalls.length > 0) {
+          return {
+            text: finalText,
+            toolCalls,
+            modelUsed: model.modelId,
+            providerUsed: "cloudflare-binding",
+            tokensPerCredit: model.tokensPerCredit,
+            promptTokens: Number(aiRes?.usage?.prompt_tokens || 0),
+            completionTokens: Number(aiRes?.usage?.completion_tokens || 0),
+          };
+        }
+        lastErr = "Réponse vide Workers AI binding";
+        continue;
+      }
+
+      // Voie 2 : REST OpenAI-compatible (Cloudflare AI REST, OpenRouter, DeepSeek, OpenAI, Gemini, Custom)
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (model.apiToken) {
+        headers.Authorization = `Bearer ${model.apiToken}`;
+      }
+      if (model.provider === "openrouter") {
+        headers["HTTP-Referer"] = "https://studycloud.delmaskouassidibi.workers.dev";
+        headers["X-Title"] = "DKD Studio — StudyCloud";
+      }
+
+      const res = await fetch(model.apiUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: model.modelId,
+          messages: payloadMessages,
+          tools: openAiTools,
+          tool_choice: "auto",
+          temperature,
+          max_tokens: Math.min(model.outputLimit || 8192, 16384),
+        }),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        lastErr = `${model.provider}/${model.modelId} HTTP ${res.status}: ${errBody.slice(0, 180)}`;
+        continue;
+      }
+
+      const data: any = await res.json().catch(() => null);
+      const msg = data?.choices?.[0]?.message || {};
+      const rawText = typeof msg.content === "string" ? msg.content.trim() : String(data?.result?.response || "").trim();
+      const rawToolCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+
+      let toolCalls: AgentToolCall[] = rawToolCalls
+        .map((tc: any, i: number) => ({
+          id: String(tc.id || `tc_${Date.now()}_${i}`),
+          name: String(tc.function?.name || tc.name || "").trim(),
+          arguments: safeParseJsonArgs(tc.function?.arguments ?? tc.arguments),
+        }))
+        .filter((tc) => Boolean(tc.name));
+
+      let finalText = rawText;
+      if (toolCalls.length === 0 && rawText) {
+        const fb = extractFallbackToolCalls(rawText);
+        finalText = fb.cleanText;
+        toolCalls = fb.toolCalls;
+      }
+
+      if (finalText || toolCalls.length > 0) {
+        return {
+          text: finalText,
+          toolCalls,
+          modelUsed: model.modelId,
+          providerUsed: model.provider,
+          tokensPerCredit: model.tokensPerCredit,
+          promptTokens: Number(data?.usage?.prompt_tokens || 0),
+          completionTokens: Number(data?.usage?.completion_tokens || 0),
+        };
+      }
+      lastErr = `${model.modelId}: réponse vide`;
+    } catch (e: any) {
+      lastErr = `${model.modelId}: ${e?.message || "erreur réseau"}`;
+    }
+  }
+
+  throw new Error(`Tous les moteurs IA ont échoué (${lastErr})`);
+}

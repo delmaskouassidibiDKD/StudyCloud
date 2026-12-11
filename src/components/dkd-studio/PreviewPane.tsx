@@ -7,12 +7,18 @@ import {
   ZoomIn,
   ZoomOut,
   Wrench,
+  Play,
+  Loader2,
 } from 'lucide-react';
 import { BlueGlobeIcon, ComputerPhoneIcon, TvMonitorIcon } from './UserOriginalIcons';
 import { STUDIO_DEVICES, StudioDeviceConfig } from './deviceConfigs';
 
 interface PreviewPaneProps {
   compiledHtml: string;
+  livePreviewUrl?: string | null;
+  livePreviewPort?: number | null;
+  isStartingPreview?: boolean;
+  onStartServer?: () => void;
   projectName: string;
   publishedUrl: string | null;
   isPublished: boolean;
@@ -26,6 +32,10 @@ type ViewportMode = 'desktop' | 'tablet' | 'mobile';
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   compiledHtml,
+  livePreviewUrl = null,
+  livePreviewPort = null,
+  isStartingPreview = false,
+  onStartServer,
   projectName,
   publishedUrl,
   isPublished,
@@ -56,9 +66,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     );
   }, [deviceSearch]);
 
+  const effectiveLiveUrl = useMemo(() => {
+    if (!livePreviewUrl) return null;
+    const sep = livePreviewUrl.includes('?') ? '&' : '?';
+    return `${livePreviewUrl}${sep}_r=${refreshNonce}`;
+  }, [livePreviewUrl, refreshNonce]);
+
   const handleOpenInNewTab = () => {
     if (isPublished && publishedUrl) {
       window.open(publishedUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (livePreviewUrl) {
+      window.open(livePreviewUrl, '_blank', 'noopener,noreferrer');
       return;
     }
     const blob = new Blob([compiledHtml], { type: 'text/html;charset=utf-8' });
@@ -73,9 +93,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'mon-projet';
 
+  const iframeProps = effectiveLiveUrl
+    ? { src: effectiveLiveUrl }
+    : { srcDoc: compiledHtml };
+
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-[#121212] text-neutral-100 relative">
-      {/* Barre fidèle à DisplayDrawer.tsx avec ses icônes BlueGlobeIcon, TvMonitorIcon, ComputerPhoneIcon */}
+      {/* Barre supérieure fidèle avec BlueGlobeIcon, TvMonitorIcon, ComputerPhoneIcon */}
       <div className="px-3 py-2 border-b border-neutral-800 bg-[#161618] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1 bg-[#1e1e22] p-0.5 rounded-lg border border-[#2d2d35]">
           <button
@@ -108,20 +132,44 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
 
         <div className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#1e1e22] border border-[#2d2d35] text-[11px] text-neutral-300 truncate">
-          <BlueGlobeIcon className="w-3.5 h-3.5 shrink-0" />
+          {effectiveLiveUrl ? (
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Serveur Linux en direct" />
+          ) : (
+            <BlueGlobeIcon className="w-3.5 h-3.5 shrink-0" />
+          )}
           <span className="truncate font-mono">
-            {isPublished && publishedUrl ? publishedUrl.replace(/^https?:\/\//, '') : `delmas.dev / ${displaySlug}`}
+            {isPublished && publishedUrl
+              ? publishedUrl.replace(/^https?:\/\//, '')
+              : effectiveLiveUrl
+                ? `localhost:${livePreviewPort || 5173} · ${displaySlug}`
+                : `dkd-studio / ${displaySlug}`}
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onStartServer && !effectiveLiveUrl && (
+            <button
+              type="button"
+              onClick={onStartServer}
+              disabled={isStartingPreview}
+              className="px-2 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              title="Démarrer le serveur Linux"
+            >
+              {isStartingPreview ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Play className="w-3 h-3 fill-current" />
+              )}
+              <span className="hidden sm:inline">Démarrer</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefresh}
             className="p-1.5 rounded-lg bg-[#1e1e22] hover:bg-[#27272c] border border-[#2d2d35] text-neutral-300 hover:text-white cursor-pointer"
             title="Recharger"
           >
-            <RotateCw className="w-3.5 h-3.5" />
+            <RotateCw className={`w-3.5 h-3.5 ${isStartingPreview ? 'animate-spin text-sky-400' : ''}`} />
           </button>
           <button
             type="button"
@@ -207,14 +255,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       )}
 
-      {/* Zone de rendu Iframe Sandboxée */}
+      {/* Zone de rendu Iframe (Serveur Linux live ou fallback) */}
       <div className="flex-1 min-h-0 overflow-auto relative flex items-center justify-center bg-[#0d0d0f]">
-        {viewportMode === 'desktop' ? (
+        {isStartingPreview ? (
+          <div className="flex flex-col items-center justify-center gap-3 text-neutral-300 p-6 text-center">
+            <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+            <p className="text-xs font-medium">Démarrage du serveur de développement Linux…</p>
+          </div>
+        ) : viewportMode === 'desktop' ? (
           <iframe
-            key={refreshNonce}
-            srcDoc={compiledHtml}
-            title="Aperçu"
-            sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+            key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
+            {...iframeProps}
+            title="Aperçu en direct"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
             className="w-full h-full border-0 bg-white"
           />
         ) : (
@@ -228,10 +281,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               className="relative bg-neutral-950 border-[8px] border-[#1f1f23] shadow-2xl overflow-hidden shrink-0"
             >
               <iframe
-                key={refreshNonce}
-                srcDoc={compiledHtml}
+                key={`${refreshNonce}-${effectiveLiveUrl || 'srcdoc'}`}
+                {...iframeProps}
                 title={selectedDevice.label}
-                sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
                 style={{
                   width: `${selectedDevice.width}px`,
                   height: `${selectedDevice.height}px`,
@@ -248,7 +301,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <div className="absolute bottom-3 left-3 right-3 z-30 flex justify-center pointer-events-none">
             <div className="pointer-events-auto flex items-center gap-3 rounded-xl bg-[#1a1a1e] border border-rose-500/40 px-3.5 py-2 shadow-2xl max-w-md w-full">
               <div className="flex-1 min-w-0">
-                <p className="text-[11px] font-semibold text-rose-400">Erreur d&apos;exécution</p>
+                <p className="text-[11px] font-semibold text-rose-400">Erreur détectée</p>
                 <p className="text-[11px] text-neutral-300 truncate font-mono">
                   {recentErrors[recentErrors.length - 1]}
                 </p>

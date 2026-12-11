@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Terminal as XTerm } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
 import {
   Terminal as TerminalIcon,
-  AlertTriangle,
   Trash2,
   Play,
   Square,
   Wrench,
+  CornerDownLeft,
+  Loader2,
 } from 'lucide-react';
 import { StudioConsoleEntry } from './types';
 
@@ -13,110 +17,178 @@ interface TerminalConsoleProps {
   entries: StudioConsoleEntry[];
   onClear: () => void;
   onExecuteCommand: (cmd: string) => void;
-  onFixErrorWithAi: (errorSummary: string) => void;
+  onFixErrorWithAi: (errText: string) => void;
+  isCommandRunning?: boolean;
   isPythonRunning?: boolean;
   onStopPython?: () => void;
   onRunActive?: () => void;
+  sandboxOnline?: boolean;
 }
-
-type ConsoleTab = 'all' | 'problems' | 'python';
 
 export const TerminalConsole: React.FC<TerminalConsoleProps> = ({
   entries,
   onClear,
   onExecuteCommand,
   onFixErrorWithAi,
+  isCommandRunning = false,
   isPythonRunning = false,
   onStopPython,
   onRunActive,
+  sandboxOnline = true,
 }) => {
-  const [tab, setTab] = useState<ConsoleTab>('all');
-  const [cmdInput, setCmdInput] = useState('');
-  const [cmdHistory, setCmdHistory] = useState<string[]>([]);
+  const [commandInput, setCommandInput] = useState('');
+  const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
-  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const termContainerRef = useRef<HTMLDivElement>(null);
+  const xtermRef = useRef<XTerm | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const renderedIdsRef = useRef<Set<string>>(new Set());
 
   const errorEntries = entries.filter((e) => e.level === 'error');
-  const pythonEntries = entries.filter((e) => e.level === 'python' || e.source === 'python');
-  const visibleEntries =
-    tab === 'problems' ? errorEntries : tab === 'python' ? pythonEntries : entries;
 
+  // Initialisation du vrai terminal xterm.js (même moteur que Replit & VS Code)
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const container = termContainerRef.current;
+    if (!container) return;
+
+    const term = new XTerm({
+      cursorBlink: true,
+      convertEol: true,
+      fontSize: 12.5,
+      lineHeight: 1.38,
+      fontFamily: '"JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
+      theme: {
+        background: '#0b0b0f',
+        foreground: '#e5e7eb',
+        cursor: '#38bdf8',
+        selectionBackground: '#2563eb55',
+        black: '#18181b',
+        red: '#f87171',
+        green: '#34d399',
+        yellow: '#fbbf24',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#f4f4f5',
+      },
+      scrollback: 2500,
+    });
+
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(container);
+    try {
+      fitAddon.fit();
+    } catch {}
+
+    term.writeln(
+      `\x1b[1;36mDKD Studio Linux Shell\x1b[0m \x1b[90m(Debian Trixie · Node.js 24 · npm · bash)\x1b[0m`
+    );
+    term.writeln('\x1b[90mTapez une commande ci-dessous (ex: npm install, npm run build, ls -la, node -v)\x1b[0m\r\n');
+
+    xtermRef.current = term;
+    fitAddonRef.current = fitAddon;
+    renderedIdsRef.current.clear();
+
+    const ro = new ResizeObserver(() => {
+      try {
+        fitAddon.fit();
+      } catch {}
+    });
+    ro.observe(container);
+
+    return () => {
+      ro.disconnect();
+      term.dispose();
+      xtermRef.current = null;
+      fitAddonRef.current = null;
+      renderedIdsRef.current.clear();
+    };
+  }, []);
+
+  // Flux temps réel : écrire chaque nouvelle sortie dans xterm.js avec coloration ANSI
+  useEffect(() => {
+    const term = xtermRef.current;
+    if (!term) return;
+
+    if (entries.length === 0) {
+      term.clear();
+      renderedIdsRef.current.clear();
+      return;
     }
-  }, [entries.length, tab]);
+
+    for (const entry of entries) {
+      if (renderedIdsRef.current.has(entry.id)) continue;
+      renderedIdsRef.current.add(entry.id);
+
+      const text = entry.text.replace(/\r?\n/g, '\r\n');
+      if (entry.level === 'cmd') {
+        term.writeln(`\r\n\x1b[1;32mroot@dkd-studio:/workspace\x1b[0m \x1b[1;37m${text}\x1b[0m`);
+      } else if (entry.level === 'error') {
+        term.writeln(`\x1b[31m${text}\x1b[0m`);
+      } else if (entry.level === 'warn') {
+        term.writeln(`\x1b[33m${text}\x1b[0m`);
+      } else if (entry.level === 'system') {
+        term.writeln(`\x1b[36m${text}\x1b[0m`);
+      } else if (entry.level === 'python') {
+        term.writeln(`\x1b[34m${text}\x1b[0m`);
+      } else {
+        term.writeln(text);
+      }
+    }
+    term.scrollToBottom();
+  }, [entries]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = cmdInput.trim();
-    if (!clean) return;
-    setCmdHistory((prev) => [clean, ...prev.slice(0, 30)]);
+    const cmd = commandInput.trim();
+    if (!cmd) return;
+    setHistory((prev) => [cmd, ...prev.slice(0, 40)]);
     setHistoryIdx(-1);
-    setCmdInput('');
-    onExecuteCommand(clean);
+    onExecuteCommand(cmd);
+    setCommandInput('');
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
+    if (e.key === 'ArrowUp' && history.length > 0) {
       e.preventDefault();
-      const next = Math.min(historyIdx + 1, cmdHistory.length - 1);
-      setHistoryIdx(next);
-      setCmdInput(cmdHistory[next] || '');
+      const nextIdx = Math.min(historyIdx + 1, history.length - 1);
+      setHistoryIdx(nextIdx);
+      setCommandInput(history[nextIdx] || '');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      const next = historyIdx - 1;
-      if (next < 0) {
+      const nextIdx = historyIdx - 1;
+      if (nextIdx < 0) {
         setHistoryIdx(-1);
-        setCmdInput('');
+        setCommandInput('');
       } else {
-        setHistoryIdx(next);
-        setCmdInput(cmdHistory[next] || '');
+        setHistoryIdx(nextIdx);
+        setCommandInput(history[nextIdx] || '');
       }
     }
   };
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-[#121214] text-neutral-200">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#18181b] border-b border-neutral-800 shrink-0 gap-2">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setTab('all')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-              tab === 'all' ? 'bg-neutral-800 text-white' : 'text-neutral-400 hover:text-neutral-200'
+    <div className="flex flex-col h-full w-full min-h-0 bg-[#0b0b0f] text-neutral-200">
+      {/* En-tête Terminal Linux */}
+      <div className="px-3 py-2 border-b border-neutral-800 bg-[#141416] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <TerminalIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="text-xs font-semibold text-white truncate">Terminal Linux</span>
+          <span
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+              sandboxOnline
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
             }`}
           >
-            <TerminalIcon className="w-3.5 h-3.5" />
-            Terminal
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('problems')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-              tab === 'problems' ? 'bg-neutral-800 text-white' : 'text-neutral-400 hover:text-neutral-200'
-            }`}
-          >
-            <AlertTriangle className={`w-3.5 h-3.5 ${errorEntries.length > 0 ? 'text-rose-400' : ''}`} />
-            Problèmes
-            {errorEntries.length > 0 && (
-              <span className="px-1.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
-                {errorEntries.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('python')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-              tab === 'python' ? 'bg-neutral-800 text-white' : 'text-neutral-400 hover:text-neutral-200'
-            }`}
-          >
-            Python
-            {isPythonRunning && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
-          </button>
+            <span className={`w-1.5 h-1.5 rounded-full ${sandboxOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {sandboxOnline ? 'Conteneur Linux' : 'Local'}
+          </span>
+          {(isCommandRunning || isPythonRunning) && (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -124,7 +196,7 @@ export const TerminalConsole: React.FC<TerminalConsoleProps> = ({
             <button
               type="button"
               onClick={() => onFixErrorWithAi(errorEntries.slice(-4).map((e) => e.text).join('\n'))}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-white text-neutral-900 hover:bg-neutral-200 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-neutral-900 hover:bg-neutral-200 text-[11px] font-bold cursor-pointer"
             >
               <Wrench className="w-3 h-3" />
               Corriger
@@ -134,75 +206,61 @@ export const TerminalConsole: React.FC<TerminalConsoleProps> = ({
             <button
               type="button"
               onClick={onStopPython}
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600/20 text-rose-300 text-[11px] font-semibold cursor-pointer"
+              className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+              title="Arrêter"
             >
-              <Square className="w-3 h-3 fill-current" /> Stop
+              <Square className="w-3 h-3 fill-current" />
             </button>
-          ) : onRunActive ? (
-            <button
-              type="button"
-              onClick={onRunActive}
-              className="p-1.5 rounded-md text-emerald-400 hover:bg-neutral-800 cursor-pointer"
-              title="Exécuter"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-            </button>
-          ) : null}
+          ) : (
+            onRunActive && (
+              <button
+                type="button"
+                onClick={onRunActive}
+                className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-emerald-400 cursor-pointer"
+                title="Démarrer / Exécuter"
+              >
+                <Play className="w-3 h-3 fill-current" />
+              </button>
+            )
+          )}
           <button
             type="button"
             onClick={onClear}
-            className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
-            title="Effacer"
+            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 cursor-pointer"
+            title="Effacer le Terminal"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 font-mono text-xs space-y-1">
-        {visibleEntries.length === 0 ? (
-          <div className="text-neutral-500 py-1">
-            {tab === 'problems'
-              ? 'Aucune erreur détectée.'
-              : tab === 'python'
-              ? 'Tapez `python main.py` ou cliquez sur Exécuter pour lancer Python 3.'
-              : 'Terminal prêt (accessible à vous et à Agent Delmas). Tapez `help`, `check`, `ls`, `python main.py` ou `audit`.'}
-          </div>
-        ) : (
-          visibleEntries.map((entry) => (
-            <div
-              key={entry.id}
-              className={`flex items-start gap-2.5 leading-relaxed whitespace-pre-wrap break-words ${
-                entry.level === 'error'
-                  ? 'text-rose-400 bg-rose-950/35 rounded px-2 py-1 border border-rose-900/50'
-                  : entry.level === 'warn'
-                  ? 'text-amber-300'
-                  : entry.level === 'python'
-                  ? 'text-emerald-300'
-                  : entry.level === 'system'
-                  ? 'text-sky-300'
-                  : 'text-neutral-200'
-              }`}
-            >
-              <span className="text-[10px] text-neutral-600 shrink-0 mt-0.5 select-none">{entry.timestamp}</span>
-              <span className="flex-1 min-w-0">{entry.text}</span>
-            </div>
-          ))
-        )}
+      {/* Zone xterm.js plein écran */}
+      <div className="flex-1 min-h-0 w-full p-2 overflow-hidden bg-[#0b0b0f]">
+        <div ref={termContainerRef} className="w-full h-full" />
       </div>
 
+      {/* Barre de commande bash interactive (optimisée ordinateur + téléphone) */}
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 px-3 py-2 border-t border-neutral-800 bg-[#161618] shrink-0"
+        className="px-3 py-2 border-t border-neutral-800 bg-[#121216] flex items-center gap-2 shrink-0"
       >
-        <span className="font-mono text-xs text-emerald-400 select-none shrink-0">➜ ~/workspace $</span>
+        <span className="font-mono text-[11px] text-emerald-400 shrink-0 select-none">/workspace $</span>
         <input
-          value={cmdInput}
-          onChange={(e) => setCmdInput(e.target.value)}
+          value={commandInput}
+          onChange={(e) => setCommandInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="check, ls, cat src/App.tsx, python main.py, audit, clear..."
-          className="flex-1 min-w-0 bg-transparent font-mono text-xs text-white placeholder:text-neutral-600 focus:outline-none"
+          disabled={isCommandRunning}
+          placeholder="npm install, npm run build, ls -la, node -v, python3 main.py…"
+          className="flex-1 bg-transparent text-xs font-mono text-white placeholder:text-neutral-600 focus:outline-none disabled:opacity-50"
         />
+        <button
+          type="submit"
+          disabled={!commandInput.trim() || isCommandRunning}
+          className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-neutral-200 text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+        >
+          <CornerDownLeft className="w-3 h-3" />
+          <span className="hidden sm:inline">Exécuter</span>
+        </button>
       </form>
     </div>
   );

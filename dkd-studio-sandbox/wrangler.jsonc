@@ -1,0 +1,46 @@
+{
+  "name": "dkd-studio-sandbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "containers": [
+    {
+      "class_name": "ProjectSandbox",
+      "scheduling_policy": "durable_object"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PROJECT_SANDBOX",
+        "class_name": "ProjectSandbox"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ProjectSandbox"]
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "d1-studycloud",
+      "database_id": "5b047896-ddac-4da5-9aec-2afb9ca87b76"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "r2-studycloud"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  }
+}

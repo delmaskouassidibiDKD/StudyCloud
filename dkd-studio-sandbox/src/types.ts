@@ -1,0 +1,57 @@
+import type { ProjectSandbox } from "./sandboxDo";
+
+export interface Env {
+  PROJECT_SANDBOX: DurableObjectNamespace<ProjectSandbox>;
+  DB: D1Database;
+  BUCKET: R2Bucket;
+  AI: any;
+  CF_ACCOUNT_ID?: string;
+  CF_AI_TOKEN?: string;
+  OPENROUTER_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  DEEPSEEK_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
+  PREVIEW_SIGNING_SECRET?: string;
+}
+
+export interface VerifiedStudyCloudUser {
+  userId: string;
+  verified: boolean;
+  blocked: boolean;
+}
+
+export interface StudioModelConfig {
+  id: string;
+  modelId: string;
+  name: string;
+  provider: "cloudflare" | "openrouter" | "openai" | "deepseek" | "anthropic" | "google" | "custom";
+  apiUrl: string;
+  apiToken: string;
+  accountId: string;
+  contextWindow: number;
+  outputLimit: number;
+  tokensPerCredit: number;
+  badge?: string;
+  description?: string;
+  supportsVision?: boolean;
+  supportsTools?: boolean;
+}
+
+export interface AgentPlanStep {
+  id: string;
+  label: string;
+  status: "pending" | "in_progress" | "done" | "error";
+}
+
+export type SseEventType =
+  | "status"
+  | "plan"
+  | "thought"
+  | "tool_start"
+  | "tool_end"
+  | "file_write"
+  | "terminal"
+  | "preview_ready"
+  | "done"
+  | "error";

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { html } from '@codemirror/lang-html';
@@ -8,12 +8,13 @@ import { json } from '@codemirror/lang-json';
 import { sql } from '@codemirror/lang-sql';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { indentationMarkers } from '@replit/codemirror-indentation-markers';
-import { Copy, Check, X, FileCode2, Play } from 'lucide-react';
+import { Copy, Check, X, FileCode2, Play, Loader2 } from 'lucide-react';
 
 interface CodeEditorProps {
   files: Record<string, string>;
   openTabs: string[];
   activeFile: string;
+  typingFile?: string | null;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onChangeFile: (path: string, nextContent: string) => void;
@@ -24,12 +25,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   files,
   openTabs,
   activeFile,
+  typingFile = null,
   onSelectTab,
   onCloseTab,
   onChangeFile,
   onRunPython,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [animatedContent, setAnimatedContent] = useState<string | null>(null);
+  const liveScrollRef = useRef<HTMLPreElement>(null);
 
   const extensions = useMemo(() => {
     const lower = (activeFile || '').toLowerCase();
@@ -48,6 +52,32 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const content = activeFile && files[activeFile] !== undefined ? files[activeFile] : '';
   const isPythonFile = activeFile.toLowerCase().endsWith('.py');
+  const isBeingWrittenLive = Boolean(typingFile && typingFile === activeFile && content.length > 0);
+
+  // Animation fluide d'écriture en direct quand Agent Delmas crée/modifie ce fichier
+  useEffect(() => {
+    if (!isBeingWrittenLive) {
+      setAnimatedContent(null);
+      return;
+    }
+    const lines = content.split('\n');
+    let idx = Math.max(1, Math.min(4, lines.length));
+    setAnimatedContent(lines.slice(0, idx).join('\n'));
+    const stepSize = Math.max(1, Math.ceil(lines.length / 28));
+    const timer = window.setInterval(() => {
+      idx += stepSize;
+      if (idx >= lines.length) {
+        setAnimatedContent(content);
+        window.clearInterval(timer);
+      } else {
+        setAnimatedContent(lines.slice(0, idx).join('\n'));
+      }
+      if (liveScrollRef.current) {
+        liveScrollRef.current.scrollTop = liveScrollRef.current.scrollHeight;
+      }
+    }, 28);
+    return () => window.clearInterval(timer);
+  }, [isBeingWrittenLive, activeFile, content]);
 
   const handleCopy = async () => {
     try {
@@ -63,6 +93,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         <div className="flex items-center overflow-x-auto no-scrollbar min-w-0 flex-1">
           {openTabs.map((tabPath) => {
             const isActive = tabPath === activeFile;
+            const isWritingTab = tabPath === typingFile;
             const fileName = tabPath.split('/').pop() || tabPath;
             return (
               <div
@@ -71,10 +102,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 title={tabPath}
                 className={`group flex items-center gap-2 px-3 py-2 text-xs font-medium border-r border-neutral-800 cursor-pointer shrink-0 transition-colors ${
                   isActive
-                    ? 'bg-[#0b0b0f] text-white border-t-2 border-t-white'
+                    ? 'bg-[#0b0b0f] text-white border-t-2 border-t-sky-400'
                     : 'text-neutral-400 hover:bg-neutral-800/50 hover:text-neutral-200 border-t-2 border-t-transparent'
                 }`}
               >
+                {isWritingTab && <Loader2 className="w-3 h-3 animate-spin text-sky-400 shrink-0" />}
                 <span className="max-w-[140px] truncate font-mono">{fileName}</span>
                 {openTabs.length > 1 && (
                   <button
@@ -116,14 +148,29 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       </div>
 
       {activeFile && (
-        <div className="px-3 py-1 bg-[#101014] border-b border-neutral-800/70 flex items-center justify-between text-[11px] text-neutral-500 shrink-0">
+        <div className="px-3 py-1 bg-[#101014] border-b border-neutral-800/70 flex items-center justify-between text-[11px] text-neutral-500 shrink-0 gap-2">
           <span className="font-mono truncate">{activeFile}</span>
-          <span>{content.split('\n').length} lignes</span>
+          {isBeingWrittenLive ? (
+            <span className="inline-flex items-center gap-1.5 text-sky-400 font-medium shrink-0">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Écriture en direct…
+            </span>
+          ) : (
+            <span className="shrink-0">{content.split('\n').length} lignes</span>
+          )}
         </div>
       )}
 
       <div className="flex-1 min-h-0 overflow-hidden">
-        {activeFile && files[activeFile] !== undefined ? (
+        {isBeingWrittenLive && animatedContent !== null ? (
+          <pre
+            ref={liveScrollRef}
+            className="h-full w-full overflow-auto p-4 font-mono text-[13px] leading-relaxed text-neutral-200 bg-[#0b0b0f] whitespace-pre"
+          >
+            {animatedContent}
+            <span className="inline-block w-2 h-4 bg-sky-400 ml-0.5 animate-pulse align-middle" />
+          </pre>
+        ) : activeFile && files[activeFile] !== undefined ? (
           <CodeMirror
             key={activeFile}
             value={content}

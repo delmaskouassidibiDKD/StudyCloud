@@ -17,6 +17,31 @@ export interface StudioFileOperation {
   content?: string;
 }
 
+export interface StudioPlanStep {
+  id: string;
+  label: string;
+  status: 'pending' | 'in_progress' | 'done' | 'error';
+}
+
+export interface StudioActivityItem {
+  id: string;
+  tool: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  summary?: string;
+  path?: string;
+  command?: string;
+}
+
+export interface StudioLiveAgentState {
+  phase: string;
+  statusMessage: string;
+  planTitle: string;
+  planSteps: StudioPlanStep[];
+  activities: StudioActivityItem[];
+  lastThought: string;
+}
+
 export interface StudioChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -26,6 +51,10 @@ export interface StudioChatMessage {
   modelDisplay?: string;
   operations?: Array<{ action: 'write' | 'delete'; path: string }>;
   commands?: Array<{ cmd: string; ok: boolean; output: string }>;
+  planTitle?: string;
+  planSteps?: StudioPlanStep[];
+  activities?: StudioActivityItem[];
+  stepsExecuted?: number;
   creditsSpent?: number;
   imagePreview?: string;
   snapshotBefore?: Record<string, string>;
@@ -84,7 +113,7 @@ export interface StudioCreditsState {
 
 export interface StudioConsoleEntry {
   id: string;
-  level: 'log' | 'info' | 'warn' | 'error' | 'system' | 'python';
+  level: 'log' | 'info' | 'warn' | 'error' | 'system' | 'python' | 'cmd';
   text: string;
   timestamp: string;
   source?: string;

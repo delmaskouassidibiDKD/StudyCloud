@@ -1,0 +1,388 @@
+/**
+ * Facturation atomique des Crédits IA StudyCloud (pré-réservation -> règlement exact -> remboursement)
+ * Synchronisée sur les tables D1 partagées `user_ai_credits`, `ai_credit_reservations`, `ai_usage_logs`.
+ */
+
+export interface CreditReservation {
+  reservationId: string;
+  userId: string;
+  projectId: string | null;
+  actionType: string;
+  heldCredits: number;
+  heldFromGift: number;
+  heldFromPurchased: number;
+  settled: boolean;
+}
+
+export interface ReserveResult {
+  ok: boolean;
+  reservation?: CreditReservation;
+  remainingBalance?: number;
+  reason?: "INSUFFICIENT_CREDITS" | "DB_UNAVAILABLE";
+}
+
+export interface SettleResult {
+  settled: boolean;
+  remainingCredits: number;
+  giftRemaining: number;
+  purchasedRemaining: number;
+  actualCredits: number;
+}
+
+let _resvTableReady = false;
+
+function round2(n: number): number {
+  return Math.max(0, Math.round((Number(n) || 0) * 100) / 100);
+}
+
+async function ensureReservationTable(db: D1Database): Promise<void> {
+  if (_resvTableReady) return;
+  try {
+    await db
+      .prepare(`
+        CREATE TABLE IF NOT EXISTS ai_credit_reservations (
+          reservation_id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          creation_id TEXT,
+          action_type TEXT DEFAULT 'dkd_studio_agent',
+          held_credits REAL NOT NULL,
+          held_from_gift REAL NOT NULL DEFAULT 0,
+          held_from_purchased REAL NOT NULL DEFAULT 0,
+          actual_credits REAL,
+          status TEXT NOT NULL DEFAULT 'held',
+          reason TEXT DEFAULT '',
+          created_at INTEGER NOT NULL,
+          settled_at INTEGER
+        )
+      `)
+      .run();
+    _resvTableReady = true;
+  } catch {
+    // Non-bloquant
+  }
+}
+
+export async function getUserCreditsSnapshot(db: D1Database, userId: string) {
+  const [creditRow, cfgRow]: any[] = await Promise.all([
+    db
+      .prepare(
+        "SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, total_credits_consumed FROM user_ai_credits WHERE user_id = ? LIMIT 1"
+      )
+      .bind(userId)
+      .first()
+      .catch(() => null),
+    db
+      .prepare("SELECT tokens_per_credit FROM ai_billing_config WHERE id = 'global' LIMIT 1")
+      .first()
+      .catch(() => null),
+  ]);
+  const balance = round2(Number(creditRow?.credits_balance ?? creditRow?.remaining_credits ?? 0));
+  const purchased = round2(Number(creditRow?.purchased_remaining ?? 0));
+  const gift =
+    creditRow?.gift_remaining != null
+      ? round2(Number(creditRow.gift_remaining))
+      : round2(Math.max(0, balance - purchased));
+  return {
+    balance,
+    giftRemaining: gift,
+    purchasedRemaining: purchased,
+    totalConsumed: round2(Number(creditRow?.total_credits_consumed || 0)),
+    tokensPerCredit: Math.max(100, Number(cfgRow?.tokens_per_credit || 10000)),
+  };
+}
+
+export async function reserveCreditsAtomically(params: {
+  db: D1Database;
+  userId: string;
+  projectId?: string | null;
+  targetHold?: number;
+}): Promise<ReserveResult> {
+  const { db, userId, projectId = null, targetHold = 1.2 } = params;
+  if (!db || !userId || userId === "default-user") {
+    return { ok: false, reason: "DB_UNAVAILABLE" };
+  }
+  await ensureReservationTable(db);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const row: any = await db
+      .prepare(
+        "SELECT credits_balance, remaining_credits, gift_remaining, purchased_remaining, is_blocked FROM user_ai_credits WHERE user_id = ?"
+      )
+      .bind(userId)
+      .first()
+      .catch(() => null);
+
+    if (!row) return { ok: false, reason: "DB_UNAVAILABLE" };
+    if (Number(row.is_blocked) === 1) {
+      return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: 0 };
+    }
+
+    const paidAvail = round2(Number(row.purchased_remaining || 0));
+    const totalAvail = round2(
+      Number(row.credits_balance ?? row.remaining_credits ?? 0)
+    );
+    const giftAvail = round2(
+      row.gift_remaining != null ? Number(row.gift_remaining) : Math.max(0, totalAvail - paidAvail)
+    );
+    const eligibleAvail = round2(giftAvail + paidAvail);
+    if (eligibleAvail < 0.02) {
+      return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: totalAvail };
+    }
+
+    const actualHold = round2(Math.min(targetHold, eligibleAvail));
+    const holdFromGift = giftAvail >= actualHold ? actualHold : giftAvail;
+    const holdFromPurchased = giftAvail >= actualHold ? 0 : round2(actualHold - giftAvail);
+
+    const upd: any = await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
+          purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
+          credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+          remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+          AND COALESCE(is_blocked, 0) = 0
+          AND ROUND(COALESCE(gift_remaining, 0), 2) >= ?
+          AND ROUND(COALESCE(purchased_remaining, 0), 2) >= ?
+      `)
+      .bind(
+        holdFromGift,
+        holdFromPurchased,
+        holdFromGift,
+        holdFromPurchased,
+        holdFromGift,
+        holdFromPurchased,
+        userId,
+        holdFromGift,
+        holdFromPurchased
+      )
+      .run()
+      .catch(() => null);
+
+    if (Number(upd?.meta?.changes || 0) > 0) {
+      const reservationId = `studio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await db
+        .prepare(`
+          INSERT INTO ai_credit_reservations (
+            reservation_id, user_id, creation_id, action_type, held_credits, held_from_gift, held_from_purchased, status, created_at
+          ) VALUES (?, ?, ?, 'dkd_studio_agent', ?, ?, ?, 'held', ?)
+        `)
+        .bind(reservationId, userId, projectId, actualHold, holdFromGift, holdFromPurchased, Date.now())
+        .run()
+        .catch(() => {});
+
+      return {
+        ok: true,
+        remainingBalance: round2(totalAvail - actualHold),
+        reservation: {
+          reservationId,
+          userId,
+          projectId,
+          actionType: "dkd_studio_agent",
+          heldCredits: actualHold,
+          heldFromGift: holdFromGift,
+          heldFromPurchased: holdFromPurchased,
+          settled: false,
+        },
+      };
+    }
+  }
+
+  return { ok: false, reason: "INSUFFICIENT_CREDITS", remainingBalance: 0 };
+}
+
+export async function settleCreditReservation(params: {
+  db: D1Database;
+  reservation: CreditReservation;
+  actualCredits: number;
+  totalTokens: number;
+  promptTokens: number;
+  completionTokens: number;
+  modelLabel: string;
+}): Promise<SettleResult> {
+  const { db, reservation, totalTokens, promptTokens, completionTokens, modelLabel } = params;
+  const actualCredits = round2(Math.max(0.01, params.actualCredits));
+
+  if (!db || !reservation || reservation.settled) {
+    return { settled: false, remainingCredits: 0, giftRemaining: 0, purchasedRemaining: 0, actualCredits };
+  }
+
+  const lockRes: any = await db
+    .prepare(`
+      UPDATE ai_credit_reservations
+      SET status = 'captured', actual_credits = ?, settled_at = ?
+      WHERE reservation_id = ? AND status = 'held'
+    `)
+    .bind(actualCredits, Date.now(), reservation.reservationId)
+    .run()
+    .catch(() => null);
+
+  if (Number(lockRes?.meta?.changes || 0) === 0) {
+    reservation.settled = true;
+    return { settled: false, remainingCredits: 0, giftRemaining: 0, purchasedRemaining: 0, actualCredits };
+  }
+  reservation.settled = true;
+
+  const delta = Math.round((actualCredits - reservation.heldCredits) * 100) / 100;
+  let effectiveConsumed = actualCredits;
+
+  if (delta < 0) {
+    const refundTotal = round2(Math.abs(delta));
+    const refundPaid = round2(Math.min(refundTotal, reservation.heldFromPurchased));
+    const refundGift = round2(Math.min(round2(refundTotal - refundPaid), reservation.heldFromGift));
+    await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
+          purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
+          credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+          remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+          total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+          total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+          last_usage_at = datetime('now'),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+      `)
+      .bind(
+        refundGift,
+        refundPaid,
+        refundGift,
+        refundPaid,
+        refundGift,
+        refundPaid,
+        totalTokens,
+        actualCredits,
+        reservation.userId
+      )
+      .run()
+      .catch(() => {});
+  } else if (delta > 0) {
+    const freshRow: any = await db
+      .prepare("SELECT gift_remaining, purchased_remaining FROM user_ai_credits WHERE user_id = ?")
+      .bind(reservation.userId)
+      .first()
+      .catch(() => null);
+    const curGift = round2(Number(freshRow?.gift_remaining || 0));
+    const curPaid = round2(Number(freshRow?.purchased_remaining || 0));
+    const extraGift = curGift >= delta ? delta : curGift;
+    const extraPaid = curGift >= delta ? 0 : round2(Math.min(round2(delta - curGift), curPaid));
+    effectiveConsumed = round2(reservation.heldCredits + extraGift + extraPaid);
+
+    await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          gift_remaining = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ?), 2),
+          purchased_remaining = ROUND(MAX(0, COALESCE(purchased_remaining, 0) - ?), 2),
+          credits_balance = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+          remaining_credits = ROUND(MAX(0, COALESCE(gift_remaining, 0) - ? + COALESCE(purchased_remaining, 0) - ?), 2),
+          total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+          total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+          last_usage_at = datetime('now'),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+      `)
+      .bind(
+        extraGift,
+        extraPaid,
+        extraGift,
+        extraPaid,
+        extraGift,
+        extraPaid,
+        totalTokens,
+        effectiveConsumed,
+        reservation.userId
+      )
+      .run()
+      .catch(() => {});
+  } else {
+    await db
+      .prepare(`
+        UPDATE user_ai_credits
+        SET
+          total_tokens_consumed = COALESCE(total_tokens_consumed, 0) + ?,
+          total_credits_consumed = ROUND(COALESCE(total_credits_consumed, 0) + ?, 2),
+          last_usage_at = datetime('now'),
+          updated_at = datetime('now')
+        WHERE user_id = ?
+      `)
+      .bind(totalTokens, actualCredits, reservation.userId)
+      .run()
+      .catch(() => {});
+  }
+
+  await db
+    .prepare(`
+      INSERT INTO ai_usage_logs (
+        id, user_id, model_id, prompt_tokens, completion_tokens, total_tokens, credits_cost, action_type, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'dkd_studio_agent', datetime('now'))
+    `)
+    .bind(
+      `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      reservation.userId,
+      modelLabel,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      effectiveConsumed
+    )
+    .run()
+    .catch(() => {});
+
+  const after = await getUserCreditsSnapshot(db, reservation.userId);
+  return {
+    settled: true,
+    remainingCredits: after.balance,
+    giftRemaining: after.giftRemaining,
+    purchasedRemaining: after.purchasedRemaining,
+    actualCredits: effectiveConsumed,
+  };
+}
+
+export async function refundCreditReservation(params: {
+  db: D1Database;
+  reservation: CreditReservation;
+  reason: string;
+}): Promise<void> {
+  const { db, reservation, reason } = params;
+  if (!db || !reservation || reservation.settled) return;
+
+  const lockRes: any = await db
+    .prepare(`
+      UPDATE ai_credit_reservations
+      SET status = 'refunded', actual_credits = 0, reason = ?, settled_at = ?
+      WHERE reservation_id = ? AND status = 'held'
+    `)
+    .bind(String(reason || "error").slice(0, 120), Date.now(), reservation.reservationId)
+    .run()
+    .catch(() => null);
+
+  reservation.settled = true;
+  if (Number(lockRes?.meta?.changes || 0) === 0) return;
+
+  await db
+    .prepare(`
+      UPDATE user_ai_credits
+      SET
+        gift_remaining = ROUND(COALESCE(gift_remaining, 0) + ?, 2),
+        purchased_remaining = ROUND(COALESCE(purchased_remaining, 0) + ?, 2),
+        credits_balance = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+        remaining_credits = ROUND(COALESCE(gift_remaining, 0) + ? + COALESCE(purchased_remaining, 0) + ?, 2),
+        updated_at = datetime('now')
+      WHERE user_id = ?
+    `)
+    .bind(
+      reservation.heldFromGift,
+      reservation.heldFromPurchased,
+      reservation.heldFromGift,
+      reservation.heldFromPurchased,
+      reservation.heldFromGift,
+      reservation.heldFromPurchased,
+      reservation.userId
+    )
+    .run()
+    .catch(() => {});
+}
